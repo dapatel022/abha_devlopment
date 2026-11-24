@@ -12,10 +12,23 @@ from __future__ import annotations
 import enum
 import uuid
 from datetime import datetime, timezone
+from decimal import Decimal
 
-from sqlalchemy import CheckConstraint, DateTime, Index, String, text
+from sqlalchemy import (
+    Boolean,
+    CheckConstraint,
+    DateTime,
+    ForeignKey,
+    Index,
+    Integer,
+    Numeric,
+    String,
+    Text,
+    UniqueConstraint,
+    text,
+)
 from sqlalchemy import Enum as SAEnum
-from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db import Base
@@ -33,6 +46,32 @@ class VerificationStatus(enum.StrEnum):
     REJECTED = "REJECTED"
 
 
+class Channel(enum.StrEnum):
+    SMS = "SMS"
+    WHATSAPP = "WHATSAPP"
+    EMAIL = "EMAIL"
+
+    @property
+    def is_phone(self) -> bool:
+        return self is not Channel.EMAIL
+
+
+class AppKind(enum.StrEnum):
+    EHR = "EHR"
+    EMR = "EMR"
+    PHR = "PHR"
+
+
+class EvidenceKind(enum.StrEnum):
+    CE_REGISTRATION = "CE_REGISTRATION"
+    NABL_CERTIFICATE = "NABL_CERTIFICATE"
+    MEDICAL_COUNCIL_REGISTRATION = "MEDICAL_COUNCIL_REGISTRATION"
+    HFR_LOOKUP = "HFR_LOOKUP"
+    HPR_LOOKUP = "HPR_LOOKUP"
+    COMPANY_REGISTRATION = "COMPANY_REGISTRATION"
+    OTHER = "OTHER"
+
+
 class SuspensionReason(enum.StrEnum):
     REGISTRATION_LAPSED = "REGISTRATION_LAPSED"
     COMPLAINT = "COMPLAINT"
@@ -43,6 +82,17 @@ class SuspensionReason(enum.StrEnum):
 
 def _now() -> datetime:
     return datetime.now(timezone.utc)
+
+
+LAB_ONLY_CHECK = (
+    "kind = 'LAB' OR (ce_registration_number IS NULL AND ce_registration_state IS NULL AND latitude IS NULL "
+    "AND longitude IS NULL AND opening_hours IS NULL AND nabl_number IS NULL AND accepting_orders = false)"
+)
+APP_ONLY_CHECK = "kind = 'APP' OR (app_kind IS NULL AND webhook_url IS NULL AND abdm_client_id IS NULL)"
+PROTECTED_FP_CHECK = (
+    "(contact_phone_digest IS NULL AND contact_email_digest IS NULL) "
+    "OR (hmac_key_fp IS NOT NULL AND enc_key_fp IS NOT NULL)"
+)
 
 
 class Member(Base):
@@ -66,6 +116,49 @@ class Member(Base):
         SAEnum(SuspensionReason, name="suspension_reason"), nullable=True)
     #: Set ONLY when the member completes its own link (design §7.3 check 2). No operator route sets it.
     channel_confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    # ---- contact channel (protected; app/security/contacts.py). Ruling P-04: one channel only.
+    contact_channel: Mapped[Channel | None] = mapped_column(SAEnum(Channel, name="contact_channel"), nullable=True)
+    contact_phone_digest: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    contact_phone_encrypted: Mapped[str | None] = mapped_column(Text, nullable=True)
+    contact_phone_mask: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    contact_email_digest: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    contact_email_encrypted: Mapped[str | None] = mapped_column(Text, nullable=True)
+    contact_email_mask: Mapped[str | None] = mapped_column(String(260), nullable=True)
+    hmac_key_fp: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    enc_key_fp: Mapped[str | None] = mapped_column(String(16), nullable=True)
+
+    # ---- address (all kinds; APP optional)
+    address_line1: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    address_line2: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    city: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    district: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    state: Mapped[str | None] = mapped_column(String(2), nullable=True)
+    pincode: Mapped[str | None] = mapped_column(String(6), nullable=True)
+    #: ABDM facility registry id (CLINIC/LAB). Never in audit or outbox payloads.
+    hfr_id: Mapped[str | None] = mapped_column(String(12), nullable=True)
+
+    # ---- LAB only
+    ce_registration_number: Mapped[str | None] = mapped_column(String(50), nullable=True)
+    ce_registration_state: Mapped[str | None] = mapped_column(String(2), nullable=True)
+    latitude: Mapped[Decimal | None] = mapped_column(Numeric(9, 6), nullable=True)
+    longitude: Mapped[Decimal | None] = mapped_column(Numeric(9, 6), nullable=True)
+    opening_hours: Mapped[list | None] = mapped_column(JSONB, nullable=True)
+    nabl_number: Mapped[str | None] = mapped_column(String(30), nullable=True)
+    #: The lab's own on/off switch (design §7.3 check 3).
+    accepting_orders: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False,
+                                                   server_default=text("false"))
+    accepting_orders_changed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    # ---- APP only
+    app_kind: Mapped[AppKind | None] = mapped_column(SAEnum(AppKind, name="app_kind"), nullable=True)
+    webhook_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    abdm_client_id: Mapped[str | None] = mapped_column(String(100), nullable=True)
+
+    #: The member that nominated this one, if any. Creates no preference of any kind (design §5).
+    nominated_by_member_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("members.id", ondelete="RESTRICT"), nullable=True)
+
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_now,
                                                  server_default=text("now()"))
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_now,
@@ -75,8 +168,69 @@ class Member(Base):
         Index("ix_members_created", "created_at", "id"),
         CheckConstraint("(suspended_at IS NULL) = (suspension_reason IS NULL)",
                         name="ck_members_suspension_has_reason"),
+        CheckConstraint(LAB_ONLY_CHECK, name="ck_members_lab_fields"),
+        CheckConstraint(APP_ONLY_CHECK, name="ck_members_app_fields"),
+        CheckConstraint("hfr_id IS NULL OR kind <> 'APP'", name="ck_members_hfr_not_app"),
+        CheckConstraint(PROTECTED_FP_CHECK, name="ck_members_protected_fp"),
     )
 
     @property
     def is_suspended(self) -> bool:
         return self.suspended_at is not None
+
+
+class Doctor(Base):
+    """A doctor of a CLINIC member. May exist without a dashboard login (design §7.2).
+
+    ``registration_number`` / ``hpr_id`` are professional identifiers: stored here, never written
+    into audit or outbox payloads (plan-01 carry-forward)."""
+    __tablename__ = "doctors"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4,
+                                          server_default=text("gen_random_uuid()"))
+    member_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("members.id", ondelete="RESTRICT"),
+                                                 nullable=False)
+    full_name: Mapped[str] = mapped_column(String(120), nullable=False)
+    council: Mapped[str] = mapped_column(String(6), nullable=False)
+    registration_number: Mapped[str] = mapped_column(String(50), nullable=False)
+    hpr_id: Mapped[str | None] = mapped_column(String(14), nullable=True)
+    verification_status: Mapped[VerificationStatus] = mapped_column(
+        SAEnum(VerificationStatus, name="verification_status"), nullable=False,
+        default=VerificationStatus.PENDING, server_default="PENDING")
+    verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    verified_by: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    verification_note: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    #: The doctor's own dashboard login, if any (plan 02 task 6: staff invite with role DOCTOR).
+    user_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default=text("true"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_now,
+                                                 server_default=text("now()"))
+
+    __table_args__ = (
+        UniqueConstraint("member_id", "council", "registration_number", name="uq_doctors_registration"),
+        Index("ix_doctors_member", "member_id"),
+    )
+
+
+class Evidence(Base):
+    """What the operator's verification rests on. METADATA ONLY until object storage arrives in
+    plan 04 (ruling P-03). Append-only for the service role (no UPDATE/DELETE)."""
+    __tablename__ = "member_evidence"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4,
+                                          server_default=text("gen_random_uuid()"))
+    member_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("members.id", ondelete="RESTRICT"),
+                                                 nullable=False)
+    doctor_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True),
+                                                        ForeignKey("doctors.id", ondelete="RESTRICT"), nullable=True)
+    kind: Mapped[EvidenceKind] = mapped_column(SAEnum(EvidenceKind, name="evidence_kind"), nullable=False)
+    document_name: Mapped[str] = mapped_column(String(200), nullable=False)
+    content_type: Mapped[str] = mapped_column(String(40), nullable=False)
+    size_bytes: Mapped[int] = mapped_column(Integer, nullable=False)
+    sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    added_by_actor_type: Mapped[str] = mapped_column(String(16), nullable=False)
+    added_by: Mapped[str] = mapped_column(String(128), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_now,
+                                                 server_default=text("now()"))
+
+    __table_args__ = (Index("ix_member_evidence_member", "member_id"),)

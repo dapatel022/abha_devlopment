@@ -132,7 +132,25 @@ class OutboxRequeuedDetail(Payload):
     count: Count
 
 
+class ChangedFieldsDetail(Payload):
+    changed_fields: list[FieldCode] = Field(max_length=20)
+
+
+class DoctorDetail(Payload):
+    doctor_id: uuid.UUID
+
+
+class EvidenceAddedDetail(Payload):
+    evidence_id: uuid.UUID
+    kind: EvidenceKind
+    doctor_id: uuid.UUID | None = None
+
+
 register_audit("member.created", MemberCreatedDetail)
+register_audit("member.profile_updated", ChangedFieldsDetail)
+register_audit("member.verification_reset", ChangedFieldsDetail)
+register_audit("doctor.added", DoctorDetail)
+register_audit("evidence.added", EvidenceAddedDetail)
 register_audit("api_key.created", ApiKeyCreatedDetail)
 register_audit("api_key.revoked", ApiKeyRevokedDetail)
 register_audit("outbox.requeued", OutboxRequeuedDetail)

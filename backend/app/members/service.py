@@ -7,20 +7,33 @@ import binascii
 import uuid
 from datetime import datetime, timezone
 
-from sqlalchemy import and_, or_, select
+from sqlalchemy import and_, func, or_, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.audit.service import AuditPolicyError, AuditService, assert_no_identifier
+from app.audit.service import AuditPolicyError, AuditService, actor_handle, assert_no_identifier, record_for
 from app.auth.deps import Caller
 from app.auth.models import ApiKey, KeyRole, generate_api_key
 from app.errors import ApiError
-from app.members.models import Member, MemberKind, VerificationStatus
+from app.members.models import Doctor, Evidence, EvidenceKind, Member, MemberKind, VerificationStatus
+from app.members.profile import (
+    IDENTITY_FIELDS,
+    KIND_FIELDS,
+    DoctorCreate,
+    EvidenceCreate,
+    ProfileUpdate,
+    apply_update,
+    free_text_values,
+)
 from app.outbox.service import enqueue
 
 PAGE_SIZE = 50
 
 
-def _refuse_identifier(value: str, field: str) -> None:
+def refuse_identifier(value: str, field: str) -> None:
+    """Caller-typed text must not carry a health identifier, phone number or email (400)."""
+    if value is None:
+        return
     try:
         assert_no_identifier(value, field, caller_supplied=True)
     except AuditPolicyError:
@@ -49,7 +62,7 @@ def _decode_cursor(cursor: str) -> tuple[datetime, uuid.UUID]:
 
 
 async def create_member(db: AsyncSession, caller: Caller, kind: MemberKind, legal_name: str) -> Member:
-    _refuse_identifier(legal_name, "legal_name")
+    refuse_identifier(legal_name, "legal_name")
     member = Member(kind=kind, legal_name=legal_name, verification_status=VerificationStatus.PENDING)
     db.add(member)
     await db.flush()
@@ -88,7 +101,7 @@ async def list_members(db: AsyncSession, kind: MemberKind | None, verification_s
 
 
 async def issue_key(db: AsyncSession, caller: Caller, member_id: uuid.UUID, name: str) -> tuple[ApiKey, str]:
-    _refuse_identifier(name, "name")
+    refuse_identifier(name, "name")
     member = await db.get(Member, member_id)
     if member is None:
         raise ApiError(404, "MEMBER_NOT_FOUND", "No member with this id", "member_id")
@@ -126,8 +139,112 @@ async def revoke_key(db: AsyncSession, caller: Caller, key_id: uuid.UUID) -> Api
     return key
 
 
-async def get_own_member(db: AsyncSession, caller: Caller) -> Member:
-    member = await db.get(Member, caller.member_id)
-    if member is None:  # the FK makes this unreachable; never fall back to anything else
-        raise ApiError(404, "MEMBER_NOT_FOUND", "No member for this key", None)
+# =========================================================================== profiles (plan 02 task 4)
+
+
+async def get_member(db: AsyncSession, member_id: uuid.UUID, *, for_update: bool = False) -> Member:
+    query = select(Member).where(Member.id == member_id)
+    if for_update:
+        query = query.with_for_update()
+    member = (await db.execute(query)).scalar_one_or_none()
+    if member is None:
+        raise ApiError(404, "MEMBER_NOT_FOUND", "No member with this id", "member_id")
     return member
+
+
+async def active_doctor_count(db: AsyncSession, member_id: uuid.UUID) -> int:
+    return (await db.execute(select(func.count()).select_from(Doctor).where(
+        Doctor.member_id == member_id, Doctor.is_active.is_(True)))).scalar_one()
+
+
+def reset_verification(member: Member) -> None:
+    member.verification_status = VerificationStatus.PENDING
+    member.verified_at = None
+    member.verified_by = None
+    member.verification_note = None
+
+
+async def update_profile(db: AsyncSession, caller: Caller, member_id: uuid.UUID, update: ProfileUpdate) -> Member:
+    member = await get_member(db, member_id, for_update=True)
+    not_allowed = sorted(update.model_fields_set - KIND_FIELDS[member.kind])
+    if not_allowed:
+        raise ApiError(422, "FIELD_NOT_FOR_KIND", "This field does not apply to this kind of member", not_allowed[0])
+    for field, value in free_text_values(update):
+        refuse_identifier(value, field)
+    changed = apply_update(member, update)
+    if not changed:
+        return member
+    await db.flush()
+    await record_for(db, caller, action="member.profile_updated", subject_type="member", subject_id=member.id,
+                     member_id=member.id, detail={"changed_fields": changed})
+    identity_changed = [code for code in changed if code in IDENTITY_FIELDS]
+    if identity_changed and member.verification_status == VerificationStatus.APPROVED:
+        # Ruling P-10: an approval must describe details that still exist.
+        reset_verification(member)
+        await db.flush()
+        await record_for(db, caller, action="member.verification_reset", subject_type="member",
+                         subject_id=member.id, member_id=member.id, detail={"changed_fields": identity_changed})
+    return member
+
+
+def _require_kind(member: Member, kind: MemberKind) -> None:
+    if member.kind != kind:
+        raise ApiError(403, "WRONG_MEMBER_KIND", f"Only a {kind.value} member can do this", None)
+
+
+async def add_doctor(db: AsyncSession, caller: Caller, member_id: uuid.UUID, body: DoctorCreate) -> Doctor:
+    member = await get_member(db, member_id)
+    _require_kind(member, MemberKind.CLINIC)
+    refuse_identifier(body.full_name, "full_name")
+    doctor = Doctor(member_id=member.id, full_name=body.full_name, council=body.council,
+                    registration_number=body.registration_number, hpr_id=body.hpr_id)
+    try:
+        async with db.begin_nested():
+            db.add(doctor)
+            await db.flush()
+    except IntegrityError:
+        raise ApiError(409, "DOCTOR_EXISTS", "This clinic already has a doctor with this council registration",
+                       "registration_number") from None
+    await record_for(db, caller, action="doctor.added", subject_type="doctor", subject_id=doctor.id,
+                     member_id=member.id, detail={"doctor_id": doctor.id})
+    return doctor
+
+
+async def list_doctors(db: AsyncSession, member_id: uuid.UUID) -> list[Doctor]:
+    return list((await db.execute(select(Doctor).where(Doctor.member_id == member_id)
+                                  .order_by(Doctor.created_at, Doctor.id))).scalars())
+
+
+async def get_doctor(db: AsyncSession, member_id: uuid.UUID, doctor_id: uuid.UUID) -> Doctor:
+    doctor = (await db.execute(select(Doctor).where(Doctor.id == doctor_id, Doctor.member_id == member_id)))\
+        .scalar_one_or_none()
+    if doctor is None:  # another member's doctor looks exactly like a missing one
+        raise ApiError(404, "DOCTOR_NOT_FOUND", "No doctor with this id in this member", "doctor_id")
+    return doctor
+
+
+_DOCTOR_EVIDENCE = {EvidenceKind.MEDICAL_COUNCIL_REGISTRATION, EvidenceKind.HPR_LOOKUP}
+
+
+async def add_evidence(db: AsyncSession, caller: Caller, member_id: uuid.UUID, body: EvidenceCreate) -> Evidence:
+    member = await get_member(db, member_id)
+    refuse_identifier(body.document_name, "document_name")
+    if body.doctor_id is not None:
+        await get_doctor(db, member.id, body.doctor_id)
+    elif body.kind in _DOCTOR_EVIDENCE:
+        raise ApiError(422, "DOCTOR_REQUIRED", "This kind of evidence is about one doctor", "doctor_id")
+    evidence = Evidence(member_id=member.id, doctor_id=body.doctor_id, kind=body.kind,
+                        document_name=body.document_name, content_type=body.content_type,
+                        size_bytes=body.size_bytes, sha256=body.sha256, added_by_actor_type=caller.actor_type,
+                        added_by=actor_handle(caller))
+    db.add(evidence)
+    await db.flush()
+    await record_for(db, caller, action="evidence.added", subject_type="evidence", subject_id=evidence.id,
+                     member_id=member.id, detail={"evidence_id": evidence.id, "kind": body.kind.value,
+                                                  "doctor_id": body.doctor_id})
+    return evidence
+
+
+async def list_evidence(db: AsyncSession, member_id: uuid.UUID) -> list[Evidence]:
+    return list((await db.execute(select(Evidence).where(Evidence.member_id == member_id)
+                                  .order_by(Evidence.created_at, Evidence.id))).scalars())

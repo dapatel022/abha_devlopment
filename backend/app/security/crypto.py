@@ -42,7 +42,7 @@ from cryptography.fernet import Fernet, InvalidToken
 
 from app.config import get_settings
 
-DigestPurpose = Literal["abha", "abha_address", "phone"]
+DigestPurpose = Literal["abha", "abha_address", "phone", "email"]
 
 
 class DecryptionError(RuntimeError):
@@ -106,6 +106,12 @@ def mask_phone(digits: str) -> str:
     """Last four digits of a phone number, e.g. ``******3210``."""
     tail = (digits or "")[-4:]
     return f"******{tail}"
+
+
+def mask_email(normalised: str) -> str:
+    """First character of the local part and the domain, e.g. ``a***@example.in``."""
+    local, _, domain = (normalised or "").partition("@")
+    return f"{local[:1]}***@{domain}" if local and domain else "***"
 
 
 def _subject_message(scope: str, local_id: str) -> str:

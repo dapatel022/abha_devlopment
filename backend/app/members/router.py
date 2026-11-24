@@ -6,11 +6,12 @@ import uuid
 
 from fastapi import APIRouter, Query
 
-from app.auth.deps import MemberOnboardingCaller, OperatorCaller
+from app.auth.deps import OperatorCaller
 from app.db import DbSession
 from app.idempotency import IdempotencyDep
 from app.members import service
 from app.members.models import MemberKind, VerificationStatus
+from app.members.profile import AdminMemberView, DoctorOut, EvidenceCreate, EvidenceOut, MemberProfileOut
 from app.members.schemas import (
     ApiKeyCreate,
     ApiKeyIssued,
@@ -58,6 +59,21 @@ async def issue_api_key(member_id: uuid.UUID, body: ApiKeyCreate, caller: Operat
     return await idem.finish(201, issued, secret_fields=("key",))
 
 
-@router.get("/members/me", response_model=MemberOut)
-async def my_member(caller: MemberOnboardingCaller, db: DbSession):
-    return MemberOut.of(await service.get_own_member(db, caller))
+@router.get("/admin/members/{member_id}", **admin, response_model=AdminMemberView)
+async def member_detail(member_id: uuid.UUID, caller: OperatorCaller, db: DbSession):
+    member = await service.get_member(db, member_id)
+    doctors = await service.list_doctors(db, member_id)
+    return AdminMemberView(
+        profile=MemberProfileOut.of(member, sum(1 for d in doctors if d.is_active)),
+        verification_note=member.verification_note, nominated_by_member_id=member.nominated_by_member_id,
+        doctors=[DoctorOut.of(d) for d in doctors],
+        evidence=[EvidenceOut.model_validate(e) for e in await service.list_evidence(db, member_id)])
+
+
+@router.post("/admin/members/{member_id}/evidence", **admin, status_code=201, response_model=EvidenceOut)
+async def add_member_evidence(member_id: uuid.UUID, body: EvidenceCreate, caller: OperatorCaller, db: DbSession,
+                              idem: IdempotencyDep):
+    """The operator records evidence it gathered itself (a registry lookup, a phone call)."""
+    if (replay := await idem.begin(caller, body)) is not None:
+        return replay
+    return await idem.finish(201, EvidenceOut.model_validate(await service.add_evidence(db, caller, member_id, body)))
