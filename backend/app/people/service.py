@@ -157,6 +157,8 @@ async def revoke_membership(db: AsyncSession, caller: Any, member_id: uuid.UUID,
     if membership.revoked_at is None:
         membership.revoked_at = _now()
         await db.flush()
+        from app.joining.service import withdraw_invites_issued_by
+        await withdraw_invites_issued_by(db, membership_id=membership.id)
         await record_for(db, caller, action="membership.revoked", subject_type="membership",
                          subject_id=membership.id, member_id=member_id,
                          detail={"membership_id": membership.id, "role": membership.role.value})

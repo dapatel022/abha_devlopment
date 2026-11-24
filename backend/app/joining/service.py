@@ -24,6 +24,7 @@ from sqlalchemy import func, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.audit.service import Actor, actor_handle, record_for
+from app.auth.models import ApiKey
 from app.config import get_settings
 from app.errors import ApiError
 from app.joining.models import Invite, InvitePurpose
@@ -35,10 +36,11 @@ from app.messaging.models import MessageTemplate
 from app.messaging.service import queue_message
 from app.outbox.service import enqueue
 from app.people import service as people
-from app.people.models import ROLES_BY_KIND, UserRole
+from app.people.models import ADMIN_ROLES, ROLES_BY_KIND, Membership, User, UserRole
 from app.security import contacts, crypto
 
 TOKEN_PREFIX = "oni_"
+SIGN_UP_LOCK = 0x4F4E5355  # "ONSU": the advisory lock that serialises public sign-ups
 _TOKEN_LENGTH = len(TOKEN_PREFIX) + 43  # token_urlsafe(32)
 LINK = Actor("LINK")
 PUBLIC = Actor("PUBLIC")
@@ -83,21 +85,39 @@ async def issue_invite(db: AsyncSession, actor: Any, *, purpose: InvitePurpose, 
                     invitee_name=invitee_name, doctor_id=doctor_id, invited_by_actor_type=actor.actor_type,
                     invited_by=actor_handle(actor) if actor.actor_type not in ("PUBLIC", "LINK") else None,
                     nominated_by_member_id=nominated_by,
+                    invited_by_key_id=getattr(actor, "key_id", None),
+                    invited_by_membership_id=getattr(actor, "membership_id", None),
                     expires_at=now + timedelta(days=settings.INVITE_TTL_DAYS))
     db.add(invite)
     await db.flush()
     link = f"{settings.PUBLIC_WEB_BASE_URL.rstrip('/')}/join/{raw}"
     days = settings.INVITE_TTL_DAYS
+    # ★ Security review finding 5: a PUBLIC sign-up's message carries NO caller-supplied text (else our
+    #   sender relays anyone's words to any number). Other messages carry the member's name only
+    #   shortened, and LegalName already refuses links, domains and email addresses.
+    name = None if actor.actor_type == "PUBLIC" else message_name(member.legal_name)
     if purpose == InvitePurpose.MEMBER_JOIN:
         template = MessageTemplate.MEMBER_INVITE
-        body = (f"You are invited to join the health order network as {member.legal_name}. Open {link} to confirm "
-                f"this contact and complete your details. The link works once and expires in {days} days.")
+        who = f" as {name}" if name else ""
+        body = (f"You are invited to join the health order network{who}. Open {link} to confirm this contact "
+                f"and complete your details. The link works once and expires in {days} days.")
     else:
         template = MessageTemplate.STAFF_INVITE
-        body = (f"{member.legal_name} has added you to the health order network. Open {link} to accept. "
+        who = name or "A member"
+        body = (f"{who} has added you to the health order network. Open {link} to accept. "
                 f"The link works once and expires in {days} days.")
     await queue_message(db, template=template, channel=channel, destination=destination, body=body)
     return invite, raw
+
+
+MESSAGE_NAME_MAX = 60
+
+
+def message_name(name: str | None) -> str | None:
+    """A member name as it may appear in an outbound message: at most 60 characters."""
+    if not name:
+        return None
+    return name if len(name) <= MESSAGE_NAME_MAX else name[:MESSAGE_NAME_MAX - 3] + "…"
 
 
 def _token_shape_ok(raw: str) -> bool:
@@ -110,8 +130,8 @@ async def peek(db: AsyncSession, raw: str) -> tuple[Invite, Member]:
         raise _not_found()
     row = (await db.execute(
         select(Invite, Member).join(Member, Member.id == Invite.member_id)
-        .where(Invite.token_hash == hash_token(raw), Invite.used_at.is_(None), Invite.expires_at > func.now(),
-               Member.verification_status != VerificationStatus.REJECTED)
+        .where(Invite.token_hash == hash_token(raw), Invite.used_at.is_(None), Invite.revoked_at.is_(None),
+               Invite.expires_at > func.now(), Member.verification_status != VerificationStatus.REJECTED)
     )).first()
     if row is None:
         raise _not_found()
@@ -125,7 +145,8 @@ async def consume(db: AsyncSession, raw: str) -> Invite:
         raise _not_found()
     invite = (await db.execute(
         update(Invite)
-        .where(Invite.token_hash == hash_token(raw), Invite.used_at.is_(None), Invite.expires_at > func.now())
+        .where(Invite.token_hash == hash_token(raw), Invite.used_at.is_(None), Invite.revoked_at.is_(None),
+               Invite.expires_at > func.now())
         .values(used_at=func.now())
         .returning(Invite)
         .execution_options(synchronize_session=False)
@@ -137,7 +158,8 @@ async def consume(db: AsyncSession, raw: str) -> Invite:
 
 async def invalidate_outstanding(db: AsyncSession, member_id: uuid.UUID, purpose: InvitePurpose) -> None:
     await db.execute(update(Invite).where(Invite.member_id == member_id, Invite.purpose == purpose,
-                                          Invite.used_at.is_(None)).values(used_at=func.now()))
+                                          Invite.used_at.is_(None), Invite.revoked_at.is_(None))
+                     .values(revoked_at=func.now()))
 
 
 # =========================================================================== new members
@@ -179,9 +201,11 @@ async def sign_up(db: AsyncSession, body: MemberInviteCreate) -> None:
     """Public sign-up. Always answers the same (no enumeration); bounded per destination (silently)
     and globally per hour (429, which reveals nothing about any one destination)."""
     settings = get_settings()
-    protected = contacts.protect(body.destination, _channel_kind(body.channel))
     digests = (contacts.phone_digests if body.channel.is_phone else contacts.email_digests)(body.destination)
-    await db.execute(text("SELECT pg_advisory_xact_lock(hashtext(:d))"), {"d": protected.digest})
+    # ★ ONE fixed lock for every public sign-up, held to commit: the hourly cap is a count-then-insert,
+    #   which a per-destination lock let concurrent sign-ups to different numbers race past
+    #   (security review finding 6). Public sign-ups are rare; serialising them costs nothing.
+    await db.execute(text("SELECT pg_advisory_xact_lock(:k)"), {"k": SIGN_UP_LOCK})
     now = _now()
     hourly = (await db.execute(select(func.count()).select_from(Invite).where(
         Invite.purpose == InvitePurpose.MEMBER_JOIN, Invite.invited_by_actor_type == "PUBLIC",
@@ -244,7 +268,8 @@ async def invalidate_staff_invites_to(db: AsyncSession, member_id: uuid.UUID, ph
     """A newer staff invite to the same person replaces the older one (one live link per person)."""
     await db.execute(update(Invite).where(
         Invite.member_id == member_id, Invite.purpose == InvitePurpose.STAFF_JOIN, Invite.used_at.is_(None),
-        Invite.destination_digest.in_(contacts.phone_digests(phone))).values(used_at=func.now()))
+        Invite.revoked_at.is_(None), Invite.destination_digest.in_(contacts.phone_digests(phone)))
+        .values(revoked_at=func.now()))
 
 
 # =========================================================================== completing a link
@@ -293,7 +318,23 @@ async def _complete_join(db: AsyncSession, invite: Invite, member: Member, submi
                      member_id=member.id, detail={"invite_id": invite.id, "channel": invite.channel.value})
 
 
+async def inviter_still_valid(db: AsyncSession, invite: Invite) -> bool:
+    """A staff invite is only as good as the credential that issued it (security review finding 7)."""
+    if invite.invited_by_membership_id is not None:
+        row = (await db.execute(select(Membership.role, Membership.revoked_at, Membership.member_id, User.is_active)
+                                .join(User, User.id == Membership.user_id)
+                                .where(Membership.id == invite.invited_by_membership_id))).one_or_none()
+        return (row is not None and row.revoked_at is None and row.member_id == invite.member_id
+                and row.role in ADMIN_ROLES and row.is_active)
+    if invite.invited_by_key_id is not None:
+        key = await db.get(ApiKey, invite.invited_by_key_id)
+        return key is not None and key.is_active and key.member_id == invite.member_id
+    return False
+
+
 async def _complete_staff(db: AsyncSession, invite: Invite, member: Member) -> None:
+    if not await inviter_still_valid(db, invite):
+        raise _not_found()
     phone = crypto.decrypt(invite.destination_encrypted)
     user, _ = await people.ensure_user(db, LINK, full_name=invite.invitee_name, phone=phone)
     await people.add_membership(db, LINK, user, member, invite.role)
@@ -305,3 +346,36 @@ async def _complete_staff(db: AsyncSession, invite: Invite, member: Member) -> N
     await db.flush()
     await record_for(db, LINK, action="invite.accepted", subject_type="invite", subject_id=invite.id,
                      member_id=member.id, detail={"invite_id": invite.id})
+
+
+# =========================================================================== withdrawing staff invites
+
+
+async def pending_staff_invites(db: AsyncSession, member_id: uuid.UUID) -> list[Invite]:
+    return list((await db.execute(select(Invite).where(
+        Invite.member_id == member_id, Invite.purpose == InvitePurpose.STAFF_JOIN, Invite.used_at.is_(None),
+        Invite.revoked_at.is_(None), Invite.expires_at > func.now()).order_by(Invite.created_at))).scalars())
+
+
+async def revoke_staff_invite(db: AsyncSession, caller: Any, member_id: uuid.UUID, invite_id: uuid.UUID) -> Invite:
+    invite = (await db.execute(select(Invite).where(
+        Invite.id == invite_id, Invite.member_id == member_id, Invite.purpose == InvitePurpose.STAFF_JOIN)
+        .with_for_update())).scalar_one_or_none()
+    if invite is None:  # another member's invite looks exactly like a missing one
+        raise ApiError(404, "INVITE_NOT_FOUND", "No staff invite with this id", "invite_id")
+    if invite.used_at is None and invite.revoked_at is None:
+        invite.revoked_at = _now()
+        await db.flush()
+        await record_for(db, caller, action="staff_invite.revoked", subject_type="invite", subject_id=invite.id,
+                         member_id=member_id, detail={"invite_id": invite.id})
+    return invite
+
+
+async def withdraw_invites_issued_by(db: AsyncSession, *, membership_id: uuid.UUID | None = None,
+                                     key_id: uuid.UUID | None = None) -> None:
+    """When a membership or key is revoked, its unused staff invites die with it."""
+    column = Invite.invited_by_membership_id if membership_id is not None else Invite.invited_by_key_id
+    await db.execute(update(Invite).where(
+        column == (membership_id if membership_id is not None else key_id),
+        Invite.purpose == InvitePurpose.STAFF_JOIN, Invite.used_at.is_(None), Invite.revoked_at.is_(None))
+        .values(revoked_at=func.now()))

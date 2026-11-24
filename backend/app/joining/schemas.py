@@ -130,3 +130,16 @@ class StaffInviteIssued(BaseModel):
     role: str
     expires_at: datetime
     destination_mask: str
+
+
+class PendingStaffInvite(BaseModel):
+    id: uuid.UUID
+    role: str
+    invitee_name: str | None
+    destination_mask: str
+    expires_at: datetime
+    created_at: datetime
+
+
+class PendingStaffInvites(BaseModel):
+    items: list[PendingStaffInvite]

@@ -139,6 +139,8 @@ async def revoke_key(db: AsyncSession, caller: Caller, key_id: uuid.UUID) -> Api
     key.is_active = False
     key.revoked_at = datetime.now(timezone.utc)
     await db.flush()
+    from app.joining.service import withdraw_invites_issued_by
+    await withdraw_invites_issued_by(db, key_id=key.id)
     await AuditService(db).record(
         actor_type=caller.actor_type,
         actor_key_id=caller.key_id, actor_user_id=caller.actor_user_id, action="api_key.revoked",

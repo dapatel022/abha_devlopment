@@ -117,3 +117,146 @@ async def test_worker_does_not_issue_a_code_for_an_expired_challenge(client, mem
     await owner_conn.execute(text("UPDATE otp_challenges SET expires_at = now() - interval '1 second'"))
     await run_once()
     assert (await owner_conn.execute(text("SELECT count(*) FROM outgoing_messages"))).scalar_one() == 0
+
+
+# ---------------------------------------------------------------- finding 5: no caller text in our messages
+async def test_public_sign_up_message_contains_no_caller_text(client, owner_conn):
+    from tests.test_people import latest_message_body
+    bait = "Claim your prize reply YES now"
+    r = await client.post("/api/v1/public/sign-up", json={"kind": "LAB", "legal_name": bait, "channel": "SMS",
+                                                           "destination": "9000003001"})
+    assert r.status_code == 202
+    body = await latest_message_body("+919000003001")
+    assert "/join/oni_" in body
+    for word in ("Claim", "prize", "YES"):
+        assert word not in body
+
+
+@pytest.mark.parametrize("name", ["Visit evil.example.com now", "https://evil.example", "Lab www.example.in",
+                                  "Pay at lab-pay.in", "mail ops@evil.example"])
+@pytest.mark.parametrize("path", ["/api/v1/public/sign-up", "/api/v1/admin/invites"])
+async def test_links_are_refused_in_legal_names(client, operator_key, owner_conn, name, path):
+    r = await client.post(path, json={"kind": "LAB", "legal_name": name, "channel": "SMS",
+                                      "destination": "9000003002"},
+                          headers={"X-API-Key": operator_key.raw, "X-Actor-Id": "ops:test"})
+    assert r.status_code in (400, 422), r.text
+    assert (await owner_conn.execute(text("SELECT count(*) FROM outgoing_messages"))).scalar_one() == 0
+    assert (await owner_conn.execute(text("SELECT count(*) FROM outbox_events"))).scalar_one() == 0
+
+
+@pytest.mark.parametrize("name", ["Dr. Lal Test Labs Ltd. – TEST ONLY", "St.Mary Diagnostics – TEST ONLY",
+                                  "A.B.C. Pathology – TEST ONLY"])
+async def test_ordinary_names_with_dots_are_allowed(client, operator_key, name):
+    r = await client.post("/api/v1/admin/invites", json={"kind": "LAB", "legal_name": name, "channel": "SMS",
+                                                         "destination": "9000003003"},
+                          headers={"X-API-Key": operator_key.raw, "X-Actor-Id": "ops:test"})
+    assert r.status_code == 201, r.text
+
+
+async def test_operator_invite_message_shortens_long_names(client, operator_key):
+    from tests.test_people import latest_message_body
+    name = "Very Long Diagnostics " * 10
+    r = await client.post("/api/v1/admin/invites", json={"kind": "LAB", "legal_name": name.strip(),
+                                                         "channel": "SMS", "destination": "9000003004"},
+                          headers={"X-API-Key": operator_key.raw, "X-Actor-Id": "ops:test"})
+    assert r.status_code == 201
+    body = await latest_message_body("+919000003004")
+    assert name.strip()[:60] not in body and name.strip()[:57] in body
+
+
+# ---------------------------------------------------------------- finding 6: the global sign-up cap holds
+async def test_global_sign_up_cap_holds_under_concurrency(client, owner_conn, monkeypatch):
+    import asyncio
+
+    from app.config import get_settings
+    monkeypatch.setattr(get_settings(), "SIGNUP_MAX_PER_HOUR", 3)
+    results = await asyncio.gather(*[client.post("/api/v1/public/sign-up", json={
+        "kind": "LAB", "legal_name": f"Race Lab {i} – TEST ONLY", "channel": "SMS",
+        "destination": f"90000040{i:02d}"}) for i in range(8)])
+    assert sorted(r.status_code for r in results) == [202] * 3 + [429] * 5
+    assert (await owner_conn.execute(text("SELECT count(*) FROM members"))).scalar_one() == 3
+
+
+# ---------------------------------------------------------------- finding 7: staff invites die with their inviter
+STAFF = {"role": "LAB_STAFF", "full_name": "Sam Staff", "phone": "9000005003"}
+
+
+async def _lab_with_admins(make_member_key, owner_conn):
+    lab = await make_member_key("LAB", "Lab – TEST ONLY")
+    await owner_conn.execute(text("UPDATE members SET verification_status = 'APPROVED' WHERE id = :id"),
+                             {"id": lab.member_id})
+    _, first = await make_user(lab.member_id, role="LAB_ADMIN", phone="+919000005001", full_name="First Admin")
+    _, second = await make_user(lab.member_id, role="LAB_ADMIN", phone="+919000005002", full_name="Second Admin")
+    return lab, first, second
+
+
+async def _staff_token():
+    from tests.test_joining import latest_token
+    return await latest_token("+919000005003")
+
+
+async def test_staff_invite_refused_when_inviter_no_longer_admin(client, make_member_key, owner_conn):
+    _lab, first, _ = await _lab_with_admins(make_member_key, owner_conn)
+    admin = (await sign_in(client, "9000005001", "+919000005001"))["session_token"]
+    assert (await client.post("/api/v1/members/me/staff-invites", json=STAFF, headers=B(admin))).status_code == 201
+    token = await _staff_token()
+    # removed behind the API's back: the redemption itself must re-check the inviter
+    await owner_conn.execute(text("UPDATE memberships SET revoked_at = now() WHERE id = :id"), {"id": first})
+    r = await client.post(f"/api/v1/public/invites/{token}", json={"accept": True})
+    assert r.status_code == 404
+    assert (await owner_conn.execute(text("SELECT count(*) FROM memberships WHERE role = 'LAB_STAFF'")))\
+        .scalar_one() == 0
+
+
+async def test_revoking_a_membership_withdraws_its_staff_invites(client, make_member_key, owner_conn):
+    _lab, first, _ = await _lab_with_admins(make_member_key, owner_conn)
+    admin1 = (await sign_in(client, "9000005001", "+919000005001"))["session_token"]
+    await client.post("/api/v1/members/me/staff-invites", json=STAFF, headers=B(admin1))
+    token = await _staff_token()
+    admin2 = (await sign_in(client, "9000005002", "+919000005002"))["session_token"]
+    assert (await client.post(f"/api/v1/members/me/memberships/{first}/revoke", headers=B(admin2))).status_code == 200
+    assert (await client.get(f"/api/v1/public/invites/{token}")).status_code == 404
+    revoked = (await owner_conn.execute(text("SELECT revoked_at FROM member_invites WHERE purpose = 'STAFF_JOIN'")))\
+        .scalar_one()
+    assert revoked is not None
+
+
+async def test_staff_invite_refused_when_inviting_key_revoked(client, operator_key, make_member_key, owner_conn):
+    lab = await make_member_key("LAB", "Lab – TEST ONLY")
+    await owner_conn.execute(text("UPDATE members SET verification_status = 'APPROVED' WHERE id = :id"),
+                             {"id": lab.member_id})
+    assert (await client.post("/api/v1/members/me/staff-invites", json=STAFF,
+                              headers={"X-API-Key": lab.raw})).status_code == 201
+    token = await _staff_token()
+    await client.post(f"/api/v1/admin/api-keys/{lab.id}/revoke",
+                      headers={"X-API-Key": operator_key.raw, "X-Actor-Id": "ops:test"})
+    assert (await client.post(f"/api/v1/public/invites/{token}", json={"accept": True})).status_code == 404
+
+
+async def test_admin_lists_and_revokes_pending_staff_invites(client, make_member_key, owner_conn):
+    _lab, _, _ = await _lab_with_admins(make_member_key, owner_conn)
+    other = await make_member_key("LAB", "Other Lab – TEST ONLY")
+    admin = (await sign_in(client, "9000005001", "+919000005001"))["session_token"]
+    invite = (await client.post("/api/v1/members/me/staff-invites", json=STAFF, headers=B(admin))).json()
+    token = await _staff_token()
+    pending = (await client.get("/api/v1/members/me/staff-invites", headers=B(admin))).json()["items"]
+    assert [(p["id"], p["role"], p["destination_mask"]) for p in pending] == [
+        (invite["invite_id"], "LAB_STAFF", "******5003")]
+    foreign = await client.post(f"/api/v1/members/me/staff-invites/{invite['invite_id']}/revoke",
+                                headers={"X-API-Key": other.raw})
+    assert foreign.status_code == 404
+    r = await client.post(f"/api/v1/members/me/staff-invites/{invite['invite_id']}/revoke", headers=B(admin))
+    assert r.status_code == 200
+    assert (await client.get("/api/v1/members/me/staff-invites", headers=B(admin))).json()["items"] == []
+    assert (await client.get(f"/api/v1/public/invites/{token}")).status_code == 404
+    audit = (await owner_conn.execute(text("SELECT detail FROM audit_events WHERE action = 'staff_invite.revoked'")))\
+        .scalar_one()
+    assert audit == {"invite_id": invite["invite_id"]}
+
+
+async def test_staff_cannot_list_staff_invites(client, make_member_key, owner_conn):
+    lab, _, _ = await _lab_with_admins(make_member_key, owner_conn)
+    await make_user(lab.member_id, role="LAB_STAFF", phone="+919000005009", full_name="Plain Staff")
+    staff = (await sign_in(client, "9000005009", "+919000005009"))["session_token"]
+    r = await client.get("/api/v1/members/me/staff-invites", headers=B(staff))
+    assert r.status_code == 403 and r.json()["detail"]["code"] == "ROLE_NOT_ALLOWED"

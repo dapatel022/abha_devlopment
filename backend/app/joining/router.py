@@ -15,7 +15,14 @@ from typing import Any
 
 from fastapi import APIRouter, Body, Depends
 
-from app.auth.deps import AdminRole, MemberCaller, NewBusinessCaller, OperatorCaller, session_write_guard
+from app.auth.deps import (
+    AdminRole,
+    MemberCaller,
+    MemberOnboardingCaller,
+    NewBusinessCaller,
+    OperatorCaller,
+    session_write_guard,
+)
 from app.db import DbSession
 from app.idempotency import IdempotencyDep
 from app.joining import service
@@ -26,6 +33,8 @@ from app.joining.schemas import (
     InvitePeek,
     MemberInviteCreate,
     NominationCreate,
+    PendingStaffInvite,
+    PendingStaffInvites,
     StaffInviteCreate,
     StaffInviteIssued,
 )
@@ -80,6 +89,22 @@ async def invite_staff(body: StaffInviteCreate, caller: MemberCaller, _: AdminRo
     return await idem.finish(201, StaffInviteIssued(invite_id=invite.id, role=invite.role.value,
                                                     expires_at=invite.expires_at,
                                                     destination_mask=invite.destination_mask))
+
+
+@router.get("/members/me/staff-invites", response_model=PendingStaffInvites, tags=["joining"])
+async def pending_staff_invites(caller: MemberOnboardingCaller, _: AdminRole, db: DbSession):
+    items = await service.pending_staff_invites(db, caller.member_id)
+    return PendingStaffInvites(items=[PendingStaffInvite(
+        id=i.id, role=i.role.value, invitee_name=i.invitee_name, destination_mask=i.destination_mask,
+        expires_at=i.expires_at, created_at=i.created_at) for i in items])
+
+
+@router.post("/members/me/staff-invites/{invite_id}/revoke", tags=["joining"], **_member_write)
+async def revoke_staff_invite(invite_id: uuid.UUID, caller: MemberOnboardingCaller, _: AdminRole, db: DbSession):
+    """Withdraw an unused staff invite. Always allowed (even while PENDING or suspended)."""
+    invite = await service.revoke_staff_invite(db, caller, caller.member_id, invite_id)
+    return {"id": str(invite.id), "revoked_at": invite.revoked_at.isoformat() if invite.revoked_at else None,
+            "used_at": invite.used_at.isoformat() if invite.used_at else None}
 
 
 @router.post("/public/sign-up", status_code=202, tags=["joining"])

@@ -50,10 +50,19 @@ class Invite(Base):
                                                         ForeignKey("doctors.id", ondelete="RESTRICT"), nullable=True)
     invited_by_actor_type: Mapped[str] = mapped_column(String(16), nullable=False)
     invited_by: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    #: The credential that issued a STAFF_JOIN invite. Redemption re-checks it is still valid (an
+    #: active admin membership of this member, or an active key of this member), and revoking it
+    #: withdraws the invite (security review finding 7).
+    invited_by_key_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("api_keys.id", ondelete="RESTRICT"), nullable=True)
+    invited_by_membership_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("memberships.id", ondelete="RESTRICT"), nullable=True)
     nominated_by_member_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("members.id", ondelete="RESTRICT"), nullable=True)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    #: Withdrawn before use (re-issue, admin revoke, inviter revoked). Distinct from ``used_at``.
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False,
                                                  default=lambda: datetime.now(timezone.utc),
                                                  server_default=text("now()"))
@@ -61,4 +70,5 @@ class Invite(Base):
     __table_args__ = (
         Index("ix_member_invites_destination", "destination_digest", "created_at"),
         Index("ix_member_invites_member", "member_id"),
+        Index("ix_member_invites_inviter_membership", "invited_by_membership_id"),
     )

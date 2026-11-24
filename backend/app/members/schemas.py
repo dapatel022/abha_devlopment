@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 import unicodedata
 import uuid
 from datetime import datetime
@@ -24,8 +25,23 @@ def _display_safe(value: str) -> str:
     return value
 
 
+#: Links, domains and email addresses. A legal name is shown to patients (lab list) and was put into
+#: outbound messages; a name like "Visit evil.example" turned our sender into a phishing relay
+#: (security review finding 5). Ordinary dotted names ("Dr. Lal Labs Ltd.", "St.Mary") still pass.
+_LINKISH = re.compile(
+    r"://|www\.|@|\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:com|net|org|in|io|co|info|biz|xyz|app|me|ly|link|site|"
+    r"online|top|ru|cn|gov|edu|health|care|example|click|shop|store|live|page|ai|dev|us|uk)\b",
+    re.IGNORECASE)
+
+
+def _no_links(value: str) -> str:
+    if _LINKISH.search(value):
+        raise ValueError("must not contain a web address, domain or email address")
+    return value
+
+
 LegalName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=2, max_length=255, pattern=_PRINTABLE),
-                      AfterValidator(_display_safe)]
+                      AfterValidator(_display_safe), AfterValidator(_no_links)]
 KeyName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100, pattern=_PRINTABLE),
                     AfterValidator(_display_safe)]
 
