@@ -7,11 +7,14 @@
 ★ No in-process key cache: every request looks the key up, so a revoked key is
   refused on the very next request on every replica.
 
-★ Member status is checked CENTRALLY, in ``require_caller``: keys of SUSPENDED or
-  REJECTED members are refused on every route. ``require_member`` additionally
-  requires APPROVED (deny by default, spec §7.1 and the anti-goal "a lab receives
-  orders before it is verified"); the few routes an unverified member may use
-  declare ``MemberOnboardingCaller`` explicitly.
+★ Member state is checked in layers (plan 02, rulings R-01 and R-02):
+  - ``require_caller`` refuses REJECTED members everywhere.
+  - ``MemberOnboardingCaller``: PENDING or APPROVED, suspended or not — only for a member's
+    own profile, evidence and settings (R-02: a PENDING member completes its profile).
+  - ``MemberCaller`` (the default): APPROVED; suspension allowed — "continue existing work"
+    (R-01: a suspended lab still reports orders it accepted, incl. critical results).
+  - ``NewBusinessCaller``: APPROVED and NOT suspended — anything that starts new business
+    (sending or receiving a new order, nominating, granting an app authorisation).
 
 ★ ``last_used_at`` is written on a separate ONE-connection pool, never inside the
   request's transaction (a rollback would lose it; a row lock would queue every
@@ -39,7 +42,7 @@ from app.audit.service import AuditPolicyError, assert_no_identifier
 from app.auth.models import ApiKey, KeyRole
 from app.db import DbSession, get_bookkeeping_engine
 from app.errors import ApiError
-from app.members.models import Member, MemberKind, MemberStatus
+from app.members.models import Member, MemberKind, VerificationStatus
 from app.security.crypto import hash_api_key
 
 _LAST_USED_RESOLUTION = timedelta(minutes=5)
@@ -57,9 +60,14 @@ class Caller:
     role: KeyRole
     member_id: uuid.UUID | None
     member_kind: MemberKind | None
-    member_status: MemberStatus | None
+    verification_status: VerificationStatus | None
     actor_user_id: str | None
     actor_type: str = "API_KEY"
+    suspended: bool = False
+    #: Dashboard sessions only (plan 02 task 5).
+    user_id: uuid.UUID | None = None
+    membership_id: uuid.UUID | None = None
+    user_role: str | None = None
 
     @property
     def is_operator(self) -> bool:
@@ -68,6 +76,10 @@ class Caller:
 
 def _unauthorized() -> ApiError:
     return ApiError(401, "INVALID_API_KEY", "API key missing or invalid", "X-API-Key")
+
+
+def _rejected() -> ApiError:
+    return ApiError(403, "MEMBER_REJECTED", "This member was not approved", None)
 
 
 def _forbidden() -> ApiError:
@@ -111,21 +123,21 @@ async def require_caller(
     if not x_api_key:
         raise _unauthorized()
     row = (await db.execute(
-        select(ApiKey.id, ApiKey.role, ApiKey.member_id, ApiKey.last_used_at, Member.kind, Member.status)
+        select(ApiKey.id, ApiKey.role, ApiKey.member_id, ApiKey.last_used_at, Member.kind,
+               Member.verification_status, Member.suspended_at)
         .outerjoin(Member, Member.id == ApiKey.member_id)
         .where(ApiKey.key_hash == hash_api_key(x_api_key), ApiKey.is_active.is_(True))
     )).first()
     if row is None:
         raise _unauthorized()
-    if row.status == MemberStatus.SUSPENDED:
-        raise ApiError(403, "MEMBER_SUSPENDED", "This member is suspended", None)
-    if row.status == MemberStatus.REJECTED:
-        raise ApiError(403, "MEMBER_REJECTED", "This member was not approved", None)
+    if row.verification_status == VerificationStatus.REJECTED:
+        raise _rejected()
     actor = _check_actor(x_actor_id)
     if row.last_used_at is None or datetime.now(timezone.utc) - row.last_used_at > _LAST_USED_RESOLUTION:
         await _touch_last_used(row.id)
     return Caller(key_id=row.id, role=row.role, member_id=row.member_id, member_kind=row.kind,
-                  member_status=row.status, actor_user_id=actor, actor_type="API_KEY")
+                  verification_status=row.verification_status, actor_user_id=actor, actor_type="API_KEY",
+                  suspended=row.suspended_at is not None)
 
 
 async def require_operator(caller: Caller = Depends(require_caller)) -> Caller:
@@ -139,20 +151,28 @@ async def require_operator(caller: Caller = Depends(require_caller)) -> Caller:
 
 
 async def require_member_onboarding(caller: Caller = Depends(require_caller)) -> Caller:
-    """A member key whose member is PENDING or APPROVED. Only for routes an unverified
-    member needs while joining (e.g. GET /members/me)."""
+    """A member caller whose member is PENDING or APPROVED, suspended or not. Only for a
+    member's OWN profile, evidence and settings (R-02)."""
     if caller.is_operator or caller.member_id is None:
         raise _forbidden()
     return caller
 
 
 async def require_member(caller: Caller = Depends(require_member_onboarding)) -> Caller:
-    """A member key whose member is APPROVED. The default for every member route."""
-    if caller.member_status != MemberStatus.APPROVED:
+    """APPROVED; suspension allowed (R-01: continue existing work). The default member route."""
+    if caller.verification_status != VerificationStatus.APPROVED:
         raise ApiError(403, "MEMBER_NOT_APPROVED", "This member has not been verified yet", None)
+    return caller
+
+
+async def require_new_business(caller: Caller = Depends(require_member)) -> Caller:
+    """APPROVED and NOT suspended: anything that starts new business (R-01)."""
+    if caller.suspended:
+        raise ApiError(403, "MEMBER_SUSPENDED", "This member is suspended and cannot start new business", None)
     return caller
 
 
 OperatorCaller = Annotated[Caller, Depends(require_operator)]
 MemberCaller = Annotated[Caller, Depends(require_member)]
 MemberOnboardingCaller = Annotated[Caller, Depends(require_member_onboarding)]
+NewBusinessCaller = Annotated[Caller, Depends(require_new_business)]

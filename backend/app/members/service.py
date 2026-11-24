@@ -14,7 +14,7 @@ from app.audit.service import AuditPolicyError, AuditService, assert_no_identifi
 from app.auth.deps import Caller
 from app.auth.models import ApiKey, KeyRole, generate_api_key
 from app.errors import ApiError
-from app.members.models import Member, MemberKind, MemberStatus
+from app.members.models import Member, MemberKind, VerificationStatus
 from app.outbox.service import enqueue
 
 PAGE_SIZE = 50
@@ -50,7 +50,7 @@ def _decode_cursor(cursor: str) -> tuple[datetime, uuid.UUID]:
 
 async def create_member(db: AsyncSession, caller: Caller, kind: MemberKind, legal_name: str) -> Member:
     _refuse_identifier(legal_name, "legal_name")
-    member = Member(kind=kind, legal_name=legal_name, status=MemberStatus.PENDING)
+    member = Member(kind=kind, legal_name=legal_name, verification_status=VerificationStatus.PENDING)
     db.add(member)
     await db.flush()
     await AuditService(db).record(
@@ -63,13 +63,20 @@ async def create_member(db: AsyncSession, caller: Caller, kind: MemberKind, lega
     return member
 
 
-async def list_members(db: AsyncSession, kind: MemberKind | None, status: MemberStatus | None,
-                       after: str | None, limit: int = PAGE_SIZE) -> tuple[list[Member], str | None]:
+async def list_members(db: AsyncSession, kind: MemberKind | None, verification_status: VerificationStatus | None,
+                       after: str | None, limit: int = PAGE_SIZE, *, suspended: bool | None = None,
+                       awaiting_verification: bool | None = None) -> tuple[list[Member], str | None]:
     query = select(Member)
     if kind is not None:
         query = query.where(Member.kind == kind)
-    if status is not None:
-        query = query.where(Member.status == status)
+    if verification_status is not None:
+        query = query.where(Member.verification_status == verification_status)
+    if suspended is not None:
+        query = query.where(Member.suspended_at.is_not(None) if suspended else Member.suspended_at.is_(None))
+    if awaiting_verification is not None:
+        # The operator's queue: the member completed its own link and is waiting for a decision.
+        awaiting = (Member.verification_status == VerificationStatus.PENDING) & Member.channel_confirmed_at.is_not(None)
+        query = query.where(awaiting if awaiting_verification else ~awaiting)
     if after:
         created, ident = _decode_cursor(after)
         query = query.where(or_(Member.created_at > created,
@@ -85,7 +92,7 @@ async def issue_key(db: AsyncSession, caller: Caller, member_id: uuid.UUID, name
     member = await db.get(Member, member_id)
     if member is None:
         raise ApiError(404, "MEMBER_NOT_FOUND", "No member with this id", "member_id")
-    if member.status in (MemberStatus.SUSPENDED, MemberStatus.REJECTED):
+    if member.suspended_at is not None or member.verification_status == VerificationStatus.REJECTED:
         raise ApiError(409, "MEMBER_NOT_ACTIVE", "Keys cannot be issued to a suspended or rejected member",
                        "member_id")
     raw, prefix, digest = generate_api_key()

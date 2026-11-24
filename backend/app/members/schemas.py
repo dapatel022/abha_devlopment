@@ -7,7 +7,7 @@ from typing import Annotated
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, StringConstraints
 
-from app.members.models import MemberKind, MemberStatus
+from app.members.models import MemberKind, VerificationStatus
 
 #: No control characters (NUL crashed the database driver with a 500; others corrupt logs and screens).
 _PRINTABLE = r"^[^\x00-\x1f\x7f]*$"
@@ -37,12 +37,19 @@ class MemberCreate(BaseModel):
 
 
 class MemberOut(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
     id: uuid.UUID
     kind: MemberKind
     legal_name: str
-    status: MemberStatus
+    verification_status: VerificationStatus
+    suspended: bool
+    channel_confirmed: bool
     created_at: datetime
+
+    @classmethod
+    def of(cls, member) -> MemberOut:
+        return cls(id=member.id, kind=member.kind, legal_name=member.legal_name,
+                   verification_status=member.verification_status, suspended=member.suspended_at is not None,
+                   channel_confirmed=member.channel_confirmed_at is not None, created_at=member.created_at)
 
 
 class MemberPage(BaseModel):

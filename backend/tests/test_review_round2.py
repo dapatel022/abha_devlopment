@@ -19,7 +19,7 @@ OP = lambda k: {"X-API-Key": k.raw, "X-Actor-Id": "ops:test"}  # noqa: E731
 # ---------------------------------------------------------------- R2-01 last_used_at
 async def test_burst_on_a_stale_key_does_not_exhaust_the_pool(client, make_member_key, owner_conn):
     key = await make_member_key("LAB", "Burst Lab – TEST ONLY")
-    await owner_conn.execute(text("UPDATE members SET status = 'APPROVED' WHERE id = :id"), {"id": key.member_id})
+    await owner_conn.execute(text("UPDATE members SET verification_status = 'APPROVED' WHERE id = :id"), {"id": key.member_id})
     started = time.perf_counter()
     responses = await asyncio.gather(*[
         client.get("/api/v1/members/me", headers={"X-API-Key": key.raw}) for _ in range(20)])
@@ -121,11 +121,14 @@ async def _any_route(caller: Caller = Depends(require_caller)):
     return {"ok": True}
 
 
-async def test_suspended_member_is_refused_on_every_route(client, member_key, owner_conn):
+async def test_rejected_member_is_refused_on_every_route(client, member_key, owner_conn):
+    """Plan 02 / R-01 changed this test: a SUSPENDED member is no longer refused everywhere (it may
+    continue existing work, tests/test_status_split.py); a REJECTED one still is."""
     client._transport.app.include_router(_any)
-    await owner_conn.execute(text("UPDATE members SET status = 'SUSPENDED' WHERE id = :id"), {"id": member_key.member_id})
+    await owner_conn.execute(text("UPDATE members SET verification_status = 'REJECTED' WHERE id = :id"),
+                             {"id": member_key.member_id})
     r = await client.get("/_probe/any", headers={"X-API-Key": member_key.raw})
-    assert r.status_code == 403 and r.json()["detail"]["code"] == "MEMBER_SUSPENDED"
+    assert r.status_code == 403 and r.json()["detail"]["code"] == "MEMBER_REJECTED"
 
 
 async def test_unverified_members_are_denied_by_default(member_key):
@@ -134,9 +137,9 @@ async def test_unverified_members_are_denied_by_default(member_key):
     from app.auth.deps import Caller, require_member
     from app.auth.models import KeyRole
     from app.errors import ApiError
-    from app.members.models import MemberKind, MemberStatus
+    from app.members.models import MemberKind, VerificationStatus
     pending = Caller(key_id=member_key.id, role=KeyRole.MEMBER, member_id=member_key.member_id,
-                     member_kind=MemberKind.LAB, member_status=MemberStatus.PENDING, actor_user_id=None)
+                     member_kind=MemberKind.LAB, verification_status=VerificationStatus.PENDING, actor_user_id=None)
     with pytest.raises(ApiError) as err:
         await require_member(pending)
     assert err.value.code == "MEMBER_NOT_APPROVED"
@@ -144,7 +147,7 @@ async def test_unverified_members_are_denied_by_default(member_key):
 
 async def test_pending_member_can_still_see_itself(client, member_key):
     r = await client.get("/api/v1/members/me", headers={"X-API-Key": member_key.raw})
-    assert r.status_code == 200 and r.json()["status"] == "PENDING"
+    assert r.status_code == 200 and r.json()["verification_status"] == "PENDING"
 
 
 async def test_concurrent_revokes_write_one_audit_row(client, operator_key, member_key, owner_conn):

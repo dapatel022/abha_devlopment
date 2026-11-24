@@ -203,8 +203,8 @@ async def test_revoked_key_cannot_be_active(member_key, owner_conn):
 async def test_rows_get_server_defaults(owner_conn):
     row = (await owner_conn.execute(text(
         "INSERT INTO members (kind, legal_name) VALUES ('LAB', 'Raw Insert Lab – TEST ONLY') "
-        "RETURNING id, status, created_at, updated_at"))).one()
-    assert row.id and row.status == "PENDING" and row.created_at and row.updated_at
+        "RETURNING id, verification_status, created_at, updated_at"))).one()
+    assert row.id and row.verification_status == "PENDING" and row.created_at and row.updated_at
 
 
 #: The ONLY privileges the service role may hold on each table. A new table must be added here
@@ -256,18 +256,22 @@ async def test_request_does_not_wait_on_a_locked_key_row(client, member_key):
     assert r.status_code == 200 and elapsed < 2
 
 
-@pytest.mark.parametrize("status,code", [("SUSPENDED", "MEMBER_SUSPENDED"), ("REJECTED", "MEMBER_REJECTED")])
-async def test_keys_of_suspended_or_rejected_members_are_refused(client, member_key, owner_conn, status, code):
-    await owner_conn.execute(text("UPDATE members SET status = :s WHERE id = :id"),
-                             {"s": status, "id": member_key.member_id})
+async def test_keys_of_rejected_members_are_refused(client, member_key, owner_conn):
+    """Plan 02 / R-01: a SUSPENDED member's key still reads its own profile (tests/test_status_split.py)."""
+    await owner_conn.execute(text("UPDATE members SET verification_status = 'REJECTED' WHERE id = :id"),
+                             {"id": member_key.member_id})
     r = await client.get("/api/v1/members/me", headers={"X-API-Key": member_key.raw})
-    assert r.status_code == 403 and r.json()["detail"]["code"] == code
+    assert r.status_code == 403 and r.json()["detail"]["code"] == "MEMBER_REJECTED"
+
+
+_STATES = {"SUSPENDED": "verification_status = 'APPROVED', suspended_at = now(), suspension_reason = 'COMPLAINT'",
+           "REJECTED": "verification_status = 'REJECTED'"}
 
 
 @pytest.mark.parametrize("status", ["SUSPENDED", "REJECTED"])
 async def test_no_new_keys_for_suspended_or_rejected_members(client, operator_key, member_key, owner_conn, status):
-    await owner_conn.execute(text("UPDATE members SET status = :s WHERE id = :id"),
-                             {"s": status, "id": member_key.member_id})
+    await owner_conn.execute(text(f"UPDATE members SET {_STATES[status]} WHERE id = :id"),
+                             {"id": member_key.member_id})
     r = await client.post(f"/api/v1/admin/members/{member_key.member_id}/api-keys", json={"name": "x"},
                           headers=OP(operator_key))
     assert r.status_code == 409 and r.json()["detail"]["code"] == "MEMBER_NOT_ACTIVE"

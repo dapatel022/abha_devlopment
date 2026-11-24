@@ -3,7 +3,7 @@ import uuid
 import pytest
 from sqlalchemy import text
 
-from app.members.models import Member, MemberKind, MemberStatus
+from app.members.models import Member, MemberKind, VerificationStatus
 
 LAB_NAME = "Sahyadri Test Diagnostics – TEST ONLY"
 
@@ -20,9 +20,9 @@ async def _create(client, op, kind="LAB", name=LAB_NAME):
 
 async def test_operator_creates_member_and_it_is_stored(client, operator_key, db_session):
     body = await _create(client, operator_key)
-    assert body["status"] == "PENDING" and body["kind"] == "LAB" and body["legal_name"] == LAB_NAME
+    assert body["verification_status"] == "PENDING" and body["suspended"] is False and body["kind"] == "LAB" and body["legal_name"] == LAB_NAME
     row = await db_session.get(Member, uuid.UUID(body["id"]))
-    assert row.kind == MemberKind.LAB and row.legal_name == LAB_NAME and row.status == MemberStatus.PENDING
+    assert row.kind == MemberKind.LAB and row.legal_name == LAB_NAME and row.verification_status == VerificationStatus.PENDING
     assert row.created_at.tzinfo is not None
 
 
@@ -125,7 +125,7 @@ async def test_list_filters_and_paginates(client, operator_key):
     assert len(second["items"]) == 3 and second["next_after"] is None
     ids = [m["id"] for m in first["items"] + second["items"]]
     assert len(set(ids)) == 53
-    clinics = (await client.get("/api/v1/admin/members?kind=CLINIC&status=PENDING", headers=H(operator_key))).json()
+    clinics = (await client.get("/api/v1/admin/members?kind=CLINIC&verification_status=PENDING", headers=H(operator_key))).json()
     assert len(clinics["items"]) == 2
 
 

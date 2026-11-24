@@ -9,7 +9,7 @@ from fastapi import APIRouter, Query
 from app.auth.deps import MemberOnboardingCaller, OperatorCaller
 from app.db import DbSession
 from app.members import service
-from app.members.models import MemberKind, MemberStatus
+from app.members.models import MemberKind, VerificationStatus
 from app.members.schemas import (
     ApiKeyCreate,
     ApiKeyIssued,
@@ -26,15 +26,17 @@ admin = {"include_in_schema": False}
 
 @router.post("/admin/members", **admin, status_code=201, response_model=MemberOut)
 async def create_member(body: MemberCreate, caller: OperatorCaller, db: DbSession):
-    return await service.create_member(db, caller, body.kind, body.legal_name)
+    return MemberOut.of(await service.create_member(db, caller, body.kind, body.legal_name))
 
 
 @router.get("/admin/members", **admin, response_model=MemberPage)
 async def list_members(caller: OperatorCaller, db: DbSession, kind: MemberKind | None = None,
-                       status: MemberStatus | None = None,
+                       verification_status: VerificationStatus | None = None, suspended: bool | None = None,
+                       awaiting_verification: bool | None = None,
                        after: str | None = Query(default=None, max_length=200)):
-    items, next_after = await service.list_members(db, kind, status, after)
-    return MemberPage(items=[MemberOut.model_validate(m) for m in items], next_after=next_after)
+    items, next_after = await service.list_members(db, kind, verification_status, after, suspended=suspended,
+                                                   awaiting_verification=awaiting_verification)
+    return MemberPage(items=[MemberOut.of(m) for m in items], next_after=next_after)
 
 
 @router.post("/admin/api-keys/{key_id}/revoke", **admin, response_model=ApiKeyRevoked)
@@ -51,4 +53,4 @@ async def issue_api_key(member_id: uuid.UUID, body: ApiKeyCreate, caller: Operat
 
 @router.get("/members/me", response_model=MemberOut)
 async def my_member(caller: MemberOnboardingCaller, db: DbSession):
-    return await service.get_own_member(db, caller)
+    return MemberOut.of(await service.get_own_member(db, caller))

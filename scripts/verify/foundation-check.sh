@@ -81,7 +81,7 @@ expect_status 201
 MEMBER_ID=$(jq -r .id <<<"$BODY")
 
 step "stored member row has the exact values"
-ROW=$(owner_sql "SELECT kind || '|' || legal_name || '|' || status FROM members WHERE id = '$MEMBER_ID'")
+ROW=$(owner_sql "SELECT kind || '|' || legal_name || '|' || verification_status FROM members WHERE id = '$MEMBER_ID'")
 echo "→ $ROW"
 [[ "$ROW" == "LAB|Sahyadri Test Diagnostics – TEST ONLY|PENDING" ]] || fail "stored row is '$ROW'"
 
