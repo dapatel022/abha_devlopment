@@ -222,6 +222,7 @@ APP_ROLE_ALLOWLIST = {
     "memberships": {"SELECT", "INSERT", "UPDATE"},
     "otp_challenges": {"SELECT", "INSERT", "UPDATE"},
     "user_sessions": {"SELECT", "INSERT", "UPDATE"},
+    "member_invites": {"SELECT", "INSERT", "UPDATE"},
 }
 
 

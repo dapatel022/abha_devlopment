@@ -171,6 +171,39 @@ class SignedOutDetail(Payload):
     session_id: uuid.UUID
 
 
+class MemberInvitedDetail(Payload):
+    kind: Kind
+    channel: Channel
+    invite_id: uuid.UUID
+    nominated: bool
+
+
+class SignedUpDetail(Payload):
+    kind: Kind
+    channel: Channel
+    invite_id: uuid.UUID
+
+
+class InviteChannelDetail(Payload):
+    invite_id: uuid.UUID
+    channel: Channel
+
+
+class StaffInvitedDetail(Payload):
+    invite_id: uuid.UUID
+    role: UserRole
+
+
+class InviteAcceptedDetail(Payload):
+    invite_id: uuid.UUID
+
+
+register_audit("member.invited", MemberInvitedDetail)
+register_audit("member.signed_up", SignedUpDetail)
+register_audit("invite.reissued", InviteChannelDetail)
+register_audit("member.joined", InviteChannelDetail)
+register_audit("staff.invited", StaffInvitedDetail)
+register_audit("invite.accepted", InviteAcceptedDetail)
 register_audit("user.created", UserCreatedDetail)
 register_audit("membership.created", MembershipCreatedDetail)
 register_audit("membership.revoked", MembershipRevokedDetail)
