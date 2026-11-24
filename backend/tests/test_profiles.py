@@ -277,3 +277,52 @@ async def test_operator_sees_full_profile_with_doctors_and_evidence(client, oper
     assert view["evidence"][0]["added_by_actor_type"] == "API_KEY"
     missing = await client.get(f"/api/v1/admin/members/{uuid.uuid4()}", headers=OP(operator_key))
     assert missing.status_code == 404
+
+
+# ------------------------------------------------------------------ security review fixes (2026-11-24)
+@pytest.mark.parametrize("patch,code", [
+    ({"webhook_url": "https://elsewhere.test/hooks"}, "webhook_url"),
+    ({"abdm_client_id": "OTHER_CLIENT"}, "abdm_client_id"),
+])
+async def test_changing_where_data_goes_resets_app_verification(client, make_member_key, owner_conn, patch, code):
+    """Webhooks will carry order and result data: a new destination needs the operator again."""
+    app = await make_member_key("APP", "App – TEST ONLY")
+    await client.patch("/api/v1/members/me", json={"app_kind": "EHR", "webhook_url": "https://app.test/hooks",
+                                                   "abdm_client_id": "SBX_CLIENT"}, headers=H(app))
+    await _approve(owner_conn, app.member_id)
+    r = await client.patch("/api/v1/members/me", json=patch, headers=H(app))
+    assert r.status_code == 200 and r.json()["verification_status"] == "PENDING"
+    audit = (await owner_conn.execute(text(
+        "SELECT detail FROM audit_events WHERE action = 'member.verification_reset' AND subject_id = :id"),
+        {"id": str(app.member_id)})).scalar_one()
+    assert audit == {"changed_fields": [code]}
+
+
+@pytest.mark.parametrize("kind", ["HFR_LOOKUP", "HPR_LOOKUP"])
+async def test_members_cannot_record_registry_lookups(client, make_member_key, kind):
+    clinic = await make_member_key("CLINIC", "Clinic – TEST ONLY")
+    doctor = (await client.post("/api/v1/members/me/doctors", json=DOCTOR, headers=H(clinic))).json()
+    r = await client.post("/api/v1/members/me/evidence", json={
+        "kind": kind, "doctor_id": doctor["id"] if kind == "HPR_LOOKUP" else None, "document_name": "lookup.pdf",
+        "content_type": "application/pdf", "size_bytes": 10}, headers=H(clinic))
+    assert r.status_code == 403 and r.json()["detail"]["code"] == "EVIDENCE_KIND_OPERATOR_ONLY"
+
+
+async def test_evidence_records_who_supplied_it(client, operator_key, make_member_key, owner_conn):
+    lab = await make_member_key("LAB", "Lab – TEST ONLY")
+    mine = await client.post("/api/v1/members/me/evidence", json={
+        "kind": "CE_REGISTRATION", "document_name": "ce.pdf", "content_type": "application/pdf",
+        "size_bytes": 10}, headers=H(lab))
+    ops = await client.post(f"/api/v1/admin/members/{lab.member_id}/evidence", json={
+        "kind": "HFR_LOOKUP", "document_name": "hfr-registry-lookup.pdf", "content_type": "application/pdf",
+        "size_bytes": 10}, headers=OP(operator_key))
+    assert mine.status_code == 201 and mine.json()["source"] == "MEMBER"
+    assert ops.status_code == 201 and ops.json()["source"] == "OPERATOR"
+    view = (await client.get(f"/api/v1/admin/members/{lab.member_id}", headers=OP(operator_key))).json()
+    assert {(e["kind"], e["source"]) for e in view["evidence"]} == {("CE_REGISTRATION", "MEMBER"),
+                                                                    ("HFR_LOOKUP", "OPERATOR")}
+    stored = dict((await owner_conn.execute(text("SELECT kind::text, source::text FROM member_evidence"))).all())
+    assert stored == {"CE_REGISTRATION": "MEMBER", "HFR_LOOKUP": "OPERATOR"}
+    audit = (await owner_conn.execute(text(
+        "SELECT detail->>'source' FROM audit_events WHERE action = 'evidence.added' ORDER BY occurred_at"))).scalars()
+    assert list(audit) == ["MEMBER", "OPERATOR"]

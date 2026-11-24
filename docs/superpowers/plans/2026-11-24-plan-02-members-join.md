@@ -485,4 +485,6 @@ P-03 evidence = metadata only until plan 04. P-04 no secondary contact / no cont
 members get no dashboard users. P-06 `X-Membership-Id` selects the acting membership. P-07 fixed 12 h sessions, no
 sliding. P-08 Idempotency-Key optional; public sign-up has none. P-09 OTP limits per destination digest (known and
 unknown alike). P-10 identity-bearing edits after approval reset to PENDING. P-11 phone = Indian mobiles only.
-P-12 emails protected like phones. P-13 nominations: LAB or CLINIC only, no preference created.
+P-12 emails protected like phones. P-13 nominations: LAB or CLINIC only, no preference created. P-14 (security review) webhook/ABDM client id
+changes reset approval. P-15 (security review) evidence records MEMBER/OPERATOR source; registry lookups are
+operator-only. Migrations shifted by one (0011 = evidence source).

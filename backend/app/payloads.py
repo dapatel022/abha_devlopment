@@ -143,6 +143,7 @@ class DoctorDetail(Payload):
 class EvidenceAddedDetail(Payload):
     evidence_id: uuid.UUID
     kind: EvidenceKind
+    source: Literal["MEMBER", "OPERATOR"]
     doctor_id: uuid.UUID | None = None
 
 

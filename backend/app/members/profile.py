@@ -26,7 +26,16 @@ from pydantic import (
 
 from app.config import get_settings
 from app.india import COUNCILS, LATITUDE_RANGE, LONGITUDE_RANGE, IndianState
-from app.members.models import AppKind, Channel, Doctor, EvidenceKind, Member, MemberKind, VerificationStatus
+from app.members.models import (
+    AppKind,
+    Channel,
+    Doctor,
+    EvidenceKind,
+    EvidenceSource,
+    Member,
+    MemberKind,
+    VerificationStatus,
+)
 from app.members.schemas import _PRINTABLE, LegalName, _display_safe
 
 Text200 = Annotated[str, StringConstraints(strip_whitespace=True, min_length=2, max_length=200, pattern=_PRINTABLE),
@@ -140,9 +149,12 @@ KIND_FIELDS: dict[MemberKind, frozenset[str]] = {
 }
 
 #: Profile field codes (app.payloads.FieldCode) whose change resets an approval (ruling P-10).
+#: ``webhook_url`` and ``abdm_client_id`` decide WHERE order and result data will be delivered, so a
+#: change to either needs the operator again before any data goes there (security review 2026-11-24,
+#: ruling P-14).
 IDENTITY_FIELDS = frozenset({"legal_name", "address_line1", "address_line2", "city", "district", "state", "pincode",
                              "hfr_id", "ce_registration_number", "ce_registration_state", "nabl_number",
-                             "app_kind"})
+                             "app_kind", "webhook_url", "abdm_client_id"})
 
 #: Column → field code; latitude/longitude are one code ("location").
 _COLUMN_CODES = (("legal_name", "legal_name"), ("address_line1", "address_line1"), ("address_line2", "address_line2"),
@@ -343,6 +355,8 @@ class EvidenceOut(BaseModel):
     content_type: str
     size_bytes: int
     sha256: str | None
+    #: MEMBER = supplied by the member itself; OPERATOR = recorded by the operator (e.g. a registry lookup).
+    source: EvidenceSource
     added_by_actor_type: str
     created_at: datetime
 

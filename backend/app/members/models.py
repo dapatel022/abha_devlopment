@@ -72,6 +72,17 @@ class EvidenceKind(enum.StrEnum):
     OTHER = "OTHER"
 
 
+class EvidenceSource(enum.StrEnum):
+    """Who supplied a piece of evidence. A member's own document and the operator's own check are
+    different things and must never be confused when deciding an approval."""
+    MEMBER = "MEMBER"
+    OPERATOR = "OPERATOR"
+
+
+#: Evidence only the operator may record: registry lookups are the operator's own check.
+OPERATOR_ONLY_EVIDENCE = frozenset({EvidenceKind.HFR_LOOKUP, EvidenceKind.HPR_LOOKUP})
+
+
 class SuspensionReason(enum.StrEnum):
     REGISTRATION_LAPSED = "REGISTRATION_LAPSED"
     COMPLAINT = "COMPLAINT"
@@ -228,6 +239,7 @@ class Evidence(Base):
     content_type: Mapped[str] = mapped_column(String(40), nullable=False)
     size_bytes: Mapped[int] = mapped_column(Integer, nullable=False)
     sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    source: Mapped[EvidenceSource] = mapped_column(SAEnum(EvidenceSource, name="evidence_source"), nullable=False)
     added_by_actor_type: Mapped[str] = mapped_column(String(16), nullable=False)
     added_by: Mapped[str] = mapped_column(String(128), nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_now,

@@ -15,7 +15,16 @@ from app.audit.service import AuditPolicyError, AuditService, actor_handle, asse
 from app.auth.deps import Caller
 from app.auth.models import ApiKey, KeyRole, generate_api_key
 from app.errors import ApiError
-from app.members.models import Doctor, Evidence, EvidenceKind, Member, MemberKind, VerificationStatus
+from app.members.models import (
+    OPERATOR_ONLY_EVIDENCE,
+    Doctor,
+    Evidence,
+    EvidenceKind,
+    EvidenceSource,
+    Member,
+    MemberKind,
+    VerificationStatus,
+)
 from app.members.profile import (
     IDENTITY_FIELDS,
     KIND_FIELDS,
@@ -228,6 +237,10 @@ _DOCTOR_EVIDENCE = {EvidenceKind.MEDICAL_COUNCIL_REGISTRATION, EvidenceKind.HPR_
 
 async def add_evidence(db: AsyncSession, caller: Caller, member_id: uuid.UUID, body: EvidenceCreate) -> Evidence:
     member = await get_member(db, member_id)
+    source = EvidenceSource.OPERATOR if caller.is_operator else EvidenceSource.MEMBER
+    if source == EvidenceSource.MEMBER and body.kind in OPERATOR_ONLY_EVIDENCE:
+        raise ApiError(403, "EVIDENCE_KIND_OPERATOR_ONLY",
+                       "Registry lookups are recorded by the network operator, not by the member", "kind")
     refuse_identifier(body.document_name, "document_name")
     if body.doctor_id is not None:
         await get_doctor(db, member.id, body.doctor_id)
@@ -235,13 +248,14 @@ async def add_evidence(db: AsyncSession, caller: Caller, member_id: uuid.UUID, b
         raise ApiError(422, "DOCTOR_REQUIRED", "This kind of evidence is about one doctor", "doctor_id")
     evidence = Evidence(member_id=member.id, doctor_id=body.doctor_id, kind=body.kind,
                         document_name=body.document_name, content_type=body.content_type,
-                        size_bytes=body.size_bytes, sha256=body.sha256, added_by_actor_type=caller.actor_type,
+                        size_bytes=body.size_bytes, sha256=body.sha256, source=source,
+                        added_by_actor_type=caller.actor_type,
                         added_by=actor_handle(caller))
     db.add(evidence)
     await db.flush()
     await record_for(db, caller, action="evidence.added", subject_type="evidence", subject_id=evidence.id,
                      member_id=member.id, detail={"evidence_id": evidence.id, "kind": body.kind.value,
-                                                  "doctor_id": body.doctor_id})
+                                                  "source": source.value, "doctor_id": body.doctor_id})
     return evidence
 
 
