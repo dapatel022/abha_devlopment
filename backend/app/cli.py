@@ -7,6 +7,9 @@
                                                         a person who signs in to the operator dashboard
     python -m app.cli messages-list [--to PHONE|EMAIL] [--limit N]   the local capture inbox (masks only)
     python -m app.cli messages-show ID                  one captured message's text (local/test only)
+    python -m app.cli rotate-pii-keys [--dry-run|--verify] [--batch-size N]
+                                                        convert protected values to the current PII keys
+                                                        (procedure: app/security/rotation.py)
 
 The raw key is not stored and cannot be recovered; store it in a password manager straight away.
 """
@@ -125,6 +128,12 @@ def main(argv: list[str] | None = None) -> int:
     listing.add_argument("--limit", type=int, default=20)
     show = sub.add_parser("messages-show", help="print one captured message's text (local/test only)")
     show.add_argument("message_id")
+    rotate = sub.add_parser("rotate-pii-keys", help="convert protected phone/email values to the current keys")
+    rotate.add_argument("--batch-size", type=int, default=500)
+    rotate.add_argument("--dry-run", action="store_true",
+                        help="read and decrypt one batch per table without writing (proves the previous key works)")
+    rotate.add_argument("--verify", action="store_true",
+                        help="count rows still on an older key; exits 1 while any remain")
     args = parser.parse_args(argv)
 
     if args.command == "create-operator-key":
@@ -167,6 +176,22 @@ def main(argv: list[str] | None = None) -> int:
             print("no such message", file=sys.stderr)
             return 1
         print(body)
+        return 0
+    if args.command == "rotate-pii-keys":
+        from app.security import rotation
+        hmac_fp, enc_fp = rotation.target_fingerprints()
+        print(f"target keys: hmac={hmac_fp} enc={enc_fp}")
+        if args.verify:
+            counts = asyncio.run(_run(rotation.remaining()))
+            for table, n in counts.items():
+                print(f"  {table}: {n} row(s) still on an older key")
+            return 0 if sum(counts.values()) == 0 else 1
+        counts = asyncio.run(_run(rotation.rotate(args.batch_size, args.dry_run)))
+        for table, n in counts.items():
+            print(f"  {table}: {n} row(s) {'read' if args.dry_run else 'converted'}")
+        if args.dry_run:
+            print("dry run OK: the previous key reads at least one batch of every table. This is NOT a count "
+                  "of the work remaining; use --verify for that.")
         return 0
     if args.command == "outbox-status":
         for status, count in asyncio.run(_run(_outbox_status())).items():
