@@ -336,7 +336,10 @@ async def _complete_join(db: AsyncSession, invite: Invite, member: Member, submi
     if admin is not None:
         members.refuse_identifier(admin.full_name, "admin.full_name")
         user, _ = await people.ensure_user(db, LINK, full_name=admin.full_name, phone=admin.phone, email=admin.email)
-        await people.add_membership(db, LINK, user, member, _ADMIN_ROLE[member.kind])
+        # Active only if THIS link proved the admin's phone (it was sent there); otherwise the membership
+        # waits for that person's own phone-OTP sign-in (review round 1, S-C1(c)).
+        proven = invite.channel.is_phone and crypto.decrypt(invite.destination_encrypted) == admin.phone
+        await people.add_membership(db, LINK, user, member, _ADMIN_ROLE[member.kind], active=proven)
     # ★ The ONLY place a channel is confirmed: the member completed its own link.
     member.channel_confirmed_at = _now()
     await db.flush()
@@ -363,7 +366,7 @@ async def _complete_staff(db: AsyncSession, invite: Invite, member: Member) -> N
         raise _not_found()
     phone = crypto.decrypt(invite.destination_encrypted)
     user, _ = await people.ensure_user(db, LINK, full_name=invite.invitee_name, phone=phone)
-    await people.add_membership(db, LINK, user, member, invite.role)
+    await people.add_membership(db, LINK, user, member, invite.role, active=True)  # the link proved this phone
     if invite.doctor_id is not None:
         doctor = (await db.execute(select(Doctor).where(Doctor.id == invite.doctor_id).with_for_update())).scalar_one()
         if doctor.user_id not in (None, user.id):

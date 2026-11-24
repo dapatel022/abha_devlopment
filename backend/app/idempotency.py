@@ -60,8 +60,10 @@ class IdempotencyRecord(Base):
 
 
 def _scope(caller: Any) -> str:
-    if getattr(caller, "user_id", None) is not None:
-        return f"user:{caller.user_id}"
+    # Per MEMBERSHIP for sessions: one person acting for two members must never get member A's stored
+    # answer while acting as member B (review round 1, S-I2/D-I2).
+    if getattr(caller, "membership_id", None) is not None:
+        return f"membership:{caller.membership_id}"
     if getattr(caller, "key_id", None) is not None:
         return f"key:{caller.key_id}"
     raise RuntimeError("idempotency needs an authenticated caller")

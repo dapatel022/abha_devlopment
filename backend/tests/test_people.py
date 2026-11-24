@@ -21,7 +21,7 @@ async def make_user(member_id=None, role="LAB_ADMIN", phone=PHONE, full_name="As
     async with SessionLocal() as s:
         user, _ = await service.ensure_user(s, Actor("CLI", "ops:test"), full_name=full_name, phone=phone, email=email)
         member = await s.get(Member, member_id) if member_id else None
-        membership = await service.add_membership(s, Actor("CLI", "ops:test"), user, member, role)
+        membership = await service.add_membership(s, Actor("CLI", "ops:test"), user, member, role, active=True)
         await s.commit()
         return user.id, membership.id
 

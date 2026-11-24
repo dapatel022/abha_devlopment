@@ -13,7 +13,7 @@ from __future__ import annotations
 import uuid
 from typing import Any
 
-from fastapi import APIRouter, Body, Depends
+from fastapi import APIRouter, Body
 
 from app.auth.deps import (
     AdminRole,
@@ -21,7 +21,7 @@ from app.auth.deps import (
     MemberOnboardingCaller,
     NewBusinessCaller,
     OperatorCaller,
-    session_write_guard,
+    open_to_every_role,
 )
 from app.db import DbSession
 from app.idempotency import IdempotencyDep
@@ -63,12 +63,7 @@ async def reissue_invite(member_id: uuid.UUID, caller: OperatorCaller, db: DbSes
     return _issued(member_id, invite)
 
 
-#: Writes under /members/me carry the same deny-by-default session guard as app/members/router_self.py.
-_member_write = {"dependencies": [Depends(session_write_guard)]}
-
-
-@router.post("/members/me/nominations", status_code=201, response_model=InviteIssued, tags=["joining"],
-             **_member_write)
+@router.post("/members/me/nominations", status_code=201, response_model=InviteIssued, tags=["joining"])
 async def nominate(body: NominationCreate, caller: NewBusinessCaller, _: AdminRole, db: DbSession,
                    idem: IdempotencyDep):
     """Invite a lab or clinic you work with. It joins on equal terms: nominating gives you no
@@ -79,8 +74,7 @@ async def nominate(body: NominationCreate, caller: NewBusinessCaller, _: AdminRo
     return await idem.finish(201, _issued(member.id, invite))
 
 
-@router.post("/members/me/staff-invites", status_code=201, response_model=StaffInviteIssued, tags=["joining"],
-             **_member_write)
+@router.post("/members/me/staff-invites", status_code=201, response_model=StaffInviteIssued, tags=["joining"])
 async def invite_staff(body: StaffInviteCreate, caller: MemberCaller, _: AdminRole, db: DbSession,
                        idem: IdempotencyDep):
     if (replay := await idem.begin(caller, body)) is not None:
@@ -99,7 +93,7 @@ async def pending_staff_invites(caller: MemberOnboardingCaller, _: AdminRole, db
         expires_at=i.expires_at, created_at=i.created_at) for i in items])
 
 
-@router.post("/members/me/staff-invites/{invite_id}/revoke", tags=["joining"], **_member_write)
+@router.post("/members/me/staff-invites/{invite_id}/revoke", tags=["joining"])
 async def revoke_staff_invite(invite_id: uuid.UUID, caller: MemberOnboardingCaller, _: AdminRole, db: DbSession):
     """Withdraw an unused staff invite. Always allowed (even while PENDING or suspended)."""
     invite = await service.revoke_staff_invite(db, caller, caller.member_id, invite_id)
@@ -108,6 +102,7 @@ async def revoke_staff_invite(invite_id: uuid.UUID, caller: MemberOnboardingCall
 
 
 @router.post("/public/sign-up", status_code=202, tags=["joining"])
+@open_to_every_role
 async def public_sign_up(body: MemberInviteCreate, db: DbSession):
     """Public, unauthenticated. The answer never says whether anything was created."""
     await service.sign_up(db, body)
@@ -115,6 +110,7 @@ async def public_sign_up(body: MemberInviteCreate, db: DbSession):
 
 
 @router.get("/public/invites/{token}", response_model=InvitePeek, tags=["joining"])
+@open_to_every_role
 async def open_invite(token: str, db: DbSession):
     invite, member = await service.peek(db, token)
     return InvitePeek(purpose=invite.purpose.value, member_kind=member.kind, legal_name=member.legal_name,
@@ -123,6 +119,7 @@ async def open_invite(token: str, db: DbSession):
 
 
 @router.post("/public/invites/{token}", response_model=InviteCompleted, tags=["joining"])
+@open_to_every_role
 async def complete_invite(token: str, db: DbSession, body: Any = Body(...)):
     """MEMBER_JOIN: the profile (by kind) — confirms the contact channel. STAFF_JOIN: ``{"accept": true}``."""
     invite, member = await service.complete(db, token, body)

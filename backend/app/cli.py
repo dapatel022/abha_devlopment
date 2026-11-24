@@ -69,7 +69,8 @@ async def _create_operator_user(full_name: str, phone: str, actor: str) -> str:
     async with SessionLocal() as session:
         who = Actor("CLI", actor)
         user, _ = await service.ensure_user(session, who, full_name=full_name, phone=phone)
-        await service.add_membership(session, who, user, None, "OPERATOR")
+        # Not active until that person signs in by phone OTP: the CLI proved nothing about the phone.
+        await service.add_membership(session, who, user, None, "OPERATOR", active=False)
         await session.commit()
         return user.phone_mask
 

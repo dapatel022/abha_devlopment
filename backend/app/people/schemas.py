@@ -73,3 +73,17 @@ class MemberPersonOut(BaseModel):
 
 class MemberPeople(BaseModel):
     items: list[MemberPersonOut]
+
+
+class EmailConfirmationRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    email: Email
+
+
+class EmailConfirm(OtpVerify):
+    pass
+
+
+class EmailConfirmed(BaseModel):
+    email_mask: str
+    confirmed: bool

@@ -244,6 +244,12 @@ register_audit("member.joined", InviteChannelDetail)
 register_audit("staff.invited", StaffInvitedDetail)
 register_audit("invite.accepted", InviteAcceptedDetail)
 register_audit("staff_invite.revoked", InviteAcceptedDetail)
+class MembershipActivatedDetail(Payload):
+    membership_id: uuid.UUID
+
+
+register_audit("membership.activated", MembershipActivatedDetail)
+register_audit("user.email_confirmed", UserCreatedDetail)
 register_audit("user.created", UserCreatedDetail)
 register_audit("membership.created", MembershipCreatedDetail)
 register_audit("membership.revoked", MembershipRevokedDetail)

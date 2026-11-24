@@ -26,6 +26,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from sqlalchemy import func, select, text, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.audit.service import Actor, record_for
@@ -35,7 +36,7 @@ from app.members.models import Channel, Member, VerificationStatus
 from app.messaging.models import MessageTemplate
 from app.messaging.service import queue_message
 from app.outbox.service import enqueue
-from app.people.models import ROLES_BY_KIND, Membership, OtpChallenge, User, UserRole, UserSession
+from app.people.models import ROLES_BY_KIND, Membership, OtpChallenge, OtpPurpose, User, UserRole, UserSession
 from app.security import contacts, crypto
 
 SESSION_PREFIX = "ons_"
@@ -63,14 +64,19 @@ async def find_user_by_phone(db: AsyncSession, phone: str) -> User | None:
 
 
 async def find_user_by_email(db: AsyncSession, email: str) -> User | None:
-    return (await db.execute(select(User).where(User.email_digest.in_(contacts.email_digests(email)))))\
-        .scalar_one_or_none()
+    """Only a CONFIRMED email identifies a person (review round 1, S-C1): an email typed into a join
+    form by anyone proves nothing about who holds it."""
+    return (await db.execute(select(User).where(User.email_digest.in_(contacts.email_digests(email)),
+                                                User.email_confirmed_at.is_not(None)))).scalar_one_or_none()
 
 
 async def ensure_user(db: AsyncSession, actor: Any, *, full_name: str, phone: str,
                       email: str | None = None) -> tuple[User, bool]:
     """Find the person by phone (one person, many memberships) or create them. ``phone`` and
-    ``email`` may be typed by a person; they are normalised here. Returns ``(user, created)``."""
+    ``email`` may be typed by a person; they are normalised here. Returns ``(user, created)``.
+
+    ★ An existing person is returned UNCHANGED: no email is ever attached to or overwritten on them
+      (S-C1(d)). A new person's email is stored UNCONFIRMED; it cannot sign in until confirmed."""
     phone = contacts.normalise_phone(phone)
     existing = await find_user_by_phone(db, phone)
     if existing is not None:
@@ -90,8 +96,12 @@ async def ensure_user(db: AsyncSession, actor: Any, *, full_name: str, phone: st
 
 
 async def add_membership(db: AsyncSession, actor: Any, user: User, member: Member | None,
-                         role: UserRole | str) -> Membership:
-    """Give a person a role in a member (or the network OPERATOR role, with no member). Idempotent."""
+                         role: UserRole | str, *, active: bool) -> Membership:
+    """Give a person a role in a member (or the network OPERATOR role, with no member). Idempotent.
+
+    ``active=False`` when the creating step did not PROVE the person's phone (a join form naming an
+    admin phone other than the link's destination; the operator CLI): the membership awaits that
+    person's own phone-OTP sign-in (S-C1(c))."""
     role = UserRole(role)
     if (role == UserRole.OPERATOR) != (member is None):
         raise ApiError(422, "ROLE_NOT_FOR_KIND", "OPERATOR is the only role without a member", "role")
@@ -100,10 +110,14 @@ async def add_membership(db: AsyncSession, actor: Any, user: User, member: Membe
     existing = (await db.execute(select(Membership).where(
         Membership.user_id == user.id, Membership.role == role, Membership.revoked_at.is_(None),
         Membership.member_id.is_(None) if member is None else Membership.member_id == member.id,
-    ))).scalar_one_or_none()
+    ).with_for_update())).scalar_one_or_none()
     if existing is not None:
+        if active and existing.activated_at is None:
+            existing.activated_at = _now()
+            await db.flush()
         return existing
-    membership = Membership(user_id=user.id, member_id=member.id if member else None, role=role)
+    membership = Membership(user_id=user.id, member_id=member.id if member else None, role=role,
+                            activated_at=_now() if active else None)
     db.add(membership)
     await db.flush()
     await record_for(db, actor, action="membership.created", subject_type="membership", subject_id=membership.id,
@@ -121,21 +135,24 @@ class MembershipView:
     role: UserRole
     verification_status: VerificationStatus | None
     suspended: bool
+    reverification_required: bool = False
 
 
-async def active_memberships(db: AsyncSession, user_id: uuid.UUID, *,
-                             include_rejected: bool = False) -> list[MembershipView]:
-    """The person's usable memberships: not revoked, and (unless asked) not in a REJECTED member.
-    The session door asks for rejected ones too, so it can answer MEMBER_REJECTED explicitly."""
-    rows = (await db.execute(
-        select(Membership.id, Membership.member_id, Membership.role, Member.kind, Member.legal_name,
-               Member.verification_status, Member.suspended_at)
-        .outerjoin(Member, Member.id == Membership.member_id)
-        .where(Membership.user_id == user_id, Membership.revoked_at.is_(None))
-        .order_by(Membership.created_at, Membership.id)
-    )).all()
+async def active_memberships(db: AsyncSession, user_id: uuid.UUID, *, include_rejected: bool = False,
+                             include_pending: bool = False) -> list[MembershipView]:
+    """The person's usable memberships: not revoked, ACTIVATED (unless asked), and (unless asked) not in a
+    REJECTED member. The session door asks for rejected ones too, so it can answer MEMBER_REJECTED."""
+    query = (select(Membership.id, Membership.member_id, Membership.role, Member.kind, Member.legal_name,
+                    Member.verification_status, Member.suspended_at, Member.reverification_required_at)
+             .outerjoin(Member, Member.id == Membership.member_id)
+             .where(Membership.user_id == user_id, Membership.revoked_at.is_(None))
+             .order_by(Membership.created_at, Membership.id))
+    if not include_pending:
+        query = query.where(Membership.activated_at.is_not(None))
+    rows = (await db.execute(query)).all()
     return [MembershipView(r.id, r.member_id, r.kind.value if r.kind else None, r.legal_name, r.role,
-                           r.verification_status, r.suspended_at is not None)
+                           r.verification_status, r.suspended_at is not None,
+                           r.reverification_required_at is not None)
             for r in rows if include_rejected or r.verification_status != VerificationStatus.REJECTED]
 
 
@@ -148,6 +165,8 @@ async def member_memberships(db: AsyncSession, member_id: uuid.UUID) -> list[tup
 
 async def revoke_membership(db: AsyncSession, caller: Any, member_id: uuid.UUID,
                             membership_id: uuid.UUID) -> Membership:
+    from app.members.models import Doctor
+
     membership = (await db.execute(select(Membership).where(
         Membership.id == membership_id, Membership.member_id == member_id).with_for_update())).scalar_one_or_none()
     if membership is None:  # another member's membership looks exactly like a missing one
@@ -159,6 +178,13 @@ async def revoke_membership(db: AsyncSession, caller: Any, member_id: uuid.UUID,
         await db.flush()
         from app.joining.service import withdraw_invites_issued_by
         await withdraw_invites_issued_by(db, membership_id=membership.id)
+        # A person who no longer belongs to this clinic is no longer any of its doctors' login (V-I5).
+        still_member = (await db.execute(select(func.count()).select_from(Membership).where(
+            Membership.user_id == membership.user_id, Membership.member_id == member_id,
+            Membership.revoked_at.is_(None)))).scalar_one()
+        if not still_member:
+            await db.execute(update(Doctor).where(Doctor.member_id == member_id,
+                                                  Doctor.user_id == membership.user_id).values(user_id=None))
         await record_for(db, caller, action="membership.revoked", subject_type="membership",
                          subject_id=membership.id, member_id=member_id,
                          detail={"membership_id": membership.id, "role": membership.role.value})
@@ -168,16 +194,13 @@ async def revoke_membership(db: AsyncSession, caller: Any, member_id: uuid.UUID,
 # =========================================================================== OTP sign-in
 
 
-async def request_otp(db: AsyncSession, *, phone: str | None = None,
-                      email: str | None = None) -> tuple[uuid.UUID, int]:
-    """Returns ``(challenge_id, expires_in_seconds)``. The same work for every destination."""
+async def _new_challenge(db: AsyncSession, *, destination: str, channel: Channel, purpose: OtpPurpose,
+                         user_id: uuid.UUID | None = None) -> tuple[uuid.UUID, int]:
+    """Limit, record and hand to the worker. The same work for every destination."""
     settings = get_settings()
-    if phone is not None:
-        destination, channel = contacts.normalise_phone(phone), Channel.SMS
-        digests, protected = contacts.phone_digests(destination), contacts.protect_phone(destination)
-    else:
-        destination, channel = contacts.normalise_email(email), Channel.EMAIL
-        digests, protected = contacts.email_digests(destination), contacts.protect_email(destination)
+    phone = channel == Channel.SMS
+    digests = contacts.phone_digests(destination) if phone else contacts.email_digests(destination)
+    protected = contacts.protect_phone(destination) if phone else contacts.protect_email(destination)
     # Serialise requests for one destination so the limit below cannot be raced past.
     await db.execute(text("SELECT pg_advisory_xact_lock(hashtext(:d))"), {"d": protected.digest})
     now = _now()
@@ -186,53 +209,90 @@ async def request_otp(db: AsyncSession, *, phone: str | None = None,
         func.count().filter(OtpChallenge.created_at > now - timedelta(days=1)),
     ).where(OtpChallenge.destination_digest.in_(digests)))).one()
     if recent[0] >= settings.OTP_MAX_PER_DESTINATION_15MIN or recent[1] >= settings.OTP_MAX_PER_DESTINATION_DAY:
-        raise ApiError(429, "TOO_MANY_OTP_REQUESTS", "Too many sign-in codes requested. Try again later.", None)
+        raise ApiError(429, "TOO_MANY_OTP_REQUESTS", "Too many codes requested. Try again later.", None)
     hmac_fp, enc_fp = contacts.current_fingerprints()
     challenge = OtpChallenge(destination_digest=protected.digest, destination_encrypted=protected.encrypted,
-                             hmac_key_fp=hmac_fp, enc_key_fp=enc_fp, channel=channel,
-                             expires_at=now + timedelta(seconds=settings.OTP_TTL_SECONDS))
+                             hmac_key_fp=hmac_fp, enc_key_fp=enc_fp, channel=channel, purpose=purpose,
+                             user_id=user_id, expires_at=now + timedelta(seconds=settings.OTP_TTL_SECONDS))
     db.add(challenge)
     await db.flush()
     await enqueue(db, event_type="otp.requested", payload={"challenge_id": challenge.id})
     return challenge.id, settings.OTP_TTL_SECONDS
 
 
+async def request_otp(db: AsyncSession, *, phone: str | None = None,
+                      email: str | None = None) -> tuple[uuid.UUID, int]:
+    """Returns ``(challenge_id, expires_in_seconds)``. The same work for every destination."""
+    if phone is not None:
+        return await _new_challenge(db, destination=contacts.normalise_phone(phone), channel=Channel.SMS,
+                                    purpose=OtpPurpose.SIGN_IN)
+    return await _new_challenge(db, destination=contacts.normalise_email(email), channel=Channel.EMAIL,
+                                purpose=OtpPurpose.SIGN_IN)
+
+
+async def _sign_in_user(db: AsyncSession, challenge: OtpChallenge, destination: str) -> User | None:
+    if challenge.channel == Channel.SMS:
+        user = await find_user_by_phone(db, destination)
+        # A phone OTP may ACTIVATE memberships awaiting acceptance, so those count here.
+        usable = user is not None and user.is_active and bool(await active_memberships(db, user.id,
+                                                                                       include_pending=True))
+    else:
+        user = await find_user_by_email(db, destination)  # confirmed emails only
+        usable = user is not None and user.is_active and bool(await active_memberships(db, user.id))
+    return user if usable else None
+
+
+async def _confirming_user(db: AsyncSession, challenge: OtpChallenge, destination: str) -> User | None:
+    user = await db.get(User, challenge.user_id) if challenge.user_id else None
+    if user is None or not user.is_active or user.email_digest not in contacts.email_digests(destination):
+        return None  # the person changed the email again since asking
+    return user
+
+
 async def issue_code(db: AsyncSession, challenge_id: uuid.UUID) -> None:
-    """Outbox handler body (``otp.requested``). Only for a person with an account and a usable
-    membership: generate the code, store its HMAC, queue the message. Idempotent on redelivery."""
+    """Outbox handler body (``otp.requested``). Only for a person who may use this code: generate it,
+    store its HMAC, queue the message. Idempotent on redelivery. The 5 minutes start NOW."""
     challenge = (await db.execute(select(OtpChallenge).where(OtpChallenge.id == challenge_id)
                                   .with_for_update())).scalar_one_or_none()
     if (challenge is None or challenge.code_hash is not None or challenge.consumed_at is not None
             or challenge.expires_at <= _now()):
         return
     destination = crypto.decrypt(challenge.destination_encrypted)
-    user = await (find_user_by_phone(db, destination) if challenge.channel == Channel.SMS
-                  else find_user_by_email(db, destination))
-    if user is None or not user.is_active or not await active_memberships(db, user.id):
+    if challenge.purpose == OtpPurpose.EMAIL_CONFIRM:
+        user = await _confirming_user(db, challenge, destination)
+        wording = "Your email confirmation code is"
+    else:
+        user = await _sign_in_user(db, challenge, destination)
+        wording = "Your sign-in code is"
+    if user is None:
         return
+    settings = get_settings()
     code = f"{secrets.randbelow(1_000_000):06d}"
     challenge.user_id = user.id
     challenge.code_hash = otp_code_hash(challenge.id, code)
-    minutes = get_settings().OTP_TTL_SECONDS // 60
+    challenge.expires_at = _now() + timedelta(seconds=settings.OTP_TTL_SECONDS)
+    minutes = settings.OTP_TTL_SECONDS // 60
     await queue_message(db, template=MessageTemplate.OTP, channel=challenge.channel, destination=destination,
-                        body=f"Your sign-in code is {code}. It expires in {minutes} minutes. "
-                             "Never share it with anyone.")
+                        body=f"{wording} {code}. It expires in {minutes} minutes. Never share it with anyone.")
 
 
 def _otp_invalid() -> ApiError:
     return ApiError(401, "OTP_INVALID", "The code is wrong, expired or already used", "code")
 
 
-async def verify_otp(db: AsyncSession, challenge_id: uuid.UUID, code: str) -> tuple[User, UserSession, str]:
-    """Returns ``(user, session, raw session token)``; raises 401 ``OTP_INVALID`` identically for every
-    failure. The attempt is committed BEFORE any 401 (see module docstring)."""
+async def _use_code(db: AsyncSession, challenge_id: uuid.UUID, code: str, purpose: OtpPurpose,
+                    user_id: uuid.UUID | None = None):
+    """Count the attempt, check the code, consume it. The attempt is COMMITTED before any 401."""
     settings = get_settings()
+    conditions = [OtpChallenge.id == challenge_id, OtpChallenge.consumed_at.is_(None),
+                  OtpChallenge.expires_at > func.now(), OtpChallenge.attempts < settings.OTP_MAX_ATTEMPTS,
+                  OtpChallenge.purpose == purpose]
+    if user_id is not None:
+        conditions.append(OtpChallenge.user_id == user_id)
     row = (await db.execute(
-        update(OtpChallenge)
-        .where(OtpChallenge.id == challenge_id, OtpChallenge.consumed_at.is_(None),
-               OtpChallenge.expires_at > func.now(), OtpChallenge.attempts < settings.OTP_MAX_ATTEMPTS)
-        .values(attempts=OtpChallenge.attempts + 1)
-        .returning(OtpChallenge.user_id, OtpChallenge.code_hash, OtpChallenge.channel)
+        update(OtpChallenge).where(*conditions).values(attempts=OtpChallenge.attempts + 1)
+        .returning(OtpChallenge.user_id, OtpChallenge.code_hash, OtpChallenge.channel,
+                   OtpChallenge.destination_digest)
     )).one_or_none()
     matches = (row is not None and row.code_hash is not None
                and hmac.compare_digest(row.code_hash, otp_code_hash(challenge_id, code)))
@@ -240,7 +300,23 @@ async def verify_otp(db: AsyncSession, challenge_id: uuid.UUID, code: str) -> tu
         await db.commit()  # ★ the attempt must survive the failed request
         raise _otp_invalid()
     await db.execute(update(OtpChallenge).where(OtpChallenge.id == challenge_id).values(consumed_at=func.now()))
+    return row
+
+
+async def verify_otp(db: AsyncSession, challenge_id: uuid.UUID, code: str) -> tuple[User, UserSession, str]:
+    """Returns ``(user, session, raw session token)``; raises 401 ``OTP_INVALID`` identically for every
+    failure. A PHONE sign-in activates the person's memberships awaiting acceptance (S-C1(c))."""
+    settings = get_settings()
+    row = await _use_code(db, challenge_id, code, OtpPurpose.SIGN_IN)
     user = await db.get(User, row.user_id)
+    if user is not None and row.channel == Channel.SMS:
+        pending = (await db.execute(update(Membership).where(
+            Membership.user_id == user.id, Membership.activated_at.is_(None), Membership.revoked_at.is_(None))
+            .values(activated_at=func.now()).returning(Membership.id, Membership.member_id))).all()
+        for membership_id, member_id in pending:
+            await record_for(db, Actor("DASHBOARD_USER", str(user.id)), action="membership.activated",
+                             subject_type="membership", subject_id=membership_id, member_id=member_id,
+                             detail={"membership_id": membership_id})
     if user is None or not user.is_active or not await active_memberships(db, user.id):
         await db.commit()
         raise _otp_invalid()
@@ -255,6 +331,49 @@ async def verify_otp(db: AsyncSession, challenge_id: uuid.UUID, code: str) -> tu
     await record_for(db, Actor("DASHBOARD_USER", str(user.id)), action="user.signed_in", subject_type="user",
                      subject_id=user.id, detail={"session_id": session.id, "channel": row.channel.value})
     return user, session, raw
+
+
+# =========================================================================== confirming an email
+
+
+async def request_email_confirmation(db: AsyncSession, user: User, email: str) -> tuple[uuid.UUID, int]:
+    """A signed-in person sets an email; it stays UNCONFIRMED (cannot sign in) until they enter the
+    code sent to it. Replacing a confirmed email unconfirms the new one until its code is entered."""
+    email = contacts.normalise_email(email)
+    e = contacts.protect_email(email)
+    hmac_fp, enc_fp = contacts.current_fingerprints()
+    if user.hmac_key_fp != hmac_fp or user.enc_key_fp != enc_fp:  # keep one key pair per row (rotation)
+        phone = crypto.decrypt(user.phone_encrypted)
+        user.phone_digest = contacts.protect_phone(phone).digest
+        user.phone_encrypted = crypto.encrypt(phone)
+        user.hmac_key_fp, user.enc_key_fp = hmac_fp, enc_fp
+    user.email_digest, user.email_encrypted, user.email_mask = e.digest, e.encrypted, e.mask
+    user.email_confirmed_at = None
+    await db.flush()
+    return await _new_challenge(db, destination=email, channel=Channel.EMAIL, purpose=OtpPurpose.EMAIL_CONFIRM,
+                                user_id=user.id)
+
+
+async def confirm_email(db: AsyncSession, user: User, challenge_id: uuid.UUID, code: str) -> User:
+    row = await _use_code(db, challenge_id, code, OtpPurpose.EMAIL_CONFIRM, user_id=user.id)
+    if user.email_digest != row.destination_digest:
+        await db.commit()
+        raise _otp_invalid()  # the email was changed again after this code was sent
+    taken = (await db.execute(select(func.count()).select_from(User).where(
+        User.email_digest == user.email_digest, User.email_confirmed_at.is_not(None),
+        User.id != user.id))).scalar_one()
+    if taken:
+        await db.commit()
+        raise ApiError(409, "EMAIL_IN_USE", "This email is already confirmed by another person", "email")
+    user.email_confirmed_at = _now()
+    try:
+        async with db.begin_nested():
+            await db.flush()
+    except IntegrityError:
+        raise ApiError(409, "EMAIL_IN_USE", "This email is already confirmed by another person", "email") from None
+    await record_for(db, Actor("DASHBOARD_USER", str(user.id)), action="user.email_confirmed", subject_type="user",
+                     subject_id=user.id, detail={"user_id": user.id})
+    return user
 
 
 async def find_session(db: AsyncSession, raw: str) -> tuple[UserSession, User] | None:

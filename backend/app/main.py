@@ -33,7 +33,13 @@ def create_app() -> FastAPI:
     settings = get_settings()
     configure_logging()
     interactive_docs = settings.ENVIRONMENT in ("local", "test")
+    from fastapi import Depends
+
+    from app.auth.deps import global_write_guard
+
     app = FastAPI(
+        # Review round 1: deny-by-default for dashboard writes, app-wide (app/auth/deps.py).
+        dependencies=[Depends(global_write_guard)],
         title="Neutral Health Order Network", version="0.1.0",
         # The public API schema is published everywhere (spec §10: integrators need it);
         # operator routes are excluded from it. The interactive docs pages only run locally.

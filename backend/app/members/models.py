@@ -97,9 +97,13 @@ def _now() -> datetime:
 
 LAB_ONLY_CHECK = (
     "kind = 'LAB' OR (ce_registration_number IS NULL AND ce_registration_state IS NULL AND latitude IS NULL "
-    "AND longitude IS NULL AND opening_hours IS NULL AND nabl_number IS NULL AND accepting_orders = false)"
+    "AND longitude IS NULL AND opening_hours IS NULL AND nabl_number IS NULL AND accepting_orders = false "
+    "AND nabl_verified_at IS NULL)"
 )
-APP_ONLY_CHECK = "kind = 'APP' OR (app_kind IS NULL AND webhook_url IS NULL AND abdm_client_id IS NULL)"
+APP_ONLY_CHECK = (
+    "kind = 'APP' OR (app_kind IS NULL AND webhook_url IS NULL AND abdm_client_id IS NULL "
+    "AND pending_webhook_url IS NULL AND pending_abdm_client_id IS NULL)"
+)
 PROTECTED_FP_CHECK = (
     "(contact_phone_digest IS NULL AND contact_email_digest IS NULL) "
     "OR (hmac_key_fp IS NOT NULL AND enc_key_fp IS NOT NULL)"
@@ -127,6 +131,13 @@ class Member(Base):
         SAEnum(SuspensionReason, name="suspension_reason"), nullable=True)
     #: Set ONLY when the member completes its own link (design §7.3 check 2). No operator route sets it.
     channel_confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    #: Review round 1 (V-C1): an APPROVED member changed an identity-bearing field. It stays APPROVED for
+    #: existing work (R-01) but cannot receive, send or start new business until the operator re-approves.
+    reverification_required_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    reverification_fields: Mapped[list | None] = mapped_column(JSONB, nullable=True)
+    #: Incremented on every change the operator's decision rests on (profile, doctors, evidence). A decision
+    #: names the version it saw; a mismatch is refused (review round 1, D-I4).
+    profile_version: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default=text("1"))
 
     # ---- contact channel (protected; app/security/contacts.py). Ruling P-04: one channel only.
     contact_channel: Mapped[Channel | None] = mapped_column(SAEnum(Channel, name="contact_channel"), nullable=True)
@@ -156,6 +167,8 @@ class Member(Base):
     longitude: Mapped[Decimal | None] = mapped_column(Numeric(9, 6), nullable=True)
     opening_hours: Mapped[list | None] = mapped_column(JSONB, nullable=True)
     nabl_number: Mapped[str | None] = mapped_column(String(30), nullable=True)
+    #: Set only by the operator, with NABL evidence; plan 03 shows "accredited" only when set.
+    nabl_verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     #: The lab's own on/off switch (design §7.3 check 3).
     accepting_orders: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False,
                                                    server_default=text("false"))
@@ -165,6 +178,10 @@ class Member(Base):
     app_kind: Mapped[AppKind | None] = mapped_column(SAEnum(AppKind, name="app_kind"), nullable=True)
     webhook_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
     abdm_client_id: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    #: A changed webhook / ABDM client id waits here; the approved value keeps being used until the
+    #: operator approves the new one (review round 1, V-C1).
+    pending_webhook_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    pending_abdm_client_id: Mapped[str | None] = mapped_column(String(100), nullable=True)
 
     #: The member that nominated this one, if any. Creates no preference of any kind (design §5).
     nominated_by_member_id: Mapped[uuid.UUID | None] = mapped_column(

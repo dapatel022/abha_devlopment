@@ -27,6 +27,8 @@ from app.people.models import UserRole
 class InvitePurpose(enum.StrEnum):
     MEMBER_JOIN = "MEMBER_JOIN"   # a new member confirms its channel and completes its profile
     STAFF_JOIN = "STAFF_JOIN"     # a person accepts a role in an existing member
+    API_KEY_CLAIM = "API_KEY_CLAIM"    # an APP member collects a key the operator authorised (review round 1, V-I3)
+    CONTACT_CHANGE = "CONTACT_CHANGE"  # a new contact destination confirms itself (review round 1, V-I4)
 
 
 class Invite(Base):
@@ -71,4 +73,6 @@ class Invite(Base):
         Index("ix_member_invites_destination", "destination_digest", "created_at"),
         Index("ix_member_invites_member", "member_id"),
         Index("ix_member_invites_inviter_membership", "invited_by_membership_id"),
+        Index("ix_member_invites_inviter_key", "invited_by_key_id"),
+        Index("ix_member_invites_purpose_actor_time", "purpose", "invited_by_actor_type", "created_at"),
     )

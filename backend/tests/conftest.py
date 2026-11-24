@@ -98,6 +98,9 @@ def _owner_engine():
     return create_async_engine(TEST_MIGRATION_DATABASE_URL, poolclass=NullPool, hide_parameters=True)
 
 
+TEST_SESSION_LOCK = 0x4F4E5453  # "ONTS"
+
+
 @pytest_asyncio.fixture(scope="session", autouse=True)
 async def _migrated_database():
     """Drop everything and rebuild the test database from `alembic upgrade head`."""
@@ -105,6 +108,16 @@ async def _migrated_database():
     import sys
 
     from sqlalchemy import text
+
+    # ★ One test session at a time (review round 1): two overlapping sessions truncate each other's rows
+    #   and produced 12 unexplained failures. A session-long advisory lock on a dedicated connection.
+    guard_engine = _owner_engine()
+    guard = await (await guard_engine.connect()).execution_options(isolation_level="AUTOCOMMIT")
+    if not (await guard.execute(text("SELECT pg_try_advisory_lock(:k)"), {"k": TEST_SESSION_LOCK})).scalar_one():
+        await guard.close()
+        await guard_engine.dispose()
+        pytest.exit("another test session is using the test database right now; wait for it to finish",
+                    returncode=4)
 
     engine = _owner_engine()
     async with engine.connect() as conn:
@@ -125,6 +138,9 @@ async def _migrated_database():
     from app.db import dispose_engines
 
     await dispose_engines()
+    await guard.execute(text("SELECT pg_advisory_unlock(:k)"), {"k": TEST_SESSION_LOCK})
+    await guard.close()
+    await guard_engine.dispose()
 
 
 @pytest_asyncio.fixture

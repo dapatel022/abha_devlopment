@@ -54,9 +54,12 @@ class User(Base):
     phone_digest: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
     phone_encrypted: Mapped[str] = mapped_column(Text, nullable=False)
     phone_mask: Mapped[str] = mapped_column(String(16), nullable=False)
-    email_digest: Mapped[str | None] = mapped_column(String(64), nullable=True, unique=True)
+    #: Unique only among CONFIRMED emails (review round 1, S-C1): an unconfirmed email proves nothing.
+    email_digest: Mapped[str | None] = mapped_column(String(64), nullable=True)
     email_encrypted: Mapped[str | None] = mapped_column(Text, nullable=True)
     email_mask: Mapped[str | None] = mapped_column(String(260), nullable=True)
+    #: Set only when the person entered a code sent to that email. Until then the email cannot sign in.
+    email_confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     hmac_key_fp: Mapped[str] = mapped_column(String(16), nullable=False)
     enc_key_fp: Mapped[str] = mapped_column(String(16), nullable=False)
     phone_confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -64,6 +67,14 @@ class User(Base):
     last_sign_in_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_now,
                                                  server_default=text("now()"))
+
+    __table_args__ = (Index("uq_users_email_confirmed", "email_digest", unique=True,
+                            postgresql_where=text("email_confirmed_at IS NOT NULL")),)
+
+
+class OtpPurpose(enum.StrEnum):
+    SIGN_IN = "SIGN_IN"
+    EMAIL_CONFIRM = "EMAIL_CONFIRM"
 
 
 class Membership(Base):
@@ -79,6 +90,9 @@ class Membership(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_now,
                                                  server_default=text("now()"))
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    #: NULL = awaiting acceptance: created for a phone number the creating link did not prove. Activated
+    #: the first time that person signs in by phone OTP (review round 1, S-C1).
+    activated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     __table_args__ = (
         CheckConstraint("(role = 'OPERATOR') = (member_id IS NULL)", name="ck_memberships_operator_has_no_member"),
@@ -106,6 +120,8 @@ class OtpChallenge(Base):
     user_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="RESTRICT"),
                                                       nullable=True)
     channel: Mapped[Channel] = mapped_column(SAEnum(Channel, name="contact_channel"), nullable=False)
+    purpose: Mapped[OtpPurpose] = mapped_column(SAEnum(OtpPurpose, name="otp_purpose"), nullable=False,
+                                                default=OtpPurpose.SIGN_IN, server_default="SIGN_IN")
     code_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default=text("0"))

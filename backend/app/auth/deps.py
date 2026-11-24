@@ -246,31 +246,46 @@ def require_roles(*roles: str):
     return _gate
 
 
-#: Roles that may change a member's own data when no route says otherwise (security review 2026-11-24).
-DEFAULT_WRITE_ROLES = frozenset({"CLINIC_ADMIN", "LAB_ADMIN"})
+#: Roles whose dashboard sessions may make ANY write, unless a route opts in to more (review round 1:
+#: deny-by-default for the whole app, so routers added by later plans inherit it).
+DEFAULT_WRITE_ROLES = frozenset({"CLINIC_ADMIN", "LAB_ADMIN", "OPERATOR"})
+EVERY_ROLE = frozenset({"DOCTOR", "CLINIC_STAFF", "CLINIC_ADMIN", "LAB_STAFF", "LAB_ADMIN", "OPERATOR"})
 _SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 
 
 def write_roles(*roles: str):
-    """Decorator: open a member write route to more roles than the admins (deny by default)."""
+    """Decorator (place it UNDER the route decorator): open a write route to more roles than the default."""
     def _mark(endpoint):
         endpoint.__write_roles__ = DEFAULT_WRITE_ROLES | frozenset(str(r) for r in roles)
         return endpoint
     return _mark
 
 
+def open_to_every_role(endpoint):
+    """Decorator for routes any signed-in person may write to (sign-out, email confirmation) and public
+    routes that need no session at all."""
+    endpoint.__write_roles__ = EVERY_ROLE
+    return endpoint
+
+
 def write_roles_of(endpoint) -> frozenset[str]:
     return getattr(endpoint, "__write_roles__", DEFAULT_WRITE_ROLES)
 
 
-async def session_write_guard(request: Request, caller: Caller = Depends(require_caller)) -> None:
-    """Router-level guard for /members/me/*: a DASHBOARD session may change the member's data only
-    with an admin role, unless the route opts in to more roles with ``@write_roles``. API keys are
-    the member itself and pass. Reading is not affected. (Security review finding 3: staff and
-    doctors could change the legal name, webhook, doctors and evidence.)"""
-    if request.method in _SAFE_METHODS or caller.user_id is None:
+async def global_write_guard(request: Request, db: DbSession,
+                             authorization: str | None = Header(default=None, alias="Authorization"),
+                             x_membership_id: str | None = Header(default=None, alias="X-Membership-Id")) -> None:
+    """App-wide dependency: a DASHBOARD session may write only with a default role (admins, operator)
+    unless the route opts in to more roles. API keys and anonymous callers are not affected here; their
+    own route dependencies decide. Reading is never affected. (Security review finding 3; review round 1
+    made it global so every router — including plan 04's — inherits it.)"""
+    if request.method in _SAFE_METHODS or authorization is None:
         return
-    if caller.user_role not in write_roles_of(request.scope.get("endpoint")):
+    allowed = write_roles_of(request.scope.get("endpoint"))
+    if allowed >= EVERY_ROLE:
+        return
+    caller = await _session_caller(db, authorization, x_membership_id)
+    if caller.user_role not in allowed:
         raise ApiError(403, "ROLE_NOT_ALLOWED", "Your role cannot do this", None)
 
 
