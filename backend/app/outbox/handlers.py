@@ -21,3 +21,10 @@ async def _message_requested(session: AsyncSession, event: OutboxEvent) -> None:
     from app.messaging.service import deliver
 
     await deliver(session, uuid.UUID(event.payload["message_id"]))
+
+
+@register("otp.requested")
+async def _otp_requested(session: AsyncSession, event: OutboxEvent) -> None:
+    from app.people.service import issue_code
+
+    await issue_code(session, uuid.UUID(event.payload["challenge_id"]))

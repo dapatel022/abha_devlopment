@@ -199,4 +199,9 @@ class MessageRequestedEvent(Payload):
 
 
 register_event("member.created", MemberCreatedEvent)
+class OtpRequestedEvent(Payload):
+    challenge_id: uuid.UUID
+
+
 register_event("message.requested", MessageRequestedEvent)
+register_event("otp.requested", OtpRequestedEvent)

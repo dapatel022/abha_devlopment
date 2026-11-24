@@ -9,10 +9,10 @@ from __future__ import annotations
 
 import uuid
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends
 from pydantic import BaseModel
 
-from app.auth.deps import AdminRole, MemberOnboardingCaller
+from app.auth.deps import AdminRole, MemberOnboardingCaller, session_write_guard
 from app.db import DbSession
 from app.idempotency import IdempotencyDep
 from app.members import service
@@ -27,7 +27,8 @@ from app.members.profile import (
 from app.people import service as people
 from app.people.schemas import MemberPeople, MemberPersonOut
 
-router = APIRouter(prefix="/api/v1/members/me", tags=["members"])
+#: Every write here is admin-only for dashboard sessions unless a route says otherwise (deny by default).
+router = APIRouter(prefix="/api/v1/members/me", tags=["members"], dependencies=[Depends(session_write_guard)])
 
 
 class DoctorList(BaseModel):

@@ -13,11 +13,10 @@ PHONE_TYPED = "90000 00101"
 
 async def make_user(member_id=None, role="LAB_ADMIN", phone=PHONE, full_name="Asha Test", email=None):
     """Create a person + membership directly through the service (invites arrive in task 6)."""
-    from app.people import service
-
     from app.audit.service import Actor
     from app.db import SessionLocal
     from app.members.models import Member
+    from app.people import service
 
     async with SessionLocal() as s:
         user, _ = await service.ensure_user(s, Actor("CLI", "ops:test"), full_name=full_name, phone=phone, email=email)
@@ -28,11 +27,16 @@ async def make_user(member_id=None, role="LAB_ADMIN", phone=PHONE, full_name="As
 
 
 async def latest_message_body(destination: str) -> str:
-    from app.messaging.models import OutgoingMessage
+    """Runs the outbox worker first: since the security review (finding 4) the WORKER decides whether
+    a sign-in code is generated and sent."""
     from sqlalchemy import select
 
+    import app.outbox.handlers  # noqa: F401 — registers otp.requested and message.requested
     from app.db import SessionLocal
+    from app.messaging.models import OutgoingMessage
+    from app.outbox.worker import run_once
     from app.security import contacts, crypto
+    await run_once()
     digests = contacts.phone_digests(destination) if destination.startswith("+") else contacts.email_digests(destination)
     async with SessionLocal() as s:
         msg = (await s.execute(select(OutgoingMessage).where(OutgoingMessage.destination_digest.in_(digests))
@@ -65,17 +69,20 @@ async def test_captured_message_is_delivered_by_the_worker_and_encrypted_at_rest
     from app.outbox.worker import run_once
     await make_user(member_key.member_id)
     await client.post("/api/v1/auth/otp/request", json={"phone": PHONE_TYPED})
+    assert (await owner_conn.execute(text("SELECT count(*) FROM outgoing_messages"))).scalar_one() == 0
+    import app.outbox.handlers  # noqa: F401 — registers otp.requested and message.requested
+    await run_once()
     row = (await owner_conn.execute(text(
         "SELECT id, status, template, destination_mask, body_encrypted FROM outgoing_messages"))).one()
-    assert row.status == "QUEUED" and row.template == "OTP" and row.destination_mask == "******0101"
+    assert row.template == "OTP" and row.destination_mask == "******0101"
     assert "0000000101" not in row.body_encrypted
-    import app.outbox.handlers  # noqa: F401 — registers message.requested
-    await run_once()
     delivered = (await owner_conn.execute(text(
         "SELECT status, provider, delivered_at FROM outgoing_messages WHERE id = :id"), {"id": row.id})).one()
     assert delivered.status == "DELIVERED" and delivered.provider == "local-capture" and delivered.delivered_at
     event = (await owner_conn.execute(text(
         "SELECT status, payload FROM outbox_events WHERE event_type = 'message.requested'"))).one()
+    assert (await owner_conn.execute(text(
+        "SELECT status FROM outbox_events WHERE event_type = 'otp.requested'"))).scalar_one() == "DONE"
     assert event.status == "DONE" and event.payload == {"message_id": str(row.id)}
 
 
@@ -122,9 +129,9 @@ async def test_wrong_code_attempts_survive_the_failed_request(client, member_key
 async def test_expired_otp_is_401(client, member_key, owner_conn):
     await make_user(member_key.member_id)
     r = await client.post("/api/v1/auth/otp/request", json={"phone": PHONE_TYPED})
+    code = await latest_otp()  # the worker issues the code first
     await owner_conn.execute(text("UPDATE otp_challenges SET expires_at = now() - interval '1 second'"))
-    v = await client.post("/api/v1/auth/otp/verify",
-                          json={"challenge_id": r.json()["challenge_id"], "code": await latest_otp()})
+    v = await client.post("/api/v1/auth/otp/verify", json={"challenge_id": r.json()["challenge_id"], "code": code})
     assert v.status_code == 401
 
 
@@ -134,6 +141,7 @@ async def test_unknown_phone_looks_identical(client, member_key, owner_conn):
     unknown = await client.post("/api/v1/auth/otp/request", json={"phone": "+91 90000 00999"})
     assert known.status_code == unknown.status_code == 202
     assert set(known.json()) == set(unknown.json()) and known.json()["expires_in_seconds"] == 300
+    await latest_message_body(PHONE)  # runs the worker
     assert (await owner_conn.execute(text("SELECT count(*) FROM outgoing_messages"))).scalar_one() == 1
     v = await client.post("/api/v1/auth/otp/verify", json={"challenge_id": unknown.json()["challenge_id"],
                                                            "code": "123456"})
@@ -141,15 +149,17 @@ async def test_unknown_phone_looks_identical(client, member_key, owner_conn):
 
 
 async def test_user_without_membership_gets_no_code(client, owner_conn):
-    from app.people import service
-
     from app.audit.service import Actor
     from app.db import SessionLocal
+    from app.people import service
     async with SessionLocal() as s:
         await service.ensure_user(s, Actor("CLI", "ops:test"), full_name="No Member", phone=PHONE)
         await s.commit()
     r = await client.post("/api/v1/auth/otp/request", json={"phone": PHONE_TYPED})
     assert r.status_code == 202
+    import app.outbox.handlers  # noqa: F401
+    from app.outbox.worker import run_once
+    await run_once()
     assert (await owner_conn.execute(text("SELECT count(*) FROM outgoing_messages"))).scalar_one() == 0
 
 

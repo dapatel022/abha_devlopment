@@ -41,7 +41,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Annotated
 
-from fastapi import Depends, Header
+from fastapi import Depends, Header, Request
 from sqlalchemy import select, text
 
 from app.audit.service import AuditPolicyError, assert_no_identifier
@@ -244,6 +244,34 @@ def require_roles(*roles: str):
         return caller
 
     return _gate
+
+
+#: Roles that may change a member's own data when no route says otherwise (security review 2026-11-24).
+DEFAULT_WRITE_ROLES = frozenset({"CLINIC_ADMIN", "LAB_ADMIN"})
+_SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+
+
+def write_roles(*roles: str):
+    """Decorator: open a member write route to more roles than the admins (deny by default)."""
+    def _mark(endpoint):
+        endpoint.__write_roles__ = DEFAULT_WRITE_ROLES | frozenset(str(r) for r in roles)
+        return endpoint
+    return _mark
+
+
+def write_roles_of(endpoint) -> frozenset[str]:
+    return getattr(endpoint, "__write_roles__", DEFAULT_WRITE_ROLES)
+
+
+async def session_write_guard(request: Request, caller: Caller = Depends(require_caller)) -> None:
+    """Router-level guard for /members/me/*: a DASHBOARD session may change the member's data only
+    with an admin role, unless the route opts in to more roles with ``@write_roles``. API keys are
+    the member itself and pass. Reading is not affected. (Security review finding 3: staff and
+    doctors could change the legal name, webhook, doctors and evidence.)"""
+    if request.method in _SAFE_METHODS or caller.user_id is None:
+        return
+    if caller.user_role not in write_roles_of(request.scope.get("endpoint")):
+        raise ApiError(403, "ROLE_NOT_ALLOWED", "Your role cannot do this", None)
 
 
 async def require_session(db: DbSession, authorization: str | None = Header(default=None, alias="Authorization")):

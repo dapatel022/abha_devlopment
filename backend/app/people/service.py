@@ -7,8 +7,10 @@
     so the attempt is COMMITTED before the 401 is raised.
   ★ Single use: the attempt UPDATE locks the challenge row, so two concurrent verifies serialise;
     the second sees ``consumed_at`` set and fails.
-★ NO ENUMERATION: a request for a number nobody holds gets the same 202 and creates a challenge row
-  that can never verify; rate limits count per protected destination digest for known and unknown
+★ NO ENUMERATION (security review finding 4): the REQUEST does identical work for every number —
+  normalise, lock, count, insert one challenge, enqueue one ``otp.requested`` event keyed only on the
+  challenge id. It never looks the number up. The WORKER (``issue_code``) decides whether a code is
+  generated and sent. Rate limits count per protected destination digest for known and unknown
   numbers alike (ruling P-09). Never trusts a forwarded header.
 ★ Sessions: ``ons_`` + 32 random bytes, only SHA-256 stored, fixed 12 hours (ruling P-07).
 """
@@ -32,8 +34,9 @@ from app.errors import ApiError
 from app.members.models import Channel, Member, VerificationStatus
 from app.messaging.models import MessageTemplate
 from app.messaging.service import queue_message
+from app.outbox.service import enqueue
 from app.people.models import ROLES_BY_KIND, Membership, OtpChallenge, User, UserRole, UserSession
-from app.security import contacts
+from app.security import contacts, crypto
 
 SESSION_PREFIX = "ons_"
 
@@ -165,16 +168,14 @@ async def revoke_membership(db: AsyncSession, caller: Any, member_id: uuid.UUID,
 
 async def request_otp(db: AsyncSession, *, phone: str | None = None,
                       email: str | None = None) -> tuple[uuid.UUID, int]:
-    """Returns ``(challenge_id, expires_in_seconds)`` for known and unknown destinations alike."""
+    """Returns ``(challenge_id, expires_in_seconds)``. The same work for every destination."""
     settings = get_settings()
     if phone is not None:
         destination, channel = contacts.normalise_phone(phone), Channel.SMS
         digests, protected = contacts.phone_digests(destination), contacts.protect_phone(destination)
-        user = await find_user_by_phone(db, destination)
     else:
         destination, channel = contacts.normalise_email(email), Channel.EMAIL
         digests, protected = contacts.email_digests(destination), contacts.protect_email(destination)
-        user = await find_user_by_email(db, destination)
     # Serialise requests for one destination so the limit below cannot be raced past.
     await db.execute(text("SELECT pg_advisory_xact_lock(hashtext(:d))"), {"d": protected.digest})
     now = _now()
@@ -184,21 +185,36 @@ async def request_otp(db: AsyncSession, *, phone: str | None = None,
     ).where(OtpChallenge.destination_digest.in_(digests)))).one()
     if recent[0] >= settings.OTP_MAX_PER_DESTINATION_15MIN or recent[1] >= settings.OTP_MAX_PER_DESTINATION_DAY:
         raise ApiError(429, "TOO_MANY_OTP_REQUESTS", "Too many sign-in codes requested. Try again later.", None)
-    usable = user is not None and user.is_active and bool(await active_memberships(db, user.id))
-    hmac_fp, _ = contacts.current_fingerprints()
-    challenge = OtpChallenge(id=uuid.uuid4(), destination_digest=protected.digest, hmac_key_fp=hmac_fp,
-                             channel=channel, user_id=user.id if usable else None,
+    hmac_fp, enc_fp = contacts.current_fingerprints()
+    challenge = OtpChallenge(destination_digest=protected.digest, destination_encrypted=protected.encrypted,
+                             hmac_key_fp=hmac_fp, enc_key_fp=enc_fp, channel=channel,
                              expires_at=now + timedelta(seconds=settings.OTP_TTL_SECONDS))
-    if usable:
-        code = f"{secrets.randbelow(1_000_000):06d}"
-        challenge.code_hash = otp_code_hash(challenge.id, code)
-        minutes = settings.OTP_TTL_SECONDS // 60
-        await queue_message(db, template=MessageTemplate.OTP, channel=channel, destination=destination,
-                            body=f"Your sign-in code is {code}. It expires in {minutes} minutes. "
-                                 "Never share it with anyone.")
     db.add(challenge)
     await db.flush()
+    await enqueue(db, event_type="otp.requested", payload={"challenge_id": challenge.id})
     return challenge.id, settings.OTP_TTL_SECONDS
+
+
+async def issue_code(db: AsyncSession, challenge_id: uuid.UUID) -> None:
+    """Outbox handler body (``otp.requested``). Only for a person with an account and a usable
+    membership: generate the code, store its HMAC, queue the message. Idempotent on redelivery."""
+    challenge = (await db.execute(select(OtpChallenge).where(OtpChallenge.id == challenge_id)
+                                  .with_for_update())).scalar_one_or_none()
+    if (challenge is None or challenge.code_hash is not None or challenge.consumed_at is not None
+            or challenge.expires_at <= _now()):
+        return
+    destination = crypto.decrypt(challenge.destination_encrypted)
+    user = await (find_user_by_phone(db, destination) if challenge.channel == Channel.SMS
+                  else find_user_by_email(db, destination))
+    if user is None or not user.is_active or not await active_memberships(db, user.id):
+        return
+    code = f"{secrets.randbelow(1_000_000):06d}"
+    challenge.user_id = user.id
+    challenge.code_hash = otp_code_hash(challenge.id, code)
+    minutes = get_settings().OTP_TTL_SECONDS // 60
+    await queue_message(db, template=MessageTemplate.OTP, channel=challenge.channel, destination=destination,
+                        body=f"Your sign-in code is {code}. It expires in {minutes} minutes. "
+                             "Never share it with anyone.")
 
 
 def _otp_invalid() -> ApiError:
