@@ -1,0 +1,68 @@
+"""Application factory."""
+
+from __future__ import annotations
+
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI
+from fastapi.responses import JSONResponse
+
+import app.models_registry  # noqa: F401 — every model mapped before use
+from app.config import get_settings
+from app.errors import install_error_handlers
+from app.logging_setup import configure_logging
+from app.members.router import router as members_router
+
+
+@asynccontextmanager
+async def _lifespan(app: FastAPI):
+    from app import db
+
+    # Refuse to start as the owner/superuser/schema-writer role (verified against the database,
+    # not by variable names).
+    await db.verify_database_role(db.get_engine())
+    yield
+    await db.dispose_engines()
+
+
+def create_app() -> FastAPI:
+    settings = get_settings()
+    configure_logging()
+    interactive_docs = settings.ENVIRONMENT in ("local", "test")
+    app = FastAPI(
+        title="Neutral Health Order Network", version="0.1.0",
+        # The public API schema is published everywhere (spec §10: integrators need it);
+        # operator routes are excluded from it. The interactive docs pages only run locally.
+        openapi_url="/api/v1/openapi.json",
+        # Refuse oversized bodies before reading them (one 300 MB request grew the process to
+        # 1.2 GB, unauthenticated). Upload routes (plan 04) raise their own limit explicitly.
+        max_body_size=1_048_576,
+        lifespan=_lifespan,
+        docs_url="/docs" if interactive_docs else None,
+        redoc_url="/redoc" if interactive_docs else None,
+    )
+    install_error_handlers(app)
+    app.include_router(members_router)
+
+    @app.get("/health", include_in_schema=False)
+    async def health() -> dict:
+        return {"status": "ok"}
+
+    @app.get("/ready", include_in_schema=False)
+    async def ready() -> JSONResponse:
+        from app import db
+
+        try:
+            await db.verify_database_role(db.get_readiness_engine())
+        except db.DatabaseRoleError:
+            from app.errors import logger
+            logger.error("readiness: connected with a database role the service must not use")
+            return JSONResponse(status_code=503, content={"status": "not_ready", "reason": "database_role"})
+        except Exception as exc:  # any failure means not ready
+            from app.errors import describe_exception, logger
+            logger.warning("readiness check failed: %s", describe_exception(exc))
+            return JSONResponse(status_code=503, content={"status": "not_ready", "reason": "database"})
+        return JSONResponse(status_code=200, content={"status": "ready"})
+
+    app.state.settings = settings
+    return app

@@ -1,0 +1,28 @@
+# Verify scripts
+
+## Working check for this project
+| Script | What it proves |
+|---|---|
+| `foundation-check.sh` | Plan 01 foundation, live: health/ready, member + key lifecycle through the public API, stored values, audit and outbox rows, revocation, database roles and append-only triggers, no values in the PostgreSQL log, no owner/superuser credentials in the API or worker, timestamped route-template access lines. Usage in `backend/README.md`. |
+
+## EHR templates (not yet adapted)
+These nine scripts came from the EHR project on 2026-11-19. They are **starting templates, not working
+checks for this project**: they assume the EHR's setup
+(Kong gateway, `X-Service-API-Key` headers, a login endpoint, the EHR's container names).
+
+EHR tenant ids, service keys and test logins were removed. Placeholders to fill in when adapting:
+`00000000-0000-0000-0000-000000000000` (tenant id), `<service-api-key>`, `CANONICAL_AUTH_KEY`,
+`VERIFY_LOGIN_EMAIL` / `VERIFY_LOGIN_PASSWORD`.
+
+| Script | Purpose | Adapting needed |
+|--------|---------|-----------------|
+| `service-health.sh` | Is a service up and configured? | Low |
+| `schema-match.sh` | Do database tables match the code's models? | Low |
+| `deep-validate.sh` | Field-by-field data check, beyond "it returned 200" | Medium |
+| `wiring.sh` | Is an endpoint reachable through the gateway? | Medium |
+| `auth-test.sh` | Does an endpoint reject bad or missing credentials? | High (this network uses its own API keys) |
+| `research.sh` | Gathers facts about an area before work starts | Medium |
+| `all-services.sh` | Health sweep of every service | High |
+| `frontend-check.sh`, `visual-check.sh` | Frontend build and rendered-page checks | When a frontend exists |
+
+Not copied: the other 35 EHR scripts, which test EHR-only features.

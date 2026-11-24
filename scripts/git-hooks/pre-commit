@@ -1,0 +1,118 @@
+#!/usr/bin/env bash
+# pre-commit hook — block accidental staging of .env secret files
+#
+# Install:
+#   cp scripts/git-hooks/pre-commit .git/hooks/pre-commit
+#   chmod +x .git/hooks/pre-commit
+#
+# Or let setup.sh do it automatically (see scripts/setup-git-hooks.sh).
+#
+# Allowed (will NOT trigger the block):
+#   **/.env.example
+#   **/.env.template
+#
+# Blocked (will abort the commit with a clear message):
+#   **/.env
+#   **/.env.local
+#   **/.env.development
+#   **/.env.production
+#   **/.env.staging
+#   **/.env.test
+#   **/.env.bak
+#   **/.env.*  (any other .env variant not explicitly allowed)
+
+set -euo pipefail
+
+# Collect staged files
+STAGED=$(git diff --cached --name-only --diff-filter=ACMR 2>/dev/null)
+
+if [ -z "$STAGED" ]; then
+    exit 0
+fi
+
+BLOCKED=()
+
+while IFS= read -r file; do
+    # Get just the filename (basename) for pattern matching
+    basename_file=$(basename "$file")
+
+    # Must match .env or .env.<something>
+    if [[ ! "$basename_file" =~ ^\.env(\..*)?$ ]]; then
+        continue
+    fi
+
+    # Allow only .env.example and .env.template
+    if [[ "$basename_file" == ".env.example" || "$basename_file" == ".env.template" ]]; then
+        continue
+    fi
+
+    # Everything else that matches .env* is blocked
+    BLOCKED+=("$file")
+
+done <<< "$STAGED"
+
+if [ ${#BLOCKED[@]} -gt 0 ]; then
+    echo ""
+    echo "  COMMIT BLOCKED — secret .env file(s) detected in staging area"
+    echo ""
+    echo "  The following file(s) match the .env secret pattern and must not"
+    echo "  be committed to git:"
+    echo ""
+    for f in "${BLOCKED[@]}"; do
+        echo "      $f"
+    done
+    echo ""
+    echo "  To fix:"
+    echo "    1. Unstage the file(s):   git restore --staged <file>"
+    echo "    2. Ensure the file is in .gitignore (it should be — check **/.env.*)"
+    echo "    3. If you INTENTIONALLY want to commit a safe template, rename it"
+    echo "       to .env.example or .env.template first."
+    echo ""
+    echo "  If this is a false positive, review scripts/git-hooks/pre-commit."
+    echo ""
+    exit 1
+fi
+
+# ─────────────────────────────────────────────────────────────
+# Platform code-quality rules (added 2026-04-23)
+# Block commits that reintroduce known-bad patterns. Each rule has a
+# specific CLAUDE.md / DONT-DO reference so developers know why.
+# ─────────────────────────────────────────────────────────────
+
+VIOLATIONS=()
+
+# ── Rule 1: datetime.utcnow() — CLAUDE.md rule #1 ──
+# Python backend services must use datetime.now(timezone.utc).
+# (datetime.utcnow as a callable default, e.g. `default=datetime.utcnow`,
+# is fine for naive DateTime columns — we only flag the call form.)
+while IFS= read -r file; do
+    case "$file" in
+        *.py)
+            # Skip test files and archival copies. Match only real test
+            # directories and file suffixes, not any substring "test".
+            case "$file" in
+                */tests/*|*/test/*|test_*.py|*_test.py|*/venv/*|*/.venv/*) continue ;;
+            esac
+            # Look for the call form `datetime.utcnow()`
+            if git show ":$file" 2>/dev/null | grep -nE "\bdatetime\.utcnow\(\)" > /dev/null 2>&1; then
+                VIOLATIONS+=("RULE-1 utcnow()  $file — use datetime.now(timezone.utc) instead (CLAUDE.md §1)")
+            fi
+            ;;
+    esac
+done <<< "$STAGED"
+
+if [ ${#VIOLATIONS[@]} -gt 0 ]; then
+    echo ""
+    echo "  COMMIT BLOCKED — platform code-quality violations detected:"
+    echo ""
+    for v in "${VIOLATIONS[@]}"; do
+        echo "    ✗ $v"
+    done
+    echo ""
+    echo "  Fix the above and re-stage. If you believe a rule is wrong,"
+    echo "  edit scripts/git-hooks/pre-commit with a short justification."
+    echo ""
+    exit 1
+fi
+
+exit 0

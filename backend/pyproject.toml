@@ -1,0 +1,52 @@
+[project]
+name = "order-network"
+version = "0.1.0"
+description = "Neutral Health Order Network — backend service"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "fastapi>=0.165",  # Depends(..., scope="function") is required by app/db.py
+    "uvicorn[standard]>=0.30",
+    "sqlalchemy[asyncio]>=2.0.30",
+    "asyncpg>=0.29",
+    "alembic>=1.13",
+    "pydantic>=2.7",
+    "pydantic-settings>=2.3",
+    "cryptography>=42",
+    "httpx>=0.27",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "pytest-asyncio>=0.24", "ruff>=0.5"]
+
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["app*"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "session"
+asyncio_default_test_loop_scope = "session"
+testpaths = ["tests"]
+filterwarnings = ["error::pytest.PytestUnraisableExceptionWarning"]
+
+[tool.ruff]
+line-length = 110
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "ASYNC", "SIM", "RUF"]
+ignore = [
+    "B008",    # FastAPI's Depends()/Header()/Query() defaults are the framework idiom
+    "UP017",   # project rule: datetime.now(timezone.utc), checked by the pre-commit hook
+    "RUF001",  # en dashes in organisation names are intended
+    "RUF002",  # ditto in docstrings
+    "RUF003",  # ditto in comments
+    "E501",    # line length handled by review, not by the linter
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["ASYNC220", "ASYNC221", "ASYNC240", "PLW1510"]
+"alembic/env.py" = ["E402"]

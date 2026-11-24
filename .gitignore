@@ -1,0 +1,106 @@
+# Healthcare platform — root .gitignore
+#
+# Minimal, security-focused. Per-service directories may add their own
+# .gitignore for language-specific artefacts (Python caches, Node modules,
+# virtual environments, etc.). This root file exists to enforce the ONE
+# invariant that must never be violated at the repo level: secrets must
+# never be committed.
+
+# -----------------------------------------------------------------------------
+# Secrets — NEVER commit .env files that may contain credentials.
+# -----------------------------------------------------------------------------
+# Blanket rule: ignore ALL .env variants.
+**/.env
+**/.env.*
+
+# Allow ONLY known safe documentation templates — these must never contain
+# real credentials (checked in to document required variable names only).
+!**/.env.example
+!**/.env.template
+
+# -----------------------------------------------------------------------------
+# OS / editor noise
+# -----------------------------------------------------------------------------
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+
+# -----------------------------------------------------------------------------
+# Python build artefacts (belt-and-braces — most services also ignore these)
+# -----------------------------------------------------------------------------
+__pycache__/
+*.pyc
+*.pyo
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# -----------------------------------------------------------------------------
+# Python virtual environments
+# -----------------------------------------------------------------------------
+# ★ NOT a style rule. `auth-user-service/venv/` was committed by accident and put
+#   3,218 files and ~362,000 lines into the branch — 85% of a 425k-line diff that
+#   was otherwise 64k. A review that large is a review nobody does, and the real
+#   changes hide inside it. Every service creates its venv in-tree, so this must
+#   match at any depth, not just the repo root.
+venv/
+.venv/
+env/
+ENV/
+*/venv/
+*/.venv/
+
+# -----------------------------------------------------------------------------
+# Node / frontend build artefacts
+# -----------------------------------------------------------------------------
+node_modules/
+.next/
+# Production build output — kept separate from .next so `next build` can never
+# overwrite the chunks a running `next dev` is serving (see frontend/next.config.js).
+.next-prod/
+.next-e2e/
+.next-layer/
+/frontend/.next-*/
+/test-venv/
+*.tsbuildinfo
+dist/
+build/
+
+# -----------------------------------------------------------------------------
+# Logs and runtime output
+# -----------------------------------------------------------------------------
+*.log
+**/logs/
+**/stdout
+**/stderr
+
+# -----------------------------------------------------------------------------
+# Playwright / test artefacts
+# -----------------------------------------------------------------------------
+test-results/
+playwright-report/
+
+# Validation run evidence (screenshots, DB dumps) — keep dir, ignore contents
+validation-artifacts/*
+!validation-artifacts/.gitkeep
+
+# Private synthetic local staging controls, credentials and recovery backups.
+/.local-staging-private/
+
+# -----------------------------------------------------------------------------
+# This project (abha_connection)
+# -----------------------------------------------------------------------------
+# EHR reference copies contain the EHR's development logins and service keys.
+# Kept on disk for reading, never committed to this repository.
+docs/reference/from-ehr/
+# Per-machine Claude Code permissions
+.claude/settings.local.json
+# Builder-to-reviewer handoff notes (the template itself is kept)
+tmp/handoff-*.md
+!tmp/HANDOFF-TEMPLATE.md
+# Plan execution scratch (ledgers, review packages)
+.superpowers/

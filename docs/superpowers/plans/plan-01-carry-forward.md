@@ -1,0 +1,51 @@
+# Plan 01 → plans 02–08: what carries forward
+
+Plan 01 (foundation) was built on 2026-11-23 and reviewed in three rounds by three independent expert
+reviewers each (security/privacy, data/reliability, plan/vision/tests). Everything below was deliberately
+left for a later plan, or needs the owner's decision. **Read this before writing plan 02.**
+
+## Decisions only the owner can make (bring to plan 02's design)
+1. **What a SUSPENDED member may still do.** Today a suspended member's keys are refused on every route.
+   Spec §7.3 only says a suspended lab cannot *receive new orders*. Should a suspended lab still upload
+   results — including critical results (§4.2a) — for samples it already accepted, and should a suspended
+   clinic still read past results? Decide together with the status split below.
+2. **PENDING members.** They may hold a key but reach only `GET /api/v1/members/me`
+   (`MemberOnboardingCaller`). Every other member route requires APPROVED by default (`MemberCaller`).
+   Confirm this onboarding rule.
+
+## Obligations for plan 02 (members join)
+- **Split member status**: identity verification (pending/approved/rejected) separate from suspension, so
+  un-suspending does not lose "was approved". One migration.
+- **Typed payload schemas for audit `detail` and outbox `payload`** (allow-list of id/enum/count/timestamp
+  fields per action/event type). The regex identifier guard stays as a backstop for free text only.
+  Reason: a deny-list misses names and addresses and refuses some ordinary fields
+  (`abha_linked`, `phone_verified`, `otp_expires_at` are refused today; HL7 14-digit timestamps too).
+- **Idempotency-Key** on create endpoints (operator retries currently create duplicate members).
+- **Proxy**: rate limits for public endpoints (sign-up, invite links), body-size limit, and keep `/ready`
+  off the public proxy (it opens a database connection per call).
+- **Professional/facility IDs** (HPR ~14 digits, HFR): store them as fields; never put them in audit or
+  outbox payloads (the guard refuses 14-digit runs).
+- **Key rotation conversion script** arrives with the first table that stores protected values
+  (ABHA, phone) — it must convert rows whose `key_fingerprint` differs from the current key's.
+- Bearer tokens (invite/result links) may sit in paths: logs already use route templates, keep it so.
+
+## Obligations for plan 04 (orders, results, webhooks)
+- **Per-order event sequence** in outbox payloads before the first webhook (the claim orders by time only;
+  a retried event can overtake a later one).
+- **Handlers must be idempotent on `event.id`** (delivery is at-least-once) and **fully async** (a blocking
+  call defeats the timeout and SIGTERM handling). Read → call → write; the transaction stays open across
+  the call, bounded by `HANDLER_IDLE_SECONDS`.
+- **Worker concurrency / per-destination isolation**: one slow member endpoint currently delays all others.
+- **Streaming responses** (report downloads) run after the request session closes: open their own session.
+- **"Changes since cursor" feeds** must not rely on app-time `created_at` keyset pagination.
+- Upload routes must raise the 1 MB body limit explicitly.
+- Outbox DONE-row retention job.
+
+## Deployment (whenever hosting is built)
+- Worker `stop_grace_period` ≥ `HANDLER_TIMEOUT_SECONDS` + 10 s.
+- Database connections with TLS (`ssl=verify-full`) outside local; production data stored in India.
+- Secrets via files/secret store, not plain environment; separate roles and passwords for test databases.
+- Operator keys per person; API keys have no expiry yet (policy decision).
+
+## Small gaps with no automated test (known)
+- Migration `lock_timeout` 5 s and the migration advisory lock (manual review only).

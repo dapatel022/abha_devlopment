@@ -1,0 +1,141 @@
+"""Errors and request logging.
+
+One error shape everywhere: {"detail": {"code", "message", "field"}}.
+
+★ NOTHING A CALLER SENT, AND NOTHING STORED, REACHES A LOG LINE OR AN ERROR BODY.
+  - Validation errors never echo values, and never echo an unknown key NAME
+    either (a caller can send {"9876543210": ...}).
+  - Unexpected exceptions are logged as class name + SQLSTATE + the code location,
+    WITHOUT the message or traceback text. ``hide_parameters`` only hides the
+    parameter list: asyncpg puts up to 40 characters of a value it cannot encode
+    into its own message, PostgreSQL puts values into DETAIL ("Key (x)=(...)",
+    "Failing row contains (...)"), and ``logger.exception`` prints the whole
+    chain. (Round-1 review, test_db_error_through_the_api_logs_no_values.)
+  - The catch-all is an ASGI middleware, not ``exception_handler(Exception)``:
+    Starlette's ServerErrorMiddleware RE-RAISES after calling that handler, so
+    uvicorn logged every 500 a second time with the full traceback.
+  - Access lines and error lines carry the ROUTE TEMPLATE (``/api/v1/members/{member_id}``),
+    never the raw path or query string: paths are typed by callers and will carry bearer
+    tokens (invite and result links) and identifiers. Run uvicorn with ``--no-access-log``.
+"""
+
+from __future__ import annotations
+
+import logging
+import time
+import traceback
+from pathlib import Path
+
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
+
+logger = logging.getLogger("app.errors")
+access_logger = logging.getLogger("app.access")
+
+_APP_ROOT = Path(__file__).resolve().parent
+
+
+class ApiError(Exception):
+    def __init__(self, status_code: int, code: str, message: str, field: str | None = None) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+        self.code = code
+        self.message = message
+        self.field = field
+
+
+def _body(code: str, message: str, field: str | None) -> dict:
+    return {"detail": {"code": code, "message": message, "field": field}}
+
+
+def describe_exception(exc: BaseException) -> str:
+    """A log-safe description: class names, SQLSTATE and the innermost app frame.
+
+    Never the message text — that is where values hide.
+    """
+    parts = [type(exc).__name__]
+    orig = getattr(exc, "orig", None)
+    if orig is not None:
+        parts.append(type(orig).__name__)
+        cause = getattr(orig, "__cause__", None)
+        if cause is not None:
+            parts.append(type(cause).__name__)
+        sqlstate = getattr(orig, "sqlstate", None) or getattr(cause, "sqlstate", None)
+        if sqlstate:
+            parts.append(f"sqlstate={sqlstate}")
+    frames = [f for f in traceback.extract_tb(exc.__traceback__) if f.filename.startswith(str(_APP_ROOT))]
+    if frames:
+        f = frames[-1]
+        parts.append(f"at {Path(f.filename).relative_to(_APP_ROOT.parent)}:{f.lineno} in {f.name}")
+    return " ".join(parts)
+
+
+def _route_template(scope: Scope) -> str:
+    """The matched route's template, or "-" for unmatched paths. Never the raw path."""
+    return getattr(scope.get("route"), "path", None) or "-"
+
+
+class SafeErrorMiddleware:
+    """Outermost app middleware: access line per request; unexpected exceptions
+    become a generic 500 and a log-safe line, and are NOT re-raised."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        started = time.perf_counter()
+        status = {"code": 500, "sent": False}
+
+        async def _send(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                status["code"] = message["status"]
+                status["sent"] = True
+            await send(message)
+
+        try:
+            await self.app(scope, receive, _send)
+        except Exception as exc:  # every unexpected error ends here, safely
+            logger.error("unhandled error on %s %s: %s", scope["method"], _route_template(scope),
+                         describe_exception(exc))
+            if not status["sent"]:
+                response = JSONResponse(status_code=500, content=_body("INTERNAL_ERROR", "Internal error", None))
+                await response(scope, receive, _send)
+        finally:
+            # The ROUTE TEMPLATE, never the raw path: paths are typed by callers and could
+            # carry an identifier. Unmatched paths are logged as "-".
+            access_logger.info("%s %s %s %.1fms", scope["method"], _route_template(scope), status["code"],
+                               (time.perf_counter() - started) * 1000)
+
+
+def install_error_handlers(app: FastAPI) -> None:
+    @app.exception_handler(ApiError)
+    async def _api_error(request: Request, exc: ApiError) -> JSONResponse:
+        return JSONResponse(status_code=exc.status_code, content=_body(exc.code, exc.message, exc.field))
+
+    # NOTE: an AuditPolicyError that reaches this layer was raised by SERVER code (an audit
+    # or outbox payload the service itself built), so it is a bug, not the caller's fault:
+    # it falls through to SafeErrorMiddleware → logged with its class and location → 500.
+    # Caller-supplied values are checked at the edge and answered with 400 there.
+
+    @app.exception_handler(RequestValidationError)
+    async def _validation_error(request: Request, exc: RequestValidationError) -> JSONResponse:
+        errors = exc.errors()
+        field = None
+        # No field for unknown keys (the key name is caller text) or broken JSON (a character offset).
+        if errors and errors[0].get("type") not in ("extra_forbidden", "json_invalid"):
+            loc = [str(p) for p in errors[0].get("loc", ()) if p not in ("body", "query", "path", "header")]
+            field = ".".join(loc) or None
+        return JSONResponse(status_code=422, content=_body("VALIDATION_ERROR", "Request is not valid", field))
+
+    @app.exception_handler(StarletteHTTPException)
+    async def _http_error(request: Request, exc: StarletteHTTPException) -> JSONResponse:
+        code = {404: "NOT_FOUND", 405: "METHOD_NOT_ALLOWED"}.get(exc.status_code, "HTTP_ERROR")
+        return JSONResponse(status_code=exc.status_code, content=_body(code, str(exc.detail), None))
+
+    app.add_middleware(SafeErrorMiddleware)

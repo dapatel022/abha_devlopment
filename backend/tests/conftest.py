@@ -1,0 +1,214 @@
+"""Test fixtures.
+
+Tests run against REAL PostgreSQL built from the migrations — never SQLite and
+never ``metadata.create_all()``. A migration that cannot build the schema must
+fail here, before anything else runs.
+
+Needs two URLs (from the environment, or from backend/tests/.env):
+    TEST_DATABASE_URL            the restricted app role (network_app)
+    TEST_MIGRATION_DATABASE_URL  the owner role (network_owner), for migrations and cleanup
+
+If either is missing the run STOPS with an error. It does not skip: a green run
+that tested nothing is worse than a red one.
+"""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+
+
+def _read_dotenv(path: Path) -> dict[str, str]:
+    values: dict[str, str] = {}
+    if not path.exists():
+        return values
+    for line in path.read_text().splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, _, value = line.partition("=")
+        values[key.strip()] = value.strip()
+    return values
+
+
+BACKEND_ROOT = Path(__file__).resolve().parents[1]
+_test_env = _read_dotenv(BACKEND_ROOT / "tests" / ".env")
+_migration_env = _read_dotenv(BACKEND_ROOT / "alembic" / ".env")
+for _name in ("TEST_DATABASE_URL", "TEST_MIGRATION_DATABASE_URL"):
+    if not os.environ.get(_name) and _test_env.get(_name):
+        os.environ[_name] = _test_env[_name]
+
+def _db_name(url: str | None) -> str | None:
+    return url.rsplit("/", 1)[-1].split("?", 1)[0] if url else None
+
+
+def is_safe_test_database(test_url: str | None, real_url: str | None) -> bool:
+    """The suite DROPS the public schema. Only ever on a database named *_test that is
+    not the database the real service uses."""
+    test_db, real_db = _db_name(test_url), _db_name(real_url)
+    return bool(test_db and real_db and test_db.endswith("_test") and test_db != real_db)
+
+
+_REAL_MIGRATION_URL = os.environ.get("MIGRATION_DATABASE_URL") or _migration_env.get("MIGRATION_DATABASE_URL")
+TEST_DATABASE_URL = os.environ.get("TEST_DATABASE_URL")
+TEST_MIGRATION_DATABASE_URL = os.environ.get("TEST_MIGRATION_DATABASE_URL")
+if not TEST_DATABASE_URL or not TEST_MIGRATION_DATABASE_URL:
+    pytest.exit(
+        "TEST_DATABASE_URL and TEST_MIGRATION_DATABASE_URL must be set; this suite never falls back",
+        returncode=2,
+    )
+
+if not is_safe_test_database(TEST_MIGRATION_DATABASE_URL, _REAL_MIGRATION_URL) or not is_safe_test_database(
+        TEST_DATABASE_URL, _REAL_MIGRATION_URL):
+    pytest.exit("Refusing to run: the test database must be named *_test and differ from the real "
+                "MIGRATION_DATABASE_URL database. This suite drops the schema it is pointed at.", returncode=2)
+
+# Point the application at the TEST database before anything imports app.*
+os.environ["DATABASE_URL"] = TEST_DATABASE_URL
+os.environ["MIGRATION_DATABASE_URL"] = TEST_MIGRATION_DATABASE_URL
+os.environ["ENVIRONMENT"] = "test"
+os.environ.pop("PII_HMAC_KEY_PREVIOUS", None)
+os.environ.pop("PII_ENCRYPTION_KEY_PREVIOUS", None)
+os.environ.pop("AUDIT_REF_KEYS_RETIRED", None)
+
+import httpx  # noqa: E402
+import pytest_asyncio  # noqa: E402
+
+
+@pytest_asyncio.fixture
+async def client():
+    from app.main import create_app
+
+    app = create_app()
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as c:
+        yield c
+
+
+# --------------------------------------------------------------------------- database
+
+
+def _owner_engine():
+    from sqlalchemy.ext.asyncio import create_async_engine
+    from sqlalchemy.pool import NullPool
+
+    return create_async_engine(TEST_MIGRATION_DATABASE_URL, poolclass=NullPool, hide_parameters=True)
+
+
+@pytest_asyncio.fixture(scope="session", autouse=True)
+async def _migrated_database():
+    """Drop everything and rebuild the test database from `alembic upgrade head`."""
+    import subprocess
+    import sys
+
+    from sqlalchemy import text
+
+    engine = _owner_engine()
+    async with engine.connect() as conn:
+        conn = await conn.execution_options(isolation_level="AUTOCOMMIT")
+        await conn.execute(text("DROP SCHEMA IF EXISTS public CASCADE"))
+        await conn.execute(text("CREATE SCHEMA public"))
+        await conn.execute(text("REVOKE CREATE ON SCHEMA public FROM PUBLIC"))
+    await engine.dispose()
+
+    env = {**os.environ, "MIGRATION_DATABASE_URL": TEST_MIGRATION_DATABASE_URL}
+    result = subprocess.run(
+        [sys.executable, "-m", "alembic", "upgrade", "head"],
+        cwd=str(Path(__file__).resolve().parents[1]), env=env, capture_output=True, text=True,
+    )
+    if result.returncode != 0:
+        pytest.exit(f"alembic upgrade head failed:\n{result.stdout}\n{result.stderr}", returncode=3)
+    yield
+    from app.db import dispose_engines
+
+    await dispose_engines()
+
+
+@pytest_asyncio.fixture
+async def owner_conn():
+    """Owner-role connection (autocommit) for setup, inspection and cleanup only."""
+    engine = _owner_engine()
+    async with engine.connect() as conn:
+        conn = await conn.execution_options(isolation_level="AUTOCOMMIT")
+        yield conn
+    await engine.dispose()
+
+
+@pytest_asyncio.fixture
+async def db_session():
+    """A session as the restricted app role — the role the service runs as."""
+    from app.db import SessionLocal
+
+    async with SessionLocal() as session:
+        yield session
+        await session.rollback()
+
+
+@pytest_asyncio.fixture(autouse=True)
+async def _clean_tables():
+    yield
+    from sqlalchemy import text
+
+    engine = _owner_engine()
+    async with engine.connect() as conn:
+        conn = await conn.execution_options(isolation_level="AUTOCOMMIT")
+        tables = (await conn.execute(text(
+            "SELECT tablename FROM pg_tables WHERE schemaname = 'public' AND tablename <> 'alembic_version'"
+        ))).scalars().all()
+        if tables:
+            # Test-only: the owner lifts the TRUNCATE guard on the audit table for cleanup.
+            # The running service cannot do this (it is not the owner and never holds owner credentials).
+            await conn.execute(text("ALTER TABLE audit_events DISABLE TRIGGER trg_audit_events_no_truncate"))
+            try:
+                await conn.execute(text("TRUNCATE " + ", ".join(f'"{t}"' for t in tables) + " CASCADE"))
+            finally:
+                await conn.execute(text("ALTER TABLE audit_events ENABLE TRIGGER trg_audit_events_no_truncate"))
+    await engine.dispose()
+
+
+# --------------------------------------------------------------------------- keys
+
+
+class IssuedKey:
+    def __init__(self, raw: str, id, member_id):
+        self.raw, self.id, self.member_id = raw, id, member_id
+
+
+async def _issue(role_name: str, member_kind: str | None = None, name: str = "Test Member – TEST ONLY"):
+    from app.auth.models import ApiKey, KeyRole, generate_api_key
+    from app.db import SessionLocal
+    from app.members.models import Member, MemberKind
+
+    async with SessionLocal() as session:
+        member_id = None
+        if member_kind:
+            member = Member(kind=MemberKind(member_kind), legal_name=name)
+            session.add(member)
+            await session.flush()
+            member_id = member.id
+        raw, prefix, digest = generate_api_key()
+        key = ApiKey(role=KeyRole(role_name), member_id=member_id, name="fixture",
+                     key_prefix=prefix, key_hash=digest)
+        session.add(key)
+        await session.commit()
+        return IssuedKey(raw, key.id, member_id)
+
+
+@pytest_asyncio.fixture
+async def operator_key():
+    return await _issue("OPERATOR")
+
+
+@pytest_asyncio.fixture
+async def member_key():
+    return await _issue("MEMBER", "LAB", "Fixture Lab – TEST ONLY")
+
+
+@pytest_asyncio.fixture
+async def make_member_key():
+    async def _make(kind: str = "CLINIC", name: str = "Fixture Clinic – TEST ONLY"):
+        return await _issue("MEMBER", kind, name)
+    return _make

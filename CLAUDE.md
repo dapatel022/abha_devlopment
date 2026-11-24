@@ -1,0 +1,128 @@
+# Neutral Health Order Network (working folder name: `abha_connection`)
+
+A neutral middle layer for India. A doctor or clinic sends a lab, pharmacy or imaging order through the
+network to the place the patient chooses; the patient carries nothing; status and results come back to the
+doctor and the patient, and — if the patient agrees — into the patient's ABHA health record through ABDM.
+
+**This is a separate business and a separate codebase from the EHR in `../online-clinic`.**
+
+---
+
+## CURRENT STATE (update this section as it changes)
+
+- **2026-11-19:** Folder created. Research is written up in `docs/research/`. **Nothing is built.**
+- **2026-11-21:** The owner confirmed **labs as the first release** and that the goal is to **build a complete
+  working ecosystem first** (test labs + the owner's EHR + the owner's family app) before approaching real labs.
+- **2026-11-23:** **Design APPROVED:** `docs/superpowers/specs/2026-11-23-lab-order-network-design.md`
+  (release 1 = labs, build approach A, FastAPI + PostgreSQL backend, React web app). Building follows the
+  build plan in `docs/superpowers/plans/`, one step at a time, each checked by the reviewer agent.
+- **2026-11-23: Plan 01 (foundation) built, reviewed (3 rounds × 3 independent expert reviewers) and
+  live-checked** — `backend/`, see `backend/README.md`. **Tested:** 295 automated tests against real
+  PostgreSQL; ruff clean; live check `scripts/verify/foundation-check.sh` (12 steps) passed against the
+  running API + worker; API proven to refuse to start as the owner role. **NOT tested:** anything in plans
+  02–08 (not built); behaviour on Linux/production hosting; a fresh-volume run of the Docker init script.
+  **Before plan 02, read `docs/superpowers/plans/plan-01-carry-forward.md`** (obligations and open
+  decisions) and `.claude/agent-memory/shared/KNOWN-BUGS.md`. Secrets are split by folder (`.env`,
+  `backend/.env`, `backend/alembic/.env`, `backend/tests/.env`). Nothing is committed.
+- **No ABDM sandbox access yet** — the owner's company applies for it. Steps that need ABDM wait for it.
+- Copying from `../online-clinic/abha-identity-service` and `pharmacy-network-service` is now allowed **as the
+  approved design lists** (read only there; copy, never link).
+
+**Start every session by reading the approved design, then `docs/CONVERSATION-SUMMARY-2026-11-21.md`, then the
+current build plan.**
+
+---
+
+## SEPARATION FROM THE EHR (non-negotiable)
+
+1. **Never import, call into, or edit anything in `../online-clinic`** from this project.
+2. **The EHR is a customer, not a parent.** It reaches this network only through the public API — the
+   same door every other clinic software and the family app use. No private shortcut, ever. A private
+   shortcut is the end of "neutral".
+3. **Own everything:** own git repository, own database, own keys, own containers, own ports. This must
+   run with the EHR switched off.
+4. **Code that will move here later** (copy, do not link): `pharmacy-network-service` and
+   `abha-identity-service` in the EHR folder. Copy them only when the approved design calls for it.
+   Known gaps to fix on arrival are listed in `docs/research/05-existing-pharmacy-and-abha-services.md`
+   (US-shaped pharmacy fields, no Indian drug licence field, one shared API key, no ABDM gateway).
+5. **EHR rules are reference only.** `docs/reference/from-ehr/` holds the EHR's `CLAUDE.md` and its
+   anti-pattern list for the lessons in them. Its service table, ports, logins, keys and Kong routes
+   describe a different system.
+
+---
+
+## PRODUCT RULES (these come from Indian law and from being neutral)
+
+1. **The patient chooses** the lab, pharmacy or imaging centre. The doctor may suggest; the patient decides.
+2. **No paid ranking.** Search and listing order can never be bought.
+3. **No money to doctors per order.** The medical council bans referral commissions.
+4. **Explicit patient consent before a prescription goes to a pharmacy**, and the consent is recorded.
+5. **Never sell medicines.** Route to licensed pharmacies only; online pharmacy rules are unsettled.
+6. **Ultrasound is not a normal order.** It falls under a separate law (PCPNDT) with a mandatory form.
+7. **Never store Aadhaar numbers.** Store the ABHA number only protected (keyed digest + encrypted value
+   + mask), the way `abha-identity-service` already does.
+8. **Consent decides what flows into ABHA.** Nothing is pushed to a patient's record without it.
+9. **The core must work with ABDM and UHI switched off.** They are connectors, not foundations.
+10. **Never sell or share patient data.**
+
+Anything touching fees, commissions or pharmacy sales needs a healthcare lawyer's view before it ships.
+
+---
+
+## ENGINEERING RULES (carried over from the EHR because they are general)
+
+**Evidence before "done"**
+1. Never say "done" without testing. If it was not run, say "built but NOT tested".
+2. Test the write path, not just the display. Fill → save → read the stored value back.
+3. Test through the real path (the public API, as a member would call it), not a private back door.
+4. Show the command, the status code and the response for every claim.
+5. Be exact about coverage: "Tested: X, Y. NOT tested: Z."
+6. HTTP 200 is not proof. Inspect the stored values: is each field *correct*, or merely non-null?
+7. An empty table usually means the write path is broken, not that there is no data.
+
+**Code**
+8. `datetime.now(timezone.utc)` always; never `datetime.utcnow()`. Columns are `DateTime(timezone=True)`.
+9. Every query is scoped to the calling member/tenant, taken from the authenticated key — never from the request body.
+10. Events are published through a transactional outbox, in the same transaction as the change. `flush()` before reading a new record's id.
+11. Literal routes before `/{id}` routes.
+12. No patient data in logs — record ids only.
+13. Secrets never go in git. `.env` files are ignored and blocked by the commit hook; only `.env.example` is allowed.
+14. A public, unauthenticated endpoint must be rate-limited at the proxy, not by trusting a forwarded header.
+15. Curl the real endpoint before writing code against it. Never guess a field name.
+
+**Process**
+16. One design document, approved by the owner, before any building (`docs/superpowers/specs/`).
+17. Ask the owner before granting any permission, role or access that was not explicitly approved.
+18. Commit only when asked. Never commit on the owner's behalf by default.
+19. After every bug fix: write down why it broke, look for the same pattern elsewhere, and add it to
+    `.claude/agent-memory/shared/DONT-DO.md` or `KNOWN-BUGS.md`.
+20. Write for a non-specialist owner: plain language, the answer first, numbers with their units.
+
+---
+
+## WHAT IS IN THIS FOLDER
+
+| Path | What it is |
+|------|------------|
+| `docs/CONVERSATION-SUMMARY-2026-11-21.md` | Everything decided so far, marked as owner-confirmed, proposed, fact or unconfirmed. **Read first.** |
+| `docs/research/` | All research so far. Start with its `README.md`. |
+| `docs/superpowers/specs/` | Design documents (approved: `2026-11-23-lab-order-network-design.md`). |
+| `docs/superpowers/plans/` | Build plans, one per design step (plan 01 = foundation). |
+| `backend/` | The order network service (FastAPI + PostgreSQL). Start with `backend/README.md`. |
+| `docs/reference/from-ehr/` | The EHR's rules and anti-pattern list. Reference only. |
+| `.claude/agents/` | Five working agents (backend, frontend, devops, reviewer, test-suite), copied from the EHR with a project-context note at the top of each. |
+| `.claude/skills/clinical-frontend-patterns/` | Healthcare UI safety patterns. |
+| `.claude/agent-memory/shared/` | This project's own `DONT-DO.md` (lessons from real bugs) and `KNOWN-BUGS.md` (open items, NB-xxx). |
+| `scripts/verify/` | `foundation-check.sh` (working live check) plus EHR templates not yet adapted. See its `README.md`. |
+| `scripts/git-hooks/pre-commit` | Blocks committing `.env` secrets and `datetime.utcnow()`. Installed into `.git/hooks`. |
+| `tmp/HANDOFF-TEMPLATE.md` | The form a builder agent fills in for the reviewer agent. |
+
+## HOW WORK IS DONE HERE
+
+```
+Research → Design document (owner approves) → Plan → Build one piece at a time
+→ Reviewer agent checks it independently → Fix → Record what was learned
+```
+
+Builder agents (backend, frontend, devops) implement and hand off. The reviewer agent tests
+independently and never takes the builder's word for it.

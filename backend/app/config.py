@@ -1,0 +1,158 @@
+"""Service settings (API and worker).
+
+Read from the environment and, for local development, from ``backend/.env``.
+
+★ WHAT THE SERVICE MUST NOT HOLD. The owner role's URL (migrations only) and the
+  database container's passwords never belong to the API or worker: the owner can
+  disable the audit triggers and drop tables. ``MIGRATION_DATABASE_URL`` is not a
+  setting at all, and outside local/test the service refuses to start if any of
+  those values is present in its environment. Migrations read their own file,
+  ``backend/alembic/.env``. (Round-2 review: an earlier version read the repository
+  .env, which held everything, so "the API has no owner credentials" was false.)
+
+★ THE SERVICE REFUSES TO START without valid keys — and never prints a rejected
+  value: ``hide_input_in_errors``. A key with a trailing newline is the commonest
+  real mistake, and the crash message would otherwise put the key in the log.
+
+★ ``ENVIRONMENT`` has no default. A deployment that forgets it must fail, not run
+  as "local".
+"""
+
+from __future__ import annotations
+
+import os
+import re
+from functools import lru_cache
+from pathlib import Path
+from typing import Annotated, Any, Literal
+
+from cryptography.fernet import Fernet
+from pydantic import field_validator, model_validator
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
+
+BACKEND_ROOT = Path(__file__).resolve().parents[1]
+_HEX_KEY = re.compile(r"[0-9a-f]{64,}")  # used with fullmatch: "$" would accept a trailing newline
+_FORBIDDEN_IN_SERVICE_ENV = ("MIGRATION_DATABASE_URL", "NETWORK_OWNER_PASSWORD", "POSTGRES_PASSWORD")
+
+
+def _env_file() -> Path | None:
+    return None if os.environ.get("ORDER_NETWORK_NO_ENV_FILE") else BACKEND_ROOT / ".env"
+
+
+class ForbiddenServiceSecretError(ValueError):
+    """The service's env file holds a value only migrations or the database container may hold."""
+
+
+def _refuse_owner_values_in_env_file(env_file: Any) -> None:
+    if not env_file or not isinstance(env_file, (str, Path)) or not Path(env_file).exists():
+        return
+    keys = {line.split("=", 1)[0].strip() for line in Path(env_file).read_text().splitlines()
+            if "=" in line and not line.lstrip().startswith("#")}
+    present = sorted(keys & set(_FORBIDDEN_IN_SERVICE_ENV))
+    if present:
+        # Names only — never values.
+        raise ForbiddenServiceSecretError(
+            f"{env_file} must not contain {', '.join(present)}: those belong to backend/alembic/.env "
+            "or the repository-root .env, never to the API or worker.")
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=_env_file(), env_file_encoding="utf-8", extra="ignore",
+                                      hide_input_in_errors=True)
+
+    ENVIRONMENT: Literal["local", "test", "staging", "production"]
+    SERVICE_NAME: str = "order-network"
+
+    #: The restricted role (network_app). The only database credential the service holds.
+    DATABASE_URL: str
+
+    #: Keyed digest for equality lookups of identifiers (ABHA, phone). 32+ random bytes, hex.
+    PII_HMAC_KEY: str
+    PII_HMAC_KEY_PREVIOUS: str | None = None
+    #: Fernet key for reading identifiers back.
+    PII_ENCRYPTION_KEY: str
+    PII_ENCRYPTION_KEY_PREVIOUS: str | None = None
+    #: Keyed references to people in the APPEND-ONLY audit trail (crypto.subject_ref).
+    #: Rotating it: move the old key to AUDIT_REF_KEYS_RETIRED (kept while its audit rows
+    #: must stay findable)...
+    AUDIT_REF_KEY: str
+    #: Every audit-reference key ever retired, comma-separated. Audit rows are append-only
+    #: and can never be re-keyed, so a retired key is kept for as long as any row made with
+    #: it must stay findable — not just the most recent one.
+    AUDIT_REF_KEYS_RETIRED: Annotated[list[str], NoDecode] = []
+
+    #: ABDM is a connector, not a foundation: the core works with it off.
+    ABDM_ENABLED: bool = False
+
+    DB_POOL_SIZE: int = 5
+    DB_MAX_OVERFLOW: int = 5
+    DB_POOL_TIMEOUT_SECONDS: int = 5
+    DB_STATEMENT_TIMEOUT_MS: int = 10000
+
+    def __init__(self, **values: Any) -> None:
+        _refuse_owner_values_in_env_file(values.get("_env_file", self.model_config.get("env_file")))
+        super().__init__(**values)
+
+    @field_validator("AUDIT_REF_KEYS_RETIRED", mode="before")
+    @classmethod
+    def _split_retired(cls, v: object) -> object:
+        if isinstance(v, str):
+            return [part.strip() for part in v.split(",") if part.strip()]
+        return v
+
+    @field_validator("AUDIT_REF_KEYS_RETIRED")
+    @classmethod
+    def _retired_keys_are_strong(cls, v: list[str]) -> list[str]:
+        for key in v:
+            cls._hmac_key_is_strong(key)
+        return v
+
+    @field_validator("PII_HMAC_KEY_PREVIOUS", "PII_ENCRYPTION_KEY_PREVIOUS", mode="before")
+    @classmethod
+    def _empty_is_none(cls, v: object) -> object:
+        return None if v == "" else v
+
+    @field_validator("PII_HMAC_KEY", "PII_HMAC_KEY_PREVIOUS", "AUDIT_REF_KEY")
+    @classmethod
+    def _hmac_key_is_strong(cls, v: str | None) -> str | None:
+        if v is None:
+            return v
+        if not _HEX_KEY.fullmatch(v):
+            raise ValueError("must be at least 32 random bytes written as lowercase hex (64+ characters), "
+                             "e.g. python3 -c \"import secrets;print(secrets.token_hex(32))\"")
+        return v
+
+    @field_validator("PII_ENCRYPTION_KEY", "PII_ENCRYPTION_KEY_PREVIOUS")
+    @classmethod
+    def _encryption_key_is_fernet(cls, v: str | None) -> str | None:
+        if v is None:
+            return v
+        if v != v.strip():
+            raise ValueError("key must not have surrounding whitespace")
+        try:
+            Fernet(v.encode("utf-8"))
+        except Exception as exc:
+            raise ValueError("not a valid Fernet key") from exc
+        return v
+
+    @model_validator(mode="after")
+    def _keys_are_distinct_and_service_env_is_clean(self) -> Settings:
+        pairs = [("PII_HMAC_KEY_PREVIOUS", self.PII_HMAC_KEY_PREVIOUS, self.PII_HMAC_KEY),
+                 ("PII_ENCRYPTION_KEY_PREVIOUS", self.PII_ENCRYPTION_KEY_PREVIOUS, self.PII_ENCRYPTION_KEY)]
+        for name, previous, current in pairs:
+            if previous is not None and previous == current:
+                raise ValueError(f"{name} must differ from the current key")
+        if self.AUDIT_REF_KEY in {self.PII_HMAC_KEY, self.PII_HMAC_KEY_PREVIOUS}:
+            raise ValueError("AUDIT_REF_KEY must differ from the PII_HMAC keys")
+        if self.AUDIT_REF_KEY in self.AUDIT_REF_KEYS_RETIRED:
+            raise ValueError("AUDIT_REF_KEY must not also be listed as retired")
+        if self.ENVIRONMENT in ("staging", "production"):
+            present = [n for n in _FORBIDDEN_IN_SERVICE_ENV if os.environ.get(n)]
+            if present:
+                raise ValueError(f"the service must not run with {', '.join(present)} in its environment")
+        return self
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()
