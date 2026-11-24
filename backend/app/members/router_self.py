@@ -12,10 +12,11 @@ import uuid
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel
 
-from app.auth.deps import AdminRole, MemberOnboardingCaller, session_write_guard
+from app.auth.deps import AdminRole, MemberOnboardingCaller, NewBusinessCaller, session_write_guard
 from app.db import DbSession
 from app.idempotency import IdempotencyDep
-from app.members import service
+from app.members import authorisations, service
+from app.members.authorisations import AuthorisationCreate, AuthorisationList, AuthorisationOut
 from app.members.profile import (
     DoctorCreate,
     DoctorOut,
@@ -93,3 +94,26 @@ async def revoke_membership(membership_id: uuid.UUID, caller: MemberOnboardingCa
     allowed, even while PENDING or suspended."""
     membership = await people.revoke_membership(db, caller, caller.member_id, membership_id)
     return {"id": str(membership.id), "revoked_at": membership.revoked_at.isoformat()}
+
+
+@router.get("/app-authorisations", response_model=AuthorisationList)
+async def my_app_authorisations(caller: MemberOnboardingCaller, db: DbSession):
+    """A clinic sees the apps it authorised; an app sees the clinics that authorised it."""
+    items = await authorisations.list_for(db, caller.member_id, caller.member_kind)
+    return AuthorisationList(items=[AuthorisationOut.model_validate(a) for a in items])
+
+
+@router.post("/app-authorisations", status_code=201, response_model=AuthorisationOut)
+async def authorise_app(body: AuthorisationCreate, caller: NewBusinessCaller, db: DbSession, idem: IdempotencyDep):
+    """Let an app place orders in this clinic's name (new business: approved and not suspended)."""
+    if (replay := await idem.begin(caller, body)) is not None:
+        return replay
+    authorisation = await authorisations.grant(db, caller, caller.member_id, body.app_member_id)
+    return await idem.finish(201, AuthorisationOut.model_validate(authorisation))
+
+
+@router.post("/app-authorisations/{authorisation_id}/revoke", response_model=AuthorisationOut)
+async def revoke_app_authorisation(authorisation_id: uuid.UUID, caller: MemberOnboardingCaller, db: DbSession):
+    """Withdrawing an authorisation is always allowed (even while PENDING or suspended)."""
+    return AuthorisationOut.model_validate(
+        await authorisations.revoke(db, caller, caller.member_id, authorisation_id))

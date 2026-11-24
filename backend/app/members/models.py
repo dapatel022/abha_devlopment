@@ -246,3 +246,29 @@ class Evidence(Base):
                                                  server_default=text("now()"))
 
     __table_args__ = (Index("ix_member_evidence_member", "member_id"),)
+
+
+class AppAuthorisation(Base):
+    """A CLINIC lets an APP member place orders in its (and its doctors') name (design §7.2).
+    Without an active one, an app could place orders in any doctor's name. Revoked, never deleted."""
+    __tablename__ = "app_authorisations"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4,
+                                          server_default=text("gen_random_uuid()"))
+    clinic_member_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("members.id", ondelete="RESTRICT"), nullable=False)
+    app_member_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("members.id", ondelete="RESTRICT"), nullable=False)
+    granted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_now,
+                                                 server_default=text("now()"))
+    granted_by_actor_type: Mapped[str] = mapped_column(String(16), nullable=False)
+    granted_by: Mapped[str] = mapped_column(String(128), nullable=False)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    revoked_by: Mapped[str | None] = mapped_column(String(128), nullable=True)
+
+    __table_args__ = (
+        CheckConstraint("clinic_member_id <> app_member_id", name="ck_app_authorisations_distinct"),
+        Index("uq_app_authorisations_active", "clinic_member_id", "app_member_id", unique=True,
+              postgresql_where=text("revoked_at IS NULL")),
+        Index("ix_app_authorisations_app", "app_member_id"),
+    )

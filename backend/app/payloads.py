@@ -198,6 +198,18 @@ class InviteAcceptedDetail(Payload):
     invite_id: uuid.UUID
 
 
+class AuthorisationGrantedDetail(Payload):
+    authorisation_id: uuid.UUID
+    clinic_member_id: uuid.UUID
+    app_member_id: uuid.UUID
+
+
+class AuthorisationRevokedDetail(Payload):
+    authorisation_id: uuid.UUID
+
+
+register_audit("app_authorisation.granted", AuthorisationGrantedDetail)
+register_audit("app_authorisation.revoked", AuthorisationRevokedDetail)
 register_audit("member.invited", MemberInvitedDetail)
 register_audit("member.signed_up", SignedUpDetail)
 register_audit("invite.reissued", InviteChannelDetail)

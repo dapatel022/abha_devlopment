@@ -12,6 +12,7 @@ from app.config import get_settings
 from app.errors import install_error_handlers
 from app.joining.router import router as joining_router
 from app.logging_setup import configure_logging
+from app.members.authorisations import router as authorisations_router
 from app.members.router import router as members_router
 from app.members.router_self import router as members_self_router
 from app.people.router import router as auth_router
@@ -49,6 +50,7 @@ def create_app() -> FastAPI:
     app.include_router(members_self_router)
     app.include_router(auth_router)
     app.include_router(joining_router)
+    app.include_router(authorisations_router)
 
     @app.get("/health", include_in_schema=False)
     async def health() -> dict:
