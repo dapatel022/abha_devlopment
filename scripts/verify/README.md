@@ -4,6 +4,7 @@
 | Script | What it proves |
 |---|---|
 | `foundation-check.sh` | Plan 01 foundation, live: health/ready, member + key lifecycle through the public API, stored values, audit and outbox rows, revocation, database roles and append-only triggers, no values in the PostgreSQL log, no owner/superuser credentials in the API or worker, timestamped route-template access lines. Usage in `backend/README.md`. |
+| `members-join-check.sh` | Plan 02 members join, live: operator invite → worker delivers the locally captured message → link opened twice (not used up) → submitted (channel confirmed) → admin phone-OTP sign-in → evidence → operator approval → accepting switch → can-receive true → suspend (false, profile still readable) → unsuspend → staff invite → staff sign-in → staff refused on writes → sign-out; then reads stored rows back (phones protected, no phone/OTP/token in any table, audit doors) and checks the API and worker logs for leaks. Needs `OPERATOR_KEY`, `API_LOG`, `WORKER_LOG`. |
 
 ## EHR templates (not yet adapted)
 These nine scripts came from the EHR project on 2026-11-19. They are **starting templates, not working

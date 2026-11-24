@@ -18,9 +18,48 @@ Design: `docs/superpowers/specs/2026-11-23-lab-order-network-design.md`.
 - Transactional outbox and a worker process with leases, handler timeouts and retry with backoff.
 - Unexpected errors are logged by class name, SQLSTATE and code location only — never messages or values.
 
-**Not built yet:** user sign-in and dashboards, member details and verification (plan 02), orders,
-results, ABDM, billing. There is no rate limiting yet because there is no public endpoint yet; it
-arrives at the proxy with the first one (plan 02).
+## What exists (plan 02, members join)
+- **Status split:** `verification_status` (PENDING/APPROVED/REJECTED) is separate from suspension
+  (`suspended_at` + reason) and from the member's own channel confirmation (`channel_confirmed_at`).
+  Dependencies: `MemberOnboardingCaller` (own profile; PENDING allowed — R-02), `MemberCaller` (approved;
+  suspended may continue existing work — R-01), `NewBusinessCaller` (approved and not suspended).
+- **India profiles** (design §7.2): address + pincode + state (ISO 3166-2:IN), HFR id; labs: clinical
+  establishment registration, location, opening hours, NABL, the "accepting orders" switch; apps: kind,
+  webhook (https), ABDM client id; clinics: doctors with council registration (+ optional HPR). Changing an
+  identity-bearing field (incl. webhook/ABDM client id) after approval returns the member to PENDING.
+- **Evidence** is metadata only (files arrive with object storage, plan 04) and records its source
+  (MEMBER/OPERATOR); registry lookups (HFR/HPR) are operator-only.
+- **Joining:** operator invites, nominations by approved members, public sign-up; single-use 14-day links
+  (only the SHA-256 stored, never in an API response); opening does not use them up; submitting confirms the
+  channel and creates the first admin. Staff invites by admins; they die if the inviting admin/key is revoked.
+- **People and sign-in:** users (phone/email protected: digest + ciphertext + mask), memberships with roles
+  DOCTOR, CLINIC_STAFF, CLINIC_ADMIN, LAB_STAFF, LAB_ADMIN, OPERATOR; phone-OTP sign-in (6 digits, HMAC only,
+  5 minutes, 5 attempts, single use; the worker issues the code so the request reveals nothing); sessions
+  (`ons_…`, SHA-256 only, 12 hours, sign-out). Dashboard sessions are the second door
+  (`Authorization: Bearer`, `X-Membership-Id` to pick a membership), audited as `DASHBOARD_USER`; staff
+  sessions are read-only on member data (writes need an admin role or the member's key).
+- **Operator:** member detail view, evidence, verification with evidence (member and doctor), suspend /
+  unsuspend, channel revoke (never confirm), invite re-issue, app authorisations.
+- **Live answers, never stored flags:** lab "can receive orders" (§7.3) and "sendable" for clinics, doctors
+  and apps (§7.2), as functions and as a SQL clause for plan 03's lab list.
+- **App-acts-for-clinic** authorisations (grant, list, revoke) and a directory of verified apps.
+- **Messages** (OTP, invites) go through the messaging adapter; the only provider is local capture: the
+  `outgoing_messages` table (body encrypted). Nothing leaves the machine.
+- **Typed audit/outbox payloads** (`app/payloads.py`): one declared schema per action/event type.
+- **Idempotency-Key** (optional) on create endpoints; a replay never returns a secret.
+- **Key rotation** for protected values: `python -m app.cli rotate-pii-keys`.
+
+**Not built yet:** the web app dashboards (plan WEB), catalogue and lab list (plan 03), orders and results
+(plan 04), ABDM, billing; a real SMS/WhatsApp/email provider; retention jobs (KNOWN-BUGS NB-004); doctor
+edits/deactivation; a contact-change flow (ruling P-04).
+
+## Public endpoints and the proxy
+These routes have no authentication and **must** be rate-limited by the reverse proxy, per client address as
+the proxy itself sees it (never `X-Forwarded-For` supplied by the client), with a body-size limit:
+`POST /api/v1/public/sign-up`, `GET|POST /api/v1/public/invites/{token}`, `POST /api/v1/auth/otp/request`,
+`POST /api/v1/auth/otp/verify`. Keep `/ready` off the public proxy. The app's own limits are database-backed
+and keyed on the protected destination (3 OTP requests per number per 15 minutes, 10 per day; 3 sign-ups per
+destination per day; 100 public sign-ups per hour overall). No proxy exists yet (no hosting).
 
 ## Where secrets live (one folder each; every `.env` is git-ignored)
 | File | Read by | Holds |
@@ -56,9 +95,11 @@ strings); the app writes timestamped access lines with route templates only.
 On startup the API checks which database role it is connected as and refuses to run as the owner,
 a superuser, or any role that can create objects or owns tables. Request bodies over 1 MB are refused (413).
 ```
-Every operator (admin) request must send `X-Actor-Id` naming the person, e.g. `ops:asha`.
-Members whose status is PENDING can only call `GET /api/v1/members/me`; every other member route
-requires APPROVED. Keys of SUSPENDED or REJECTED members are refused everywhere.
+Every operator (admin) request made with an operator API key must send `X-Actor-Id` naming the person, e.g.
+`ops:asha`. Operator dashboard users (`python -m app.cli create-operator-user --full-name … --phone … --actor …`)
+sign in by phone OTP instead and are recorded by their user id.
+PENDING members may only see and complete their own profile (R-02); SUSPENDED members may continue
+existing work but start nothing new (R-01); REJECTED members are refused everywhere.
 OpenAPI (public routes only): `/api/v1/openapi.json`. Interactive `/docs` only in local/test.
 
 ## Operating the outbox
@@ -68,17 +109,27 @@ Delivery is at-least-once. Failed events are retried with backoff for more than 
 .venv/bin/python -m app.cli outbox-requeue [--event-type member.created]
 ```
 
+## Local message capture
+```bash
+.venv/bin/python -m app.cli messages-list [--to PHONE|EMAIL]   # captured messages, masks only
+.venv/bin/python -m app.cli messages-show MESSAGE_ID           # one message's text (local/test only)
+```
+
 ## Test
 ```bash
 .venv/bin/pytest            # needs all four .env files; rebuilds order_network_test from the migrations
-OPERATOR_KEY=... API_LOG=api.log ../scripts/verify/foundation-check.sh   # live check; API + worker running
+# live checks; API (logging to api.log) and worker (logging to worker.log) running:
+OPERATOR_KEY=... API_LOG=api.log ../scripts/verify/foundation-check.sh
+OPERATOR_KEY=... API_LOG=api.log WORKER_LOG=worker.log ../scripts/verify/members-join-check.sh
 ```
+Stop the API and worker after a live check (DONT-DO #16).
 The suite refuses to run unless the test database names end in `_test` and differ from the real one.
 
 ## Rotating keys
 - `PII_HMAC_KEY` / `PII_ENCRYPTION_KEY`: put the old value in `*_PREVIOUS`, the new one in the live
-  variable, restart. Reads try both; writes use only the new key. The conversion script for stored
-  rows arrives with the first table that stores protected values (plan 02).
+  variable, restart API and worker. Reads try both; writes use only the new key. Then
+  `python -m app.cli rotate-pii-keys --dry-run`, `rotate-pii-keys`, and `rotate-pii-keys --verify` until it
+  exits 0; only then remove `*_PREVIOUS` and restart. Procedure and reasons: `app/security/rotation.py`.
 - `AUDIT_REF_KEY`: audit rows can never be rewritten, so move the old key into
   `AUDIT_REF_KEYS_RETIRED` (comma-separated) and keep it there for as long as any audit row made
   with it must stay findable. `subject_refs()` checks the current key and every retired one.

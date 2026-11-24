@@ -31,7 +31,7 @@ Branch: `release-1` (from `main` @ ca8e3d6 = plan 01).
 | Plan | Step | Status |
 |---|---|---|
 | 01 | Foundation | DONE (committed ca8e3d6) |
-| 02 | Members join | in progress |
+| 02 | Members join | built, awaiting review (plan `2026-11-24-plan-02-members-join.md`; 504 tests incl. fixes for 7 security-review findings + 1 follow-up; live check `members-join-check.sh` passed) |
 | 03 | Catalogue and lab list | — |
 | 04 | Doctor order → lab → result | — |
 | 05 | Family-ordered tests | — |

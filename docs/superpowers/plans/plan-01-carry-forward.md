@@ -13,7 +13,11 @@ left for a later plan, or needs the owner's decision. **Read this before writing
    (`MemberOnboardingCaller`). Every other member route requires APPROVED by default (`MemberCaller`).
    Confirm this onboarding rule.
 
-## Obligations for plan 02 (members join)
+## Obligations for plan 02 (members join) — STATUS 2026-11-24: built (awaiting review)
+Owner decisions 1–2 above were ruled as R-01/R-02 (`release-1-progress.md`). Status split, typed payloads,
+Idempotency-Key, professional/facility ids kept out of payloads, and the rotation script are built and tested.
+The proxy item is documented (`backend/README.md`, "Public endpoints and the proxy") but no proxy exists yet:
+it moves to "Deployment" below.
 - **Split member status**: identity verification (pending/approved/rejected) separate from suspension, so
   un-suspending does not lose "was approved". One migration.
 - **Typed payload schemas for audit `detail` and outbox `payload`** (allow-list of id/enum/count/timestamp
@@ -42,6 +46,9 @@ left for a later plan, or needs the owner's decision. **Read this before writing
 - Outbox DONE-row retention job.
 
 ## Deployment (whenever hosting is built)
+- Reverse proxy with per-address rate limits and body limits on the public routes listed in
+  `backend/README.md`; `/ready` off the public proxy (carried from plan 02).
+- Retention jobs for otp_challenges, outgoing_messages, idempotency_keys, used invites (KNOWN-BUGS NB-004).
 - Worker `stop_grace_period` ≥ `HANDLER_TIMEOUT_SECONDS` + 10 s.
 - Database connections with TLS (`ssl=verify-full`) outside local; production data stored in India.
 - Secrets via files/secret store, not plain environment; separate roles and passwords for test databases.

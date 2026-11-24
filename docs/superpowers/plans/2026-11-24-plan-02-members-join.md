@@ -477,14 +477,85 @@ release-1-progress.md` (plan 02 → "built, awaiting review"), `plan-01-carry-fo
 
 ---
 
-## Rulings this plan makes (also in `.superpowers/sdd/2026-11-24-plan-02-members-join/progress.md`)
+## Rulings made while building (copied from the git-ignored ledger
+`.superpowers/sdd/2026-11-24-plan-02-members-join/progress.md`)
 
-Every ruling records what — why — cost if wrong; the ledger is the authoritative list. Summary:
-P-01 SUSPENDED rows migrate to APPROVED+suspended. P-02 sendability also requires the clinic's confirmed channel.
-P-03 evidence = metadata only until plan 04. P-04 no secondary contact / no contact change in plan 02. P-05 APP
-members get no dashboard users. P-06 `X-Membership-Id` selects the acting membership. P-07 fixed 12 h sessions, no
-sliding. P-08 Idempotency-Key optional; public sign-up has none. P-09 OTP limits per destination digest (known and
-unknown alike). P-10 identity-bearing edits after approval reset to PENDING. P-11 phone = Indian mobiles only.
-P-12 emails protected like phones. P-13 nominations: LAB or CLINIC only, no preference created. P-14 (security review) webhook/ABDM client id
-changes reset approval. P-15 (security review) evidence records MEMBER/OPERATOR source; registry lookups are
-operator-only. Migrations shifted by one (0011 = evidence source).
+- **P-01 SUSPENDED rows migrate to APPROVED + suspended_at=now (reason OPERATOR_REVIEW).** — "suspended" meant
+  "approved, then withdrawn" (pharmacy model); plan 01 had no route that could suspend an unapproved member.
+  — Cost if wrong: a member that was suspended while still unverified would show as approved-but-suspended;
+  it stays unable to start new business either way.
+- **P-02 Sendability also requires the clinic's contact channel to be confirmed.** — critical results (§4.2a) must
+  be able to reach the clinic; §7.2 lists approval and suspension only. — Cost if wrong: a clinic approved without
+  completing its link cannot send until it does (stricter than the spec).
+- **P-03 Evidence is document METADATA only** (name, type, size, optional sha256) until object storage arrives in
+  plan 04. — §10 puts files in encrypted object storage, which is plan 04 work. — Cost if wrong: operator approvals
+  in the ecosystem phase rest on a described document, not a stored file.
+- **P-04 No secondary contact and no contact-change flow in plan 02.** The confirmed channel is the member's only
+  contact; re-invites go to the destination on record (pharmacy rule). — avoids an unconfirmed second channel and an
+  operator-redirectable link. — Cost if wrong: a member that changes phone number needs a new invite by the operator.
+- **P-05 APP members get no dashboard users.** — §3: the APP door is "API only"; no APP role exists in §7.4.
+  — Cost if wrong: an app company manages its key only through the operator.
+- **P-06 `X-Membership-Id` selects which of a person's memberships a dashboard request acts as**; it can only pick
+  among the signed-in user's own active memberships (never widens scope). Required only when the person has >1.
+  — Cost if wrong: the web app must send one extra header.
+- **P-07 Sessions last a fixed 12 hours, no sliding renewal.** — simplest honest expiry. — Cost if wrong: staff sign
+  in again each shift.
+- **P-08 Idempotency-Key is optional on create endpoints; public sign-up has none** (its answer is a generic 202 and
+  duplicates are bounded by the per-destination limit). Replay of a key-issue request returns 409, never the key.
+  — Cost if wrong: a client that never sends the header can still create duplicates by retrying.
+- **P-09 OTP request limits are counted per protected destination digest, identically for known and unknown
+  numbers** (unknown numbers get a challenge row that can never verify). — no user enumeration, no forwarded-header
+  trust. — Cost if wrong: an attacker can exhaust one person's OTP allowance for 15 minutes.
+- **P-10 Changing identity-bearing details after approval returns the member (or doctor) to PENDING.** — copied from
+  the pharmacy service: an approval must describe the details that exist. — Cost if wrong: a lab that fixes an
+  address typo stops receiving orders until the operator re-approves.
+- **P-11 Phone numbers: Indian mobiles only** (10 digits starting 6–9, stored as +91…). — release 1 is India-only;
+  landlines cannot receive SMS OTPs. — Cost if wrong: a member with only a landline cannot be the channel.
+- **P-12 Email addresses are protected exactly like phone numbers** (digest + ciphertext + mask). — they are personal
+  data of staff; one rule is easier to keep. — Cost if wrong: a little more code.
+- **P-13 Nominations may name a LAB or a CLINIC only and create no preference of any kind.** — §7.1 example; §5
+  neutrality. — Cost if wrong: an app cannot nominate another app.
+- **P-14 (security review 2026-11-24) Changing `webhook_url` or `abdm_client_id` resets an APPROVED member to
+  PENDING**, like every other identity-bearing field. — webhooks will carry order and result data; a new destination
+  must be re-approved before any data goes there. Chosen over "pending URL awaiting approval" because it reuses the
+  one identity-change rule (P-10). — Cost if wrong: an app that rotates its webhook host stops being sendable until
+  the operator re-approves it.
+- **P-15 (security review 2026-11-24) Evidence records its `source` (MEMBER or OPERATOR); registry lookups
+  (HFR_LOOKUP, HPR_LOOKUP) are OPERATOR-only** — a member gets 403 `EVIDENCE_KIND_OPERATOR_ONLY`. Rows from before
+  migration 0011 are marked MEMBER (claims nothing about an operator check). — Cost if wrong: a member cannot attach
+  its own screenshot of a registry page as a "lookup"; it can still attach it as OTHER.
+- Migration numbering shifted by one from the plan: 0011 = evidence source (review fix), 0012 = messages/people/
+  sessions, 0013 = invites, 0014 = app authorisations.
+- **P-16 (security review finding 3) Dashboard sessions are deny-by-default on every write under
+  `/members/me`**: only CLINIC_ADMIN / LAB_ADMIN (or the member's API key) may write, unless a route opts in to more
+  roles with `@write_roles(...)`. A router-level guard enforces it; a test walks every write route. Staff and doctors
+  can read their member's profile but change nothing in plan 02. — Cost if wrong: staff need an admin for routine
+  profile edits (none are routine yet; orders in plan 04 will opt in explicitly).
+- **P-17 (security review finding 4) The OTP request does identical work for every number** (one challenge row with
+  the protected destination, one `otp.requested` outbox event); the WORKER looks the number up and only then
+  generates and sends a code. — no timing or side-effect difference reveals who has an account. — Cost if wrong:
+  sign-in needs the worker running (as all messaging does); the code arrives ~1 s later; `otp_challenges` now holds
+  an encrypted destination, so the rotation script must cover it.
+- Migration numbering now: 0013 = OTP issued by worker (review fix), 0014 = invites, 0015 = app authorisations.
+- Order change: task 8 (app authorisations) was built before task 7, because task 7's sendability needs it.
+- **P-18 (security review finding 5) A public sign-up's message carries no caller text at all; other messages carry
+  the member name cut to 60 characters; and `LegalName` refuses web addresses, domains and email addresses
+  everywhere (create, invite, sign-up, PATCH).** — legal names reach patients (the lab list) as well as messages.
+  Chose refusal (422) over silently dropping the name, so a URL never gets stored. — Cost if wrong: a member whose
+  real legal name contains something domain-like (e.g. "xyz.in Pvt Ltd") must register without it.
+- **P-19 (security review finding 6) All public sign-ups are serialised by one fixed advisory lock** held to commit,
+  so the hourly cap holds exactly. — sign-ups are rare. — Cost if wrong: under a flood, sign-up requests queue
+  behind each other (each takes milliseconds; the proxy limit is the first line anyway).
+- **P-20 (security review finding 7) A staff invite is only as good as the credential that issued it**: redemption
+  re-checks the issuing admin membership (still active, still an admin of that member, person active) or API key
+  (still active, same member); revoking a membership or key withdraws its unused staff invites; admins can list and
+  withdraw pending staff invites. Withdrawal is recorded as `revoked_at`, distinct from `used_at`. — Cost if wrong:
+  when an admin leaves, the people they invited but who had not yet accepted must be invited again.
+- Migration 0016 = invite inviter + revocation (review fix).
+- **P-21 (coordinator ruling on the follow-up to finding 5) A member's name appears in an outbound message only
+  when the member is APPROVED** (an operator checked that legal name) and the NFKC-normalised name passes an
+  allow-list (letters/marks of any script incl. Indic, digits, space, & . , ' - ( ); at most 60 characters; no
+  `label.label`; no run of 7+ digits). Otherwise the fixed template with no member text — the send never fails.
+  Invitee names typed by an admin are never in the message. Consequence: every MEMBER_JOIN message to a new
+  (PENDING) member is the fixed template. — Cost if wrong: invitees see "A member of the health order network"
+  instead of a name until the member is approved, or when its name has unusual characters.

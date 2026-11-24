@@ -83,3 +83,32 @@ describe a different system; copy one here only when it has actually applied to 
 ## 13. Exempting "generated-looking" values in caller input (2026-11-23, round 3)
 - `X-Actor-Id: sr_<digits>` passed because the exemption was by shape. Caller-supplied text gets no
   generated-value exemption (`caller_supplied=True`).
+
+## 14. Trusting a router-level guard to cover every route under a path prefix (2026-11-24, plan 02)
+- **What:** `/members/me/*` writes were made admin-only by a dependency on the `router_self` router. The
+  nomination and staff-invite routes also live under `/members/me` but are declared in `joining/router.py`.
+- **Why it broke:** a router-level dependency guards only that router's routes; the same URL prefix in another
+  router silently bypasses it. Caught by `test_every_write_route_under_members_me_denies_staff_by_default`.
+- **Instead:** add the guard to every route under the prefix, and keep a test that walks ALL app routes by path
+  (FastAPI 0.165 nests included routers: walk `entry.original_router.routes`, not just `app.routes`).
+
+## 15. A negative lookahead after `\s*` in a "no assignment of X" scan (2026-11-24, plan 02)
+- **What:** `re.search(r"channel_confirmed_at\s*=\s*(?!None)")` was meant to find non-None assignments.
+- **Why it broke:** `\s*` backtracks to zero characters, so `= None` matches (the lookahead sees " None").
+  The guard test then flagged a legitimate `= None` (the operator's channel revocation).
+  **Instead:** consume the next real character: `=(?!=)\s*(?!None\b)\S`.
+
+## 16. Leaving the live-check API and worker running after a check (2026-11-23 → 24)
+- **What:** plan 01's live-check uvicorn and worker were still running a day later, on port 8300, with plan 01
+  code. The new API could not bind; the OLD worker would have claimed the new event types and failed them
+  `NO_HANDLER`. **Instead:** stop both processes at the end of every live check (`pkill -TERM -f …`), and check
+  `lsof -ti tcp:8300` before starting.
+
+## 17. Counting a request's work only on the request path, then deciding what to do in it (2026-11-24, plan 02)
+- **What:** the OTP request looked the number up and generated a code only for known users.
+- **Why it broke:** timing and side effects (message row, outbox event) revealed which numbers have accounts.
+  **Instead:** the request does identical work for every input and hands the decision to the worker.
+
+## 18. A rolled-back request transaction undoing a security counter (2026-11-24, plan 02 — designed in, not hit)
+- An OTP attempt counter incremented in the request transaction is rolled back when the request answers 401.
+  Commit the attempt BEFORE raising (`people/service.verify_otp`), and test that it survives the failed request.

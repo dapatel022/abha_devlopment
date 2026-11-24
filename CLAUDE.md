@@ -24,6 +24,15 @@ doctor and the patient, and — if the patient agrees — into the patient's ABH
   **Before plan 02, read `docs/superpowers/plans/plan-01-carry-forward.md`** (obligations and open
   decisions) and `.claude/agent-memory/shared/KNOWN-BUGS.md`. Secrets are split by folder (`.env`,
   `backend/.env`, `backend/alembic/.env`, `backend/tests/.env`). Nothing is committed.
+- **2026-11-24: Plan 02 (members join) built, awaiting independent review** —
+  `docs/superpowers/plans/2026-11-24-plan-02-members-join.md` (rulings P-01..P-21 at its end; R-01/R-02 in
+  `release-1-progress.md`). **Tested:** 504 automated tests against real PostgreSQL (status split, typed audit/outbox
+  payloads, Idempotency-Key, India profiles, doctors, evidence, invites/sign-up/staff invites, phone-OTP sign-in and
+  sessions, operator verification, can-receive/sendable, app authorisations, key rotation, and fixes for 7
+  security-review findings + 1 follow-up); ruff clean; live check `scripts/verify/members-join-check.sh` (19 steps)
+  passed against the running API + worker, and `foundation-check.sh` still passes. **NOT tested:** the web app (not
+  built); a real SMS/WhatsApp/email provider (messages are captured locally only); proxy rate limits (no proxy yet);
+  email-OTP sign-in end to end in the live check (unit-tested only); retention jobs (not built, NB-004); Linux/hosting.
 - **No ABDM sandbox access yet** — the owner's company applies for it. Steps that need ABDM wait for it.
 - Copying from `../online-clinic/abha-identity-service` and `pharmacy-network-service` is now allowed **as the
   approved design lists** (read only there; copy, never link).
