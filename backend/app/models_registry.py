@@ -4,5 +4,6 @@ Add one import line here whenever a new models module is created.
 """
 import app.audit.models
 import app.auth.models
+import app.idempotency
 import app.members.models
 import app.outbox.models  # noqa: F401

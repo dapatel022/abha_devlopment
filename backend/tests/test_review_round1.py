@@ -214,6 +214,7 @@ APP_ROLE_ALLOWLIST = {
     "members": {"SELECT", "INSERT", "UPDATE"},
     "api_keys": {"SELECT", "INSERT"},  # UPDATE only on chosen columns (migration 0007)
     "outbox_events": {"SELECT", "INSERT", "UPDATE", "DELETE"},
+    "idempotency_keys": {"SELECT", "INSERT", "UPDATE", "DELETE"},
 }
 
 

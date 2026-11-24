@@ -8,6 +8,7 @@ from fastapi import APIRouter, Query
 
 from app.auth.deps import MemberOnboardingCaller, OperatorCaller
 from app.db import DbSession
+from app.idempotency import IdempotencyDep
 from app.members import service
 from app.members.models import MemberKind, VerificationStatus
 from app.members.schemas import (
@@ -25,8 +26,10 @@ admin = {"include_in_schema": False}
 
 
 @router.post("/admin/members", **admin, status_code=201, response_model=MemberOut)
-async def create_member(body: MemberCreate, caller: OperatorCaller, db: DbSession):
-    return MemberOut.of(await service.create_member(db, caller, body.kind, body.legal_name))
+async def create_member(body: MemberCreate, caller: OperatorCaller, db: DbSession, idem: IdempotencyDep):
+    if (replay := await idem.begin(caller, body)) is not None:
+        return replay
+    return await idem.finish(201, MemberOut.of(await service.create_member(db, caller, body.kind, body.legal_name)))
 
 
 @router.get("/admin/members", **admin, response_model=MemberPage)
@@ -46,9 +49,13 @@ async def revoke_api_key(key_id: uuid.UUID, caller: OperatorCaller, db: DbSessio
 
 
 @router.post("/admin/members/{member_id}/api-keys", **admin, status_code=201, response_model=ApiKeyIssued)
-async def issue_api_key(member_id: uuid.UUID, body: ApiKeyCreate, caller: OperatorCaller, db: DbSession):
+async def issue_api_key(member_id: uuid.UUID, body: ApiKeyCreate, caller: OperatorCaller, db: DbSession,
+                        idem: IdempotencyDep):
+    if (replay := await idem.begin(caller, body)) is not None:
+        return replay
     key, raw = await service.issue_key(db, caller, member_id, body.name)
-    return ApiKeyIssued(id=key.id, key=raw, key_prefix=key.key_prefix, created_at=key.created_at)
+    issued = ApiKeyIssued(id=key.id, key=raw, key_prefix=key.key_prefix, created_at=key.created_at)
+    return await idem.finish(201, issued, secret_fields=("key",))
 
 
 @router.get("/members/me", response_model=MemberOut)
