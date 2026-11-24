@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import hashlib
 import secrets
+import unicodedata
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -92,10 +93,11 @@ async def issue_invite(db: AsyncSession, actor: Any, *, purpose: InvitePurpose, 
     await db.flush()
     link = f"{settings.PUBLIC_WEB_BASE_URL.rstrip('/')}/join/{raw}"
     days = settings.INVITE_TTL_DAYS
-    # ★ Security review finding 5: a PUBLIC sign-up's message carries NO caller-supplied text (else our
-    #   sender relays anyone's words to any number). Other messages carry the member's name only
-    #   shortened, and LegalName already refuses links, domains and email addresses.
-    name = None if actor.actor_type == "PUBLIC" else message_name(member.legal_name)
+    # ★ Security review finding 5 + follow-up: a message carries a member's name ONLY when an operator has
+    #   APPROVED that member (i.e. checked the legal name) and the name passes ``message_name``'s allow-list;
+    #   otherwise the fixed template with no member text. Never any text typed by the caller of this request
+    #   (public sign-up, invitee names typed by an admin). Refusal never fails the send.
+    name = message_name(member)
     if purpose == InvitePurpose.MEMBER_JOIN:
         template = MessageTemplate.MEMBER_INVITE
         who = f" as {name}" if name else ""
@@ -103,7 +105,7 @@ async def issue_invite(db: AsyncSession, actor: Any, *, purpose: InvitePurpose, 
                 f"and complete your details. The link works once and expires in {days} days.")
     else:
         template = MessageTemplate.STAFF_INVITE
-        who = name or "A member"
+        who = name or "A member of the health order network"
         body = (f"{who} has added you to the health order network. Open {link} to accept. "
                 f"The link works once and expires in {days} days.")
     await queue_message(db, template=template, channel=channel, destination=destination, body=body)
@@ -111,13 +113,37 @@ async def issue_invite(db: AsyncSession, actor: Any, *, purpose: InvitePurpose, 
 
 
 MESSAGE_NAME_MAX = 60
+_NAME_PUNCTUATION = frozenset(" &.,'-()")
 
 
-def message_name(name: str | None) -> str | None:
-    """A member name as it may appear in an outbound message: at most 60 characters."""
-    if not name:
+def _allowed_char(ch: str) -> bool:
+    """Letters and combining marks of any script (Indic vowel signs are marks), decimal digits, and
+    a few punctuation characters. Everything else — underscores, slashes, colons, look-alike dots,
+    invisible characters — is refused."""
+    return ch in _NAME_PUNCTUATION or unicodedata.category(ch)[0] in ("L", "M") or unicodedata.category(ch) == "Nd"
+
+
+def _looks_like_domain_or_number(name: str) -> bool:
+    for i, ch in enumerate(name):
+        if ch == "." and 0 < i < len(name) - 1 and name[i - 1].isalnum() and name[i + 1].isalnum():
+            return True  # label.label
+    run = 0
+    for ch in name:
+        run = run + 1 if unicodedata.category(ch) == "Nd" else 0
+        if run >= 7:
+            return True  # phone-like digit run
+    return False
+
+
+def message_name(member: Member) -> str | None:
+    """The member's name as it may appear in an outbound message, or None for the fixed template."""
+    if member.verification_status != VerificationStatus.APPROVED or not member.legal_name:
         return None
-    return name if len(name) <= MESSAGE_NAME_MAX else name[:MESSAGE_NAME_MAX - 3] + "…"
+    name = unicodedata.normalize("NFKC", member.legal_name).strip()
+    if (not name or len(name) > MESSAGE_NAME_MAX or not all(_allowed_char(ch) for ch in name)
+            or _looks_like_domain_or_number(name)):
+        return None
+    return name
 
 
 def _token_shape_ok(raw: str) -> bool:

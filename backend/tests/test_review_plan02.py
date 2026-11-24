@@ -153,15 +153,78 @@ async def test_ordinary_names_with_dots_are_allowed(client, operator_key, name):
     assert r.status_code == 201, r.text
 
 
-async def test_operator_invite_message_shortens_long_names(client, operator_key):
+async def test_invite_to_an_unverified_member_names_no_one(client, operator_key):
+    """Follow-up ruling: a member's name appears in a message only once an operator has APPROVED it."""
     from tests.test_people import latest_message_body
-    name = "Very Long Diagnostics " * 10
-    r = await client.post("/api/v1/admin/invites", json={"kind": "LAB", "legal_name": name.strip(),
+    r = await client.post("/api/v1/admin/invites", json={"kind": "LAB", "legal_name": "Pending Name Lab – TEST ONLY",
                                                          "channel": "SMS", "destination": "9000003004"},
                           headers={"X-API-Key": operator_key.raw, "X-Actor-Id": "ops:test"})
     assert r.status_code == 201
     body = await latest_message_body("+919000003004")
-    assert name.strip()[:60] not in body and name.strip()[:57] in body
+    assert "Pending Name" not in body and "/join/oni_" in body
+
+
+# ---------------------------------------------------------------- follow-up to finding 5: names only when approved
+async def _staff_invite_body(client, owner_conn, make_member_key, legal_name, approve=True):
+    """Issue a staff invite and return the message text. The name is set behind the validator's back,
+    as an older row or a future code path might hold it."""
+    from tests.test_people import latest_message_body
+    lab = await make_member_key("LAB", "Placeholder Lab – TEST ONLY")
+    await owner_conn.execute(text("UPDATE members SET legal_name = :n, verification_status = :v WHERE id = :id"),
+                             {"n": legal_name, "v": "APPROVED" if approve else "PENDING", "id": lab.member_id})
+    if approve:
+        r = await client.post("/api/v1/members/me/staff-invites", json=STAFF, headers={"X-API-Key": lab.raw})
+        assert r.status_code == 201, r.text
+    else:  # an unverified member cannot invite staff through the API; call the service as a later path might
+        from app.audit.service import Actor
+        from app.db import SessionLocal
+        from app.joining.models import InvitePurpose
+        from app.joining.service import issue_invite
+        from app.members.models import Channel, Member
+        async with SessionLocal() as s:
+            member = await s.get(Member, lab.member_id)
+            await issue_invite(s, Actor("CLI", "ops:test"), purpose=InvitePurpose.STAFF_JOIN, member=member,
+                               channel=Channel.SMS, destination="+919000005003", role="LAB_STAFF")
+            await s.commit()
+    return await latest_message_body("+919000005003")
+
+
+async def test_unverified_members_name_is_never_sent(client, owner_conn, make_member_key):
+    body = await _staff_invite_body(client, owner_conn, make_member_key, "Claim Prize Reply YES", approve=False)
+    assert "Claim" not in body and body.startswith("A member of the health order network")
+
+
+async def test_approved_members_name_is_sent(client, owner_conn, make_member_key):
+    body = await _staff_invite_body(client, owner_conn, make_member_key, "Sahyadri Diagnostics (Pune) & Co.")
+    assert body.startswith("Sahyadri Diagnostics (Pune) & Co. has added you")
+
+
+@pytest.mark.parametrize("name", [
+    "Visit evil.example",                 # label.label
+    "Visit evil．example",                 # full-width dot (NFKC → ".")
+    "Visit evil。example",                 # ideographic full stop: not an allowed character
+    "Call 9876543 now",                   # 7+ digits
+    "Lab_with_underscores",               # not an allowed character
+    "x" * 61,                             # too long
+    "Pay at evil . example",              # allowed: spaced dots are not a domain...
+])
+async def test_unsafe_approved_names_fall_back_to_the_fixed_template(client, owner_conn, make_member_key, name):
+    body = await _staff_invite_body(client, owner_conn, make_member_key, name)
+    if name == "Pay at evil . example":
+        assert body.startswith(name)  # ...and it is only ever an operator-approved legal name
+    else:
+        assert body.startswith("A member of the health order network"), body
+        assert name not in body
+
+
+async def test_indic_names_are_allowed(client, owner_conn, make_member_key):
+    body = await _staff_invite_body(client, owner_conn, make_member_key, "सह्याद्री डायग्नोस्टिक्स")
+    assert body.startswith("सह्याद्री डायग्नोस्टिक्स has added you")
+
+
+async def test_invitee_name_typed_by_an_admin_is_not_in_the_message(client, owner_conn, make_member_key):
+    body = await _staff_invite_body(client, owner_conn, make_member_key, "Sahyadri Diagnostics")
+    assert "Sam Staff" not in body
 
 
 # ---------------------------------------------------------------- finding 6: the global sign-up cap holds
