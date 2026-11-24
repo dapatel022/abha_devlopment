@@ -1,0 +1,41 @@
+# Release 1 — build progress and rulings
+
+The owner said on 2026-11-24: "keep going until it finishes … you have all permission under this folder".
+So plans 02–08 are built one after another without stopping, and the decisions the owner had not yet made
+are ruled here with the safest default. **Every ruling can be reversed by the owner.**
+Each plan: written → built (TDD, real PostgreSQL) → reviewed by 3 independent expert reviewers → fixed,
+up to 3 rounds or until a round finds no Critical/Important issue.
+
+Branch: `release-1` (from `main` @ ca8e3d6 = plan 01).
+
+## Owner decisions ruled on the owner's behalf (2026-11-24)
+- **R-01 Suspended members.** Suspension stops NEW business only: a suspended lab receives no new orders
+  and a suspended clinic/app sends no new orders. Work already in progress continues — a suspended lab can
+  still update and report orders it already accepted (including critical results), and a suspended clinic can
+  still read its past results and acknowledge critical alerts. *Why:* design §9.2 "never switch off anything
+  a patient or doctor relies on"; a stranded critical result is a patient-safety failure.
+  *Cost if wrong:* a suspended member can still touch its own existing orders (never new ones).
+- **R-02 PENDING members.** Confirmed: a PENDING member holds a key/sign-in but can only see and complete
+  its own profile (and evidence) until the operator approves it. REJECTED members are refused everywhere.
+  *Cost if wrong:* onboarding is slightly stricter than needed.
+- **R-03 Plan 06 (ABDM sandbox) waits for sandbox access** (design §8.2). Release 1 is built with the ABDM
+  switch OFF; the patient's "add to my ABHA record" agreement is still asked and recorded per order (plan 04)
+  so nothing changes when the connector arrives.
+- **R-04 Plan 08 (ecosystem test) cannot change the owner's EHR** (`CLAUDE.md` separation rule 1). It uses a
+  small simulator client that calls the public API exactly as the EHR and the family app would. Connecting the
+  real EHR is the owner's step, on the EHR side.
+- **R-05 Web app** (React + TypeScript) is built as its own plan after the backend steps it needs, calling only
+  the public API.
+
+## Plans
+| Plan | Step | Status |
+|---|---|---|
+| 01 | Foundation | DONE (committed ca8e3d6) |
+| 02 | Members join | in progress |
+| 03 | Catalogue and lab list | — |
+| 04 | Doctor order → lab → result | — |
+| 05 | Family-ordered tests | — |
+| 06 | ABDM sandbox | WAITING for sandbox access (R-03) |
+| 07 | Money | — |
+| WEB | Web app dashboards | — |
+| 08 | Ecosystem test (simulators) | — |
