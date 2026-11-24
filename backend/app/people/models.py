@@ -1,0 +1,128 @@
+"""People who sign in to dashboards, their memberships, OTP challenges and sessions.
+
+★ A PERSON IS NOT A MEMBER. A person (``users``) may belong to several members with a role in
+  each (``memberships``, design §7.4); the dashboard request names which one it acts as.
+★ Phone numbers and emails are protected values (app/security/contacts.py), never plain.
+★ OTP codes are stored only as an HMAC; session tokens only as SHA-256. Neither is ever logged.
+★ Nothing here is deleted by the service: memberships and sessions are revoked, users deactivated.
+"""
+
+from __future__ import annotations
+
+import enum
+import uuid
+from datetime import datetime, timezone
+
+from sqlalchemy import Boolean, CheckConstraint, DateTime, ForeignKey, Index, Integer, String, Text, text
+from sqlalchemy import Enum as SAEnum
+from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy.orm import Mapped, mapped_column
+
+from app.db import Base
+from app.members.models import Channel, MemberKind
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+class UserRole(enum.StrEnum):
+    DOCTOR = "DOCTOR"
+    CLINIC_STAFF = "CLINIC_STAFF"
+    CLINIC_ADMIN = "CLINIC_ADMIN"
+    LAB_STAFF = "LAB_STAFF"
+    LAB_ADMIN = "LAB_ADMIN"
+    OPERATOR = "OPERATOR"
+
+
+#: Roles a membership may hold in each kind of member (design §7.4). APP members have no
+#: dashboard users (ruling P-05: the APP door is API only). Roles beyond these need the owner.
+ROLES_BY_KIND: dict[MemberKind, frozenset[UserRole]] = {
+    MemberKind.CLINIC: frozenset({UserRole.DOCTOR, UserRole.CLINIC_STAFF, UserRole.CLINIC_ADMIN}),
+    MemberKind.LAB: frozenset({UserRole.LAB_STAFF, UserRole.LAB_ADMIN}),
+    MemberKind.APP: frozenset(),
+}
+ADMIN_ROLES = frozenset({UserRole.CLINIC_ADMIN, UserRole.LAB_ADMIN})
+
+
+class User(Base):
+    __tablename__ = "users"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4,
+                                          server_default=text("gen_random_uuid()"))
+    full_name: Mapped[str] = mapped_column(String(120), nullable=False)
+    phone_digest: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
+    phone_encrypted: Mapped[str] = mapped_column(Text, nullable=False)
+    phone_mask: Mapped[str] = mapped_column(String(16), nullable=False)
+    email_digest: Mapped[str | None] = mapped_column(String(64), nullable=True, unique=True)
+    email_encrypted: Mapped[str | None] = mapped_column(Text, nullable=True)
+    email_mask: Mapped[str | None] = mapped_column(String(260), nullable=True)
+    hmac_key_fp: Mapped[str] = mapped_column(String(16), nullable=False)
+    enc_key_fp: Mapped[str] = mapped_column(String(16), nullable=False)
+    phone_confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default=text("true"))
+    last_sign_in_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_now,
+                                                 server_default=text("now()"))
+
+
+class Membership(Base):
+    __tablename__ = "memberships"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4,
+                                          server_default=text("gen_random_uuid()"))
+    user_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="RESTRICT"),
+                                               nullable=False)
+    member_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("members.id", ondelete="RESTRICT"), nullable=True)
+    role: Mapped[UserRole] = mapped_column(SAEnum(UserRole, name="user_role"), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_now,
+                                                 server_default=text("now()"))
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    __table_args__ = (
+        CheckConstraint("(role = 'OPERATOR') = (member_id IS NULL)", name="ck_memberships_operator_has_no_member"),
+        Index("uq_memberships_active", "user_id", "member_id", "role", unique=True,
+              postgresql_where=text("revoked_at IS NULL AND member_id IS NOT NULL")),
+        Index("uq_memberships_active_operator", "user_id", unique=True,
+              postgresql_where=text("revoked_at IS NULL AND role = 'OPERATOR'")),
+        Index("ix_memberships_member", "member_id"),
+    )
+
+
+class OtpChallenge(Base):
+    """One sign-in attempt. Rows exist for UNKNOWN destinations too (``user_id`` and ``code_hash``
+    NULL — they can never verify) so rate limits look identical for every number (ruling P-09)."""
+    __tablename__ = "otp_challenges"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4,
+                                          server_default=text("gen_random_uuid()"))
+    destination_digest: Mapped[str] = mapped_column(String(64), nullable=False)
+    hmac_key_fp: Mapped[str] = mapped_column(String(16), nullable=False)
+    user_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="RESTRICT"),
+                                                      nullable=True)
+    channel: Mapped[Channel] = mapped_column(SAEnum(Channel, name="contact_channel"), nullable=False)
+    code_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default=text("0"))
+    consumed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_now,
+                                                 server_default=text("now()"))
+
+    __table_args__ = (Index("ix_otp_challenges_destination", "destination_digest", "created_at"),)
+
+
+class UserSession(Base):
+    __tablename__ = "user_sessions"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4,
+                                          server_default=text("gen_random_uuid()"))
+    user_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="RESTRICT"),
+                                               nullable=False)
+    token_hash: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_now,
+                                                 server_default=text("now()"))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    __table_args__ = (Index("ix_user_sessions_user", "user_id"),)

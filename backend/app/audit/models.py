@@ -37,7 +37,7 @@ class AuditEvent(Base):
     )
     #: The API key that made the change; NULL for system work (worker, CLI).
     actor_key_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
-    #: API_KEY (declared by the member), DASHBOARD_USER (signed in), CLI, SYSTEM.
+    #: API_KEY (declared by the member), DASHBOARD_USER (signed in), CLI, SYSTEM, LINK, PUBLIC.
     actor_type: Mapped[str] = mapped_column(String(16), nullable=False)
     #: The person behind it, as declared (API) or signed in (dashboard, plan 02).
     actor_user_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
@@ -53,5 +53,6 @@ class AuditEvent(Base):
     __table_args__ = (
         Index("ix_audit_subject", "subject_type", "subject_id"),
         Index("ix_audit_member_time", "member_id", "occurred_at"),
-        CheckConstraint("actor_type IN ('API_KEY', 'DASHBOARD_USER', 'CLI', 'SYSTEM')", name="ck_audit_actor_type"),
+        CheckConstraint("actor_type IN ('API_KEY', 'DASHBOARD_USER', 'CLI', 'SYSTEM', 'LINK', 'PUBLIC')",
+                        name="ck_audit_actor_type"),
     )

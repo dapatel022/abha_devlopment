@@ -147,6 +147,35 @@ class EvidenceAddedDetail(Payload):
     doctor_id: uuid.UUID | None = None
 
 
+class UserCreatedDetail(Payload):
+    user_id: uuid.UUID
+
+
+class MembershipCreatedDetail(Payload):
+    membership_id: uuid.UUID
+    user_id: uuid.UUID
+    role: UserRole
+
+
+class MembershipRevokedDetail(Payload):
+    membership_id: uuid.UUID
+    role: UserRole
+
+
+class SignedInDetail(Payload):
+    session_id: uuid.UUID
+    channel: Literal["SMS", "EMAIL"]
+
+
+class SignedOutDetail(Payload):
+    session_id: uuid.UUID
+
+
+register_audit("user.created", UserCreatedDetail)
+register_audit("membership.created", MembershipCreatedDetail)
+register_audit("membership.revoked", MembershipRevokedDetail)
+register_audit("user.signed_in", SignedInDetail)
+register_audit("user.signed_out", SignedOutDetail)
 register_audit("member.created", MemberCreatedDetail)
 register_audit("member.profile_updated", ChangedFieldsDetail)
 register_audit("member.verification_reset", ChangedFieldsDetail)
@@ -165,4 +194,9 @@ class MemberCreatedEvent(Payload):
     kind: Kind
 
 
+class MessageRequestedEvent(Payload):
+    message_id: uuid.UUID
+
+
 register_event("member.created", MemberCreatedEvent)
+register_event("message.requested", MessageRequestedEvent)

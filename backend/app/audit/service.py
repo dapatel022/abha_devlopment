@@ -5,6 +5,7 @@ identifier guard (app/security/identifiers.py) before anything is written."""
 from __future__ import annotations
 
 import uuid
+from dataclasses import dataclass
 from typing import Any, Literal
 
 from pydantic import BaseModel
@@ -14,12 +15,22 @@ from app.audit.models import AuditEvent
 from app.payloads import validate_audit_detail
 from app.security.identifiers import AuditPolicyError, assert_clean_payload, assert_no_identifier
 
-__all__ = ["ActorType", "AuditPolicyError", "AuditService", "actor_handle", "assert_clean_payload",
+__all__ = ["Actor", "ActorType", "AuditPolicyError", "AuditService", "actor_handle", "assert_clean_payload",
            "assert_no_identifier", "record_for"]
 
 #: Which door the actor came through. API_KEY actors are recorded AS DECLARED by
-#: the member (X-Actor-Id); DASHBOARD_USER actors are signed in (plan 02).
-ActorType = Literal["API_KEY", "DASHBOARD_USER", "CLI", "SYSTEM"]
+#: the member (X-Actor-Id); DASHBOARD_USER actors are signed in (plan 02); LINK = whoever holds a
+#: single-use invite link; PUBLIC = an anonymous caller (public sign-up).
+ActorType = Literal["API_KEY", "DASHBOARD_USER", "CLI", "SYSTEM", "LINK", "PUBLIC"]
+
+
+@dataclass(frozen=True)
+class Actor:
+    """An actor that is not an authenticated request caller (CLI, worker, link holder, public)."""
+    actor_type: ActorType
+    actor_user_id: str | None = None
+    key_id: uuid.UUID | None = None
+    is_operator: bool = False
 
 
 class AuditService:

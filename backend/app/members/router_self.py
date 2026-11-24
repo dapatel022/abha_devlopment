@@ -2,15 +2,17 @@
 from the API key or the signed-in membership — never from the request.
 
 R-02: PENDING members may use the onboarding routes here (profile, doctors, evidence).
-Literal routes only in this module; there is no /{id} route under /members/me that could shadow them.
+Literal routes are declared before parameterised ones.
 """
 
 from __future__ import annotations
 
+import uuid
+
 from fastapi import APIRouter
 from pydantic import BaseModel
 
-from app.auth.deps import MemberOnboardingCaller
+from app.auth.deps import AdminRole, MemberOnboardingCaller
 from app.db import DbSession
 from app.idempotency import IdempotencyDep
 from app.members import service
@@ -22,6 +24,8 @@ from app.members.profile import (
     MemberProfileOut,
     ProfileUpdate,
 )
+from app.people import service as people
+from app.people.schemas import MemberPeople, MemberPersonOut
 
 router = APIRouter(prefix="/api/v1/members/me", tags=["members"])
 
@@ -73,3 +77,18 @@ async def add_my_evidence(body: EvidenceCreate, caller: MemberOnboardingCaller, 
         return replay
     evidence = await service.add_evidence(db, caller, caller.member_id, body)
     return await idem.finish(201, EvidenceOut.model_validate(evidence))
+
+
+@router.get("/memberships", response_model=MemberPeople)
+async def my_people(caller: MemberOnboardingCaller, _: AdminRole, db: DbSession):
+    rows = await people.member_memberships(db, caller.member_id)
+    return MemberPeople(items=[MemberPersonOut(id=m.id, user_id=u.id, full_name=u.full_name, phone_mask=u.phone_mask,
+                                               role=m.role.value, created_at=m.created_at) for m, u in rows])
+
+
+@router.post("/memberships/{membership_id}/revoke")
+async def revoke_membership(membership_id: uuid.UUID, caller: MemberOnboardingCaller, _: AdminRole, db: DbSession):
+    """Takes effect on the person's very next request (no session cache). Removing access is always
+    allowed, even while PENDING or suspended."""
+    membership = await people.revoke_membership(db, caller, caller.member_id, membership_id)
+    return {"id": str(membership.id), "revoked_at": membership.revoked_at.isoformat()}

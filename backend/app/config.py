@@ -84,6 +84,20 @@ class Settings(BaseSettings):
     #: ABDM is a connector, not a foundation: the core works with it off.
     ABDM_ENABLED: bool = False
 
+    #: Where people open links (invites). The web app (plan WEB) serves /join/<token>.
+    PUBLIC_WEB_BASE_URL: str = "http://localhost:5173"
+    #: Messaging provider. Release 1 ecosystem phase: "capture" keeps every message in the local
+    #: outgoing_messages table; nothing leaves the machine (design §10).
+    MESSAGING_PROVIDER: Literal["capture"] = "capture"
+    INVITE_TTL_DAYS: int = 14
+    SIGNUP_MAX_PER_DESTINATION_PER_DAY: int = 3
+    SIGNUP_MAX_PER_HOUR: int = 100
+    OTP_TTL_SECONDS: int = 300
+    OTP_MAX_ATTEMPTS: int = 5
+    OTP_MAX_PER_DESTINATION_15MIN: int = 3
+    OTP_MAX_PER_DESTINATION_DAY: int = 10
+    SESSION_TTL_HOURS: int = 12
+
     DB_POOL_SIZE: int = 5
     DB_MAX_OVERFLOW: int = 5
     DB_POOL_TIMEOUT_SECONDS: int = 5

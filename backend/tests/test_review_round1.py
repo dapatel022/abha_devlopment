@@ -217,6 +217,11 @@ APP_ROLE_ALLOWLIST = {
     "idempotency_keys": {"SELECT", "INSERT", "UPDATE", "DELETE"},
     "doctors": {"SELECT", "INSERT", "UPDATE"},
     "member_evidence": {"SELECT", "INSERT"},  # evidence is a record: never changed or removed
+    "outgoing_messages": {"SELECT", "INSERT", "UPDATE"},
+    "users": {"SELECT", "INSERT", "UPDATE"},
+    "memberships": {"SELECT", "INSERT", "UPDATE"},
+    "otp_challenges": {"SELECT", "INSERT", "UPDATE"},
+    "user_sessions": {"SELECT", "INSERT", "UPDATE"},
 }
 
 

@@ -4,8 +4,14 @@
   request. ``Caller.member_id`` is read from the key row and nothing else; no
   dependency here reads a member id from a path, query, header or body.
 
-★ No in-process key cache: every request looks the key up, so a revoked key is
-  refused on the very next request on every replica.
+★ TWO DOORS (design §2 goal 5): an API key (``X-API-Key``) or a dashboard session
+  (``Authorization: Bearer ons_…``, plan 02). Both at once → 400. A session acts as ONE of the
+  person's active memberships, chosen by ``X-Membership-Id`` (ruling P-06) — the header can only
+  pick among the person's own memberships, never widen them. Dashboard actions are audited as
+  ``DASHBOARD_USER`` with the signed-in user's id; ``X-Actor-Id`` is ignored for them.
+
+★ No in-process key or session cache: every request looks the credential (and the membership)
+  up, so a revoked key, session or membership is refused on the very next request.
 
 ★ Member state is checked in layers (plan 02, rulings R-01 and R-02):
   - ``require_caller`` refuses REJECTED members everywhere.
@@ -68,6 +74,7 @@ class Caller:
     user_id: uuid.UUID | None = None
     membership_id: uuid.UUID | None = None
     user_role: str | None = None
+    session_id: uuid.UUID | None = None
 
     @property
     def is_operator(self) -> bool:
@@ -115,11 +122,65 @@ async def _touch_last_used(key_id: uuid.UUID) -> None:
         logger.debug("last_used_at update skipped: %s", describe_exception(exc))
 
 
+def _invalid_session() -> ApiError:
+    return ApiError(401, "INVALID_SESSION", "Session missing, expired or signed out", "Authorization")
+
+
+def _bearer(authorization: str) -> str:
+    scheme, _, token = authorization.partition(" ")
+    if scheme.lower() != "bearer" or not token.strip():
+        raise _invalid_session()
+    return token.strip()
+
+
+async def _session_caller(db, authorization: str, x_membership_id: str | None) -> Caller:
+    from app.people.models import UserRole
+    from app.people.service import active_memberships, find_session
+
+    found = await find_session(db, _bearer(authorization))
+    if found is None:
+        raise _invalid_session()
+    session, user = found
+    memberships = await active_memberships(db, user.id, include_rejected=True)
+    if x_membership_id is not None:
+        try:
+            wanted = uuid.UUID(x_membership_id)
+        except ValueError:
+            raise ApiError(400, "MEMBERSHIP_INVALID", "X-Membership-Id must be a membership id",
+                           "X-Membership-Id") from None
+        chosen = next((m for m in memberships if m.id == wanted), None)
+        if chosen is None:
+            # Not this person's, revoked, or in a rejected member: the same answer for all three.
+            raise ApiError(403, "MEMBERSHIP_NOT_YOURS", "You do not hold this membership", "X-Membership-Id")
+    else:
+        if not memberships:
+            raise ApiError(403, "NO_MEMBERSHIP", "You do not belong to any member", None)
+        if len(memberships) > 1:
+            raise ApiError(400, "MEMBERSHIP_REQUIRED", "You belong to several members: send X-Membership-Id",
+                           "X-Membership-Id")
+        chosen = memberships[0]
+    operator = chosen.role == UserRole.OPERATOR
+    return Caller(key_id=None, role=KeyRole.OPERATOR if operator else KeyRole.MEMBER, member_id=chosen.member_id,
+                  member_kind=MemberKind(chosen.member_kind) if chosen.member_kind else None,
+                  verification_status=chosen.verification_status, actor_user_id=str(user.id),
+                  actor_type="DASHBOARD_USER", suspended=chosen.suspended, user_id=user.id,
+                  membership_id=chosen.id, user_role=chosen.role.value, session_id=session.id)
+
+
 async def require_caller(
     db: DbSession,
     x_api_key: str | None = Header(default=None, alias="X-API-Key"),
     x_actor_id: str | None = Header(default=None, alias="X-Actor-Id"),
+    authorization: str | None = Header(default=None, alias="Authorization"),
+    x_membership_id: str | None = Header(default=None, alias="X-Membership-Id"),
 ) -> Caller:
+    if authorization is not None and x_api_key:
+        raise ApiError(400, "AMBIGUOUS_CREDENTIALS", "Send either X-API-Key or a session, not both", None)
+    if authorization is not None:
+        caller = await _session_caller(db, authorization, x_membership_id)
+        if caller.verification_status == VerificationStatus.REJECTED:
+            raise _rejected()
+        return caller
     if not x_api_key:
         raise _unauthorized()
     row = (await db.execute(
@@ -172,7 +233,34 @@ async def require_new_business(caller: Caller = Depends(require_member)) -> Call
     return caller
 
 
+def require_roles(*roles: str):
+    """Role gate for dashboard sessions. An API key is the member itself and passes; a session
+    needs one of ``roles``. Combine with a state dependency (MemberCaller etc.) on the route."""
+    allowed = frozenset(str(r) for r in roles)
+
+    async def _gate(caller: Caller = Depends(require_caller)) -> Caller:
+        if caller.user_id is not None and caller.user_role not in allowed:
+            raise ApiError(403, "ROLE_NOT_ALLOWED", "Your role cannot do this", None)
+        return caller
+
+    return _gate
+
+
+async def require_session(db: DbSession, authorization: str | None = Header(default=None, alias="Authorization")):
+    """The signed-in session itself (for /auth/me and /auth/sign-out): no membership chosen."""
+    from app.people.service import find_session
+
+    if authorization is None:
+        raise _invalid_session()
+    found = await find_session(db, _bearer(authorization))
+    if found is None:
+        raise _invalid_session()
+    return found
+
+
 OperatorCaller = Annotated[Caller, Depends(require_operator)]
 MemberCaller = Annotated[Caller, Depends(require_member)]
 MemberOnboardingCaller = Annotated[Caller, Depends(require_member_onboarding)]
 NewBusinessCaller = Annotated[Caller, Depends(require_new_business)]
+
+AdminRole = Annotated[Caller, Depends(require_roles("CLINIC_ADMIN", "LAB_ADMIN"))]

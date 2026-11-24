@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import uuid
+
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.outbox.models import OutboxEvent
@@ -12,3 +14,10 @@ from app.outbox.worker import register
 async def _member_created(session: AsyncSession, event: OutboxEvent) -> None:
     # Nothing to deliver yet: member onboarding messages arrive in plan 02.
     return None
+
+
+@register("message.requested")
+async def _message_requested(session: AsyncSession, event: OutboxEvent) -> None:
+    from app.messaging.service import deliver
+
+    await deliver(session, uuid.UUID(event.payload["message_id"]))

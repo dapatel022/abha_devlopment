@@ -3,6 +3,10 @@
     python -m app.cli create-operator-key --name NAME   prints a new operator key ONCE
     python -m app.cli outbox-status                     events per status (FAILED needs attention)
     python -m app.cli outbox-requeue [--event-type T]   put FAILED events back in the queue
+    python -m app.cli create-operator-user --full-name N --phone P --actor A
+                                                        a person who signs in to the operator dashboard
+    python -m app.cli messages-list [--to PHONE|EMAIL] [--limit N]   the local capture inbox (masks only)
+    python -m app.cli messages-show ID                  one captured message's text (local/test only)
 
 The raw key is not stored and cannot be recovered; store it in a password manager straight away.
 """
@@ -55,6 +59,45 @@ async def _outbox_requeue(event_type: str | None, actor: str) -> int:
         return count
 
 
+async def _create_operator_user(full_name: str, phone: str, actor: str) -> str:
+    from app.audit.service import Actor
+    from app.people import service
+
+    async with SessionLocal() as session:
+        who = Actor("CLI", actor)
+        user, _ = await service.ensure_user(session, who, full_name=full_name, phone=phone)
+        await service.add_membership(session, who, user, None, "OPERATOR")
+        await session.commit()
+        return user.phone_mask
+
+
+async def _messages_list(to: str | None, limit: int) -> list[tuple]:
+    from sqlalchemy import select
+
+    from app.messaging.models import OutgoingMessage
+    from app.security import contacts
+
+    query = select(OutgoingMessage).order_by(OutgoingMessage.created_at.desc()).limit(limit)
+    if to:
+        digests = contacts.email_digests(contacts.normalise_email(to)) if "@" in to \
+            else contacts.phone_digests(contacts.normalise_phone(to))
+        query = query.where(OutgoingMessage.destination_digest.in_(digests))
+    async with SessionLocal() as session:
+        return [(m.id, m.created_at.isoformat(), m.template.value, m.channel.value, m.destination_mask, m.status.value)
+                for m in (await session.execute(query)).scalars()]
+
+
+async def _message_text(message_id: str) -> str | None:
+    import uuid
+
+    from app.messaging.models import OutgoingMessage
+    from app.security import crypto
+
+    async with SessionLocal() as session:
+        message = await session.get(OutgoingMessage, uuid.UUID(message_id))
+        return crypto.decrypt(message.body_encrypted) if message else None
+
+
 async def _run(coro):
     try:
         return await coro
@@ -73,6 +116,15 @@ def main(argv: list[str] | None = None) -> int:
     requeue = sub.add_parser("outbox-requeue", help="put FAILED outbox events back in the queue")
     requeue.add_argument("--event-type", default=None)
     requeue.add_argument("--actor", required=True, help="opaque id of the person requeueing, e.g. ops:asha")
+    op_user = sub.add_parser("create-operator-user", help="a person who signs in to the operator dashboard")
+    op_user.add_argument("--full-name", required=True)
+    op_user.add_argument("--phone", required=True, help="Indian mobile number; stored protected, never printed")
+    op_user.add_argument("--actor", required=True, help="opaque id of the person creating it, e.g. ops:asha")
+    listing = sub.add_parser("messages-list", help="captured messages, newest first (masks only)")
+    listing.add_argument("--to", default=None, help="only messages to this phone number or email")
+    listing.add_argument("--limit", type=int, default=20)
+    show = sub.add_parser("messages-show", help="print one captured message's text (local/test only)")
+    show.add_argument("message_id")
     args = parser.parse_args(argv)
 
     if args.command == "create-operator-key":
@@ -89,6 +141,32 @@ def main(argv: list[str] | None = None) -> int:
         raw = asyncio.run(_run(_create_operator_key(name, args.actor)))
         print("Operator key (shown once, store it now):", file=sys.stderr)
         print(raw)
+        return 0
+    if args.command == "create-operator-user":
+        from app.security import contacts
+        name = args.full_name.strip()
+        if not _ACTOR.match(args.actor) or not 2 <= len(name) <= 120:
+            parser.error("--actor must be 1-128 characters of A-Z a-z 0-9 . _ : / -; --full-name 2-120 characters")
+        try:
+            phone = contacts.normalise_phone(args.phone)
+            assert_no_identifier(name, "--full-name", caller_supplied=True)
+        except (ValueError, AuditPolicyError):
+            parser.error("--phone must be an Indian mobile number and --full-name must not contain one")
+        print(f"operator user created; signs in with the phone ending {asyncio.run(_run(_create_operator_user(name, phone, args.actor)))}")
+        return 0
+    if args.command in ("messages-list", "messages-show"):
+        from app.config import get_settings
+        if get_settings().ENVIRONMENT not in ("local", "test"):
+            parser.error("the capture inbox is only readable in ENVIRONMENT=local/test")
+        if args.command == "messages-list":
+            for row in asyncio.run(_run(_messages_list(args.to, args.limit))):
+                print("\t".join(str(v) for v in row))
+            return 0
+        body = asyncio.run(_run(_message_text(args.message_id)))
+        if body is None:
+            print("no such message", file=sys.stderr)
+            return 1
+        print(body)
         return 0
     if args.command == "outbox-status":
         for status, count in asyncio.run(_run(_outbox_status())).items():
