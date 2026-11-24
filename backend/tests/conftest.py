@@ -212,3 +212,19 @@ async def make_member_key():
     async def _make(kind: str = "CLINIC", name: str = "Fixture Clinic – TEST ONLY"):
         return await _issue("MEMBER", kind, name)
     return _make
+
+
+# --------------------------------------------------------------------------- test-only payload schemas
+# Production schemas are all in app/payloads.py. Older tests write probe actions and event types;
+# they get an OPEN schema whose fields go through the full deny-list guard (so the guard tests
+# still exercise it).
+def _register_test_payloads() -> None:
+    from app.payloads import OpenTestPayload, register_audit, register_event
+
+    for action in ("x.y", "probe.row", "probe.backdate", "member.viewed"):
+        register_audit(action, OpenTestPayload)
+    for event_type in ("test.event", "nobody.listens"):
+        register_event(event_type, OpenTestPayload)
+
+
+_register_test_payloads()

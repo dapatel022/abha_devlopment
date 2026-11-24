@@ -1,14 +1,17 @@
-"""Audit writes. Every caller-influenced column passes the identifier guard
-(app/security/identifiers.py) before anything is written."""
+"""Audit writes. ``detail`` must match the schema registered for its action in
+app/payloads.py (the allow-list); every other caller-influenced column passes the
+identifier guard (app/security/identifiers.py) before anything is written."""
 
 from __future__ import annotations
 
 import uuid
 from typing import Any, Literal
 
+from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.audit.models import AuditEvent
+from app.payloads import validate_audit_detail
 from app.security.identifiers import AuditPolicyError, assert_clean_payload, assert_no_identifier
 
 __all__ = ["ActorType", "AuditPolicyError", "AuditService", "assert_clean_payload", "assert_no_identifier"]
@@ -32,10 +35,12 @@ class AuditService:
         subject_type: str,
         subject_id: str,
         member_id: uuid.UUID | None = None,
-        detail: dict[str, Any] | None = None,
+        detail: dict[str, Any] | BaseModel | None = None,
+        _access_read: bool = False,
     ) -> AuditEvent:
-        payload = detail or {}
-        assert_clean_payload(payload)
+        payload = validate_audit_detail(action, detail)
+        if _access_read:
+            payload["access"] = "READ"
         for field, value in (("actor_user_id", actor_user_id), ("action", action),
                              ("subject_type", subject_type), ("subject_id", subject_id)):
             assert_no_identifier(value, field)
@@ -55,5 +60,4 @@ class AuditService:
 
     async def record_read(self, **kwargs: Any) -> AuditEvent:
         """Same row shape as a write; answers "who looked at this?"."""
-        kwargs["detail"] = {**(kwargs.get("detail") or {}), "access": "READ"}
-        return await self.record(**kwargs)
+        return await self.record(**kwargs, _access_read=True)

@@ -1,0 +1,149 @@
+"""Typed audit-detail and outbox-payload schemas: THE ALLOW-LIST.
+
+★ WHY. Plan 01 guarded these payloads with a deny-list (key names and value shapes). A deny-list
+  misses what it never imagined — a person's name under an innocent key (NB-002) — and refuses
+  ordinary fields that merely sound risky (``phone_verified``, ``otp_expires_at``: NB-001). Now
+  every audit action and every outbox event type has ONE declared schema here; anything not
+  declared is refused. The regex guard still runs on the values as a backstop.
+
+★ RULES FOR ADDING A SCHEMA.
+  - ids (UUID), enums/Literals, booleans, bounded counts, timestamps. Nothing else.
+  - NO free text, ever: notes and reasons are stored on their own rows, the audit row points at
+    them by id. No names, phone numbers, addresses, registration numbers, HPR/HFR/NABL ids.
+  - Every production schema is in this file, so a reviewer reads one file to know everything
+    the append-only audit trail and the outbox can hold.
+"""
+
+from __future__ import annotations
+
+import uuid
+from typing import Annotated, Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
+
+from app.security.identifiers import AuditPolicyError, assert_clean_payload, assert_no_identifier
+
+Count = Annotated[int, Field(ge=0, le=1_000_000)]
+KeyPrefix = Annotated[str, Field(pattern=r"^onk_[A-Za-z0-9_-]{8}$")]
+Kind = Literal["CLINIC", "LAB", "APP"]
+Channel = Literal["SMS", "WHATSAPP", "EMAIL"]
+Decision = Literal["APPROVE", "REJECT"]
+UserRole = Literal["DOCTOR", "CLINIC_STAFF", "CLINIC_ADMIN", "LAB_STAFF", "LAB_ADMIN", "OPERATOR"]
+SuspensionReason = Literal["REGISTRATION_LAPSED", "COMPLAINT", "NON_PAYMENT", "OPERATOR_REVIEW", "OTHER"]
+EvidenceKind = Literal["CE_REGISTRATION", "NABL_CERTIFICATE", "MEDICAL_COUNCIL_REGISTRATION", "HFR_LOOKUP",
+                       "HPR_LOOKUP", "COMPANY_REGISTRATION", "OTHER"]
+#: Names of profile fields — the field NAMES only, never their values.
+FieldCode = Literal["legal_name", "address_line1", "address_line2", "city", "district", "state", "pincode",
+                    "hfr_id", "ce_registration_number", "ce_registration_state", "location", "opening_hours",
+                    "nabl_number", "app_kind", "webhook_url", "abdm_client_id", "doctors"]
+
+
+class Payload(BaseModel):
+    """Base for every production schema: unknown fields are refused."""
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+
+class OpenTestPayload(BaseModel):
+    """TEST-ONLY: accepts any fields; the extras go through the full deny-list guard."""
+    model_config = ConfigDict(extra="allow", frozen=True)
+
+
+_AUDIT: dict[str, type[BaseModel]] = {}
+_EVENTS: dict[str, type[BaseModel]] = {}
+
+
+def _register(registry: dict[str, type[BaseModel]], name: str, schema: type[BaseModel]) -> None:
+    existing = registry.get(name)
+    if existing is not None and existing is not schema:
+        raise ValueError(f"{name} already has a schema")
+    registry[name] = schema
+
+
+def register_audit(action: str, schema: type[BaseModel]) -> None:
+    _register(_AUDIT, action, schema)
+
+
+def register_event(event_type: str, schema: type[BaseModel]) -> None:
+    _register(_EVENTS, event_type, schema)
+
+
+def assert_clean_values(value: Any, path: str = "payload") -> None:
+    """Backstop on VALUES only (key names are fixed by the schema, so they are not re-checked:
+    that is what refused ``phone_verified``)."""
+    if isinstance(value, dict):
+        for key, item in value.items():
+            assert_clean_values(item, f"{path}.{key}")
+    elif isinstance(value, (list, tuple)):
+        for index, item in enumerate(value):
+            assert_clean_values(item, f"{path}[{index}]")
+    else:
+        assert_no_identifier(value, path)
+
+
+def _validate(registry: dict[str, type[BaseModel]], label: str, name: str, data: Any) -> dict:
+    schema = registry.get(name)
+    if schema is None:
+        raise AuditPolicyError(f"no {label} schema is registered for '{name}'")
+    if isinstance(data, BaseModel):
+        if not isinstance(data, schema):
+            raise AuditPolicyError(f"'{name}' needs a {schema.__name__}")
+        model = data
+    else:
+        try:
+            model = schema.model_validate(data or {})
+        except ValidationError:
+            # Never echo the error: it carries the offending value.
+            raise AuditPolicyError(f"the {label} for '{name}' does not match its schema") from None
+    dumped = model.model_dump(mode="json", exclude_none=True)
+    if schema.model_config.get("extra") == "allow":
+        assert_clean_payload(dumped, label)
+    else:
+        assert_clean_values(dumped, label)
+    return dumped
+
+
+def validate_audit_detail(action: str, detail: dict | BaseModel | None) -> dict:
+    return _validate(_AUDIT, "detail", action, detail)
+
+
+def validate_event_payload(event_type: str, payload: dict | BaseModel | None) -> dict:
+    return _validate(_EVENTS, "payload", event_type, payload)
+
+
+# =========================================================================== audit actions
+
+
+class MemberCreatedDetail(Payload):
+    kind: Kind
+
+
+class ApiKeyCreatedDetail(Payload):
+    key_id: uuid.UUID
+    key_prefix: KeyPrefix
+    role: Literal["MEMBER", "OPERATOR"]
+
+
+class ApiKeyRevokedDetail(Payload):
+    key_id: uuid.UUID
+    key_prefix: KeyPrefix
+
+
+class OutboxRequeuedDetail(Payload):
+    count: Count
+
+
+register_audit("member.created", MemberCreatedDetail)
+register_audit("api_key.created", ApiKeyCreatedDetail)
+register_audit("api_key.revoked", ApiKeyRevokedDetail)
+register_audit("outbox.requeued", OutboxRequeuedDetail)
+
+
+# =========================================================================== outbox events
+
+
+class MemberCreatedEvent(Payload):
+    member_id: uuid.UUID
+    kind: Kind
+
+
+register_event("member.created", MemberCreatedEvent)

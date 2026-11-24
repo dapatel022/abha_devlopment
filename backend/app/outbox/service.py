@@ -2,18 +2,20 @@ from __future__ import annotations
 
 import uuid
 
+from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.audit.service import assert_clean_payload
 from app.outbox.models import OutboxEvent
+from app.payloads import validate_event_payload
 
 
-async def enqueue(db: AsyncSession, *, event_type: str, payload: dict,
+async def enqueue(db: AsyncSession, *, event_type: str, payload: dict | BaseModel,
                   member_id: uuid.UUID | None = None) -> OutboxEvent:
     """Add an event to the caller's transaction. Never commits: the caller's
-    transaction decides whether the change and its side effect both happen."""
-    assert_clean_payload(payload, "payload")
-    event = OutboxEvent(event_type=event_type, payload=payload, member_id=member_id)
+    transaction decides whether the change and its side effect both happen.
+    ``payload`` must match the schema registered for ``event_type`` (app/payloads.py)."""
+    event = OutboxEvent(event_type=event_type, payload=validate_event_payload(event_type, payload),
+                        member_id=member_id)
     db.add(event)
     await db.flush()
     return event
