@@ -208,6 +208,33 @@ class AuthorisationRevokedDetail(Payload):
     authorisation_id: uuid.UUID
 
 
+class EmptyDetail(Payload):
+    pass
+
+
+class VerificationDecidedDetail(Payload):
+    decision: Decision
+    evidence_count: Count
+
+
+class DoctorVerificationDecidedDetail(VerificationDecidedDetail):
+    doctor_id: uuid.UUID
+
+
+class SuspendedDetail(Payload):
+    reason: SuspensionReason
+
+
+class AcceptingOrdersDetail(Payload):
+    accepting: bool
+
+
+register_audit("member.verification_decided", VerificationDecidedDetail)
+register_audit("doctor.verification_decided", DoctorVerificationDecidedDetail)
+register_audit("member.suspended", SuspendedDetail)
+register_audit("member.unsuspended", EmptyDetail)
+register_audit("member.channel_revoked", EmptyDetail)
+register_audit("member.accepting_orders_changed", AcceptingOrdersDetail)
 register_audit("app_authorisation.granted", AuthorisationGrantedDetail)
 register_audit("app_authorisation.revoked", AuthorisationRevokedDetail)
 register_audit("member.invited", MemberInvitedDetail)

@@ -15,15 +15,18 @@ from pydantic import BaseModel
 from app.auth.deps import AdminRole, MemberOnboardingCaller, NewBusinessCaller, session_write_guard
 from app.db import DbSession
 from app.idempotency import IdempotencyDep
-from app.members import authorisations, service
+from app.members import authorisations, eligibility, service
 from app.members.authorisations import AuthorisationCreate, AuthorisationList, AuthorisationOut
 from app.members.profile import (
+    AcceptingOrders,
     DoctorCreate,
     DoctorOut,
+    EligibilityOut,
     EvidenceCreate,
     EvidenceOut,
     MemberProfileOut,
     ProfileUpdate,
+    SendabilityOut,
 )
 from app.people import service as people
 from app.people.schemas import MemberPeople, MemberPersonOut
@@ -117,3 +120,25 @@ async def revoke_app_authorisation(authorisation_id: uuid.UUID, caller: MemberOn
     """Withdrawing an authorisation is always allowed (even while PENDING or suspended)."""
     return AuthorisationOut.model_validate(
         await authorisations.revoke(db, caller, caller.member_id, authorisation_id))
+
+
+@router.get("/eligibility", response_model=EligibilityOut)
+async def my_eligibility(caller: MemberOnboardingCaller, db: DbSession):
+    """Computed now from the stored facts (design §7.3); never a stored flag."""
+    return EligibilityOut(**eligibility.summary(await service.get_member(db, caller.member_id)))
+
+
+@router.get("/sendability", response_model=SendabilityOut)
+async def my_sendability(caller: MemberOnboardingCaller, db: DbSession, doctor_id: uuid.UUID | None = None,
+                         clinic_id: uuid.UUID | None = None):
+    """Could this member send an order right now, for this doctor (and, for an app, this clinic)?"""
+    sender = await service.get_member(db, caller.member_id)
+    result = await eligibility.sendability(db, sender=sender, clinic_id=clinic_id, doctor_id=doctor_id)
+    return SendabilityOut(ok=result.ok, reasons=list(result.reasons))
+
+
+@router.put("/accepting-orders", response_model=MemberProfileOut)
+async def set_accepting_orders(body: AcceptingOrders, caller: MemberOnboardingCaller, db: DbSession):
+    """The lab's own on/off switch (holidays, overload). LAB_ADMIN or the lab's key."""
+    await service.set_accepting_orders(db, caller, caller.member_id, body.accepting)
+    return await profile_of(db, caller.member_id)

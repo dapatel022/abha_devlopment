@@ -333,5 +333,5 @@ def test_only_the_member_itself_can_confirm_a_channel():
     member completing its own link (design §7.3 check 2)."""
     app_dir = Path(__file__).resolve().parents[1] / "app"
     setters = [str(p.relative_to(app_dir)) for p in app_dir.rglob("*.py")
-               if re.search(r"channel_confirmed_at\s*=\s*(?!None)", p.read_text())]
+               if re.search(r"channel_confirmed_at\s*=(?!=)\s*(?!None\b)\S", p.read_text())]
     assert setters == ["joining/service.py"]

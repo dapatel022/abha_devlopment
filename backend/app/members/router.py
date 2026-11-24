@@ -9,9 +9,17 @@ from fastapi import APIRouter, Query
 from app.auth.deps import OperatorCaller
 from app.db import DbSession
 from app.idempotency import IdempotencyDep
-from app.members import service
+from app.members import eligibility, service
 from app.members.models import MemberKind, VerificationStatus
-from app.members.profile import AdminMemberView, DoctorOut, EvidenceCreate, EvidenceOut, MemberProfileOut
+from app.members.profile import (
+    AdminMemberView,
+    DoctorOut,
+    EvidenceCreate,
+    EvidenceOut,
+    MemberProfileOut,
+    SuspendRequest,
+    VerificationDecision,
+)
 from app.members.schemas import (
     ApiKeyCreate,
     ApiKeyIssued,
@@ -65,6 +73,7 @@ async def member_detail(member_id: uuid.UUID, caller: OperatorCaller, db: DbSess
     doctors = await service.list_doctors(db, member_id)
     return AdminMemberView(
         profile=MemberProfileOut.of(member, sum(1 for d in doctors if d.is_active)),
+        eligibility=eligibility.summary(member),
         verification_note=member.verification_note, nominated_by_member_id=member.nominated_by_member_id,
         doctors=[DoctorOut.of(d) for d in doctors],
         evidence=[EvidenceOut.model_validate(e) for e in await service.list_evidence(db, member_id)])
@@ -77,3 +86,31 @@ async def add_member_evidence(member_id: uuid.UUID, body: EvidenceCreate, caller
     if (replay := await idem.begin(caller, body)) is not None:
         return replay
     return await idem.finish(201, EvidenceOut.model_validate(await service.add_evidence(db, caller, member_id, body)))
+
+
+@router.post("/admin/members/{member_id}/verification", **admin, response_model=MemberOut)
+async def decide_member(member_id: uuid.UUID, body: VerificationDecision, caller: OperatorCaller, db: DbSession):
+    """APPROVE needs a complete profile and evidence of this member; REJECT refuses it everywhere."""
+    return MemberOut.of(await service.decide_member(db, caller, member_id, body))
+
+
+@router.post("/admin/members/{member_id}/doctors/{doctor_id}/verification", **admin, response_model=DoctorOut)
+async def decide_doctor(member_id: uuid.UUID, doctor_id: uuid.UUID, body: VerificationDecision,
+                        caller: OperatorCaller, db: DbSession):
+    return DoctorOut.of(await service.decide_doctor(db, caller, member_id, doctor_id, body))
+
+
+@router.post("/admin/members/{member_id}/suspend", **admin, response_model=MemberOut)
+async def suspend_member(member_id: uuid.UUID, body: SuspendRequest, caller: OperatorCaller, db: DbSession):
+    return MemberOut.of(await service.suspend(db, caller, member_id, body.reason))
+
+
+@router.post("/admin/members/{member_id}/unsuspend", **admin, response_model=MemberOut)
+async def unsuspend_member(member_id: uuid.UUID, caller: OperatorCaller, db: DbSession):
+    return MemberOut.of(await service.unsuspend(db, caller, member_id))
+
+
+@router.post("/admin/members/{member_id}/channel/revoke", **admin, response_model=MemberOut)
+async def revoke_member_channel(member_id: uuid.UUID, caller: OperatorCaller, db: DbSession):
+    """Revocation only. There is deliberately no route that CONFIRMS a channel (design §7.3)."""
+    return MemberOut.of(await service.revoke_channel(db, caller, member_id))

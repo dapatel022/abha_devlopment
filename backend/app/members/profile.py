@@ -363,7 +363,41 @@ class EvidenceOut(BaseModel):
 
 class AdminMemberView(BaseModel):
     profile: MemberProfileOut
+    eligibility: dict
     verification_note: str | None
     nominated_by_member_id: uuid.UUID | None
     doctors: list[DoctorOut]
     evidence: list[EvidenceOut]
+
+
+# =========================================================================== verification and eligibility
+
+
+VerificationNote = Annotated[str, StringConstraints(strip_whitespace=True, min_length=3, max_length=500,
+                                                    pattern=_PRINTABLE), AfterValidator(_display_safe)]
+
+
+class VerificationDecision(_In):
+    decision: Literal["APPROVE", "REJECT"]
+    #: What the operator checked (approval) or why it refused. Stored on the row, never in the audit trail.
+    note: VerificationNote
+    evidence_ids: Annotated[list[uuid.UUID], Field(max_length=20)] = []
+
+
+class SuspendRequest(_In):
+    reason: Literal["REGISTRATION_LAPSED", "COMPLAINT", "NON_PAYMENT", "OPERATOR_REVIEW", "OTHER"]
+
+
+class AcceptingOrders(_In):
+    accepting: bool
+
+
+class EligibilityOut(BaseModel):
+    can_receive_orders: bool | None
+    can_send_orders: bool | None
+    reasons: list[str]
+
+
+class SendabilityOut(BaseModel):
+    ok: bool
+    reasons: list[str]

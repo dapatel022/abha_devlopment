@@ -264,3 +264,113 @@ async def add_evidence(db: AsyncSession, caller: Caller, member_id: uuid.UUID, b
 async def list_evidence(db: AsyncSession, member_id: uuid.UUID) -> list[Evidence]:
     return list((await db.execute(select(Evidence).where(Evidence.member_id == member_id)
                                   .order_by(Evidence.created_at, Evidence.id))).scalars())
+
+
+# =========================================================================== verification (plan 02 task 7)
+
+
+async def _evidence_count(db: AsyncSession, member_id: uuid.UUID, doctor_id: uuid.UUID | None,
+                          evidence_ids: list[uuid.UUID]) -> int:
+    """How many of ``evidence_ids`` are evidence about exactly this member (or this doctor)."""
+    if not evidence_ids:
+        return 0
+    query = select(func.count()).select_from(Evidence).where(Evidence.id.in_(evidence_ids),
+                                                             Evidence.member_id == member_id)
+    query = query.where(Evidence.doctor_id == doctor_id if doctor_id else Evidence.doctor_id.is_(None))
+    return (await db.execute(query)).scalar_one()
+
+
+def _require_evidence(count: int, wanted: int) -> None:
+    if count == 0 or count != wanted:
+        raise ApiError(409, "EVIDENCE_REQUIRED", "Approval needs evidence recorded for exactly this member or "
+                       "doctor: an approval with no record of what was checked is an assertion", "evidence_ids")
+
+
+async def decide_member(db: AsyncSession, caller: Caller, member_id: uuid.UUID, body) -> Member:
+    from app.members.profile import missing_fields
+    member = await get_member(db, member_id, for_update=True)
+    refuse_identifier(body.note, "note")
+    evidence_ids = list(dict.fromkeys(body.evidence_ids))
+    count = await _evidence_count(db, member.id, None, evidence_ids)
+    if body.decision == "APPROVE":
+        if missing_fields(member, await active_doctor_count(db, member.id)):
+            raise ApiError(409, "PROFILE_INCOMPLETE", "The member's profile is not complete yet", None)
+        _require_evidence(count, len(evidence_ids))
+    member.verification_status = (VerificationStatus.APPROVED if body.decision == "APPROVE"
+                                  else VerificationStatus.REJECTED)
+    member.verified_at = datetime.now(timezone.utc)
+    member.verified_by = actor_handle(caller)
+    member.verification_note = body.note
+    await db.flush()
+    await record_for(db, caller, action="member.verification_decided", subject_type="member",
+                     subject_id=member.id, member_id=member.id,
+                     detail={"decision": body.decision, "evidence_count": count})
+    return member
+
+
+async def decide_doctor(db: AsyncSession, caller: Caller, member_id: uuid.UUID, doctor_id: uuid.UUID,
+                        body) -> Doctor:
+    await get_member(db, member_id)
+    doctor = await get_doctor(db, member_id, doctor_id)
+    refuse_identifier(body.note, "note")
+    evidence_ids = list(dict.fromkeys(body.evidence_ids))
+    count = await _evidence_count(db, member_id, doctor.id, evidence_ids)
+    if body.decision == "APPROVE":
+        _require_evidence(count, len(evidence_ids))
+    doctor.verification_status = (VerificationStatus.APPROVED if body.decision == "APPROVE"
+                                  else VerificationStatus.REJECTED)
+    doctor.verified_at = datetime.now(timezone.utc)
+    doctor.verified_by = actor_handle(caller)
+    doctor.verification_note = body.note
+    await db.flush()
+    await record_for(db, caller, action="doctor.verification_decided", subject_type="doctor",
+                     subject_id=doctor.id, member_id=member_id,
+                     detail={"doctor_id": doctor.id, "decision": body.decision, "evidence_count": count})
+    return doctor
+
+
+async def suspend(db: AsyncSession, caller: Caller, member_id: uuid.UUID, reason: str) -> Member:
+    """R-01: stops NEW business only. Idempotent: suspending a suspended member changes nothing."""
+    from app.members.models import SuspensionReason
+    member = await get_member(db, member_id, for_update=True)
+    if member.suspended_at is None:
+        member.suspended_at = datetime.now(timezone.utc)
+        member.suspension_reason = SuspensionReason(reason)
+        await db.flush()
+        await record_for(db, caller, action="member.suspended", subject_type="member", subject_id=member.id,
+                         member_id=member.id, detail={"reason": reason})
+    return member
+
+
+async def unsuspend(db: AsyncSession, caller: Caller, member_id: uuid.UUID) -> Member:
+    member = await get_member(db, member_id, for_update=True)
+    if member.suspended_at is not None:
+        member.suspended_at = None
+        member.suspension_reason = None
+        await db.flush()
+        await record_for(db, caller, action="member.unsuspended", subject_type="member", subject_id=member.id,
+                         member_id=member.id, detail={})
+    return member
+
+
+async def revoke_channel(db: AsyncSession, caller: Caller, member_id: uuid.UUID) -> Member:
+    """Revocation direction ONLY (e.g. the number bounced). Confirming is the member's own act."""
+    member = await get_member(db, member_id, for_update=True)
+    if member.channel_confirmed_at is not None:
+        member.channel_confirmed_at = None
+        await db.flush()
+        await record_for(db, caller, action="member.channel_revoked", subject_type="member", subject_id=member.id,
+                         member_id=member.id, detail={})
+    return member
+
+
+async def set_accepting_orders(db: AsyncSession, caller: Caller, member_id: uuid.UUID, accepting: bool) -> Member:
+    member = await get_member(db, member_id, for_update=True)
+    _require_kind(member, MemberKind.LAB)
+    if member.accepting_orders != accepting:
+        member.accepting_orders = accepting
+        member.accepting_orders_changed_at = datetime.now(timezone.utc)
+        await db.flush()
+        await record_for(db, caller, action="member.accepting_orders_changed", subject_type="member",
+                         subject_id=member.id, member_id=member.id, detail={"accepting": accepting})
+    return member
