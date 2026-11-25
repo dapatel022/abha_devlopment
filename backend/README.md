@@ -104,15 +104,57 @@ Design: `docs/superpowers/specs/2026-11-23-lab-order-network-design.md`.
 - **Plan 02 follow-up:** a clinic can re-invite a previously linked doctor only to the same phone as that doctor's
   last login; any other phone needs the operator's `POST /admin/members/{id}/doctors/{doctor_id}/login-invites`.
 
-**Not built yet:** the web app dashboards (plan WEB), orders and results
-(plan 04), ABDM, billing; a real SMS/WhatsApp/email provider; retention jobs (KNOWN-BUGS NB-004); editing a
+## What exists (plan 04A, orders and lab choice — built, awaiting review)
+- **Orders** `POST /api/v1/orders` (**Idempotency-Key required**; the answer holds ids and states only) by a clinic
+  (DOCTOR — own name only —, CLINIC_STAFF and CLINIC_ADMIN sessions naming `doctor_id`, the clinic's key) or an EHR/EMR
+  app for a clinic that authorised it (`clinic_id` + `doctor_id`). Family (PHR) orders: plan 05 (403
+  `FAMILY_ORDERS_NOT_YET`). Sendability is checked at creation AND at every send. Tests go through the lab list's own
+  checks (`TEST_UNKNOWN`, `TEST_RETIRED`, `COMPONENT_IN_PANEL`, `PANELS_OVERLAP`); urgency; a clinical note (line
+  breaks allowed, 2,000 characters). The patient record belongs to the sender (`patient.ref` = its own number; never
+  matched by phone or name); the ABHA number is stored protected with a checksum flag; the order's phone is protected.
+  `GET /orders`, `GET /orders/{id}` (audited `order.viewed`), `POST /orders/{id}/cancel` (before the sample).
+  A doctor sees orders in their name; staff and the clinic's key the clinic's; an app only those it placed AND only
+  while the clinic still authorises it; the operator none.
+- **Three ways to choose the lab** (`lab_choice.mode`): `PATIENT_CHOSE_IN_CLINIC` → SENT at once;
+  `DOCTOR_PRESELECTED` with `patient_agreed: true` → SENT (the staff user is the evidence), otherwise the patient is
+  messaged "Dr X suggests <lab>"; `ASK_PATIENT` → the patient chooses. Every send records `choice_mode`, `chosen_by`,
+  the evidence and the lab's prices at that moment (`order_sends`, `order_send_prices`). The database refuses any other
+  combination (no silent auto-send).
+- **The patient's door** (public, needs the proxy's rate limits): `GET /patient-links/{token}` (only the phone mask),
+  `POST …/otp` (code to the ORDER'S phone), `POST …/verify` → `X-Patient-Token` for that ONE order, 30 minutes.
+  `GET /patient/order`, `GET /patient/order/labs` (the same list as clinics, no doctor marks), `POST /patient/order/
+  choose|confirm|decide-later|cancel`. "Decide later" gives an 8-character code (stored as a hash only).
+- **Labs** `GET /lab/orders`, `GET /lab/orders/{id}`, `POST /lab/orders/{id}/accept|decline|sample-collected|in-testing`
+  (LAB_STAFF and LAB_ADMIN sessions, the lab's key); a decline returns the order to the patient at once.
+  `POST /lab/order-codes/otp {code}` + `POST /lab/order-codes/redeem {code, challenge_id, otp}`: the patient's code at
+  the counter, confirmed by an OTP to the patient naming the lab. Per hour: 30 attempts per lab; per code 5 OTP
+  messages, 5 redemptions per lab, 3 different labs (labs already trying continue); a fresh code from the patient's link
+  starts again. One 401 for every failed redemption. A suspended or re-verification lab's not-yet-accepted orders return to the patients (worker,
+  `lab.unavailable`); accepted work continues (R-01).
+- **States** (design §4.3) in one table (`app/orders/states.py`) enforced again by a database trigger; every change is
+  an append-only `order_events` row with a per-order sequence number, who, and the door.
+- **Webhooks**: `webhook_url` for any member kind (held for the operator when changed after approval);
+  `POST /members/me/webhook-secret` (shown once; calling again rotates), `GET /members/me/webhook-deliveries`.
+  `X-Network-Signature: t=<unix>,v1=hex(HMAC-SHA256(secret, "<t>." + body))` — reject `t` older than 5 minutes;
+  de-duplicate on `X-Network-Event-Id`; order events by `seq`. Payloads carry ids and statuses only. The worker delivers
+  at most one per member at a time, 8 in parallel, checks the RESOLVED address (no private/loopback/metadata targets),
+  never follows redirects, retries with backoff.
+- **Timers** (worker, database clock, configuration): reminder after `ORDER_REMINDER_AFTER_HOURS` (24), EXPIRED after
+  `ORDER_EXPIRE_AFTER_HOURS` (168), SENT-not-accepted alert after `ORDER_ACCEPT_ALERT_AFTER_HOURS` (24). Orders needing
+  the clinic's attention: `GET /orders?attention=true`. Captured message bodies with a live link/code/OTP are redacted
+  after 24 h (and at once by any real provider).
+
+**Not built yet:** the web app dashboards (plan WEB), results (plan 04B: report PDFs and values, result views,
+critical alerts, corrected reports, the ABHA agreement), family orders (plan 05), ABDM, billing; a real SMS/WhatsApp/email provider; retention jobs (KNOWN-BUGS NB-004); editing a
 doctor's registration (add a new record and deactivate the old one).
 
 ## Public endpoints and the proxy
 These routes have no authentication and **must** be rate-limited by the reverse proxy, per client address as
 the proxy itself sees it (never `X-Forwarded-For` supplied by the client), with a body-size limit:
 `POST /api/v1/public/sign-up`, `GET|POST /api/v1/public/invites/{token}`,
-`GET|POST /api/v1/public/api-key-claims/{token}`, `POST /api/v1/auth/otp/request`, `POST /api/v1/auth/otp/verify`. Keep `/ready` off the public proxy. The app's own limits are database-backed
+`GET|POST /api/v1/public/api-key-claims/{token}`, `POST /api/v1/auth/otp/request`, `POST /api/v1/auth/otp/verify`,
+and since plan 04A `GET /api/v1/patient-links/{token}`, `POST /api/v1/patient-links/{token}/otp|verify` (the
+`/api/v1/patient/*` routes need a patient token). Keep `/ready` off the public proxy. The app's own limits are database-backed
 and keyed on the protected destination (3 OTP requests per number per 15 minutes, 10 per day; 3 sign-ups per
 destination per day; 100 public sign-ups per hour overall). No proxy exists yet (no hosting).
 
@@ -145,7 +187,7 @@ Do not `source` any `.env` into your shell. Uvicorn's own access log is off (it 
 strings); the app writes timestamped access lines with route templates only.
 ```bash
 .venv/bin/uvicorn app.main:create_app --factory --host 127.0.0.1 --port 8300 --no-access-log 2>&1 | tee api.log
-.venv/bin/python -m app.outbox.worker      # second terminal
+.venv/bin/python -m app.outbox.worker      # second terminal: outbox, webhook dispatcher and order timers
 ```
 On startup the API checks which database role it is connected as and refuses to run as the owner,
 a superuser, or any role that can create objects or owns tables. Request bodies over 1 MB are refused (413).
@@ -178,6 +220,7 @@ Delivery is at-least-once. Failed events are retried with backoff for more than 
 OPERATOR_KEY=... API_LOG=api.log ../scripts/verify/foundation-check.sh
 OPERATOR_KEY=... API_LOG=api.log WORKER_LOG=worker.log ../scripts/verify/members-join-check.sh
 OPERATOR_KEY=... API_LOG=api.log WORKER_LOG=worker.log ../scripts/verify/catalogue-check.sh
+OPERATOR_KEY=... API_LOG=api.log WORKER_LOG=worker.log ../scripts/verify/orders-check.sh   # starts its own receiver
 ```
 Stop the API and worker after a live check (DONT-DO #16). Their command lines use RELATIVE paths
 (`.venv/bin/python .venv/bin/uvicorn …`), so stop them by PID (`lsof -ti tcp:8300`, and the worker's PID after checking

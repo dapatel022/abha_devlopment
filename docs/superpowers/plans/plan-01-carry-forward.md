@@ -186,3 +186,45 @@ it moves to "Deployment" below.
   multipart bodies (a PDF legitimately contains NUL bytes); multipart TEXT fields that reach SQL must be checked by the
   route (or rely on the SQLSTATE 22021 → 422 backstop).
 - **Lock order** (DONT-DO #20, round 3): any new code that locks a doctor row locks the clinic's member row FIRST.
+
+
+### Added by plan 04A (2026-11-26, built, awaiting review)
+Plan 04A met these plan-04 items: per-order event sequence; idempotent async delivery with per-destination isolation;
+resolved-IP SSRF check at delivery (approved URL only); Idempotency-Key mandatory on order creation; sendability at
+creation and at send; `@write_roles` for DOCTOR/CLINIC_STAFF; R3-3 doctor identity; member → doctor → order lock order;
+price snapshot + re-check at send; COMPONENT_IN_PANEL / PANELS_OVERLAP / TEST_RETIRED at creation; the patient page
+through `build_query` + `run` without doctor marks; "Dr X suggests <lab>" in mode ② only; order-count neutrality;
+SENT-not-accepted orders of suspended/re-verification labs (ruling O-8); suspended clinic/app (ruling O-3); live
+tokens/OTPs redacted from captured bodies (ruling M-2). Ledger: `.superpowers/sdd/2026-11-26-plan-04a-orders/progress.md`.
+
+#### Plan 04B (results) inherits
+- Drive REPORT_READY / COMPLETED only through `app.orders.service.transition` (events, sequence, webhooks, the trigger).
+  SAMPLE_COLLECTED → REPORT_READY is allowed (no IN_TESTING needed); REPORT_READY → COMPLETED.
+- Webhook payload types are an allow-list (`app/payloads.py` "webhook.order"): add result event types there, ids only.
+- Critical-alert acknowledgement as the doctor: `members.service.doctor_for_caller` (R3-3); a de-authorised app gets no
+  result webhooks (`webhooks.service.may_receive`).
+- Patient result links: reuse `app/orders/patients.py` (link hash, OTP to the order's phone, `patient_sessions`); add a
+  link purpose rather than a second mechanism. The ABHA "add to my record" agreement is asked per order there (R-03).
+- Uploads raise the body limit per route and validate PDF magic bytes; streaming downloads open their own session.
+- Usage events for plan 07: `order_events` (COMPLETED rows) and `order_sends` exist; no ledger is written yet.
+- A lab sees an order only while it is at that lab (ruling O-9) — results must stay with the send that produced them.
+
+#### Plan 05 (family orders) inherits
+- `orders.sender_kind = 'APP'` with `clinic_member_id` and `doctor_id` both NULL is already allowed by the schema; the
+  service refuses it today (`FAMILY_ORDERS_NOT_YET`). The order's phone is per order (the account holder's).
+- Choice in the app = a new evidence kind; add it to `states.ALLOWED_CHOICES` AND the database CHECK in one migration.
+- `app_still_authorised_clause` lets clinic-less orders depend on the app alone.
+
+#### Web plan inherits
+- Patient pages: `/o/<token>` (link) → OTP → `X-Patient-Token`; show "Dr X suggests <lab>" for a suggestion; the lab
+  list says name search is within the radius (`name_search_within_radius`); show the order code as `ABCD-EFGH`.
+- Clinic: `attention` banner (AWAITING_PATIENT_TOO_LONG, NOT_ACCEPTED_IN_TIME, LAB_DECLINED, LAB_UNAVAILABLE), the
+  timeline (`events`), each send's evidence and price snapshot; staff must pick the doctor.
+- Lab: incoming list, accept/decline (reason + note), sample/testing, the code-at-the-counter flow (one 401 for every
+  failure: tell staff to check both codes with the patient).
+
+#### Before real use
+- A real SMS/WhatsApp provider: redaction after delivery is already in `messaging.service.deliver`; DLT templates for
+  the fixed texts in `app/messaging/templates.py`.
+- Proxy rate limits for `/patient-links/*` (README). Retention jobs now include patient links/sessions, code attempts and
+  webhook deliveries (NB-004). Webhook secret rotation without overlap (NB-013).

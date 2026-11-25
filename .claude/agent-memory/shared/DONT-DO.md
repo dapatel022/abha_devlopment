@@ -214,3 +214,39 @@ describe a different system; copy one here only when it has actually applied to 
   list's `name` search. Headers go through their own validators (API keys, UUIDs, actor pattern).
 - **Round-2 lesson inside the lesson:** a raw-bytes check (`b"\\u0000" in body`) refused ordinary escaped text and
   every binary upload; check DECODED values of the formats you understand, and nothing else.
+
+## 34. Trusting that only OUR loggers write log lines (2026-11-26, plan 04A live check)
+- **What:** the webhook dispatcher logged ids only, and its unit test checked the `app.webhooks` logger. httpx logs
+  `HTTP Request: POST <full URL>` at INFO; the worker runs `logging.basicConfig(level=INFO)`, so every webhook URL went
+  into the worker log. Pytest's root level (WARNING) hid it from the unit test.
+- **Instead:** `logging_setup.quiet_libraries()` holds URL-logging libraries (httpx, httpcore, urllib3) at WARNING in
+  every process; a leak test runs with the root logger at the PRODUCTION level and checks ALL records, not one logger.
+
+## 35. A "list of allowed values" written as SQL `IN (...)` with an empty list (2026-11-26, plan 04A — caught in review
+of the generated SQL, before it shipped)
+- **What:** the trigger guarding order transitions was generated with `IN (NULL)` for terminal states (to avoid the
+  syntax error of `IN ()`). `x IN (NULL)` is NULL, and `IF NOT NULL` does not raise — a COMPLETED order could have moved.
+- **Instead:** generate `false` for an empty set, wrap the whole check in `COALESCE(…, false)`, and test every pair
+  against the database (`test_transition_table_matches_the_database_trigger`).
+
+## 36. Reading ORM attributes after the session that loaded them was closed (2026-11-26, plan 04A)
+- **What:** the dispatcher's "read → call → write" closed its read session, then read `secret.secret_encrypted` for the
+  signature → DetachedInstanceError; every delivery "crashed" and would have retried until FAILED.
+- **Instead:** copy plain values out INSIDE the read session; pass values, not ORM objects, across the HTTP call.
+
+## 37. Access granted by a relationship, checked only when the thing was created (2026-11-26, plan 04A security review)
+- **What:** an EHR app could place orders only for a clinic that authorised it — but reading, cancelling and webhooks
+  used "orders this app placed", so revoking the authorisation left the app with every past order and its live events.
+- **Instead:** a permission that rests on a revocable grant is re-checked on EVERY read, action and outbound message
+  (`app_still_authorised_clause`, `webhooks.service.may_receive` at queue AND send time). Look for the same pattern
+  wherever access derives from "you created it".
+
+## 38. A rate-limit counter written in the request transaction, before a step that may fail (2026-11-26, plan 04A security review)
+- **What:** order-code lookups were counted, then a later check raised (lab cannot take the order) and the rollback
+  removed the count — and redemption returned 404 for unknown codes BEFORE counting at all. Unlimited probing.
+- **Instead:** count every attempt FIRST, before branching on whether the thing exists, and COMMIT the count at once
+  (DONT-DO #18 again, for rate limits); give every failure of a secret-checking step the same answer.
+- **Follow-up (second review finding):** a limit keyed only on the TARGET (one code, all callers together) is a lockout
+  tool — any caller can burn it for everyone. Key failure limits on (caller, target), cap the number of distinct callers
+  separately (letting callers already in continue), limit the costly side effect (OTP messages) on the target, and give
+  the legitimate owner a way to start over (a fresh code from the patient's link).
