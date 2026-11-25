@@ -31,7 +31,8 @@ def hash_token(raw: str) -> str:
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
-async def issue_link(db: AsyncSession, order: Order, purpose: LinkPurpose = LinkPurpose.CHOICE) -> str:
+async def issue_link(db: AsyncSession, order: Order, purpose: LinkPurpose = LinkPurpose.CHOICE, *,
+                     by_clinic: bool = False) -> str:
     """A new link for the order (older ones are revoked, whatever their purpose: one live link per order — ruling
     R4B-10). Returns the URL for the message; the raw token exists only in the message body (captured, encrypted,
     redacted later — ruling M-2)."""
@@ -40,7 +41,7 @@ async def issue_link(db: AsyncSession, order: Order, purpose: LinkPurpose = Link
                      .values(revoked_at=func.now()))
     raw = LINK_PREFIX + secrets.token_urlsafe(32)
     hours = settings.RESULT_LINK_TTL_HOURS if purpose == LinkPurpose.RESULT else settings.PATIENT_LINK_TTL_HOURS
-    db.add(PatientLink(order_id=order.id, token_hash=hash_token(raw), purpose=purpose,
+    db.add(PatientLink(order_id=order.id, token_hash=hash_token(raw), purpose=purpose, requested_by_clinic=by_clinic,
                        expires_at=datetime.now(timezone.utc) + timedelta(hours=hours)))
     await db.flush()
     # The token rides in the URL FRAGMENT: browsers never send it to a server, so no proxy or access log sees it

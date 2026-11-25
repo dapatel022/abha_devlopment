@@ -50,6 +50,8 @@ EVENT_TYPES = {
     EventKind.CRITICAL_ACKNOWLEDGED: "order.critical_acknowledged",
     EventKind.CRITICAL_ESCALATED: "order.critical_escalated",
     EventKind.RECOLLECTION_REQUESTED: "order.recollection_requested",
+    EventKind.TEST_NOT_PERFORMED: "order.test_not_performed",
+    EventKind.CRITICAL_UNREACHED: "order.critical_unreached",
 }
 
 

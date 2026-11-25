@@ -56,6 +56,12 @@ async def _order_timer_status() -> list:
         return await poisoned_orders(session)
 
 
+async def _critical_alert_status() -> tuple[list, list]:
+    from app.results.critical import needing_operator
+    async with SessionLocal() as session:
+        return await needing_operator(session)
+
+
 async def _outbox_status() -> dict[str, int]:
     async with SessionLocal() as session:
         return await outbox_counts(session)
@@ -202,6 +208,8 @@ def main(argv: list[str] | None = None) -> int:
                         help="opaque id of the person issuing it, e.g. ops:asha (recorded in the audit trail)")
     sub.add_parser("outbox-status", help="count outbox events per status")
     sub.add_parser("order-timer-status", help="orders whose timers keep failing (ids only; retried hourly)")
+    sub.add_parser("critical-alert-status", help="open critical results whose escalation reached nobody or keeps "
+                   "failing (order ids only; phone the clinic)")
     requeue = sub.add_parser("outbox-requeue", help="put FAILED outbox events back in the queue")
     requeue.add_argument("--event-type", default=None)
     requeue.add_argument("--actor", required=True, help="opaque id of the person requeueing, e.g. ops:asha")
@@ -323,6 +331,15 @@ def main(argv: list[str] | None = None) -> int:
         ids = asyncio.run(_run(_order_timer_status()))
         print(f"poisoned\t{len(ids)}")
         for order_id in ids:
+            print(order_id)
+        return 0
+    if args.command == "critical-alert-status":
+        unreached, failing = asyncio.run(_run(_critical_alert_status()))
+        print(f"unreached\t{len(unreached)}")
+        for order_id in unreached:
+            print(order_id)
+        print(f"failing\t{len(failing)}")
+        for order_id in failing:
             print(order_id)
         return 0
     if args.command == "storage-check":

@@ -22,8 +22,9 @@
     - plan 04B: a critical result nobody acknowledged by its due time → the clinic's admins are texted, once
       (``results.critical.escalate``; due time = raise + CRITICAL_ESCALATE_AFTER_MINUTES, or at once when nothing
       reached the doctor);
-    - plan 04B: SAMPLE_COLLECTED / IN_TESTING / REPORT_READY unchanged ≥ ORDER_RESULT_STALL_AFTER_HOURS → clinic flag,
-      lab event + webhook, patient told; never a cancel;
+    - plan 04B: SAMPLE_COLLECTED / IN_TESTING / REPORT_READY with no status change, report, not-performed mark or
+      recollection for ≥ ORDER_RESULT_STALL_AFTER_HOURS → clinic flag, lab event + webhook, patient told; never a
+      cancel (round 1: the clock restarts at every report — ``result_progress_at``);
     - captured message bodies that held a live secret → redacted after MESSAGE_SECRET_RETENTION_HOURS.
 """
 
@@ -52,10 +53,12 @@ def _ago(hours: float):
     return func.now() - func.make_interval(0, 0, 0, 0, 0, 0, hours * 3600)
 
 
-async def _each(condition: list, due, act) -> int:
+async def _each(condition: list, due, act, *, on_failure=None) -> int:
     """Run ``act(session, order)`` for every order matching ``condition`` (oldest ``due`` first), one locked order per
-    transaction; one order's failure never stops the others (round 1, I7)."""
-    healthy = _healthy()
+    transaction; one order's failure never stops the others (round 1, I7). ``on_failure(session, order_id)``: a timer
+    with its OWN failure counter (critical escalation, plan 04B round 1) — the order's shared counter is neither read
+    nor touched for it."""
+    healthy = _healthy() if on_failure is None else literal(True)
     async with SessionLocal() as session:
         ids = (await session.execute(select(Order.id).where(*condition, healthy).order_by(due, Order.id)
                                      .limit(BATCH))).scalars().all()
@@ -68,14 +71,19 @@ async def _each(condition: list, due, act) -> int:
                 if order is None:  # no longer due, or someone else is handling it
                     continue
                 acted = await act(session, order)
-                order.timer_failures = 0
-                order.timer_failed_at = None
-                if order.attention == Attention.TIMER_FAILED:  # round 3: a retry that worked clears the flag
-                    order.attention = None
+                if on_failure is None:
+                    order.timer_failures = 0
+                    order.timer_failed_at = None
+                    if order.attention == Attention.TIMER_FAILED:  # round 3: a retry that worked clears the flag
+                        order.attention = None
             if acted is not False:  # False: looked at, nothing to do (e.g. a reminder held back while paused)
                 done += 1
         except Exception as exc:  # ids and error classes only: never a value
             logger.error("order timer failed for order %s: %s", order_id, describe_exception(exc))
+            if on_failure is not None:
+                async with SessionLocal() as session, session.begin():
+                    await on_failure(session, order_id)
+                continue
             limit = get_settings().TIMER_MAX_FAILURES
             async with SessionLocal() as session, session.begin():
                 await session.execute(update(Order).where(Order.id == order_id).values(
@@ -159,10 +167,10 @@ async def _report_overdue(session, order: Order) -> None:
     """Plan 04B (ruling R4B-12): sample taken, no complete report in time → the clinic is flagged (unless a critical
     result is waiting, which keeps its own flag), the lab hears it (event + webhook; its view says "overdue") and the
     patient is told plainly. Never a cancel."""
-    from app.results.service import has_open_alert
+    from app.results.service import recompute_attention
     order.stall_alerted_at = func.now()
-    if not await has_open_alert(session, order.id):
-        order.attention = Attention.REPORT_OVERDUE
+    await session.flush()
+    await recompute_attention(session, order)   # REPORT_OVERDUE, unless a critical result keeps its own flag
     await session.flush()
     await service.record_event(session, order, kind=EventKind.STALL_ALERT, from_status=order.status,
                                to_status=order.status, actor=service.SYSTEM_ACTOR,
@@ -193,11 +201,14 @@ async def sweep() -> dict[str, int]:
                            Order.status_changed_at <= _ago(s.ORDER_ACCEPTED_STALL_AFTER_HOURS)],
                           Order.status_changed_at, _stall)
     # Plan 04B: critical results nobody acknowledged (due time stamped by the database), then overdue results.
-    from app.results.critical import due_clause
-    escalated = await _each([due_clause()], Order.status_changed_at, _escalate)
+    from app.results.critical import count_failure, due_clause
+    escalated = await _each([due_clause()], Order.status_changed_at, _escalate, on_failure=count_failure)
+    # Round 1 (data I-2): the wait restarts at every report / not-performed / recollection, not only status changes.
+    waited_since = func.greatest(Order.status_changed_at, func.coalesce(Order.result_progress_at,
+                                                                        Order.status_changed_at))
     report_overdue = await _each([Order.status.in_(sorted(REPORTABLE)), Order.stall_alerted_at.is_(None),
-                                  Order.status_changed_at <= _ago(s.ORDER_RESULT_STALL_AFTER_HOURS)],
-                                 Order.status_changed_at, _report_overdue)
+                                  waited_since <= _ago(s.ORDER_RESULT_STALL_AFTER_HOURS)],
+                                 waited_since, _report_overdue)
     from app.messaging.service import redact_old_secret_bodies
     redacted = 0
     try:

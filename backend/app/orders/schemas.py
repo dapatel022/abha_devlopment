@@ -236,6 +236,9 @@ class CriticalAlertOut(BaseModel):
     escalated_at: datetime | None
     acknowledged_at: datetime | None
     acknowledged_role: str | None
+    #: Round 1 (spec I-4): how many people the escalation texted; true when it could reach nobody (phone the clinic).
+    escalated_to: int = 0
+    escalation_reached_nobody: bool = False
 
 
 class ResultsSummary(BaseModel):

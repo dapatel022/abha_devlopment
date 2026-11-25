@@ -62,9 +62,10 @@ async def test_tampered_or_truncated_object_is_refused(damage):
         raw = raw[:head + seg * ((len(raw) - head) // seg)]
     else:
         raw = raw[:head] + raw[head + seg:head + 2 * seg] + raw[head:head + seg] + raw[head + 2 * seg:]
-    await s3.client().put(stored.object_key, bytes(raw))
+    damaged = f"report-files/{uuid.uuid4()}"   # objects are create-only (round 1, M-3): the damage goes to a new key
+    await s3.client().put(damaged, bytes(raw))
     with pytest.raises(envelope.IntegrityError):
-        _ = [c async for c in envelope.open_stream(file_id, stored.object_key, stored.wrapped_key)]
+        _ = [c async for c in envelope.open_stream(file_id, damaged, stored.wrapped_key)]
 
 
 async def test_an_object_cannot_be_read_as_another_file():
@@ -107,3 +108,15 @@ def test_service_env_refuses_minio_root_credentials(tmp_path):
     with pytest.raises(ForbiddenServiceSecretError) as caught:
         Settings(_env_file=env)
     assert "MINIO_ROOT_PASSWORD" in str(caught.value) and "=x" not in str(caught.value)
+
+
+async def test_the_storage_user_cannot_overwrite_an_object():
+    """Security review M-3: PUT is conditional (If-None-Match: *) — a bug or a stolen service key cannot replace a
+    stored report."""
+    from app.storage import s3
+    key = f"report-files/{uuid.uuid4()}"
+    await s3.client().put(key, b"original")
+    with pytest.raises(s3.StorageError) as caught:
+        await s3.client().put(key, b"overwritten")
+    assert caught.value.status == 412
+    assert await s3.client().get(key) == b"original"

@@ -116,8 +116,12 @@ async def test_one_report_covering_every_test_completes_at_once(client, make_mem
 async def test_a_reported_test_changes_only_by_a_correction(client, make_member_key, owner_conn):
     w, order_id = await at_sample(client, make_member_key, owner_conn)
     first = await add_report(client, H(w.near), order_id, ["CBC"])
-    r = await add_report(client, H(w.near), order_id, ["CBC", "HBA1C"], expect=409)
-    assert r["detail"]["code"] == "TEST_ALREADY_REPORTED"
+    # Ruling O-3 (round 1): a repeated test is accepted only with identical values; a difference needs a correction.
+    r = await add_report(client, H(w.near), order_id, ["CBC", "HBA1C"],
+                         values=values_for("CBC", "HBA1C", HB={"value_quantity": "9.9"}), expect=409)
+    assert r["detail"]["code"] == "VALUE_DIFFERS"
+    r = await add_report(client, H(w.near), order_id, ["CBC"], expect=409)
+    assert r["detail"]["code"] == "NOTHING_NEW"
     r = await add_report(client, H(w.near), order_id, ["TSH"], values=[], expect=422)
     assert r["detail"]["code"] == "TEST_NOT_ON_ORDER"
     # A file is used once, by the lab that uploaded it, for the order it was uploaded for.

@@ -14,7 +14,7 @@ from app.errors import ApiError
 from app.orders.models import LinkPurpose, Order
 from app.orders.router_patient import PatientDep
 from app.results import abha, service
-from app.results.schemas import AbhaIn, AbhaOut, DownloadLink, ResultsOut
+from app.results.schemas import AbhaIn, AbhaOut, DownloadLink, PatientResultsOut
 
 router = APIRouter(prefix="/api/v1", tags=["patient"])
 
@@ -24,12 +24,13 @@ def _result_session(patient) -> None:
         raise ApiError(403, "RESULT_LINK_REQUIRED", "Open the results link we texted you to see your results", None)
 
 
-@router.get("/patient/order/results", response_model=ResultsOut)
+@router.get("/patient/order/results", response_model=PatientResultsOut)
 async def my_results(patient: PatientDep, db: DbSession):
+    """The patient's own view (rulings O-2, O-6): current reports only, a plain notice — never the alert timeline."""
     _result_session(patient)
     order = await db.get(Order, patient.order_id)
     await service.record_patient_results_view(db, patient, order)
-    return await service.results_out(db, order)
+    return await service.patient_results_out(db, order)
 
 
 @router.post("/patient/order/results/{report_id}/download-link", response_model=DownloadLink)
@@ -37,7 +38,7 @@ async def my_results(patient: PatientDep, db: DbSession):
 async def my_download_link(report_id: uuid.UUID, patient: PatientDep, db: DbSession):
     _result_session(patient)
     order = await db.get(Order, patient.order_id)
-    report = await service.report_of(db, order.id, report_id)
+    report = await service.report_of(db, order.id, report_id, current_only=True)
     url, expires = await service.issue_download_link(db, order, report, service.patient_issuer(patient))
     return DownloadLink(url=url, expires_at=expires)
 

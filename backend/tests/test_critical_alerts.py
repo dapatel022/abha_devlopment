@@ -163,6 +163,7 @@ async def test_the_escalation_timer_skips_locked_orders_and_survives_failures(cl
     from app.config import get_settings
     from app.results import critical
     w, order_id, _doctor, _session = await _critical_order(client, make_member_key, owner_conn)
+    await make_user(w.clinic.member_id, role="CLINIC_ADMIN", phone="+919000083077", full_name="Clinic Admin Test")
     await add_report(client, H(w.near), order_id, ["CBC"], critical=True)
     await _backdate_alert(owner_conn, order_id)
     # Another transaction holds the order: the sweep skips it (SKIP LOCKED) instead of waiting.
@@ -181,12 +182,16 @@ async def test_the_escalation_timer_skips_locked_orders_and_survives_failures(cl
     monkeypatch.setattr(get_settings(), "TIMER_MAX_FAILURES", 2)
     for _ in range(2):
         assert (await _sweep())["escalated"] == 0
-    row = (await owner_conn.execute(text("SELECT timer_failures, attention FROM orders WHERE id = :o"),
+    # Round 1 (data m-4): escalation counts its OWN failures; the order's shared counter and flag are untouched (the
+    # critical flag stays), and the operator sees it (CLI critical-alert-status "failing").
+    row = (await owner_conn.execute(text("SELECT o.timer_failures, o.attention, a.escalation_failures FROM orders o "
+                                         "JOIN critical_alerts a ON a.order_id = o.id WHERE o.id = :o"),
                                     {"o": order_id})).one()
-    assert tuple(row) == (2, "TIMER_FAILED")                                 # the clinic sees it; support is told
+    assert tuple(row) == (0, "CRITICAL_RESULT", 2)
+    assert (await _sweep())["escalated"] == 0                                # waits for the backoff after 2 failures
     monkeypatch.undo()
-    await owner_conn.execute(text("UPDATE orders SET timer_failed_at = now() - interval '2 hours' WHERE id = :o"),
-                             {"o": order_id})
+    await owner_conn.execute(text("UPDATE critical_alerts SET escalation_failed_at = now() - interval '2 hours' "
+                                  "WHERE order_id = :o"), {"o": order_id})
     assert (await _sweep())["escalated"] == 1                                # retried on the backoff, never dropped
 
 

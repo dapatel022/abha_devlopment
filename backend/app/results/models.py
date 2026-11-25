@@ -85,8 +85,18 @@ class AgreementChannel(enum.StrEnum):
 
 
 class PublishStatus(enum.StrEnum):
-    WAITING_FOR_ABDM = "WAITING_FOR_ABDM"   # agreed; ABDM is switched off (R-03) — plan 06 publishes these
-    NOT_REQUESTED = "NOT_REQUESTED"         # declined
+    """DERIVED, never stored (round 1, I-1): the order's LATEST answer decides; plan 06 re-checks it at send time."""
+    WAITING_FOR_ABDM = "WAITING_FOR_ABDM"   # latest answer AGREED; ABDM is switched off (R-03)
+    NOT_REQUESTED = "NOT_REQUESTED"         # latest answer DECLINED
+
+
+class NotPerformedReason(enum.StrEnum):
+    """Round 1, ruling O-1: why the lab could not perform a test after the sample."""
+    SAMPLE_UNSUITABLE = "SAMPLE_UNSUITABLE"
+    RECOLLECTION_NOT_POSSIBLE = "RECOLLECTION_NOT_POSSIBLE"
+    PATIENT_DID_NOT_RETURN = "PATIENT_DID_NOT_RETURN"
+    TEST_UNAVAILABLE = "TEST_UNAVAILABLE"
+    OTHER = "OTHER"
 
 
 def _id() -> Mapped[uuid.UUID]:
@@ -122,6 +132,8 @@ class ReportFile(Base):
     created_at: Mapped[datetime] = _db_now()
 
     __table_args__ = (CheckConstraint("size_bytes > 0", name="ck_report_files_size"),
+                      #: Round 1 (data I-1): the target of ``fk_order_reports_file_order_lab``.
+                      UniqueConstraint("id", "order_id", "lab_member_id", name="uq_report_files_id_order_lab"),
                       Index("ix_report_files_order", "order_id"))
 
 
@@ -161,6 +173,11 @@ class OrderReport(Base):
 
     __table_args__ = (
         UniqueConstraint("order_id", "version", name="uq_order_reports_version"),
+        #: Round 1 (data I-1, m-8): the file is the report's order's and lab's; children point at (report, order).
+        ForeignKeyConstraint(["file_id", "order_id", "lab_member_id"],
+                             ["report_files.id", "report_files.order_id", "report_files.lab_member_id"],
+                             name="fk_order_reports_file_order_lab", ondelete="RESTRICT"),
+        UniqueConstraint("id", "order_id", name="uq_order_reports_id_order"),
         CheckConstraint("version > 0", name="ck_order_reports_version"),
         CheckConstraint("(kind = 'CORRECTION') = (corrects_report_id IS NOT NULL) AND "
                         "(kind = 'CORRECTION') = (correction_reason IS NOT NULL) AND "
@@ -188,6 +205,8 @@ class OrderReportTest(Base):
         #: Only a test that is ON the order can be reported.
         ForeignKeyConstraint(["order_id", "test_id"], ["order_items.order_id", "order_items.test_id"],
                              name="fk_order_report_tests_item", ondelete="RESTRICT"),
+        ForeignKeyConstraint(["report_id", "order_id"], ["order_reports.id", "order_reports.order_id"],
+                             name="fk_order_report_tests_report_order", ondelete="RESTRICT"),
         #: One CURRENT report per test: a reported result changes only by a correction (R4B-5).
         Index("uq_order_report_tests_current", "order_id", "test_id", unique=True,
               postgresql_where=text("current")),
@@ -256,8 +275,21 @@ class CriticalAlert(Base):
     acknowledged_by: Mapped[str | None] = mapped_column(String(128), nullable=True)
     #: DOCTOR (the ordering doctor), CLINIC_ADMIN, or API_KEY (the clinic's key or its EHR, with X-Actor-Id).
     acknowledged_role: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    # ---- round 1 (spec I-4, data I-3/m-4): whom the escalation reached; "nobody" is recorded, never "done"
+    clinic_contact_texted: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False,
+                                                        server_default=text("false"))
+    #: People texted by the escalation (admins other than the ordering doctor, or the clinic's contact phone).
+    escalated_to: Mapped[int] = mapped_column(SmallInteger, nullable=False, default=0, server_default=text("0"))
+    #: Set when the escalation could reach nobody (retried hourly; the lab and the operator see it).
+    unreached_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    #: The escalation's OWN failure counter (never poisoned by another timer of the order).
+    escalation_failures: Mapped[int] = mapped_column(SmallInteger, nullable=False, default=0,
+                                                     server_default=text("0"))
+    escalation_failed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     __table_args__ = (
+        ForeignKeyConstraint(["report_id", "order_id"], ["order_reports.id", "order_reports.order_id"],
+                             name="fk_critical_alerts_report_order", ondelete="RESTRICT"),
         CheckConstraint("(acknowledged_at IS NULL) = (acknowledged_by IS NULL) AND "
                         "(acknowledged_at IS NULL) = (acknowledged_role IS NULL)", name="ck_critical_alerts_ack"),
         CheckConstraint("acknowledged_role IS NULL OR acknowledged_role IN ('DOCTOR', 'CLINIC_ADMIN', 'API_KEY')",
@@ -280,15 +312,9 @@ class AbhaAgreement(Base):
                                                       nullable=False)
     patient_link_id: Mapped[uuid.UUID | None] = _fk("patient_links", nullable=True)
     patient_session_id: Mapped[uuid.UUID | None] = _fk("patient_sessions", nullable=True)
-    publish_status: Mapped[PublishStatus] = mapped_column(SAEnum(PublishStatus, name="abha_publish_status"),
-                                                          nullable=False)
     recorded_at: Mapped[datetime] = _db_now()
 
-    __table_args__ = (
-        CheckConstraint("(decision = 'AGREED') = (publish_status = 'WAITING_FOR_ABDM')",
-                        name="ck_abha_agreements_status"),
-        Index("ix_abha_agreements_order", "order_id", "recorded_at"),
-    )
+    __table_args__ = (Index("ix_abha_agreements_order", "order_id", "recorded_at"),)
 
 
 class FileLink(Base):
@@ -306,9 +332,35 @@ class FileLink(Base):
     issued_to: Mapped[str] = mapped_column(String(128), nullable=False)
     issued_key_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
     issued_member_id: Mapped[uuid.UUID | None] = _fk("members", nullable=True)
+    #: Round 1 (security I-2): the dashboard membership that asked; re-checked (not revoked) at download.
+    issued_membership_id: Mapped[uuid.UUID | None] = _fk("memberships", nullable=True)
     patient_session_id: Mapped[uuid.UUID | None] = _fk("patient_sessions", nullable=True)
     uses: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default=text("0"))
     last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = _db_now()
 
     __table_args__ = (Index("ix_file_links_file", "file_id"),)
+
+
+class OrderTestNotPerformed(Base):
+    """Round 1, ruling O-1: a test of the order the lab could not perform (reason + its own words). Never rewritten.
+    The order completes when every test is reported or not performed; a not-performed test cannot be reported."""
+    __tablename__ = "order_tests_not_performed"
+
+    id: Mapped[uuid.UUID] = _id()
+    order_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    test_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    send_id: Mapped[uuid.UUID] = _fk("order_sends")
+    lab_member_id: Mapped[uuid.UUID] = _fk("members")
+    reason: Mapped[NotPerformedReason] = mapped_column(SAEnum(NotPerformedReason, name="test_not_performed_reason"),
+                                                       nullable=False)
+    note: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    recorded_by_actor_type: Mapped[str] = mapped_column(String(16), nullable=False)
+    recorded_by: Mapped[str] = mapped_column(String(128), nullable=False)
+    created_at: Mapped[datetime] = _db_now()
+
+    __table_args__ = (
+        ForeignKeyConstraint(["order_id", "test_id"], ["order_items.order_id", "order_items.test_id"],
+                             name="fk_order_tests_not_performed_item", ondelete="RESTRICT"),
+        UniqueConstraint("order_id", "test_id", name="uq_order_tests_not_performed"),
+    )

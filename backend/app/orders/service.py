@@ -362,7 +362,7 @@ async def send_to_lab(db: AsyncSession, order: Order, lab: Member | None, choice
 
 
 async def message_patient(db: AsyncSession, order: Order, template: MessageTemplate, *, lab: Member | None = None,
-                          why: str = "declined", complete: bool = True) -> None:
+                          why: str = "declined", complete: bool = True, by_clinic: bool = False) -> None:
     """A fixed text to the order's phone; templates that carry a link get a NEW link (older links are revoked).
     Round 2 (O-3): while the sender cannot send, "choose another lab" becomes the plain "contact your clinic".
     Plan 04B: RESULT_READY / RESULT_CORRECTED carry a RESULT link (``complete``: every test reported)."""
@@ -373,7 +373,10 @@ async def message_patient(db: AsyncSession, order: Order, template: MessageTempl
         if template == MessageTemplate.RESULT_OVERDUE:
             text = templates.result_overdue(lab_text)
         else:
-            url = await issue_link(db, order, LinkPurpose.RESULT)
+            if not by_clinic and await _automatic_result_links_today(db, order) >= \
+                    get_settings().RESULT_TEXTS_PER_ORDER_PER_DAY:
+                return      # round 1 (M-5): no more automatic texts today; the earlier link keeps working
+            url = await issue_link(db, order, LinkPurpose.RESULT, by_clinic=by_clinic)
             text = (templates.result_ready(lab_text, url, complete=complete) if template == MessageTemplate.RESULT_READY
                     else templates.result_corrected(lab_text, url))
         await queue_message(db, template=template, channel=Channel.SMS,
@@ -717,10 +720,28 @@ async def cancel(db: AsyncSession, order: Order, *, actor: OrderActor, reason: C
     return order
 
 
+def _counts_for_resend():
+    """Links that use up the clinic's resend allowance: all except AUTOMATIC result links (round 1, M-5 — a busy lab's
+    corrections must never stop the clinic resending)."""
+    from sqlalchemy import and_, not_
+
+    from app.orders.models import LinkPurpose, PatientLink
+    return not_(and_(PatientLink.purpose == LinkPurpose.RESULT, PatientLink.requested_by_clinic.is_(False)))
+
+
+async def _automatic_result_links_today(db: AsyncSession, order: Order) -> int:
+    from app.orders.models import LinkPurpose, PatientLink
+    return (await db.execute(select(func.count()).select_from(PatientLink).where(
+        PatientLink.order_id == order.id, PatientLink.purpose == LinkPurpose.RESULT,
+        PatientLink.requested_by_clinic.is_(False),
+        PatientLink.created_at > func.now() - func.make_interval(0, 0, 0, 1)))).scalar_one()
+
+
 async def resend_link(db: AsyncSession, caller: Any, order: Order, purpose: str | None = None) -> None:
     """The clinic sends the patient a NEW link (older links and their sessions stop working). Round 2; plan 04B widened
     it with a PURPOSE (ruling R4B-10): CHOICE while the order waits for its lab, RESULT once results exist (default:
-    from the state). Limited per order per day and per phone per day — every link issued counts, whatever its purpose;
+    from the state). Limited per order per day and per phone per day — every link issued counts except AUTOMATIC result
+    links (round 1, M-5: those have their own cap, RESULT_TEXTS_PER_ORDER_PER_DAY);
     audited. A paused sender does not block a RESULT link (R-01: results continue). The order is locked."""
     from app.orders.models import LinkPurpose, PatientLink
     from app.orders.states import PATIENT_MAY_CHOOSE, WITH_RESULTS
@@ -736,20 +757,20 @@ async def resend_link(db: AsyncSession, caller: Any, order: Order, purpose: str 
         if not await sender_can_send(db, order):
             raise ApiError(409, "SENDER_NOT_SENDABLE", PAUSED_NOTICE, None)
     issued = (await db.execute(select(func.count()).select_from(PatientLink).where(
-        PatientLink.order_id == order.id, PatientLink.created_at > func.now() - func.make_interval(0, 0, 0, 1)))
-    ).scalar_one()
+        PatientLink.order_id == order.id, PatientLink.created_at > func.now() - func.make_interval(0, 0, 0, 1),
+        _counts_for_resend()))).scalar_one()
     if issued >= get_settings().ORDER_LINKS_PER_ORDER_PER_DAY:
         raise ApiError(429, "TOO_MANY_LINKS", "Too many links sent for this order today. Try again tomorrow.", None)
     # Round 3: and per PHONE across all its orders (a patient with several orders, or several clinics, is one person).
     to_phone = (await db.execute(select(func.count()).select_from(PatientLink).join(Order, Order.id == PatientLink.order_id)
-                                 .where(Order.phone_digest == order.phone_digest,
+                                 .where(Order.phone_digest == order.phone_digest, _counts_for_resend(),
                                         PatientLink.created_at > func.now() - func.make_interval(0, 0, 0, 1)))
                 ).scalar_one()
     if to_phone >= get_settings().PATIENT_LINKS_PER_PHONE_PER_DAY:
         raise ApiError(429, "TOO_MANY_LINKS", "Too many links sent to this phone today. Try again tomorrow.", None)
     if wanted == LinkPurpose.RESULT:
         await message_patient(db, order, MessageTemplate.RESULT_READY, lab=await db.get(Member, order.lab_member_id),
-                              complete=order.status == OrderStatus.COMPLETED)
+                              complete=order.status == OrderStatus.COMPLETED, by_clinic=True)
     elif order.status == OrderStatus.SENT:
         await message_patient(db, order, MessageTemplate.ORDER_SENT, lab=await db.get(Member, order.lab_member_id))
     else:

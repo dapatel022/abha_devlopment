@@ -442,7 +442,8 @@ class WebhookOrderEvent(Payload):
     id: uuid.UUID
     type: Literal["order.status_changed", "order.reminder_sent", "order.not_accepted_alert", "order.code_issued",
                   "order.stall_alert", "order.report_added", "order.report_corrected", "order.critical_result",
-                  "order.critical_acknowledged", "order.critical_escalated", "order.recollection_requested"]
+                  "order.critical_acknowledged", "order.critical_escalated", "order.recollection_requested",
+                  "order.test_not_performed", "order.critical_unreached"]
     order_kind: Literal["LAB"]
     order_id: uuid.UUID
     seq: Count
@@ -512,6 +513,17 @@ register_audit("report.download_link_issued", ReportLinkDetail)
 register_audit("report.downloaded", ReportLinkDetail)
 register_audit("critical.acknowledged", CriticalAcknowledgedDetail)
 register_audit("abha.agreement_recorded", AbhaAgreementDetail)
+
+
+class TestNotPerformedDetail(Payload):
+    """Round 1 (ruling O-1): which order, which catalogue test (an id), the reason code. Never the lab's note."""
+    order_id: uuid.UUID
+    test_id: uuid.UUID
+    reason: Literal["SAMPLE_UNSUITABLE", "RECOLLECTION_NOT_POSSIBLE", "PATIENT_DID_NOT_RETURN", "TEST_UNAVAILABLE",
+                    "OTHER"]
+
+
+register_audit("test.not_performed", TestNotPerformedDetail)
 
 
 class AbhaPublishRequestedEvent(Payload):

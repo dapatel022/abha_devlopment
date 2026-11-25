@@ -95,8 +95,10 @@ async def test_the_clinic_resends_the_result_link_within_the_shared_caps(client,
     r = await client.post(f"/api/v1/orders/{order_id}/resend-link", json={"purpose": "RESULT"},
                           headers=key_headers(w.clinic))
     assert r.status_code == 202, r.text
-    # One daily cap per order, whatever the purpose (choice links issued earlier count too).
-    issued = await count(owner_conn, "SELECT count(*) FROM patient_links WHERE order_id = :o", o=order_id)
+    # One daily cap per order, whatever the purpose (choice links issued earlier count too) — except AUTOMATIC result
+    # links, which have their own cap (round 1, M-5).
+    issued = await count(owner_conn, "SELECT count(*) FROM patient_links WHERE order_id = :o AND NOT (purpose = "
+                                     "'RESULT' AND NOT requested_by_clinic)", o=order_id)
     monkeypatch.setattr(get_settings(), "ORDER_LINKS_PER_ORDER_PER_DAY", issued)
     r = await client.post(f"/api/v1/orders/{order_id}/resend-link", headers=key_headers(w.clinic))
     assert r.status_code == 429
@@ -116,11 +118,10 @@ async def test_abha_agreement_is_recorded_with_time_and_channel(client, make_mem
     assert (got["decision"], got["publish_status"]) == ("AGREED", "WAITING_FOR_ABDM")
     assert "will be added to your ABHA record when the connection is available" in got["message"]
     row = (await owner_conn.execute(text(
-        "SELECT decision, channel, publish_status, patient_link_id IS NOT NULL AS link, "
+        "SELECT decision, channel, patient_link_id IS NOT NULL AS link, "
         "patient_session_id IS NOT NULL AS session, recorded_at FROM abha_agreements WHERE order_id = :o"),
         {"o": order_id})).one()
-    assert (row.decision, row.channel, row.publish_status, row.link, row.session) == (
-        "AGREED", "PATIENT_LINK", "WAITING_FOR_ABDM", True, True)
+    assert (row.decision, row.channel, row.link, row.session) == ("AGREED", "PATIENT_LINK", True, True)
     assert row.recorded_at is not None
     # A publish request waits behind the switch: queued per current report, its handler does nothing while ABDM is off.
     events = (await owner_conn.execute(text("SELECT payload FROM outbox_events WHERE event_type = "

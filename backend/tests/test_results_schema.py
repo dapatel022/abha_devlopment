@@ -116,8 +116,8 @@ async def test_result_values_hold_one_value_and_are_never_rewritten(owner_conn):
 async def test_abha_agreements_are_append_only(owner_conn):
     order, _clinic, _doctor = await _bare_order(owner_conn, status="AWAITING_PATIENT_CHOICE")
     row = (await owner_conn.execute(text(
-        "INSERT INTO abha_agreements (order_id, decision, channel, publish_status) "
-        "VALUES (:o, 'AGREED', 'PATIENT_LINK', 'WAITING_FOR_ABDM') RETURNING id, recorded_at"), {"o": order})).one()
+        "INSERT INTO abha_agreements (order_id, decision, channel) "
+        "VALUES (:o, 'AGREED', 'PATIENT_LINK') RETURNING id, recorded_at"), {"o": order})).one()
     assert row.recorded_at is not None
     for statement in ("UPDATE abha_agreements SET decision = 'DECLINED' WHERE id = :a",
                       "DELETE FROM abha_agreements WHERE id = :a"):
@@ -126,10 +126,11 @@ async def test_abha_agreements_are_append_only(owner_conn):
 
 
 async def test_service_role_deletes_nothing_on_result_tables(owner_conn):
-    expected = {"report_files": "INSERT,SELECT,UPDATE", "order_reports": "INSERT,SELECT,UPDATE",
-                "order_report_tests": "INSERT,SELECT,UPDATE", "result_values": "INSERT,SELECT",
-                "critical_alerts": "INSERT,SELECT,UPDATE", "abha_agreements": "INSERT,SELECT",
-                "file_links": "INSERT,SELECT,UPDATE"}
+    # Round 1 (security M-4): UPDATE only on named columns (role_column_grants), never on a whole result table.
+    expected = {"report_files": "INSERT,SELECT", "order_reports": "INSERT,SELECT",
+                "order_report_tests": "INSERT,SELECT", "result_values": "INSERT,SELECT",
+                "critical_alerts": "INSERT,SELECT", "abha_agreements": "INSERT,SELECT",
+                "file_links": "INSERT,SELECT", "order_tests_not_performed": "INSERT,SELECT"}
     for table, privileges in expected.items():
         got = (await owner_conn.execute(text(
             "SELECT string_agg(privilege_type, ',' ORDER BY privilege_type) FROM information_schema.role_table_grants "
@@ -148,3 +149,24 @@ async def test_link_purpose_and_event_report_columns_exist(owner_conn):
     ))).scalars())
     assert {"REPORT_ADDED", "REPORT_CORRECTED", "CRITICAL_RESULT", "CRITICAL_ACKNOWLEDGED", "CRITICAL_ESCALATED",
             "RECOLLECTION_REQUESTED"} <= values
+
+
+async def test_service_role_updates_only_the_columns_that_change(owner_conn):
+    """Round 1 (security M-4 / data I-4): the exact UPDATE columns per result table — file ids, criticality, values and
+    object keys are not among them."""
+    rows = (await owner_conn.execute(text(
+        "SELECT table_name, column_name FROM information_schema.column_privileges WHERE grantee = 'network_app' "
+        "AND privilege_type = 'UPDATE' AND table_name IN ('report_files', 'order_reports', 'order_report_tests', "
+        "'result_values', 'critical_alerts', 'abha_agreements', 'file_links', 'order_tests_not_performed')"))).all()
+    got: dict[str, set[str]] = {}
+    for table, column in rows:
+        got.setdefault(table, set()).add(column)
+    assert got == {
+        "order_reports": {"superseded_at", "superseded_by_report_id"},
+        "order_report_tests": {"current"},
+        "report_files": {"data_key_encrypted", "hmac_key_fp", "enc_key_fp"},
+        "critical_alerts": {"escalated_at", "admins_texted", "clinic_contact_texted", "escalated_to", "unreached_at",
+                            "escalation_failures", "escalation_failed_at", "acknowledged_at",
+                            "acknowledged_by_actor_type", "acknowledged_by", "acknowledged_role"},
+        "file_links": {"uses", "last_used_at"},
+    }

@@ -12,7 +12,7 @@ from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StringConstra
 from app.catalogue.schemas import TestCode
 from app.orders.schemas import CriticalAlertOut, LabRef, ResultsSummary, _no_control, _note  # noqa: F401
 from app.orders.states import OrderStatus
-from app.results.models import CorrectionReason, ReportKind, ResultFlag
+from app.results.models import CorrectionReason, NotPerformedReason, ReportKind, ResultFlag
 
 Quantity = Annotated[Decimal, Field(max_digits=20, decimal_places=8, allow_inf_nan=False)]
 ShortText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200),
@@ -89,6 +89,25 @@ class CorrectionIn(_In):
     note: Comment | None = None
 
 
+class NotPerformedIn(_In):
+    """Ruling O-1: why the lab could not perform this test (and its own words, identifier-guarded)."""
+    reason: NotPerformedReason
+    note: Comment | None = None
+
+
+class NotPerformedOut(BaseModel):
+    code: str
+    reason: NotPerformedReason
+    note: str | None
+    at: datetime
+
+
+class ReportRef(BaseModel):
+    """What the idempotency table keeps for a report (ids only — never values); a replay re-reads the report."""
+    id: uuid.UUID
+    repeated_tests: list[str] = []
+
+
 class FileUploaded(BaseModel):
     file_id: uuid.UUID
     size_bytes: int
@@ -133,6 +152,9 @@ class ReportOut(BaseModel):
     lab: LabRef
     created_at: datetime
     values: list[ValueOut]
+    #: Ruling O-3: tests this (cumulative) report repeated with identical values — in the answer of the call that made
+    #: it; they stay with their earlier report.
+    repeated_tests: list[str] = []
 
 
 class ResultsOut(BaseModel):
@@ -140,9 +162,41 @@ class ResultsOut(BaseModel):
     status: OrderStatus
     tests_reported: list[str]
     tests_pending: list[str]
+    #: Ruling O-1: tests the lab could not perform (with the reason).
+    tests_not_performed: list[NotPerformedOut] = []
     complete: bool
     reports: list[ReportOut]
     critical_alerts: list[CriticalAlertOut]
+
+
+class PatientCorrectionOut(BaseModel):
+    corrected_on: datetime
+    reason: CorrectionReason | None
+    note: str | None
+
+
+class PatientReportOut(BaseModel):
+    id: uuid.UUID
+    version: int
+    tests: list[str]
+    critical: bool
+    comment: str | None
+    created_at: datetime
+    values: list[ValueOut]
+    #: "corrected on <date>: <reason>" when this report replaced an earlier one (ruling O-2).
+    correction: PatientCorrectionOut | None
+
+
+class PatientResultsOut(BaseModel):
+    """Rulings O-2 / O-6: the patient's own view — current reports only, a plain notice, no alert timeline."""
+    order_id: uuid.UUID
+    status: OrderStatus
+    tests_reported: list[str]
+    tests_pending: list[str]
+    tests_not_performed: list[str]
+    complete: bool
+    reports: list[PatientReportOut]
+    critical_notice: str | None
 
 
 class DownloadLink(BaseModel):
@@ -172,4 +226,7 @@ class AbhaOut(BaseModel):
     message: str
     decision: Literal["AGREED", "DECLINED"] | None
     recorded_at: datetime | None
+    #: DERIVED from the latest answer (never stored): WAITING_FOR_ABDM while it is AGREED.
     publish_status: Literal["WAITING_FOR_ABDM", "NOT_REQUESTED"] | None
+    #: Round 1 (spec M-11): which ABHA number the clinic gave (masked), so a wrong one is noticed.
+    abha_mask: str | None = None

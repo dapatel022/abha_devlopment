@@ -204,6 +204,9 @@ class Order(Base):
     not_accepted_alerted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     #: ACCEPTED with no progress: alerted once per wait (round 1, I3c).
     stall_alerted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    #: Plan 04B round 1 (data I-2): the last report / not-performed / recollection without a status change — the
+    #: result-stall clock runs from the later of this and ``status_changed_at`` (DATABASE clock).
+    result_progress_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     #: Timer handling that failed for this order; skipped after TIMER_MAX_FAILURES (round 1, I7).
     timer_failures: Mapped[int] = mapped_column(SmallInteger, nullable=False, default=0, server_default=text("0"))
     #: When it last failed (round 2): a poisoned order is retried TIMER_RETRY_AFTER_MINUTES later, not never.
@@ -377,6 +380,10 @@ class PatientLink(Base):
                                                 nullable=False)
     purpose: Mapped[LinkPurpose] = mapped_column(SAEnum(LinkPurpose, name="patient_link_purpose"), nullable=False,
                                                  default=LinkPurpose.CHOICE, server_default="CHOICE")
+    #: Plan 04B round 1: the clinic asked for this link (its resend allowance counts these; automatic RESULT links
+    #: never use it up).
+    requested_by_clinic: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False,
+                                                      server_default=text("false"))
     token_hash: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

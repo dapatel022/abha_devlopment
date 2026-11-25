@@ -162,7 +162,11 @@ def critical_doctor(lab: str, clinic: str, url: str) -> str:
             f"and acknowledge it: {url}")
 
 
-def critical_escalation(lab: str, minutes: int, url: str) -> str:
+def critical_escalation(lab: str, minutes: int, url: str, *, at_once: bool = False) -> str:
+    """Round 1 (spec M-2): the at-once path (nothing could reach the doctor) says so — it never claims a wait."""
+    if at_once:
+        return (f"URGENT: a critical result from {lab} needs a doctor now. The ordering doctor could not be reached "
+                f"directly. Please open the dashboard now: {url}")
     return (f"URGENT: a critical result from {lab} has not been acknowledged by the ordering doctor for {minutes} "
             f"minutes. Please open the dashboard now: {url}")
 

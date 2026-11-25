@@ -169,6 +169,10 @@ class EventKind(enum.StrEnum):
     CRITICAL_ESCALATED = "CRITICAL_ESCALATED"
     #: A new sample for the PENDING tests after a partial report (ruling R4B-7): REPORT_READY stays.
     RECOLLECTION_REQUESTED = "RECOLLECTION_REQUESTED"
+    #: Round 1 (ruling O-1): the lab could not perform a test; the order completes when every test is done or not.
+    TEST_NOT_PERFORMED = "TEST_NOT_PERFORMED"
+    #: Round 1 (spec I-4): the escalation could reach nobody — recorded, retried, shown to the lab and the operator.
+    CRITICAL_UNREACHED = "CRITICAL_UNREACHED"
 
 
 class EventReason(enum.StrEnum):
@@ -226,6 +230,7 @@ class Attention(enum.StrEnum):
     CRITICAL_RESULT = "CRITICAL_RESULT"    # a critical result not yet acknowledged (the alert row is the truth)
     REPORT_OVERDUE = "REPORT_OVERDUE"      # sample taken, no complete report in time
     REPORT_CORRECTED = "REPORT_CORRECTED"  # the lab corrected a report: look at the new version
+    TEST_NOT_PERFORMED = "TEST_NOT_PERFORMED"  # round 1 (O-1): a test could not be performed
 
 
 class ReleaseReason(enum.StrEnum):

@@ -26,6 +26,7 @@ from app.orders.states import (
     TriState,
     Urgency,
 )
+from app.results.schemas import NotPerformedOut
 
 router = APIRouter(prefix="/api/v1/lab", tags=["lab orders"])
 
@@ -122,6 +123,8 @@ class LabOrderOut(BaseModel):
     #: Plan 04B: results — what is reported / pending, the lab's reports, the critical alert, overdue.
     tests_reported: list[str] = []
     tests_pending: list[str] = []
+    #: Round 1 (ruling O-1): tests the lab marked not performed, with the reason.
+    tests_not_performed: list[NotPerformedOut] = []
     reports: list[LabReportSummary] = []
     critical_alert: CriticalAlertOut | None = None
     overdue: bool = False

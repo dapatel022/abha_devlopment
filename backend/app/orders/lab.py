@@ -187,9 +187,13 @@ async def recollection(db: AsyncSession, caller: Any, order_id: uuid.UUID, reaso
         await service.transition(db, order, OrderStatus.ACCEPTED, actor=service.member_actor(caller),
                                  reason=EventReason.RECOLLECTION_NEEDED, lab_id=lab.id, recollection_reason=reason,
                                  note=note)
-    from app.results.service import has_open_alert
-    if order.attention != Attention.CRITICAL_RESULT or not await has_open_alert(db, order.id):
-        order.attention = Attention.RECOLLECTION_NEEDED
+    from app.results.service import recompute_attention
+    # Plan 04B round 1 (data I-2): a new sample restarts the result-stall clock even without a status change.
+    if order.status == OrderStatus.REPORT_READY:      # no status change: restart the wait here (ACCEPTED restarts it)
+        order.result_progress_at = func.now()
+        order.stall_alerted_at = None
+    await db.flush()
+    await recompute_attention(db, order)   # RECOLLECTION_NEEDED, unless an unacknowledged critical result keeps its own
     await db.flush()
     await service.message_patient(db, order, MessageTemplate.ORDER_RECOLLECTION, lab=lab)
     return order
@@ -412,6 +416,7 @@ async def _result_view(db: AsyncSession, order: Order) -> dict:
     reports = [{"id": r.id, "version": r.version, "kind": r.kind, "status": r.status, "tests": r.tests,
                 "critical": r.critical, "created_at": r.created_at} for r in await results.report_outs(db, order.id)]
     return {"tests_reported": reported, "tests_pending": pending, "reports": reports,
+            "tests_not_performed": await results.not_performed_out(db, order.id),
             "critical_alert": await results.latest_alert(db, order.id),
             "overdue": order.status in REPORTABLE and order.stall_alerted_at is not None}
 

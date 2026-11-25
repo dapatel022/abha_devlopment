@@ -184,6 +184,11 @@ class Settings(BaseSettings):
     REPORT_LINK_TTL_SECONDS: int = 300
     #: An uploaded file must be attached to a report by the same lab within this long.
     REPORT_FILE_ATTACH_HOURS: float = 24
+    #: Round 1 (security M-2): uploaded files not yet attached to a report, per lab and order, in 24 hours.
+    REPORT_UNATTACHED_FILES_PER_ORDER_PER_DAY: int = 10
+    #: Round 1 (security M-5): AUTOMATIC result texts (new report / correction) per order per 24 hours. Past it the
+    #: report is stored and the doctor told as usual; the patient's link from the earlier text keeps working.
+    RESULT_TEXTS_PER_ORDER_PER_DAY: int = 5
     #: A patient's RESULT link lives this long (each opening still needs an OTP); the clinic can resend it.
     RESULT_LINK_TTL_HOURS: int = 720
     #: Design §4.2a: an unacknowledged critical result goes to the clinic's admins after this long.

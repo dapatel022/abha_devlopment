@@ -179,14 +179,42 @@ def _has_nul(value) -> bool:
     return False
 
 
+#: The app-wide body limit (``main.py``). A route that raises it takes FILES only (plan 04B round 1, C-1).
+NORMAL_BODY_LIMIT = 1_048_576
+
+
+def binary_upload(content_type: str, code: str):
+    """Decorator (under the route decorator) for a route that raises the body limit: only ``content_type`` is accepted,
+    and anything else is refused BEFORE the body is read — before sign-in, because the app-wide NUL check below would
+    otherwise read and parse a JSON or form body of up to the raised limit for an unauthenticated caller (review
+    round 1, C-1: one 24 MiB JSON body grew the process by 615 MB)."""
+    def _mark(endpoint):
+        endpoint.__binary_upload__ = (content_type, code)
+        return endpoint
+    return _mark
+
+
 async def note_nul_bytes(request: Request) -> None:
-    """App-wide dependency: records ``request.state.nul_found``; it never answers by itself (auth comes first)."""
+    """App-wide dependency: records ``request.state.nul_found``; it never answers by itself (auth comes first) —
+    except to refuse, unread, a body of the wrong type on a route that raised the body limit (C-1)."""
     import json
     from urllib.parse import parse_qsl
+
+    from starlette.middleware.body_limit import MAX_BODY_SIZE_SCOPE_KEY
 
     found = "\x00" in request.scope.get("path", "") or any(
         "\x00" in key or "\x00" in value for key, value in request.query_params.multi_items())
     content_type = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+    upload = getattr(request.scope.get("endpoint"), "__binary_upload__", None)
+    if upload is not None and content_type != upload[0]:
+        raise ApiError(415, upload[1], f"Send the file as Content-Type: {upload[0]}", None)
+    limit = request.scope.get(MAX_BODY_SIZE_SCOPE_KEY)   # set app-wide (1 MiB) and raised per route
+    declared = request.headers.get("content-length", "")
+    too_big = limit > NORMAL_BODY_LIMIT if limit is not None else (declared.isdigit()
+                                                                   and int(declared) > NORMAL_BODY_LIMIT)
+    if content_type in _JSON + _FORM and too_big:
+        # Never parse a JSON or form body larger than the normal limit, anywhere (C-1).
+        raise ApiError(415, "BODY_TYPE_NOT_ACCEPTED", "This route does not take a JSON or form body", None)
     if not found and content_type in _JSON + _FORM:
         body = await request.body()
         if body:

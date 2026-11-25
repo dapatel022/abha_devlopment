@@ -100,8 +100,10 @@ class S3Client:
         raise StorageError(response.status_code, match.group(1).decode() if match else "HTTP_ERROR")
 
     async def put(self, key: str, data: bytes, content_type: str = "application/octet-stream") -> None:
+        """Create only: ``If-None-Match: *`` makes the storage refuse (412) a PUT onto an existing key, so neither a bug
+        nor a stolen service key can replace a stored report (review round 1, M-3; the user cannot DELETE either)."""
         url, headers = self._signed("PUT", self._object_path(key), hashlib.sha256(data).hexdigest(),
-                                    {"content-type": content_type})
+                                    {"content-type": content_type, "if-none-match": "*"})
         try:
             async with httpx.AsyncClient(timeout=self.timeout, follow_redirects=False) as http:
                 response = await http.put(url, content=data, headers=headers)

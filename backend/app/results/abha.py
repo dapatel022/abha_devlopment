@@ -5,10 +5,14 @@ R-03; ruling R4B-11).
   time, the channel and the link + session as evidence; the latest answer wins.
 ★ HONEST: when the lab has no approved HFR id, or the order carries no ABHA number, the patient is told plainly that
   this report cannot be added, and no agreement is recorded (409 ``ABHA_NOT_POSSIBLE``).
+★ LATEST ANSWER WINS (review round 1, I-1): the decision is the order's LATEST row; no publish state is stored on the
+  append-only rows (it could never follow a change of mind). Plan 06 publishes a report only if the latest answer is
+  AGREED AT THE MOMENT OF SENDING (``publishable``, re-checked inside the handler) — never by scanning stored rows.
 ★ NOTHING IS PUSHED while ABDM is switched off: an AGREED answer queues ``abha.publish_requested`` per current report;
-  the handler does nothing while ``ABDM_ENABLED`` is false (the agreement stays WAITING_FOR_ABDM — plan 06 publishes
-  the waiting ones), and refuses loudly if ABDM is switched on before plan 06 exists. A new report or a correction of
-  an agreed order queues again (the corrected report replaces the original, design §4.2b).
+  the handler does nothing while ``ABDM_ENABLED`` is false, does nothing when the latest answer is no longer AGREED, and
+  refuses loudly if ABDM is switched on before plan 06 exists. A new report or a correction of an agreed order queues
+  again (the corrected report replaces the original, design §4.2b). Recording an answer takes the order's row lock, so
+  a report arriving at the same moment is queued by one transaction or the other.
 """
 
 from __future__ import annotations
@@ -63,25 +67,39 @@ def _message(decision: AbhaDecision | None) -> str:
     return "You decide whether this report is added to your ABHA record."
 
 
+def _status(decision: AbhaDecision | None) -> str | None:
+    if decision is None:
+        return None
+    return (PublishStatus.WAITING_FOR_ABDM if decision == AbhaDecision.AGREED else PublishStatus.NOT_REQUESTED).value
+
+
+async def publishable(db: AsyncSession, order_id: uuid.UUID) -> bool:
+    """THE check plan 06 must make at the moment of sending: the order's LATEST answer is AGREED."""
+    row = await latest(db, order_id)
+    return row is not None and row.decision == AbhaDecision.AGREED
+
+
 async def view(db: AsyncSession, order: Order) -> AbhaOut:
     reason = await why_not(db, order)
     row = await latest(db, order.id)
     if reason is not None:
         return AbhaOut(can_add=False, reason=reason, question=None, message=_NOT_POSSIBLE[reason], decision=None,
-                       recorded_at=None, publish_status=None)
+                       recorded_at=None, publish_status=None, abha_mask=order.abha_mask)
     return AbhaOut(can_add=True, reason=None, question=QUESTION, message=_message(row.decision if row else None),
                    decision=row.decision.value if row else None, recorded_at=row.recorded_at if row else None,
-                   publish_status=row.publish_status.value if row else None)
+                   publish_status=_status(row.decision if row else None), abha_mask=order.abha_mask)
 
 
 async def record(db: AsyncSession, patient: Any, order: Order, agree: bool) -> AbhaOut:
+    from app.orders import service as orders
+    await orders.lock_parties(db, order)
+    order = await orders.lock_order(db, order.id)   # a report arriving at the same moment waits for us (or we for it)
     reason = await why_not(db, order)
     if reason is not None:
         raise ApiError(409, "ABHA_NOT_POSSIBLE", _NOT_POSSIBLE[reason], None)
     decision = AbhaDecision.AGREED if agree else AbhaDecision.DECLINED
     row = AbhaAgreement(order_id=order.id, decision=decision, channel=AgreementChannel.PATIENT_LINK,
-                        patient_link_id=patient.link_id, patient_session_id=patient.session_id,
-                        publish_status=(PublishStatus.WAITING_FOR_ABDM if agree else PublishStatus.NOT_REQUESTED))
+                        patient_link_id=patient.link_id, patient_session_id=patient.session_id)
     db.add(row)
     await db.flush()
     handle = f"patient_link:{patient.link_id}"
@@ -116,4 +134,6 @@ async def publish_requested(session: AsyncSession | None, payload: dict) -> None
     sees FAILED events — never a silent success."""
     if not get_settings().ABDM_ENABLED:
         return
+    if session is not None and not await publishable(session, uuid.UUID(str(payload["order_id"]))):
+        return          # the patient withdrew (latest answer is not AGREED): never published (round 1, I-1)
     raise RuntimeError("ABDM publishing is not built yet (plan 06); switch ABDM_ENABLED off")
