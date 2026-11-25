@@ -45,3 +45,14 @@ Runs failed nondeterministically (5, then 20 tests, all inside the `sign_in` tes
 due"; the live worker catches up a moment later, but the tests' one-shot `run_once()` found nothing. Fixed: the
 database stamps `available_at` (server default only); test `test_outbox_due_time_comes_from_the_database_clock`.
 Separate from NB-006 (overload timeouts), which also struck the same evening (load 198).
+
+## NB-010 — Pincode centroids cover only the seed area (2026-11-25, plan 03)
+`pincode_centroids` holds 19 pincodes from the committed seed (real Department of Posts rows). Any other pincode answers
+422 `PINCODE_UNKNOWN` until the full directory CSV is loaded with `load-pincodes --csv`. The data.gov.in sample API key
+allows 10 rows per call and rate-limits; the full file needs a registered data.gov.in key or a manual download.
+
+## NB-011 — Dev database leftovers from plan 03's live check (2026-11-25)
+Each run of `catalogue-check.sh` leaves two approved, priced test labs near Koramangala (one key-holding, key revoked),
+an approved clinic with a doctor and a shortlist entry (all "… – TEST ONLY"). Four runs on 2026-11-25 (three failed part
+way while the script was being fixed; their lab B keys were revoked by hand). They appear in later lab lists for
+560034; the check filters to its own labs. Reset the dev volume before real data (as NB-003/NB-005).

@@ -42,6 +42,14 @@ doctor and the patient, and — if the patient agrees — into the patient's ABH
   channel is never exercised); proxy rate limits (no proxy); email OTP in the LIVE check (API tests only); retention
   jobs (not built, NB-004); Linux/hosting; webhook DNS names that resolve to internal addresses (plan 04 delivery-time
   check); behaviour under host overload (NB-006).
+- **2026-11-25: Plan 03 (catalogue and lab list) built, awaiting review** — `docs/superpowers/plans/2026-11-25-plan-03-catalogue-and-lab-list.md`.
+  **Tested:** 708 automated tests against real PostgreSQL (run twice), ruff clean; live checks
+  `catalogue-check.sh` (15 steps), `members-join-check.sh` (26) and `foundation-check.sh` (14) passed against the
+  running API + worker; neutrality tests shown to FAIL when the order is sabotaged (name, join date). 63 LOINC codes
+  verified (LOINC 2.83 via the HL7 terminology server + NLM table; loinc.org itself refused automated access), 3 null.
+  Plan-02 follow-up fixed (doctor re-link to another phone needs the operator).
+  **NOT tested:** the web app (not built); orders (plan 04 — the neutrality test has no real order count yet); the full
+  India Post pincode file (only the 19-pincode seed was loaded); performance with thousands of labs; Linux hosting.
 - **No ABDM sandbox access yet** — the owner's company applies for it. Steps that need ABDM wait for it.
 - Copying from `../online-clinic/abha-identity-service` and `pharmacy-network-service` is now allowed **as the
   approved design lists** (read only there; copy, never link).
@@ -131,7 +139,7 @@ Anything touching fees, commissions or pharmacy sales needs a healthcare lawyer'
 | `.claude/agents/` | Five working agents (backend, frontend, devops, reviewer, test-suite), copied from the EHR with a project-context note at the top of each. |
 | `.claude/skills/clinical-frontend-patterns/` | Healthcare UI safety patterns. |
 | `.claude/agent-memory/shared/` | This project's own `DONT-DO.md` (lessons from real bugs) and `KNOWN-BUGS.md` (open items, NB-xxx). |
-| `scripts/verify/` | `foundation-check.sh` (working live check) plus EHR templates not yet adapted. See its `README.md`. |
+| `scripts/verify/` | `foundation-check.sh`, `members-join-check.sh`, `catalogue-check.sh` (working live checks) plus EHR templates not yet adapted. See its `README.md`. |
 | `scripts/git-hooks/pre-commit` | Blocks committing `.env` secrets and `datetime.utcnow()`. Installed into `.git/hooks`. |
 | `tmp/HANDOFF-TEMPLATE.md` | The form a builder agent fills in for the reviewer agent. |
 

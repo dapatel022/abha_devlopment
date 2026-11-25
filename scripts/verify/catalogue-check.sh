@@ -112,7 +112,9 @@ join_lab() {
   expect 200
   call PUT /api/v1/members/me/accepting-orders "bearer:$LAB_TOKEN" '{"accepting":true}'; expect 200
 }
-ids() { jq -r '[.items[].lab_id]|join(",")' <<<"$BODY"; }
+# This run's labs in the order the list gave them (earlier runs leave approved test labs nearby: NB-005).
+ids() { jq -r --arg a "${LAB_A:-}" --arg b "${LAB_B:-}" '[.items[].lab_id | select(. == $a or . == $b)]|join(",")' <<<"$BODY"; }
+mine() { jq -c --arg a "${LAB_A:-}" --arg b "${LAB_B:-}" '[.items[] | select(.lab_id == $a or .lab_id == $b)]' <<<"$BODY"; }
 
 # --------------------------------------------------------------------------------------------- journey
 step "health; the catalogue and the pincode centroids are loaded (idempotent CLI)"
@@ -156,7 +158,7 @@ bulk() {
 RUN_ID="$(rnd)$(rnd)"
 bulk; expect 200; FIRST="$BODY"
 [[ "$(field .created)|$(field .updated)" == "3|0" ]] || fail "bulk did not create three offers"
-bulk; expect 200; [[ "$BODY" == "$FIRST" ]] || fail "the retry gave a different answer"
+bulk; expect 200; [[ "$(jq -S . <<<"$BODY")" == "$(jq -S . <<<"$FIRST")" ]] || fail "the retry gave a different answer"
 call GET "/api/v1/members/me/tests?lab_code=HSR-014" "key:$LAB_B_KEY"; expect 200
 [[ "$(field '.items[0].code')" == "HBA1C" ]] || fail "lab code does not map to the network code"
 
@@ -175,8 +177,8 @@ expect 200
 step "the clinic asks which labs can do CBC + HbA1c + lipid profile near $PIN: nearest first"
 call GET "/api/v1/lab-list?tests=$TESTS&pincode=$PIN" "bearer:$CLINIC_TOKEN"; expect 200
 [[ "$(ids)" == "$LAB_A,$LAB_B" ]] || fail "distance order is $(ids)"
-[[ "$(field '.items|map(.total_price_paise)|join(",")')" == "140000,120000" ]] || fail "totals wrong"
-echo "→ distances (km): $(field '.items|map(.distance_km)|join(", ")'); totals (₹): $(field '.items|map(.total_price_rupees)|join(", ")')"
+[[ "$(jq -r 'map(.total_price_paise)|join(",")' <<<"$(mine)")" == "140000,120000" ]] || fail "totals wrong"
+echo "→ this run's labs: distances (km) $(jq -r 'map(.distance_km)|join(", ")' <<<"$(mine)"); totals (₹) $(jq -r 'map(.total_price_rupees)|join(", ")' <<<"$(mine)"); $(field .total) labs listed in all"
 
 step "the same list by price: cheapest first"
 call GET "/api/v1/lab-list?tests=$TESTS&pincode=$PIN&sort=price" "bearer:$CLINIC_TOKEN"; expect 200
@@ -185,7 +187,7 @@ call GET "/api/v1/lab-list?tests=$TESTS&pincode=$PIN&sort=price" "bearer:$CLINIC
 step "the doctor shortlists lab A (the dearer one): marked, order unchanged"
 call POST /api/v1/lab-shortlist "bearer:$CLINIC_TOKEN" "{\"lab_id\":\"$LAB_A\"}"; expect 201
 call GET "/api/v1/lab-list?tests=$TESTS&pincode=$PIN&sort=price" "bearer:$CLINIC_TOKEN"; expect 200
-[[ "$(ids)|$(field '.items|map(.doctor_shortlisted)|join(",")')" == "$LAB_B,$LAB_A|false,true" ]] || fail "the shortlist moved a lab"
+[[ "$(ids)|$(jq -r 'map(.doctor_shortlisted)|join(",")' <<<"$(mine)")" == "$LAB_B,$LAB_A|false,true" ]] || fail "the shortlist moved a lab"
 
 step "lab A switches 'accepting orders' off: it leaves the list at once; back on: it returns"
 call PUT /api/v1/members/me/accepting-orders "bearer:$LAB_A_TOKEN" '{"accepting":false}'; expect 200
@@ -206,7 +208,7 @@ call GET "/api/v1/lab-list?tests=$TESTS&pincode=$PIN" "key:$LAB_B_KEY"; expect 4
 
 # --------------------------------------------------------------------------------------------- stored values
 step "stored prices read back from the database (integer paise, lab codes, withdrawal)"
-PRICES=$(owner_sql "SELECT string_agg(m.legal_name LIKE 'Koramangala%' || ':' || t.code || '=' || o.price_paise || ':' || coalesce(o.lab_code, '-') || ':' || (o.withdrawn_at IS NULL), ',' ORDER BY m.legal_name, t.code) FROM lab_test_offers o JOIN catalogue_tests t ON t.id = o.test_id JOIN members m ON m.id = o.lab_member_id WHERE o.lab_member_id IN ('$LAB_A', '$LAB_B')")
+PRICES=$(owner_sql "SELECT string_agg((m.legal_name LIKE 'Koramangala%')::text || ':' || t.code || '=' || o.price_paise || ':' || coalesce(o.lab_code, '-') || ':' || (o.withdrawn_at IS NULL), ',' ORDER BY m.legal_name, t.code) FROM lab_test_offers o JOIN catalogue_tests t ON t.id = o.test_id JOIN members m ON m.id = o.lab_member_id WHERE o.lab_member_id IN ('$LAB_A', '$LAB_B')")
 echo "→ $PRICES"
 [[ "$PRICES" == "false:CBC=25000:HSR-001:true,false:HBA1C=40000:HSR-014:true,false:LIPID=55000:HSR-020:false,true:CBC=30000:-:true,true:HBA1C=50000:-:true,true:LIPID=60000:-:true" ]] || fail "stored prices are '$PRICES'"
 AUDIT=$(owner_sql "SELECT count(*) FROM audit_events WHERE action = 'lab_tests.updated' AND member_id IN ('$LAB_A', '$LAB_B')")

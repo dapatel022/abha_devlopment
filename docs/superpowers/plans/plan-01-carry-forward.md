@@ -133,3 +133,28 @@ it moves to "Deployment" below.
 - Clinical establishment registration differs by state: some states use other schemes, some none. Add a
   registration **type** and a "not required in my state" option (with the operator's evidence) before real labs.
 
+
+### Added by plan 03 (2026-11-25, built, awaiting review)
+
+#### Plan 04 (orders)
+- **Neutrality test gains the order count:** when `orders` exists, add "many orders for some labs" to
+  `tests/test_neutrality.py::test_neutrality_property_related_rows` (today audit/outbox volume stands in for it).
+- **Snapshot the price** on the order (lab, test codes, price_paise each) when it is SENT; prices change daily and
+  there is no price history table (ruling P-3).
+- **At send time** re-check `lab_can_receive` (with `priced_test_count`) AND that the lab still offers every ordered
+  test (an offer can be withdrawn between the list and the send).
+- The patient's link page (ASK_PATIENT) lists labs through the same `app/catalogue/lab_list.run` — no second query.
+- The patient must see when a lab is "the doctor's suggestion" (`doctor_shortlisted` / pre-selection), design §5.
+- Ordering a RETIRED test is refused (422 `TEST_RETIRED`), like the list.
+
+#### Web plan
+- Lab screens: price list (paise in the API, rupees on screen), bulk upload, withdraw; the "no priced test → cannot
+  receive" state shown on the lab's dashboard (`NO_PRICED_TESTS`).
+- Doctor screens: shortlist add/remove; the list shows the mark but never reorders.
+- The list shows distance (km, one decimal), total and per-test prices, "accredited" only from `accredited`.
+
+#### Before real patients (owner)
+- Load the FULL India Post directory (`load-pincodes --csv`): the seed covers 19 pincodes only. Re-check centroids that
+  look wrong (560002's offices sit ~6 km from where a local would expect; the directory is the authority).
+- Road distance vs straight-line distance (ruling D-1) — decide after real patient feedback.
+- Review the 3 null LOINC panels with ABDM's profile guidance (send components only?).
