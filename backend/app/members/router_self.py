@@ -194,13 +194,14 @@ async def my_api_keys(caller: MemberCaller, _: AdminRole, db: DbSession):
 
 
 @router.post("/api-keys", status_code=201, response_model=ApiKeyIssued)
-async def create_my_api_key(body: ApiKeyCreate, caller: MemberCaller, _: AdminRole, db: DbSession,
+async def create_my_api_key(body: ApiKeyCreate, caller: NewBusinessCaller, _: AdminRole, db: DbSession,
                             idem: IdempotencyDep):
-    """A verified member asks for an API key (design §7.1). Shown once; only its hash is stored."""
+    """A verified member asks for an API key (design §7.1). Shown once; only its hash is stored. Needs the same
+    standing as a key-claim link: approved, contact confirmed, not suspended, no re-verification pending."""
     _session_only(caller)
     if (replay := await idem.begin(caller, body)) is not None:
         return replay
-    key, raw = await service.issue_key(db, caller, caller.member_id, body.name)
+    key, raw = await service.issue_own_key(db, caller, body.name)
     issued = ApiKeyIssued(id=key.id, key=raw, key_prefix=key.key_prefix, created_at=key.created_at)
     return await idem.finish(201, issued, secret_fields=("key",))
 
@@ -211,3 +212,9 @@ async def revoke_my_api_key(key_id: uuid.UUID, caller: MemberOnboardingCaller, _
     _session_only(caller)
     key = await service.revoke_own_key(db, caller, caller.member_id, key_id)
     return ApiKeyRevoked(id=key.id, revoked_at=key.revoked_at)
+
+
+@router.post("/doctors/{doctor_id}/unlink", response_model=DoctorOut)
+async def unlink_my_doctor(doctor_id: uuid.UUID, caller: MemberOnboardingCaller, db: DbSession):
+    """Remove a doctor record's login link (a wrong link, or a person who left)."""
+    return DoctorOut.of(await service.unlink_doctor(db, caller, caller.member_id, doctor_id))

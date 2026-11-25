@@ -74,5 +74,6 @@ class Invite(Base):
         Index("ix_member_invites_member", "member_id"),
         Index("ix_member_invites_inviter_membership", "invited_by_membership_id"),
         Index("ix_member_invites_inviter_key", "invited_by_key_id"),
+        Index("ix_member_invites_nominated_by", "nominated_by_member_id"),
         Index("ix_member_invites_purpose_actor_time", "purpose", "invited_by_actor_type", "created_at"),
     )

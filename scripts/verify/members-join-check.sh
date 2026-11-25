@@ -254,7 +254,7 @@ call POST "/api/v1/admin/members/$APP_ID/verification" op "{\"decision\":\"APPRO
 expect 200
 
 step "the app collects its API key through a one-time link the operator never sees"
-call POST "/api/v1/admin/members/$APP_ID/api-key-claims" op '{"name":"ehr production"}'; expect 201
+call POST "/api/v1/admin/members/$APP_ID/api-keys" op '{"name":"ehr production"}'; expect 201  # round 2: a claim link
 grep -qE '(oni|onk)_' <<<"$BODY" && fail "the operator's response contains a token or key"
 CLAIM=$(latest_message_text "$APP_PHONE" KEY_CLAIM | grep -oE 'oni_[A-Za-z0-9_-]+' | head -1); remember "$CLAIM"
 call POST "/api/v1/public/api-key-claims/$CLAIM" none '{"claim":true}'; expect 201
@@ -269,6 +269,20 @@ call GET "/api/v1/members/me/sendability?clinic_id=$CLINIC_ID&doctor_id=$DOCTOR_
 [[ "$(field .ok)" == "true" ]] || fail "authorised app not sendable"
 call GET "/api/v1/members/me/sendability?clinic_id=$MEMBER_ID&doctor_id=$DOCTOR_ID" "key:$APP_KEY"; expect 200
 [[ "$(field '.reasons|join(",")')" == "APP_NOT_AUTHORISED" ]] || fail "app sendable for a clinic that never authorised it"
+call GET "/api/v1/members/me/authorised-clinics/$CLINIC_ID/doctors" "key:$APP_KEY"; expect 200
+[[ "$(field '.items|map(.id)|join(",")')" == "$DOCTOR_ID" ]] || fail "the app does not see exactly the clinic's approved doctor"
+grep -qE 'phone|9[0-9]{9}' <<<"$BODY" && fail "the doctor list carries a phone"
+call GET "/api/v1/members/me/authorised-clinics/$MEMBER_ID/doctors" "key:$APP_KEY"; expect 404
+
+step "a key-claim link dies when the member's channel is revoked (round 2, R2-C1)"
+call POST "/api/v1/admin/members/$APP_ID/api-keys" op '{"name":"spare"}'; expect 201
+for _ in $(seq 1 20); do  # the newest DELIVERED one is the old link until the worker delivers the new one
+  SPARE=$(latest_message_text "$APP_PHONE" KEY_CLAIM | grep -oE 'oni_[A-Za-z0-9_-]+' | head -1)
+  [[ "$SPARE" != "$CLAIM" ]] && break; sleep 0.5
+done
+remember "$SPARE"; [[ "$SPARE" != "$CLAIM" ]] || fail "no new claim link was sent"
+call POST "/api/v1/admin/members/$APP_ID/channel/revoke" op; expect 200
+call POST "/api/v1/public/api-key-claims/$SPARE" none '{"claim":true}'; expect 404
 call POST /api/v1/auth/sign-out "bearer:$CLINIC_ADMIN_TOKEN"; expect 200
 
 # --------------------------------------------------------------------------------------------- stored values

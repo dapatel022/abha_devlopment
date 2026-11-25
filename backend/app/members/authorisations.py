@@ -18,7 +18,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.audit.service import actor_handle, record_for
-from app.auth.deps import MemberOnboardingCaller, OperatorCaller
+from app.auth.deps import MemberCaller, MemberOnboardingCaller, OperatorCaller
 from app.db import DbSession
 from app.errors import ApiError
 from app.idempotency import IdempotencyDep
@@ -76,7 +76,8 @@ async def grant(db: AsyncSession, caller: Any, clinic_id: uuid.UUID, app_id: uui
     if clinic.kind != MemberKind.CLINIC:
         raise ApiError(403, "WRONG_MEMBER_KIND", "Only a CLINIC member can authorise an app", None)
     app = await db.get(Member, app_id)
-    if app is None or app.kind != MemberKind.APP or app.verification_status != VerificationStatus.APPROVED:
+    if (app is None or app.kind != MemberKind.APP or app.verification_status != VerificationStatus.APPROVED
+            or app.suspended_at is not None or app.reverification_required_at is not None):
         raise ApiError(404, "APP_NOT_FOUND", "No verified app with this id", "app_member_id")
     authorisation = AppAuthorisation(clinic_member_id=clinic.id, app_member_id=app.id,
                                      granted_by_actor_type=caller.actor_type, granted_by=actor_handle(caller))
@@ -127,7 +128,8 @@ async def directory_of_apps(caller: MemberOnboardingCaller, db: DbSession):
     """Verified apps a clinic can authorise. Ordered by name only (no ranking of any kind)."""
     rows = (await db.execute(select(Member).where(
         Member.kind == MemberKind.APP, Member.verification_status == VerificationStatus.APPROVED,
-        Member.suspended_at.is_(None)).order_by(Member.legal_name, Member.id))).scalars()
+        Member.suspended_at.is_(None), Member.reverification_required_at.is_(None))
+        .order_by(Member.legal_name, Member.id))).scalars()
     return DirectoryApps(items=[DirectoryApp(id=m.id, legal_name=m.legal_name, app_kind=m.app_kind) for m in rows])
 
 
@@ -138,3 +140,28 @@ async def operator_records_authorisation(body: OperatorAuthorisationCreate, call
         return replay
     authorisation = await grant(db, caller, body.clinic_member_id, body.app_member_id)
     return await idem.finish(201, AuthorisationOut.model_validate(authorisation))
+
+
+class AuthorisedDoctor(BaseModel):
+    id: uuid.UUID
+    full_name: str
+    council: str
+    registration_number: str
+
+
+class AuthorisedDoctors(BaseModel):
+    items: list[AuthorisedDoctor]
+
+
+@router.get("/members/me/authorised-clinics/{clinic_id}/doctors", response_model=AuthorisedDoctors, tags=["members"])
+async def doctors_of_authorising_clinic(clinic_id: uuid.UUID, caller: MemberCaller, db: DbSession):
+    """An app lists the active, approved doctors of a clinic that authorised it, to name one on an order
+    (plan 04). Only while the authorisation is active; anything else looks exactly like a missing clinic."""
+    if caller.member_kind != MemberKind.APP or await active_authorisation(db, clinic_id, caller.member_id) is None:
+        raise ApiError(404, "CLINIC_NOT_FOUND", "No clinic has authorised this app with this id", "clinic_id")
+    from app.members.models import Doctor
+    rows = (await db.execute(select(Doctor).where(
+        Doctor.member_id == clinic_id, Doctor.is_active.is_(True),
+        Doctor.verification_status == VerificationStatus.APPROVED).order_by(Doctor.full_name, Doctor.id))).scalars()
+    return AuthorisedDoctors(items=[AuthorisedDoctor(id=d.id, full_name=d.full_name, council=d.council,
+                                                     registration_number=d.registration_number) for d in rows])

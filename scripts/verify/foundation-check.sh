@@ -6,6 +6,7 @@
 #   OPERATOR_KEY   an operator API key (python -m app.cli create-operator-key --name … --actor …)
 #   API_BASE       default http://127.0.0.1:8300
 #   API_LOG        optional: the API process's log file, to check its access lines
+# Needs the outbox worker running (the member's key arrives through a captured message, plan 02 round 2).
 # Prints every request, its status code and body (keys masked); stops at the first failure.
 set -euo pipefail
 umask 077
@@ -62,6 +63,16 @@ call() {  # call METHOD PATH KEY [JSON] → STATUS, BODY
   echo "→ $STATUS $(sed -E 's/"key":"onk_[^"]*"/"key":"onk_…(hidden)"/g' <<<"$BODY")"
 }
 expect_status() { [[ "$STATUS" == "$1" ]] || fail "expected HTTP $1, got $STATUS"; }
+cli() { (cd "$ROOT/backend" && .venv/bin/python -m app.cli "$@"); }
+latest_message_text() {  # latest_message_text PHONE TEMPLATE — the newest DELIVERED captured message
+  local id=""
+  for _ in $(seq 1 20); do
+    id=$(cli messages-list --to "$1" --limit 5 | awk -F'\t' -v t="$2" '$3 == t && $6 == "DELIVERED" {print $1; exit}')
+    [[ -n "$id" ]] && break; sleep 0.5
+  done
+  [[ -n "$id" ]] || fail "no DELIVERED $2 message (is the worker running?)"
+  cli messages-show "$id"
+}
 owner_sql() { echo "\$ psql (network_owner) -c \"$1\"" >&2; pg "$OWNER_URL" -tA -v ON_ERROR_STOP=1 -c "$1"; }
 # must_refuse ROLE_URL LABEL SQL PATTERN: runs SQL in a rolled-back transaction; it must fail with PATTERN.
 must_refuse() {
@@ -75,22 +86,43 @@ step "health and readiness"
 call GET /health ""; expect_status 200
 call GET /ready ""; expect_status 200
 
-step "operator creates a lab member"
-call POST /api/v1/admin/members "$OPERATOR_KEY" '{"kind":"LAB","legal_name":"Sahyadri Test Diagnostics – TEST ONLY"}'
+# Plan 02 review round 2 (R2-I1): the operator never receives a member's key. A member key is collected the way
+# a real member collects it: an app is invited, joins, is approved, and opens the one-time claim link sent to it.
+APP_PHONE="+91995$(printf '%04d' $(( RANDOM % 10000 )))$(printf '%03d' $(( RANDOM % 1000 )))"
+APP_NAME="Foundation Check EHR – TEST ONLY"
+step "operator invites an app member"
+call POST /api/v1/admin/invites "$OPERATOR_KEY" "{\"kind\":\"APP\",\"legal_name\":\"$APP_NAME\",\"channel\":\"SMS\",\"destination\":\"$APP_PHONE\"}"
 expect_status 201
-MEMBER_ID=$(jq -r .id <<<"$BODY")
+MEMBER_ID=$(jq -r .member_id <<<"$BODY")
 
 step "stored member row has the exact values"
 ROW=$(owner_sql "SELECT kind || '|' || legal_name || '|' || verification_status FROM members WHERE id = '$MEMBER_ID'")
 echo "→ $ROW"
-[[ "$ROW" == "LAB|Sahyadri Test Diagnostics – TEST ONLY|PENDING" ]] || fail "stored row is '$ROW'"
+[[ "$ROW" == "APP|$APP_NAME|PENDING" ]] || fail "stored row is '$ROW'"
 
-step "operator issues an API key for the member"
-call POST "/api/v1/admin/members/$MEMBER_ID/api-keys" "$OPERATOR_KEY" '{"name":"lab system"}'
+step "a pending member gets no key: the operator route refuses"
+call POST "/api/v1/admin/members/$MEMBER_ID/api-keys" "$OPERATOR_KEY" '{"name":"too early"}'
+expect_status 409; [[ "$(jq -r .detail.code <<<"$BODY")" == "CLAIM_NOT_POSSIBLE" ]] || fail "wrong refusal"
+
+step "the app joins through its link and is approved"
+LINK=$(latest_message_text "$APP_PHONE" MEMBER_INVITE | grep -oE 'oni_[A-Za-z0-9_-]+' | head -1)
+call POST "/api/v1/public/invites/$LINK" "" "{\"kind\":\"APP\",\"legal_name\":\"$APP_NAME\",\"app_kind\":\"EHR\",\"webhook_url\":\"https://ehr.example/hooks\"}"
+expect_status 200
+call POST "/api/v1/admin/members/$MEMBER_ID/evidence" "$OPERATOR_KEY" '{"kind":"COMPANY_REGISTRATION","document_name":"mca.pdf","content_type":"application/pdf","size_bytes":100}'
+expect_status 201; EVIDENCE=$(jq -r .id <<<"$BODY")
+call GET "/api/v1/admin/members/$MEMBER_ID" "$OPERATOR_KEY"; expect_status 200; VERSION=$(jq -r .profile_version <<<"$BODY")
+call POST "/api/v1/admin/members/$MEMBER_ID/verification" "$OPERATOR_KEY" "{\"decision\":\"APPROVE\",\"note\":\"Company register checked\",\"evidence_ids\":[\"$EVIDENCE\"],\"profile_version\":$VERSION}"
+expect_status 200
+
+step "operator authorises a key: the response carries a claim id, never a key or link"
+call POST "/api/v1/admin/members/$MEMBER_ID/api-keys" "$OPERATOR_KEY" '{"name":"ehr system"}'
 expect_status 201
+grep -qE '(onk|oni)_' <<<"$BODY" && fail "the operator's response contains a key or link token"
+CLAIM=$(latest_message_text "$APP_PHONE" KEY_CLAIM | grep -oE 'oni_[A-Za-z0-9_-]+' | head -1)
+call POST "/api/v1/public/api-key-claims/$CLAIM" "" '{"claim":true}'; expect_status 201
 MEMBER_KEY=$(jq -r .key <<<"$BODY"); KEY_ID=$(jq -r .id <<<"$BODY")
 
-step "the new (still unverified) key sees its own member"
+step "the new key sees its own member"
 call GET /api/v1/members/me "$MEMBER_KEY"; expect_status 200
 [[ "$(jq -r .id <<<"$BODY")" == "$MEMBER_ID" ]] || fail "members/me returned a different member"
 
@@ -101,9 +133,9 @@ step "stored values: no raw key, audit rows, outbox event delivered"
 LEAK=$(printf "SELECT count(*) FROM api_keys k WHERE strpos(row_to_json(k)::text, '%s') > 0;" "$MEMBER_KEY" \
        | pg "$OWNER_URL" -tA -v ON_ERROR_STOP=1)
 echo "→ rows containing the raw key: $LEAK"; [[ "$LEAK" == "0" ]] || fail "raw key found in api_keys"
-AUDIT=$(owner_sql "SELECT string_agg(action || ':' || actor_type || ':' || coalesce(actor_user_id,''), ',' ORDER BY action) FROM audit_events WHERE member_id = '$MEMBER_ID'")
-echo "→ audit for member: $AUDIT"
-[[ "$AUDIT" == "api_key.created:API_KEY:$ACTOR,member.created:API_KEY:$ACTOR" ]] || fail "audit rows are '$AUDIT'"
+AUDIT=$(owner_sql "SELECT string_agg(action || ':' || actor_type || ':' || coalesce(actor_user_id,''), ',' ORDER BY occurred_at) FROM audit_events WHERE member_id = '$MEMBER_ID' AND action IN ('member.invited', 'api_key_claim.issued', 'api_key.created')")
+echo "→ audit for member (in time order): $AUDIT"
+[[ "$AUDIT" == "member.invited:API_KEY:$ACTOR,api_key_claim.issued:API_KEY:$ACTOR,api_key.created:LINK:" ]] || fail "audit rows are '$AUDIT'"
 for _ in $(seq 1 10); do
   OUTBOX=$(owner_sql "SELECT status FROM outbox_events WHERE member_id = '$MEMBER_ID' AND event_type = 'member.created'" 2>/dev/null)
   [[ "$OUTBOX" == "DONE" ]] && break; sleep 1

@@ -35,7 +35,7 @@ EvidenceKind = Literal["CE_REGISTRATION", "NABL_CERTIFICATE", "MEDICAL_COUNCIL_R
 #: Names of profile fields — the field NAMES only, never their values.
 FieldCode = Literal["legal_name", "address_line1", "address_line2", "city", "district", "state", "pincode",
                     "hfr_id", "ce_registration_number", "ce_registration_state", "location", "opening_hours",
-                    "nabl_number", "app_kind", "webhook_url", "abdm_client_id", "doctors"]
+                    "nabl_number", "app_kind", "webhook_url", "abdm_client_id", "doctors", "contact"]
 
 
 class Payload(BaseModel):
@@ -246,8 +246,13 @@ register_audit("member.channel_revoked", EmptyDetail)
 register_audit("member.accepting_orders_changed", AcceptingOrdersDetail)
 register_audit("app_authorisation.granted", AuthorisationGrantedDetail)
 register_audit("app_authorisation.revoked", AuthorisationRevokedDetail)
+class ContactChangeRequestedDetail(InviteChannelDetail):
+    old_contact_notified: bool
+
+
 register_audit("api_key_claim.issued", InviteChannelDetail)
-register_audit("member.contact_change_requested", InviteChannelDetail)
+register_audit("member.contact_change_requested", ContactChangeRequestedDetail)
+register_audit("doctor.login_unlinked", DoctorDetail)
 register_audit("member.contact_changed", InviteChannelDetail)
 register_audit("member.invited", MemberInvitedDetail)
 register_audit("member.signed_up", SignedUpDetail)

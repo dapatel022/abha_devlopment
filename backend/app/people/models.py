@@ -93,6 +93,9 @@ class Membership(Base):
     #: NULL = awaiting acceptance: created for a phone number the creating link did not prove. Activated
     #: the first time that person signs in by phone OTP (review round 1, S-C1).
     activated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    #: A join form said "this admin is that doctor"; linked only when the person accepts (review round 2).
+    pending_doctor_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("doctors.id", ondelete="RESTRICT"), nullable=True)
 
     __table_args__ = (
         CheckConstraint("(role = 'OPERATOR') = (member_id IS NULL)", name="ck_memberships_operator_has_no_member"),
@@ -105,10 +108,10 @@ class Membership(Base):
 
 
 class OtpChallenge(Base):
-    """One sign-in attempt. The REQUEST only creates this row (identical for every number); the
-    outbox worker later looks the destination up and, only for a person with an account, sets
-    ``user_id`` and ``code_hash`` and sends the code (security review finding 4). Rows for numbers
-    nobody holds keep both NULL and can never verify; rate limits count them too (ruling P-09)."""
+    """One code: a sign-in (SIGN_IN) or an email confirmation (EMAIL_CONFIRM). The REQUEST only creates
+    this row (identical for every number); the outbox worker later decides whether a code is issued, sets
+    ``code_hash`` and sends it (security review finding 4). Sign-in rows for destinations nobody may use
+    keep ``code_hash`` NULL and can never verify; rate limits count them too (ruling P-09)."""
     __tablename__ = "otp_challenges"
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4,

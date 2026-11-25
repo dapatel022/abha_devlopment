@@ -9,6 +9,7 @@ from fastapi import APIRouter, Query
 from app.auth.deps import OperatorCaller
 from app.db import DbSession
 from app.idempotency import IdempotencyDep
+from app.joining.schemas import KeyClaimIssued
 from app.members import eligibility, service
 from app.members.models import MemberKind, VerificationStatus
 from app.members.profile import (
@@ -23,7 +24,6 @@ from app.members.profile import (
 )
 from app.members.schemas import (
     ApiKeyCreate,
-    ApiKeyIssued,
     ApiKeyRevoked,
     MemberCreate,
     MemberOut,
@@ -58,14 +58,17 @@ async def revoke_api_key(key_id: uuid.UUID, caller: OperatorCaller, db: DbSessio
     return ApiKeyRevoked(id=key.id, revoked_at=key.revoked_at)
 
 
-@router.post("/admin/members/{member_id}/api-keys", **admin, status_code=201, response_model=ApiKeyIssued)
+@router.post("/admin/members/{member_id}/api-keys", **admin, status_code=201, response_model=KeyClaimIssued)
 async def issue_api_key(member_id: uuid.UUID, body: ApiKeyCreate, caller: OperatorCaller, db: DbSession,
                         idem: IdempotencyDep):
+    """The operator never sees a member's key (review round 2, R2-I1): this sends a one-time key-claim link to
+    the member's confirmed contact and returns only the link's id and expiry. Operator keys stay CLI-only."""
     if (replay := await idem.begin(caller, body)) is not None:
         return replay
-    key, raw = await service.issue_key(db, caller, member_id, body.name)
-    issued = ApiKeyIssued(id=key.id, key=raw, key_prefix=key.key_prefix, created_at=key.created_at)
-    return await idem.finish(201, issued, secret_fields=("key",))
+    from app.joining.service import issue_key_claim
+    invite = await issue_key_claim(db, caller, member_id, body.name)
+    return await idem.finish(201, KeyClaimIssued(member_id=member_id, claim_id=invite.id, expires_at=invite.expires_at,
+                                                 destination_mask=invite.destination_mask))
 
 
 @router.get("/admin/members/{member_id}", **admin, response_model=AdminMemberView)
@@ -132,3 +135,9 @@ async def reactivate_doctor(member_id: uuid.UUID, doctor_id: uuid.UUID, caller: 
 async def verify_nabl(member_id: uuid.UUID, body: NablVerification, caller: OperatorCaller, db: DbSession):
     """The operator checked the NABL certificate; only then does plan 03 show the lab as accredited."""
     return MemberOut.of(await service.verify_nabl(db, caller, member_id, body))
+
+
+@router.post("/admin/members/{member_id}/doctors/{doctor_id}/unlink", **admin, response_model=DoctorOut)
+async def unlink_doctor(member_id: uuid.UUID, doctor_id: uuid.UUID, caller: OperatorCaller, db: DbSession):
+    """Remove a wrong "this login is that doctor" link (review round 2, R2-I3)."""
+    return DoctorOut.of(await service.unlink_doctor(db, caller, member_id, doctor_id))

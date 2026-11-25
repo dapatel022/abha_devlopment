@@ -181,7 +181,7 @@ async def revoke_membership(db: AsyncSession, caller: Any, member_id: uuid.UUID,
         # A person who no longer belongs to this clinic is no longer any of its doctors' login (V-I5).
         still_member = (await db.execute(select(func.count()).select_from(Membership).where(
             Membership.user_id == membership.user_id, Membership.member_id == member_id,
-            Membership.revoked_at.is_(None)))).scalar_one()
+            Membership.revoked_at.is_(None), Membership.activated_at.is_not(None)))).scalar_one()
         if not still_member:
             await db.execute(update(Doctor).where(Doctor.member_id == member_id,
                                                   Doctor.user_id == membership.user_id).values(user_id=None))
@@ -347,8 +347,16 @@ async def decide_pending_membership(db: AsyncSession, user: User, membership_id:
     if membership is None or not user.is_active:
         raise ApiError(404, "MEMBERSHIP_NOT_FOUND", "No membership awaiting your acceptance with this id",
                        "membership_id")
+    held_doctor, membership.pending_doctor_id = membership.pending_doctor_id, None
     if accept:
         membership.activated_at = _now()
+        if held_doctor is not None:  # "I am this doctor" from the join form, now that the person agreed (R2-I3)
+            from app.members.models import Doctor
+            from app.members.service import refuse_second_doctor_link
+            doctor = (await db.execute(select(Doctor).where(Doctor.id == held_doctor).with_for_update())).scalar_one()
+            if doctor.user_id is None:
+                await refuse_second_doctor_link(db, membership.member_id, user.id, doctor.id)
+                doctor.user_id = user.id
     else:
         membership.revoked_at = _now()
     await db.flush()

@@ -46,14 +46,21 @@ async def test_member_creation_writes_one_audit_row(client, operator_key, owner_
 
 
 async def test_issued_key_works_and_is_shown_once(client, operator_key, owner_conn):
-    member = await _create(client, operator_key)
-    r = await client.post(f"/api/v1/admin/members/{member['id']}/api-keys", json={"name": "lab system"},
+    """Review round 2 (R2-I1): the operator authorises; the key is shown once, to whoever opens the claim link
+    sent to the member's confirmed contact — never in the operator's response."""
+    import re
+
+    from tests.test_people import latest_message_body
+    from tests.test_plan02_round2 import approved_app_with_contact
+    member_id = await approved_app_with_contact(client, operator_key, "9000003301")
+    r = await client.post(f"/api/v1/admin/members/{member_id}/api-keys", json={"name": "lab system"},
                           headers=H(operator_key))
-    assert r.status_code == 201
-    issued = r.json()
+    assert r.status_code == 201 and "onk_" not in r.text
+    claim = re.search(r"/claim-key/(oni_[A-Za-z0-9_-]+)", await latest_message_body("+919000003301")).group(1)
+    issued = (await client.post(f"/api/v1/public/api-key-claims/{claim}", json={"claim": True})).json()
     assert issued["key"].startswith("onk_") and issued["key_prefix"] == issued["key"][:12]
     me = await client.get("/api/v1/members/me", headers=H(issued["key"]))
-    assert me.status_code == 200 and me.json()["id"] == member["id"]
+    assert me.status_code == 200 and me.json()["id"] == member_id
     listing = await client.get("/api/v1/admin/members", headers=H(operator_key))
     assert issued["key"] not in listing.text
     audit = (await owner_conn.execute(text(

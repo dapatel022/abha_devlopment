@@ -1,12 +1,14 @@
 """Who may receive and who may send orders — COMPUTED FRESH EVERY TIME, NEVER STORED AS A FLAG.
 
-★ A lab can receive orders (design §7.3) only when ALL four hold at that moment:
+★ A lab can receive orders (design §7.3) only when ALL of these hold at that moment (the spec's four, plus
+  no re-verification pending — review round 1):
     1. identity approved by the operator, with evidence
     2. contact channel confirmed by the lab itself (it completed its link)
     3. accepting orders (the lab's own on/off switch)
     4. not suspended
+    5. no re-verification pending (an identity-bearing detail changed after approval)
   ``lab_can_receive`` (one member, with reasons) and ``lab_can_receive_clause`` (SQL, for plan 03's
-  lab list) are the same four checks; a test proves they agree.
+  lab list) are the same checks; a test proves they agree.
 
 ★ A sender is sendable (design §7.2) when: the clinic is approved, not suspended and its channel
   confirmed (ruling P-02: critical results must be able to reach it); the doctor is approved, active
@@ -59,7 +61,7 @@ def lab_can_receive(member: Member) -> Eligibility:
 
 
 def lab_can_receive_clause() -> ColumnElement[bool]:
-    """The same four checks as ``lab_can_receive``, as a WHERE clause on ``members``."""
+    """The same checks as ``lab_can_receive``, as a WHERE clause on ``members``."""
     return and_(Member.kind == MemberKind.LAB, Member.verification_status == VerificationStatus.APPROVED,
                 Member.channel_confirmed_at.is_not(None), Member.accepting_orders.is_(True),
                 Member.suspended_at.is_(None), Member.reverification_required_at.is_(None))

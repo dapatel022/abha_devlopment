@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.audit.service import AuditPolicyError, AuditService, actor_handle, assert_no_identifier, record_for
 from app.auth.deps import Caller
 from app.auth.models import ApiKey, KeyRole, generate_api_key
+from app.config import get_settings
 from app.errors import ApiError
 from app.members.models import (
     OPERATOR_ONLY_EVIDENCE,
@@ -120,6 +121,11 @@ async def issue_key(db: AsyncSession, caller: Caller, member_id: uuid.UUID, name
     if member.suspended_at is not None or member.verification_status == VerificationStatus.REJECTED:
         raise ApiError(409, "MEMBER_NOT_ACTIVE", "Keys cannot be issued to a suspended or rejected member",
                        "member_id")
+    active = (await db.execute(select(func.count()).select_from(ApiKey).where(
+        ApiKey.member_id == member.id, ApiKey.is_active.is_(True)))).scalar_one()
+    if active >= get_settings().MAX_ACTIVE_KEYS_PER_MEMBER:
+        raise ApiError(409, "TOO_MANY_KEYS", "This member already holds the maximum number of active keys; "
+                       "revoke one first", "member_id")
     raw, prefix, digest = generate_api_key()
     key = ApiKey(role=KeyRole.MEMBER, member_id=member.id, name=name, key_prefix=prefix, key_hash=digest)
     db.add(key)
@@ -133,9 +139,18 @@ async def issue_key(db: AsyncSession, caller: Caller, member_id: uuid.UUID, name
     return key, raw
 
 
-async def member_keys(db: AsyncSession, member_id: uuid.UUID) -> list[ApiKey]:
+async def member_keys(db: AsyncSession, member_id: uuid.UUID, limit: int = 100) -> list[ApiKey]:
+    """Newest first, at most ``limit`` (active keys are capped; revoked ones accumulate)."""
     return list((await db.execute(select(ApiKey).where(ApiKey.member_id == member_id)
-                                  .order_by(ApiKey.created_at, ApiKey.id))).scalars())
+                                  .order_by(ApiKey.created_at.desc(), ApiKey.id).limit(limit))).scalars())
+
+
+async def issue_own_key(db: AsyncSession, caller: Caller, name: str) -> tuple[ApiKey, str]:
+    """Self-service: the same standing a key-claim link needs (review round 2, R2-C1)."""
+    member = await get_member(db, caller.member_id, for_update=True)
+    if member.channel_confirmed_at is None:
+        raise ApiError(409, "CHANNEL_NOT_CONFIRMED", "Confirm the member's contact first", None)
+    return await issue_key(db, caller, member.id, name)
 
 
 async def revoke_own_key(db: AsyncSession, caller: Caller, member_id: uuid.UUID, key_id: uuid.UUID) -> ApiKey:
@@ -203,31 +218,52 @@ async def update_profile(db: AsyncSession, caller: Any, member_id: uuid.UUID, up
         refuse_identifier(value, field)
     approved = member.verification_status == VerificationStatus.APPROVED
     held: list[str] = []
+    released: list[str] = []
     if approved and member.kind == MemberKind.APP:
         for field in HELD_FOR_APPROVAL:
-            if field in update.model_fields_set and getattr(update, field) != getattr(member, field):
-                setattr(member, f"pending_{field}", getattr(update, field))
+            if field not in update.model_fields_set:
+                continue
+            wanted = getattr(update, field)
+            if wanted == getattr(member, field):
+                # Back to the approved value: the held change is withdrawn (review round 2, R2-I5).
+                if getattr(member, f"pending_{field}") is not None:
+                    setattr(member, f"pending_{field}", None)
+                    released.append(field)
+            elif wanted != getattr(member, f"pending_{field}"):
+                setattr(member, f"pending_{field}", wanted)
                 held.append(field)
         update = ProfileUpdate.model_validate(update.model_dump(exclude_unset=True, exclude=set(HELD_FOR_APPROVAL)))
     nabl_before = member.nabl_number
     changed = apply_update(member, update)
     if member.nabl_number != nabl_before:
         member.nabl_verified_at = None  # the operator checked a different number
-    if not changed and not held:
+    if not changed and not held and not released:
         return member
     member.profile_version += 1
+    if released:
+        remaining = [f for f in (member.reverification_fields or []) if f not in released]
+        member.reverification_fields = remaining or None
+        if not remaining:
+            member.reverification_required_at = None
     await db.flush()
     await record_for(db, caller, action="member.profile_updated", subject_type="member", subject_id=member.id,
-                     member_id=member.id, detail={"changed_fields": changed + held})
-    identity_changed = [code for code in changed if code in IDENTITY_FIELDS]
+                     member_id=member.id, detail={"changed_fields": changed + held + released})
+    # A held webhook/ABDM change is shown to the operator through the marker and applied only by an explicit
+    # approval that shows old → new (review round 2, R2-I5).
+    identity_changed = [code for code in changed if code in IDENTITY_FIELDS] + held
     if identity_changed and approved:
-        member.reverification_required_at = member.reverification_required_at or datetime.now(timezone.utc)
-        earlier = list(member.reverification_fields or [])
-        member.reverification_fields = earlier + [code for code in identity_changed if code not in earlier]
-        await db.flush()
-        await record_for(db, caller, action="member.reverification_required", subject_type="member",
-                         subject_id=member.id, member_id=member.id, detail={"changed_fields": identity_changed})
+        await require_reverification(db, caller, member, identity_changed)
     return member
+
+
+async def require_reverification(db: AsyncSession, caller: Any, member: Member, fields: list[str]) -> None:
+    """Mark an APPROVED member for the operator's re-check: existing work continues, new business waits."""
+    member.reverification_required_at = member.reverification_required_at or datetime.now(timezone.utc)
+    earlier = list(member.reverification_fields or [])
+    member.reverification_fields = earlier + [code for code in fields if code not in earlier]
+    await db.flush()
+    await record_for(db, caller, action="member.reverification_required", subject_type="member",
+                     subject_id=member.id, member_id=member.id, detail={"changed_fields": fields})
 
 
 def _require_kind(member: Member, kind: MemberKind) -> None:
@@ -358,6 +394,9 @@ async def decide_member(db: AsyncSession, caller: Caller, member_id: uuid.UUID, 
     member.verified_at = datetime.now(timezone.utc)
     member.verified_by = actor_handle(caller)
     member.verification_note = body.note
+    # ★ A decision changes what the next decision rests on: a second decision made on the same version
+    #   (another operator, a retried click) is refused (review round 2, R2-C2).
+    member.profile_version += 1
     await db.flush()
     await record_for(db, caller, action="member.verification_decided", subject_type="member",
                      subject_id=member.id, member_id=member.id,
@@ -380,6 +419,7 @@ async def decide_doctor(db: AsyncSession, caller: Caller, member_id: uuid.UUID, 
     doctor.verified_at = datetime.now(timezone.utc)
     doctor.verified_by = actor_handle(caller)
     doctor.verification_note = body.note
+    member.profile_version += 1  # R2-C2
     await db.flush()
     await record_for(db, caller, action="doctor.verification_decided", subject_type="doctor",
                      subject_id=doctor.id, member_id=member_id,
@@ -400,6 +440,7 @@ async def verify_nabl(db: AsyncSession, caller: Caller, member_id: uuid.UUID, bo
         Evidence.kind == EvidenceKind.NABL_CERTIFICATE))).scalar_one()
     _require_evidence(count, len(evidence_ids))
     member.nabl_verified_at = datetime.now(timezone.utc)
+    member.profile_version += 1  # R2-C2
     await db.flush()
     await record_for(db, caller, action="member.nabl_verified", subject_type="member", subject_id=member.id,
                      member_id=member.id, detail={"evidence_count": count})
@@ -428,6 +469,7 @@ async def link_doctor_to_caller(db: AsyncSession, caller: Any, doctor_id: uuid.U
     doctor = await get_doctor(db, caller.member_id, doctor_id, for_update=True)
     if doctor.user_id not in (None, caller.user_id):
         raise ApiError(409, "DOCTOR_HAS_LOGIN", "This doctor is already linked to someone else", "doctor_id")
+    await refuse_second_doctor_link(db, caller.member_id, caller.user_id, doctor.id)
     if doctor.user_id is None:
         doctor.user_id = caller.user_id
         await db.flush()
@@ -436,10 +478,37 @@ async def link_doctor_to_caller(db: AsyncSession, caller: Any, doctor_id: uuid.U
     return doctor
 
 
+async def refuse_second_doctor_link(db: AsyncSession, member_id: uuid.UUID, user_id: uuid.UUID,
+                                    doctor_id: uuid.UUID) -> None:
+    """One person is at most one doctor per clinic (review round 2, R2-I3; a unique index backs it)."""
+    other = (await db.execute(select(Doctor.id).where(Doctor.member_id == member_id, Doctor.user_id == user_id,
+                                                      Doctor.id != doctor_id))).first()
+    if other is not None:
+        raise ApiError(409, "ALREADY_LINKED", "This person is already linked to another doctor in this clinic",
+                       "doctor_id")
+
+
+async def unlink_doctor(db: AsyncSession, caller: Any, member_id: uuid.UUID, doctor_id: uuid.UUID) -> Doctor:
+    doctor = await get_doctor(db, member_id, doctor_id, for_update=True)
+    if doctor.user_id is not None:
+        doctor.user_id = None
+        await db.flush()
+        await record_for(db, caller, action="doctor.login_unlinked", subject_type="doctor", subject_id=doctor.id,
+                         member_id=member_id, detail={"doctor_id": doctor.id})
+    return doctor
+
+
+#: Who can be "the doctor" of a session (ruling R2-I3): a DOCTOR membership, or an admin who EXPLICITLY linked
+#: themselves (the solo doctor-admin). Never CLINIC_STAFF, even if a link exists.
+DOCTOR_SESSION_ROLES = frozenset({"DOCTOR", "CLINIC_ADMIN"})
+
+
 async def doctor_for_caller(db: AsyncSession, caller: Any) -> Doctor | None:
     """The active doctor record of the signed-in person in the clinic they act for, or None.
     Plan 04 uses it ("a doctor sees all orders in their name")."""
     if caller.user_id is None or caller.member_id is None or caller.member_kind != MemberKind.CLINIC:
+        return None
+    if caller.user_role not in DOCTOR_SESSION_ROLES:
         return None
     return (await db.execute(select(Doctor).where(
         Doctor.member_id == caller.member_id, Doctor.user_id == caller.user_id,
@@ -450,6 +519,10 @@ async def suspend(db: AsyncSession, caller: Caller, member_id: uuid.UUID, reason
     """R-01: stops NEW business only. Idempotent: suspending a suspended member changes nothing."""
     from app.members.models import SuspensionReason
     member = await get_member(db, member_id, for_update=True)
+    if reason == "NON_PAYMENT" and member.kind != MemberKind.LAB:
+        # Doctors, clinics and their software never pay the network (design §9.1, medical council rules).
+        raise ApiError(422, "REASON_NOT_FOR_KIND", "Only labs pay the network; NON_PAYMENT applies to labs only",
+                       "reason")
     if member.suspended_at is None:
         member.suspended_at = datetime.now(timezone.utc)
         member.suspension_reason = SuspensionReason(reason)
@@ -473,6 +546,9 @@ async def unsuspend(db: AsyncSession, caller: Caller, member_id: uuid.UUID) -> M
 async def revoke_channel(db: AsyncSession, caller: Caller, member_id: uuid.UUID) -> Member:
     """Revocation direction ONLY (e.g. the number bounced). Confirming is the member's own act."""
     member = await get_member(db, member_id, for_update=True)
+    from app.joining.service import cancel_contact_links
+    # Every link sent to that contact dies with it: join links, key-claim links, contact confirmations (R2-C1).
+    await cancel_contact_links(db, member.id)
     if member.channel_confirmed_at is not None:
         member.channel_confirmed_at = None
         await db.flush()

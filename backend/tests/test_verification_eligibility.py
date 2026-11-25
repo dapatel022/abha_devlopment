@@ -253,8 +253,9 @@ async def test_clinic_sendability_rules(client, operator_key, make_member_key, o
     assert (await sendable(client, clinic, doctor_id=doctor_id))["reasons"] == ["DOCTOR_NOT_APPROVED"]
     await owner_conn.execute(text("UPDATE doctors SET verification_status = 'APPROVED' WHERE id = :id"),
                              {"id": doctor_id})
-    await client.post(f"/api/v1/admin/members/{clinic.member_id}/suspend", json={"reason": "NON_PAYMENT"},
-                      headers=OP(operator_key))
+    # Review round 2 (R2-I2): clinics never pay, so NON_PAYMENT is refused for them; COMPLAINT is a real reason.
+    assert (await client.post(f"/api/v1/admin/members/{clinic.member_id}/suspend", json={"reason": "COMPLAINT"},
+                              headers=OP(operator_key))).status_code == 200
     assert await sendable(client, clinic, doctor_id=doctor_id) == {"ok": False, "reasons": ["SUSPENDED"]}
 
 

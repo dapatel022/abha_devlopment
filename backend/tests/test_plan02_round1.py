@@ -299,6 +299,10 @@ async def test_location_and_pincode_are_identity(client, operator_key, make_memb
     r = await client.patch("/api/v1/members/me", json={"location": {"latitude": 18.6, "longitude": 73.9}},
                            headers=H(lab))
     assert r.json()["reverification_fields"] == ["location"]
+    from tests.test_profiles import LAB_PROFILE
+    r = await client.patch("/api/v1/members/me", json={"address": {**LAB_PROFILE["address"], "pincode": "411005"}},
+                           headers=H(lab))
+    assert r.json()["reverification_fields"] == ["location", "pincode"]  # review round 2: pincode covered too
 
 
 async def test_pending_webhook_is_applied_only_by_operator_approval(client, operator_key, make_member_key,
@@ -372,20 +376,9 @@ async def _authorised(client, operator_key, make_member_key, owner_conn):
     return clinic, doctor_id, app
 
 
-@pytest.mark.parametrize("sql,reason", [
-    ("UPDATE members SET suspended_at = now(), suspension_reason = 'OTHER' WHERE id = :clinic", "SUSPENDED"),
-    ("UPDATE members SET verification_status = 'PENDING' WHERE id = :clinic", "NOT_APPROVED"),
-    ("UPDATE members SET channel_confirmed_at = NULL WHERE id = :clinic", "CHANNEL_NOT_CONFIRMED"),
-    ("UPDATE members SET suspended_at = now(), suspension_reason = 'OTHER' WHERE id = :app", "SUSPENDED"),
-    ("UPDATE doctors SET is_active = false WHERE id = :doctor", "DOCTOR_INACTIVE"),
-])
-async def test_authorised_app_is_still_bound_by_the_clinic_and_doctor(client, operator_key, make_member_key,
-                                                                     owner_conn, sql, reason):
-    clinic, doctor_id, app = await _authorised(client, operator_key, make_member_key, owner_conn)
-    params = {"clinic_id": str(clinic.member_id), "doctor_id": doctor_id}
-    assert await sendable(client, app, **params) == {"ok": True, "reasons": []}
-    await owner_conn.execute(text(sql), {"clinic": clinic.member_id, "app": app.member_id, "doctor": doctor_id})
-    assert await sendable(client, app, **params) == {"ok": False, "reasons": [reason]}
+# Review round 2 (R2-I7): the "authorised app is still bound by the clinic and doctor" negatives are now produced
+# through the real API (suspend, channel revoke, doctor deactivate, re-verification) in
+# tests/test_plan02_round2.py::test_authorised_app_is_bound_by_clinic_and_doctor_via_the_api.
 
 
 async def test_clinic_naming_another_clinic_is_refused(client, operator_key, make_member_key, owner_conn):
@@ -397,9 +390,13 @@ async def test_clinic_naming_another_clinic_is_refused(client, operator_key, mak
 
 
 async def test_clinic_without_an_approved_doctor_cannot_send(client, operator_key, make_member_key, owner_conn):
+    """Through the API (R2-I7): a second doctor is still PENDING, the approved one is deactivated."""
     clinic, doctor_id = await approved_clinic_with_doctor(client, operator_key, make_member_key, owner_conn)
-    await owner_conn.execute(text("UPDATE doctors SET verification_status = 'PENDING' WHERE id = :d"),
-                             {"d": doctor_id})
+    assert (await client.post("/api/v1/members/me/doctors", json={
+        "full_name": "Dr. Test Two", "council": "SMC-MH", "registration_number": "R2/7"},
+        headers=H(clinic))).status_code == 201
+    assert (await client.post(f"/api/v1/members/me/doctors/{doctor_id}/deactivate",
+                              headers=H(clinic))).status_code == 200
     assert await eligibility(client, clinic) == {"can_receive_orders": None, "can_send_orders": False,
                                                  "reasons": ["NO_APPROVED_DOCTOR"]}
 
@@ -452,7 +449,8 @@ async def test_join_can_link_the_admin_to_a_doctor_record(client, operator_key, 
     m = session["memberships"][0]
     caller = Caller(key_id=None, role=KeyRole.MEMBER, member_id=uuid.UUID(m["member_id"]),
                     member_kind=MemberKind.CLINIC, verification_status=None, actor_user_id=None,
-                    user_id=uuid.UUID(session["user"]["id"]), membership_id=uuid.UUID(m["id"]))
+                    user_id=uuid.UUID(session["user"]["id"]), membership_id=uuid.UUID(m["id"]),
+                    user_role="CLINIC_ADMIN")  # round 2: only DOCTOR or a linked admin is "the doctor"
     async with SessionLocal() as s:
         doctor = await doctor_for_caller(s, caller)
     assert doctor is not None and doctor.full_name == "Dr. Test Rao"
@@ -581,6 +579,8 @@ async def test_complete_and_reissue_concurrently_never_500(client, operator_key,
 # ---------------------------------------------------------------- V-I3 self-service API keys
 async def test_admin_session_issues_lists_and_revokes_its_members_keys(client, make_member_key, owner_conn):
     lab = await approved(make_member_key, owner_conn, "LAB", "Lab – TEST ONLY")
+    await owner_conn.execute(text("UPDATE members SET channel_confirmed_at = now() WHERE id = :id"),
+                             {"id": lab.member_id})  # round 2 (R2-C1): a new key needs a confirmed contact
     await make_user(lab.member_id, role="LAB_ADMIN", phone="+919000008101")
     admin = (await sign_in(client, "9000008101", "+919000008101"))["session_token"]
     r = await client.post("/api/v1/members/me/api-keys", json={"name": "lab system"}, headers=B(admin))

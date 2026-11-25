@@ -237,6 +237,9 @@ class Doctor(Base):
     __table_args__ = (
         UniqueConstraint("member_id", "council", "registration_number", name="uq_doctors_registration"),
         Index("ix_doctors_member", "member_id"),
+        #: One person is at most one doctor per clinic (review round 2, R2-I3).
+        Index("uq_doctors_member_user", "member_id", "user_id", unique=True,
+              postgresql_where=text("user_id IS NOT NULL")),
     )
 
 

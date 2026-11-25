@@ -284,7 +284,8 @@ async def test_no_new_keys_for_suspended_or_rejected_members(client, operator_ke
                              {"id": member_key.member_id})
     r = await client.post(f"/api/v1/admin/members/{member_key.member_id}/api-keys", json={"name": "x"},
                           headers=OP(operator_key))
-    assert r.status_code == 409 and r.json()["detail"]["code"] == "MEMBER_NOT_ACTIVE"
+    # Review round 2 (R2-I1): the operator route now sends a key-claim link, refused for these members.
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "CLAIM_NOT_POSSIBLE"
 
 
 async def test_admin_actions_must_name_the_person(client, operator_key):

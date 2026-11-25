@@ -1,14 +1,16 @@
 """India member profiles (design §7.2): request/response shapes, completeness and identity rules.
 
-★ IDENTITY-BEARING FIELDS. The operator's approval describes specific details (name, address,
-  registrations). Changing one of them after approval returns the member to PENDING (ruling P-10,
-  copied from the pharmacy service): an approval must never describe details that no longer exist.
+★ IDENTITY-BEARING FIELDS. The operator's approval describes specific details (name, address, pincode,
+  location, registrations). Changing one of them after approval sets a RE-VERIFICATION marker (review round 1,
+  V-C1): the member keeps its approval for existing work, but new business waits for the operator's re-check.
+  A new webhook URL / ABDM client id is held as pending and also sets the marker (review round 2).
 """
 
 from __future__ import annotations
 
 import ipaddress
 import re
+import socket
 import uuid
 from datetime import datetime
 from typing import Annotated, Literal
@@ -62,15 +64,29 @@ def _hpr_digits(value: object) -> object:
 HprId = Annotated[str, BeforeValidator(_hpr_digits), StringConstraints(pattern=r"^[0-9]{14}$")]
 
 
+_NUMERIC_HOST = re.compile(r"[0-9a-fx.]+", re.IGNORECASE)
+
+
 def _internal_host(host: str) -> bool:
+    """IP literals in any spelling a resolver accepts (decimal ``2130706433``, hex ``0x7f.0.0.1``, octal
+    ``0177.0.0.1``, short ``127.1``, ``0``), a trailing dot, and anything not globally routable (private,
+    loopback, link-local, CGNAT 100.64/10, multicast, reserved). DNS names that RESOLVE to such addresses are
+    plan 04's delivery-time check."""
+    host = host.rstrip(".").strip("[]").lower()
     if host == "localhost" or host.endswith(".localhost"):
         return True
+    ip = None
     try:
-        ip = ipaddress.ip_address(host.strip("[]"))
+        ip = ipaddress.ip_address(host)
     except ValueError:
+        if _NUMERIC_HOST.fullmatch(host) and any(ch.isdigit() for ch in host):
+            try:
+                ip = ipaddress.ip_address(socket.inet_aton(host))
+            except OSError:
+                return False  # not an IP literal in any form (e.g. "face1.be"): a DNS name
+    if ip is None:
         return False
-    return (ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_reserved
-            or ip.is_unspecified)
+    return not ip.is_global or ip.is_multicast
 
 
 def _webhook(value: str) -> str:

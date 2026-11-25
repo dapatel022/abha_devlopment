@@ -101,6 +101,8 @@ class Settings(BaseSettings):
     KEY_CLAIM_TTL_HOURS: int = 48
     #: Staff invites + nominations one member may send per 24 hours (review round 1).
     MEMBER_INVITES_PER_DAY: int = 50
+    #: Active API keys one member may hold (review round 2).
+    MAX_ACTIVE_KEYS_PER_MEMBER: int = 10
 
     DB_POOL_SIZE: int = 5
     DB_MAX_OVERFLOW: int = 5

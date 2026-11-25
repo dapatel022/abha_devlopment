@@ -59,19 +59,38 @@ async def test_failed_request_does_not_burn_the_key(client, operator_key, owner_
     assert good.status_code == 201
 
 
-async def test_key_issue_replay_never_returns_the_secret(client, operator_key, member_key, owner_conn):
-    url = f"/api/v1/admin/members/{member_key.member_id}/api-keys"
-    first = await client.post(url, json={"name": "lab system"}, headers=H(operator_key, "issue-0001"))
+async def test_key_issue_replay_never_returns_the_secret(client, make_member_key, owner_conn):
+    """Self-service key issue (the only route that still shows a key): a replay never shows it again."""
+    from tests.test_people import B, make_user, sign_in
+    from tests.test_plan02_round1 import approved
+    lab = await approved(make_member_key, owner_conn, "LAB", "Lab – TEST ONLY")
+    await owner_conn.execute(text("UPDATE members SET channel_confirmed_at = now() WHERE id = :id"),
+                             {"id": lab.member_id})
+    await make_user(lab.member_id, role="LAB_ADMIN", phone="+919000003101")
+    session = (await sign_in(client, "9000003101", "+919000003101"))["session_token"]
+    headers = {**B(session), "Idempotency-Key": "issue-0001"}
+    first = await client.post("/api/v1/members/me/api-keys", json={"name": "lab system"}, headers=headers)
     assert first.status_code == 201
     raw = first.json()["key"]
-    replay = await client.post(url, json={"name": "lab system"}, headers=H(operator_key, "issue-0001"))
+    replay = await client.post("/api/v1/members/me/api-keys", json={"name": "lab system"}, headers=headers)
     assert replay.status_code == 409 and replay.json()["detail"]["code"] == "IDEMPOTENT_REPLAY_HAS_SECRET"
     assert raw not in replay.text
     stored = await _count(owner_conn, "SELECT count(*) FROM idempotency_keys k "
                                       "WHERE strpos(row_to_json(k)::text, :raw) > 0", raw=raw)
     assert stored == 0
-    keys = await _count(owner_conn, "SELECT count(*) FROM api_keys WHERE member_id = :m", m=member_key.member_id)
+    keys = await _count(owner_conn, "SELECT count(*) FROM api_keys WHERE member_id = :m", m=lab.member_id)
     assert keys == 2  # the fixture's key + exactly one issued here
+
+
+async def test_operator_key_claim_retry_sends_one_link(client, operator_key, owner_conn):
+    """Review round 2 (R2-I1): the operator route sends a claim link; a retried request sends no second link."""
+    from tests.test_plan02_round2 import approved_app_with_contact
+    member_id = await approved_app_with_contact(client, operator_key, "9000003201")
+    url = f"/api/v1/admin/members/{member_id}/api-keys"
+    first = await client.post(url, json={"name": "app"}, headers=H(operator_key, "claim-0001"))
+    again = await client.post(url, json={"name": "app"}, headers=H(operator_key, "claim-0001"))
+    assert first.status_code == again.status_code == 201 and first.json() == again.json()
+    assert await _count(owner_conn, "SELECT count(*) FROM member_invites WHERE purpose = 'API_KEY_CLAIM'") == 1
 
 
 async def test_no_header_means_no_idempotency(client, operator_key, owner_conn):
