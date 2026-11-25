@@ -312,3 +312,22 @@ async def test_rotation_rewraps_report_keys_and_files_still_open(client, make_me
     out = subprocess.run([sys.executable, "-c", probe], cwd=str(__import__("pathlib").Path(__file__).parents[1]),
                          env=env, capture_output=True, text=True, timeout=60)
     assert out.stdout == "True", out.stderr[-500:]
+
+
+async def test_upload_holds_no_database_connection_while_the_file_travels(client, make_member_key, owner_conn,
+                                                                        monkeypatch):
+    """A 20 MB body from a slow connection (and the PUT to storage) must not sit inside an open transaction: the
+    idle-in-transaction limit (60 s) would kill it, and a held connection starves the pool."""
+    from app.db import get_engine
+    from app.storage import envelope
+    w, order_id = await at_sample(client, make_member_key, owner_conn)
+    seen: list[int] = []
+    real = envelope.store
+
+    async def watched(file_id, body):
+        seen.append(get_engine().pool.checkedout())
+        return await real(file_id, body)
+
+    monkeypatch.setattr(envelope, "store", watched)
+    await upload(client, H(w.near), order_id)
+    assert seen == [0]

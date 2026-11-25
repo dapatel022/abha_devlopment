@@ -46,6 +46,10 @@ async def test_the_result_link_opens_one_order_and_its_report(client, make_membe
     row = (await owner_conn.execute(text("SELECT issued_to_actor_type, patient_session_id IS NOT NULL FROM file_links "
                                          "ORDER BY created_at LIMIT 1"))).one()
     assert tuple(row) == ("PATIENT_LINK", True)
+    # The patient's reads are audited too ("who looked at this report?"), as the link, ids only.
+    seen = (await owner_conn.execute(text("SELECT actor_type, actor_user_id LIKE 'patient_link:%', detail FROM "
+                                          "audit_events WHERE action = 'order.results_viewed'"))).all()
+    assert [tuple(r) for r in seen] == [("LINK", True, {"order_id": order_id, "access": "READ"})]
 
 
 async def test_a_choice_session_cannot_read_results_and_the_result_link_replaces_it(client, make_member_key,
@@ -173,9 +177,9 @@ async def test_the_publish_hook_fails_loudly_if_abdm_is_switched_on_before_plan_
     import uuid
 
     import pytest
-    from app.results.abha import publish_requested
 
     from app.config import get_settings
+    from app.results.abha import publish_requested
     monkeypatch.setattr(get_settings(), "ABDM_ENABLED", True)
     with pytest.raises(RuntimeError, match="plan 06"):
         await publish_requested(None, {"order_id": str(uuid.uuid4()), "report_id": str(uuid.uuid4())})

@@ -19,6 +19,11 @@
     - SENT, not accepted ≥ ORDER_ACCEPT_ALERT_AFTER_HOURS → one alert (patient may choose another lab; clinic flag);
       ≥ ORDER_SENT_RETURN_AFTER_HOURS → back to the patient's choice (LAB_DID_NOT_RESPOND);
     - ACCEPTED with no progress ≥ ORDER_ACCEPTED_STALL_AFTER_HOURS → clinic flag + patient message, never a cancel;
+    - plan 04B: a critical result nobody acknowledged by its due time → the clinic's admins are texted, once
+      (``results.critical.escalate``; due time = raise + CRITICAL_ESCALATE_AFTER_MINUTES, or at once when nothing
+      reached the doctor);
+    - plan 04B: SAMPLE_COLLECTED / IN_TESTING / REPORT_READY unchanged ≥ ORDER_RESULT_STALL_AFTER_HOURS → clinic flag,
+      lab event + webhook, patient told; never a cancel;
     - captured message bodies that held a live secret → redacted after MESSAGE_SECRET_RETENTION_HOURS.
 """
 
@@ -37,7 +42,7 @@ from app.members.models import Member
 from app.messaging.models import MessageTemplate
 from app.orders import service
 from app.orders.models import Order
-from app.orders.states import AWAITING, Attention, EventKind, EventReason, OrderStatus, SendEnd
+from app.orders.states import AWAITING, REPORTABLE, Attention, EventKind, EventReason, OrderStatus, SendEnd
 
 logger = logging.getLogger("app.orders.timers")
 BATCH = 100
@@ -144,6 +149,29 @@ async def _stall(session, order: Order) -> None:
     await service.message_patient(session, order, MessageTemplate.ORDER_STALLED, lab=lab)
 
 
+async def _escalate(session, order: Order) -> bool:
+    """Plan 04B (design §4.2a): an unacknowledged critical result past its window → the clinic's admins."""
+    from app.results import critical
+    return await critical.escalate(session, order)
+
+
+async def _report_overdue(session, order: Order) -> None:
+    """Plan 04B (ruling R4B-12): sample taken, no complete report in time → the clinic is flagged (unless a critical
+    result is waiting, which keeps its own flag), the lab hears it (event + webhook; its view says "overdue") and the
+    patient is told plainly. Never a cancel."""
+    from app.results.service import has_open_alert
+    order.stall_alerted_at = func.now()
+    if not await has_open_alert(session, order.id):
+        order.attention = Attention.REPORT_OVERDUE
+    await session.flush()
+    await service.record_event(session, order, kind=EventKind.STALL_ALERT, from_status=order.status,
+                               to_status=order.status, actor=service.SYSTEM_ACTOR,
+                               reason=EventReason.NO_REPORT_IN_TIME, send_id=order.current_send_id,
+                               lab_id=order.lab_member_id)
+    lab = await session.get(Member, order.lab_member_id)
+    await service.message_patient(session, order, MessageTemplate.RESULT_OVERDUE, lab=lab)
+
+
 async def sweep() -> dict[str, int]:
     s = get_settings()
     waiting = Order.status.in_(sorted(AWAITING))
@@ -164,6 +192,12 @@ async def sweep() -> dict[str, int]:
     stalled = await _each([Order.status == OrderStatus.ACCEPTED, Order.stall_alerted_at.is_(None),
                            Order.status_changed_at <= _ago(s.ORDER_ACCEPTED_STALL_AFTER_HOURS)],
                           Order.status_changed_at, _stall)
+    # Plan 04B: critical results nobody acknowledged (due time stamped by the database), then overdue results.
+    from app.results.critical import due_clause
+    escalated = await _each([due_clause()], Order.status_changed_at, _escalate)
+    report_overdue = await _each([Order.status.in_(sorted(REPORTABLE)), Order.stall_alerted_at.is_(None),
+                                  Order.status_changed_at <= _ago(s.ORDER_RESULT_STALL_AFTER_HOURS)],
+                                 Order.status_changed_at, _report_overdue)
     from app.messaging.service import redact_old_secret_bodies
     redacted = 0
     try:
@@ -172,7 +206,7 @@ async def sweep() -> dict[str, int]:
     except Exception as exc:
         logger.error("message redaction failed: %s", describe_exception(exc))
     result = {"expired": expired, "reminded": reminded, "returned": returned, "not_accepted": not_accepted,
-              "stalled": stalled, "redacted": redacted}
+              "stalled": stalled, "escalated": escalated, "report_overdue": report_overdue, "redacted": redacted}
     if any(result.values()):
         logger.info("order timers: %s", result)
     return result

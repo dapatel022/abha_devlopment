@@ -298,3 +298,15 @@ of the generated SQL, before it shipped)
   (an Aadhaar after a bed number) or "Hb 12 9876 543 210" passed: the neighbouring number changed the run's length.
 - **Instead:** check every window of CONSECUTIVE groups inside a run (bounded by the longest identifier, so it stays
   linear), and normalise first (Unicode digits, dashes, commas, tabs). Write the reviewers' bypasses as tests.
+
+## 46. Waiting for a slow body or a slow external store inside the request's open transaction (2026-11-26, plan 04B)
+- **What:** the report upload route authenticated (a SELECT — SQLAlchemy begins a transaction), then read a body of up
+  to 20 MB and PUT it to MinIO, all while that transaction stayed open on a pooled connection. Caught by
+  `test_upload_holds_no_database_connection_while_the_file_travels` (the pool showed 1 connection checked out during
+  the storage call) before it shipped.
+- **Why it breaks:** PostgreSQL ends a session idle in a transaction for 60 s (`idle_in_transaction_session_timeout`);
+  a phone uploading 20 MB at 1 Mbit/s takes ~160 s, so the request dies after the file was stored. The pool is 5+5
+  connections: a few slow uploads starve every other request (DONT-DO #8).
+- **Instead:** commit (or roll back) the read-only work before any slow wait — reading a big body, calling storage or
+  another service — and write the rows afterwards in a fresh transaction. Test it by watching
+  `get_engine().pool.checkedout()` from inside the slow call.

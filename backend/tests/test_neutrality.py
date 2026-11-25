@@ -246,6 +246,23 @@ async def test_neutrality_property_related_rows(owner_conn):
                 "WHERE id = :o"), {"l": lab_id, "s": send_id, "o": order_id})
             if n % 2:  # and some of them further along
                 await owner_conn.execute(text("UPDATE orders SET status = 'ACCEPTED' WHERE id = :o"), {"o": order_id})
+    # Plan 04B: RESULTS for a few labs — reports (critical ones too), corrections, unacknowledged critical alerts. How
+    # often a lab reports critical results, or how fast, must never move it in the list.
+    for lab_id in chosen[:2]:
+        for order_id, send_id in (await owner_conn.execute(text(
+                "SELECT id, current_send_id FROM orders WHERE lab_member_id = :l LIMIT 5"), {"l": lab_id})).all():
+            file_id = (await owner_conn.execute(text(
+                "INSERT INTO report_files (order_id, lab_member_id, object_key, size_bytes, sha256, data_key_encrypted, "
+                "hmac_key_fp, enc_key_fp, uploaded_by_actor_type, uploaded_by) VALUES (:o, :l, :k, 10, :h, 'x', 'kf', "
+                "'kf', 'API_KEY', 'x') RETURNING id"),
+                {"o": order_id, "l": lab_id, "k": f"report-files/{uuid.uuid4()}", "h": "0" * 64})).scalar_one()
+            report_id = (await owner_conn.execute(text(
+                "INSERT INTO order_reports (order_id, send_id, lab_member_id, version, file_id, kind, critical_ticked, "
+                "critical, created_by_actor_type, created_by, door) VALUES (:o, :s, :l, 1, :f, 'ORIGINAL', true, true, "
+                "'API_KEY', 'x', 'API') RETURNING id"), {"o": order_id, "s": send_id, "l": lab_id, "f": file_id})
+            ).scalar_one()
+            await owner_conn.execute(text("INSERT INTO critical_alerts (order_id, report_id, escalate_due_at) "
+                                          "VALUES (:o, :r, now())"), {"o": order_id, "r": report_id})
     # "order count" stand-in until plan 04 adds orders: heavy audit and outbox activity for a few labs.
     async with SessionLocal() as s:
         for lab_id in chosen[:3]:

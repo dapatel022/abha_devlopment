@@ -27,7 +27,9 @@ def _result_session(patient) -> None:
 @router.get("/patient/order/results", response_model=ResultsOut)
 async def my_results(patient: PatientDep, db: DbSession):
     _result_session(patient)
-    return await service.results_out(db, await db.get(Order, patient.order_id))
+    order = await db.get(Order, patient.order_id)
+    await service.record_patient_results_view(db, patient, order)
+    return await service.results_out(db, order)
 
 
 @router.post("/patient/order/results/{report_id}/download-link", response_model=DownloadLink)

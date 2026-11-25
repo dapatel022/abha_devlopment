@@ -28,6 +28,9 @@ async def upload_report_file(order_id: uuid.UUID, request: Request, caller: Memb
     """Upload the report PDF as the raw body (``Content-Type: application/pdf``). This route alone raises the body
     limit (the app-wide limit stays 1 MB); the PDF is checked here (type, size cap ``REPORT_MAX_BYTES``, ``%PDF-``
     start, ``%%EOF`` end), encrypted and stored. No filename is kept. Attach it with ``POST …/reports``."""
+    # End the authentication transaction first: a large body from a slow connection must not keep a pooled
+    # connection idle inside a transaction (the server ends those after 60 s, and the pool is small) — DONT-DO #46.
+    await db.commit()
     row = await service.upload_file(db, caller, order_id, await request.body(),
                                     request.headers.get("content-type", ""))
     return FileUploaded(file_id=row.id, size_bytes=row.size_bytes, sha256=row.sha256)

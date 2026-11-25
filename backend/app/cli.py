@@ -140,6 +140,52 @@ async def _load_pincodes(actor: str, csv_path: str | None, replace_all: bool, fo
         return result
 
 
+async def _storage_check() -> list[tuple[str, str]]:
+    """Plan 04B: the report storage is reachable, holds ciphertext, and is private. Names and verdicts only."""
+    import uuid
+
+    import httpx
+
+    from app.config import get_settings
+    from app.storage import envelope, s3
+    probe = b"%PDF-1.7\nstorage-check\n%%EOF\n"
+    file_id = uuid.uuid4()
+    stored = await envelope.store(file_id, probe)
+    raw = await s3.client().get(stored.object_key)
+    back = b"".join([c async for c in envelope.open_stream(file_id, stored.object_key, stored.wrapped_key)])
+    s = get_settings()
+    async with httpx.AsyncClient(timeout=10) as http:
+        anonymous = (await http.get(f"{s.STORAGE_ENDPOINT_URL}/{s.STORAGE_BUCKET}/{stored.object_key}")).status_code
+    listing = (await s3.client().probe("GET", f"/{s.STORAGE_BUCKET}"))[0]
+    return [("round_trip", "ok" if back == probe else "FAILED"),
+            ("stored_bytes_are_ciphertext", "no" if raw.startswith(b"%PDF") or b"storage-check" in raw else "yes"),
+            ("anonymous_read", "refused" if anonymous == 403 else f"ALLOWED ({anonymous})"),
+            ("bucket_listing", "refused" if listing == 403 else f"ALLOWED ({listing})")]
+
+
+async def _report_object_check(file_id: str) -> list[tuple[str, str]] | None:
+    """Plan 04B: one report file's object as stored — it must not be the PDF, and must decrypt to it."""
+    import hashlib
+    import uuid
+
+    from sqlalchemy import select
+
+    from app.db import SessionLocal
+    from app.results.models import ReportFile
+    from app.storage import envelope, s3
+    async with SessionLocal() as session:
+        row = (await session.execute(select(ReportFile.object_key, ReportFile.data_key_encrypted, ReportFile.sha256)
+                                     .where(ReportFile.id == uuid.UUID(file_id)))).first()
+    if row is None:
+        return None
+    raw = await s3.client().get(row.object_key)
+    plain = b"".join([c async for c in envelope.open_stream(uuid.UUID(file_id), row.object_key,
+                                                            row.data_key_encrypted)])
+    return [("object_starts_with_pdf", "yes" if raw.startswith(b"%PDF") else "no"),
+            ("object_contains_pdf_text", "yes" if b"%%EOF" in raw or b"obj" in raw[:4096] else "no"),
+            ("decrypts_to_the_uploaded_file", "yes" if hashlib.sha256(plain).hexdigest() == row.sha256 else "no")]
+
+
 async def _run(coro):
     try:
         return await coro
@@ -186,6 +232,9 @@ def main(argv: list[str] | None = None) -> int:
     pins.add_argument("--force", action="store_true",
                       help="with --replace-all: accept withdrawing more than 10%% of the active pincodes")
     pins.add_argument("--dry-run", action="store_true", help="print the counts and change nothing")
+    sub.add_parser("storage-check", help="report storage: reachable, ciphertext at rest, private (verdicts only)")
+    obj = sub.add_parser("report-object-check", help="one report file as stored: not the PDF, decrypts to it")
+    obj.add_argument("file_id")
     args = parser.parse_args(argv)
 
     if args.command == "create-operator-key":
@@ -276,6 +325,24 @@ def main(argv: list[str] | None = None) -> int:
         for order_id in ids:
             print(order_id)
         return 0
+    if args.command == "storage-check":
+        lines = asyncio.run(_run(_storage_check()))
+        for name, verdict in lines:
+            print(f"{name}\t{verdict}")
+        return 0 if all(v in ("ok", "yes", "refused") for _n, v in lines) else 1
+    if args.command == "report-object-check":
+        import uuid as _uuid
+        try:
+            _uuid.UUID(args.file_id)
+        except ValueError:
+            parser.error("file_id must be a UUID")
+        lines = asyncio.run(_run(_report_object_check(args.file_id)))
+        if lines is None:
+            print("error: no such report file", file=sys.stderr)
+            return 1
+        for name, verdict in lines:
+            print(f"{name}\t{verdict}")
+        return 0 if [v for _n, v in lines] == ["no", "no", "yes"] else 1
     if args.command == "outbox-requeue":
         if not _ACTOR.match(args.actor):
             parser.error("--actor must be 1-128 characters of A-Z a-z 0-9 . _ : / -")

@@ -93,6 +93,7 @@ async def upload_file(db: AsyncSession, caller: Any, order_id: uuid.UUID, body: 
     if not body.startswith(PDF_MAGIC) or b"%%EOF" not in body[-1024:]:
         raise _not_pdf()
     file_id = uuid.uuid4()
+    await db.commit()  # nothing written yet: release the connection while the file travels to storage (DONT-DO #46)
     try:
         stored = await envelope.store(file_id, body)
     except s3.StorageError:
@@ -418,6 +419,14 @@ async def results_summary(db: AsyncSession, order: Order) -> ResultsSummary:
         OrderReport.order_id == order.id).order_by(OrderReport.version))).all()
     return ResultsSummary(tests_reported=reported, tests_pending=pending, report_count=len(rows),
                           current_report_ids=[r.id for r in rows if r.superseded_at is None])
+
+
+async def record_patient_results_view(db: AsyncSession, patient: Any, order: Order) -> None:
+    """The patient's own reads are audited too, as the link (ids only)."""
+    await AuditService(db).record_read(
+        actor_key_id=None, actor_type="LINK", actor_user_id=f"patient_link:{patient.link_id}",
+        action="order.results_viewed", subject_type="order", subject_id=str(order.id), member_id=None,
+        detail={"order_id": order.id})
 
 
 async def record_results_view(db: AsyncSession, caller: Any, order: Order) -> None:
