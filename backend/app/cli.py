@@ -121,8 +121,9 @@ async def _load_pincodes(actor: str, csv_path: str | None, replace_all: bool, fo
     from app.catalogue import geo
     rows = geo.read_offices_csv(csv_path or geo.SEED_OFFICES_CSV)
     async with SessionLocal() as session:
+        # The built-in seed is create-only: it never moves or reinstates a pincode a fuller load placed (round 3).
         result = await geo.load_pincodes(session, Actor("CLI", actor), rows, source="DOP", replace_all=replace_all,
-                                         force=force, dry_run=dry_run)
+                                         force=force, dry_run=dry_run, create_only=csv_path is None)
         # The counts — including how many pincodes would be withdrawn — are printed BEFORE anything is committed.
         print("pincode centroids{}: created {created}, updated {updated}, unchanged {unchanged}, reinstated "
               "{reinstated}, withdrawn {withdrawn}".format(" (dry run, nothing changed)" if dry_run else "", **result))
@@ -174,8 +175,9 @@ def main(argv: list[str] | None = None) -> int:
                       "A normal load only adds, updates and reinstates pincodes; it never withdraws any")
     pins.add_argument("--replace-all", action="store_true",
                       help="also withdraw active pincodes missing from --csv (never from the seed); refused for an "
-                           "empty result or below 90%% of the active pincodes unless --force")
-    pins.add_argument("--force", action="store_true", help="with --replace-all: accept a file below the 90%% guard")
+                           "empty result, or when it would withdraw more than 10%% of the active pincodes, unless --force")
+    pins.add_argument("--force", action="store_true",
+                      help="with --replace-all: accept withdrawing more than 10%% of the active pincodes")
     pins.add_argument("--dry-run", action="store_true", help="print the counts and change nothing")
     args = parser.parse_args(argv)
 

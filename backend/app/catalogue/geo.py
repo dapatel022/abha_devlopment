@@ -22,9 +22,12 @@
   Known limit (NB-010): a pincode with 1 good and 2 bad offices that agree with each other keeps the bad pair.
 ★ LOADING NEVER LOSES DATA SILENTLY (coordinator ruling R2-1, supersedes plan-03 round-1 ruling "a file is the whole
   set"): a normal load only adds, updates and reinstates. Withdrawing pincodes missing from a file needs an explicit
-  ``replace_all`` — never from the built-in seed — and is refused when the file yields no centroid, or fewer than 90%
-  of the currently active pincodes, unless ``force``. ``dry_run`` counts and changes nothing. A CSV without the
+  ``replace_all`` — never from the built-in seed — and is refused when the file yields no centroid, or when it would
+  withdraw more than 10% of the currently active pincodes, unless ``force``. ``dry_run`` counts and changes nothing. A CSV without the
   required columns is an error, never an empty file.
+★ ROUND 3: the guard counts WITHDRAWALS (more than 10% of the active pincodes → refused unless ``force``), not the file's
+  size — a same-sized file for another region withdrew 2,000 of 2,019. The built-in seed loads CREATE-ONLY: it never
+  moves, updates or reinstates a pincode a fuller load already placed.
 """
 
 from __future__ import annotations
@@ -46,7 +49,7 @@ from app.india import LATITUDE_RANGE, LONGITUDE_RANGE
 
 EARTH_RADIUS_KM = 6371.0088  # IUGG mean radius
 PINCODE_OUTLIER_KM = 15.0
-REPLACE_MIN_SHARE = 0.9  # replace_all refuses a file covering less than this share of the active pincodes
+REPLACE_MAX_WITHDRAW_SHARE = 0.1  # replace_all refuses to withdraw more than this share of the active pincodes
 REQUIRED_COLUMNS = ("pincode", "statename", "latitude", "longitude")  # plus district or districtname
 
 
@@ -147,7 +150,7 @@ def centroids_from_offices(rows: list[dict]) -> dict[str, Centroid]:
 def read_offices_csv(path: Path) -> list[dict]:
     """Reads the data.gov.in directory CSV (either published column naming) into normalised dicts. A file without the
     required columns raises ``PincodeFileError`` — it is never read as "no pincodes" (review round 2)."""
-    with Path(path).open(newline="", encoding="utf-8", errors="replace") as f:
+    with Path(path).open(newline="", encoding="utf-8-sig", errors="replace") as f:  # a BOM is tolerated (round 3)
         reader = csv.DictReader(f)
         header = {(h or "").strip().lower() for h in (reader.fieldnames or [])}
         missing = [c for c in REQUIRED_COLUMNS if c not in header]
@@ -169,9 +172,9 @@ def _q(value: float) -> Decimal:
 
 
 async def load_pincodes(db: AsyncSession, actor: Any, rows: list[dict], *, source: str, replace_all: bool = False,
-                        force: bool = False, dry_run: bool = False) -> dict:
+                        force: bool = False, dry_run: bool = False, create_only: bool = False) -> dict:
     """Add, update and reinstate pincodes from ``rows``. Only with ``replace_all`` are pincodes missing from the file
-    withdrawn (never deleted) — refused for an empty result, or below 90% of the active pincodes unless ``force``.
+    withdrawn (never deleted) — refused for an empty result, or when it would withdraw more than 10% of the active pincodes unless ``force``.
     ``dry_run``: count and change nothing."""
     from app.catalogue.models import PincodeCentroid
     centroids = centroids_from_offices(rows)
@@ -182,9 +185,11 @@ async def load_pincodes(db: AsyncSession, actor: Any, rows: list[dict], *, sourc
     if replace_all:
         if not centroids:
             raise PincodeLoadError("the file gives no pincode location at all; nothing was changed")
-        if active and len(centroids) < REPLACE_MIN_SHARE * active and not force:
-            raise PincodeLoadError(f"the file locates {len(centroids)} pincodes but {active} are active now; it would "
-                                   f"withdraw {len(stale)}. Check the file, or repeat with --force")
+        if len(stale) > REPLACE_MAX_WITHDRAW_SHARE * active and not force:
+            raise PincodeLoadError(f"this would withdraw {len(stale)} of {active} active pincodes (more than "
+                                   f"{int(REPLACE_MAX_WITHDRAW_SHARE * 100)}%). Check the file, or repeat with --force")
+    if create_only and replace_all:
+        raise PincodeLoadError("create-only and replace-all cannot be combined")
     writes = []
     created = updated = unchanged = reinstated = 0
     for pincode, c in sorted(centroids.items()):
@@ -193,6 +198,9 @@ async def load_pincodes(db: AsyncSession, actor: Any, rows: list[dict], *, sourc
         row = existing.get(pincode)
         if row is None:
             created += 1
+        elif create_only:  # the seed never touches a pincode that is already known (round 3)
+            unchanged += 1
+            continue
         elif row.withdrawn_at is not None:
             reinstated += 1
         elif (row.latitude, row.longitude, row.office_count, row.source, row.approximate) == tuple(values.values()):

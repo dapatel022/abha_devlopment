@@ -47,7 +47,7 @@ from sqlalchemy import select, text
 from app.audit.service import AuditPolicyError, assert_no_identifier
 from app.auth.models import ApiKey, KeyRole
 from app.db import DbSession, get_bookkeeping_engine
-from app.errors import ApiError
+from app.errors import ApiError, raise_if_nul
 from app.members.models import Member, MemberKind, VerificationStatus
 from app.security.crypto import hash_api_key
 
@@ -176,6 +176,7 @@ async def _session_caller(db, authorization: str, x_membership_id: str | None) -
 
 
 async def require_caller(
+    request: Request,
     db: DbSession,
     x_api_key: str | None = Header(default=None, alias="X-API-Key"),
     x_actor_id: str | None = Header(default=None, alias="X-Actor-Id"),
@@ -188,6 +189,7 @@ async def require_caller(
         caller = await _session_caller(db, authorization, x_membership_id)
         if caller.verification_status == VerificationStatus.REJECTED:
             raise _rejected()
+        raise_if_nul(request)  # after authentication (plan 03 review round 3)
         return caller
     if not x_api_key:
         raise _unauthorized()
@@ -202,6 +204,7 @@ async def require_caller(
     if row.verification_status == VerificationStatus.REJECTED:
         raise _rejected()
     actor = _check_actor(x_actor_id)
+    raise_if_nul(request)  # after authentication (plan 03 review round 3)
     if row.last_used_at is None or datetime.now(timezone.utc) - row.last_used_at > _LAST_USED_RESOLUTION:
         await _touch_last_used(row.id)
     return Caller(key_id=row.id, role=row.role, member_id=row.member_id, member_kind=row.kind,
@@ -301,7 +304,8 @@ async def global_write_guard(request: Request, db: DbSession,
         raise ApiError(403, "ROLE_NOT_ALLOWED", "Your role cannot do this", None)
 
 
-async def require_session(db: DbSession, authorization: str | None = Header(default=None, alias="Authorization")):
+async def require_session(request: Request, db: DbSession,
+                          authorization: str | None = Header(default=None, alias="Authorization")):
     """The signed-in session itself (for /auth/me and /auth/sign-out): no membership chosen."""
     from app.people.service import find_session
 
@@ -310,6 +314,7 @@ async def require_session(db: DbSession, authorization: str | None = Header(defa
     found = await find_session(db, _bearer(authorization))
     if found is None:
         raise _invalid_session()
+    raise_if_nul(request)
     return found
 
 

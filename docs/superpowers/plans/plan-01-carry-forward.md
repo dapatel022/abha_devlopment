@@ -144,7 +144,8 @@ it moves to "Deployment" below.
 - **At send time** re-check `lab_can_receive` (with `priced_test_count`) AND that the lab still offers every ordered
   test (an offer can be withdrawn between the list and the send).
 - The patient's link page (ASK_PATIENT) lists labs through the same `app/catalogue/lab_list.run` — no second query.
-- The patient must see when a lab is "the doctor's suggestion" (`doctor_shortlisted` / pre-selection), design §5.
+- [SUPERSEDED by coordinator ruling round 2: only mode ② tells the patient "Dr X suggests <lab>"; mode ③ shows no
+  marks] The patient must see when a lab is "the doctor's suggestion" (`doctor_shortlisted` / pre-selection), design §5.
 - Ordering a RETIRED test is refused (422 `TEST_RETIRED`), like the list.
 
 #### Web plan
@@ -178,3 +179,10 @@ it moves to "Deployment" below.
   public to orderers); a per-key rate limit is a hosting-phase proxy item.
 - **Before real patients:** load the full directory with `load-pincodes --csv FILE` (adds/updates only); use
   `--replace-all` (with `--dry-run` first) only to withdraw pincodes India Post has removed.
+
+### Added by plan 03 review round 3 (2026-11-25, final)
+- **Plan 04 uploads:** upload routes validate their own content — PDF magic bytes (`%PDF-`), content type, and a size
+  limit raised explicitly per route (the app-wide 1 MB stays). The app-wide NUL check does NOT inspect binary or
+  multipart bodies (a PDF legitimately contains NUL bytes); multipart TEXT fields that reach SQL must be checked by the
+  route (or rely on the SQLSTATE 22021 → 422 backstop).
+- **Lock order** (DONT-DO #20, round 3): any new code that locks a doctor row locks the clinic's member row FIRST.

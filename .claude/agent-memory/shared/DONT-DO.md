@@ -207,3 +207,10 @@ describe a different system; copy one here only when it has actually applied to 
   only NUL, but any free-text field can carry it. Now an app-wide dependency (`errors.refuse_nul_bytes`) refuses NUL
   in every query value and request body, and text inputs that end up in SQL also refuse other control characters.
   Every free-text input — path, query or body — is checked before the database.
+- **Exactly what is checked (round 3):** NUL in the decoded path, query values, JSON bodies (keys and strings,
+  recursively) and URL-encoded form bodies — noted by `errors.note_nul_bytes`, raised right after authentication
+  (`raise_if_nul`), with SQLSTATE 22021 → 422 as the backstop. Binary and multipart bodies are NOT inspected (PDFs
+  contain NUL; upload routes validate their own content). Control characters other than NUL are refused only in the
+  list's `name` search. Headers go through their own validators (API keys, UUIDs, actor pattern).
+- **Round-2 lesson inside the lesson:** a raw-bytes check (`b"\\u0000" in body`) refused ordinary escaped text and
+  every binary upload; check DECODED values of the formats you understand, and nothing else.

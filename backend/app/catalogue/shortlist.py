@@ -103,9 +103,15 @@ async def add(db: AsyncSession, caller: Any, ref: DoctorRef, lab_id: uuid.UUID) 
         # One answer for "not a lab", "no such member" and "a lab not (yet) verified": the shortlist is not an oracle
         # for other members' verification status (review round 1).
         raise ApiError(422, "LAB_NOT_AVAILABLE", "Only a lab the network verified can be shortlisted", "lab_id")
-    # The cap must hold under concurrency (review round 2: 48 + 12 concurrent adds made 59): lock the doctor row so
-    # adds for one doctor are counted one at a time.
-    await db.execute(select(Doctor.id).where(Doctor.id == ref.doctor_id).with_for_update())
+    # The cap must hold under concurrency (review round 2) — count under a lock. ONE LOCK ORDER (review round 3, DONT-DO
+    # #20): the clinic's MEMBER row first, then the doctor, as plan 02's doctor writes do; the reverse order deadlocked
+    # (40P01 → 500). The doctor is re-checked under the lock: a deactivation committed while we waited refuses the add.
+    await db.execute(select(Member.id).where(Member.id == ref.clinic_id).with_for_update(key_share=True))
+    still_active = (await db.execute(select(Doctor.id).where(
+        Doctor.id == ref.doctor_id, Doctor.member_id == ref.clinic_id, Doctor.is_active.is_(True))
+        .with_for_update())).scalar_one_or_none()
+    if still_active is None:
+        raise _doctor_not_found()
     entries = await active_entries(db, ref)
     existing = [e for e in entries if e.lab_member_id == lab_id]
     if existing:

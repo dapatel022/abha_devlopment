@@ -138,16 +138,75 @@ def install_error_handlers(app: FastAPI) -> None:
         code = {404: "NOT_FOUND", 405: "METHOD_NOT_ALLOWED"}.get(exc.status_code, "HTTP_ERROR")
         return JSONResponse(status_code=exc.status_code, content=_body(code, str(exc.detail), None))
 
+    from sqlalchemy.exc import DBAPIError
+
+    @app.exception_handler(DBAPIError)
+    async def _database_error(request: Request, exc: DBAPIError) -> JSONResponse:
+        # Backstop for NUL that no check caught (SQLSTATE 22021): a 422, never a 500. Anything else stays a 500
+        # (SafeErrorMiddleware logs it safely).
+        if is_nul_database_error(exc):
+            return JSONResponse(status_code=422, content=_body("NUL_NOT_ALLOWED",
+                                                              "The request contains a NUL character", None))
+        raise exc
+
     app.add_middleware(SafeErrorMiddleware)
 
 
-async def refuse_nul_bytes(request: Request) -> None:
-    """App-wide dependency (plan 03 review round 2, DONT-DO #33): PostgreSQL cannot store a NUL character in text, so a
-    NUL anywhere in the query string or the request body is a 422 here — never a 500 from the database. Path parameters
-    are typed (patterns) or hashed before any lookup."""
-    if any("\x00" in key or "\x00" in value for key, value in request.query_params.multi_items()):
-        raise ApiError(422, "NUL_NOT_ALLOWED", "The request contains a NUL character", None)
-    if request.method in ("POST", "PUT", "PATCH"):
+# ---------------------------------------------------------------- NUL characters (DONT-DO #33)
+# PostgreSQL cannot store NUL (U+0000) in text. What is checked, exactly (plan 03 review round 3):
+#   - the decoded PATH and QUERY values;
+#   - JSON bodies (decoded: every key and string value, recursively) and URL-encoded FORM bodies (decoded), for any
+#     method that carries one (DELETE too);
+#   - NOT binary or multipart bodies (a PDF contains NUL bytes legitimately; upload routes validate their own content,
+#     plan 04), and NOT the raw bytes (an escaped backslash followed by "u0000" is ordinary text).
+# The check only NOTES a NUL; authentication runs first and raises it (``raise_if_nul`` in ``require_caller`` /
+# ``require_session``), so an unauthenticated caller still gets 401. Anything that slips through (public routes, headers)
+# reaches PostgreSQL as SQLSTATE 22021, which the handler below answers 422 — never 500. Control characters other than
+# NUL are refused only where the text is a search term (``lab_list.build_query``: ``name``); headers have their own
+# validators.
+
+_JSON = ("application/json",)
+_FORM = ("application/x-www-form-urlencoded",)
+
+
+def _has_nul(value) -> bool:
+    if isinstance(value, str):
+        return "\x00" in value
+    if isinstance(value, dict):
+        return any(_has_nul(k) or _has_nul(v) for k, v in value.items())
+    if isinstance(value, list):
+        return any(_has_nul(v) for v in value)
+    return False
+
+
+async def note_nul_bytes(request: Request) -> None:
+    """App-wide dependency: records ``request.state.nul_found``; it never answers by itself (auth comes first)."""
+    import json
+    from urllib.parse import parse_qsl
+
+    found = "\x00" in request.scope.get("path", "") or any(
+        "\x00" in key or "\x00" in value for key, value in request.query_params.multi_items())
+    content_type = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+    if not found and content_type in _JSON + _FORM:
         body = await request.body()
-        if b"\x00" in body or b"\\u0000" in body:
-            raise ApiError(422, "NUL_NOT_ALLOWED", "The request contains a NUL character", None)
+        if body:
+            text = body.decode("utf-8", errors="replace")
+            if content_type in _JSON:
+                try:
+                    found = _has_nul(json.loads(text))
+                except ValueError:
+                    found = False  # not JSON: the route's own validation answers
+            else:
+                found = any("\x00" in k or "\x00" in v for k, v in parse_qsl(text, keep_blank_values=True))
+    request.state.nul_found = found
+
+
+def raise_if_nul(request: Request) -> None:
+    if getattr(request.state, "nul_found", False):
+        raise ApiError(422, "NUL_NOT_ALLOWED", "The request contains a NUL character", None)
+
+
+def is_nul_database_error(exc: BaseException) -> bool:
+    orig = getattr(exc, "orig", None)
+    cause = getattr(orig, "__cause__", None)
+    return (getattr(orig, "sqlstate", None) or getattr(cause, "sqlstate", None)) == "22021"
