@@ -11,7 +11,7 @@ import uuid
 from datetime import datetime
 
 from fastapi import APIRouter
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
 
 from app.auth.deps import AdminRole, MemberCaller, MemberOnboardingCaller, NewBusinessCaller
 from app.db import DbSession
@@ -145,6 +145,19 @@ async def my_sendability(caller: MemberOnboardingCaller, db: DbSession, doctor_i
 async def set_accepting_orders(body: AcceptingOrders, caller: MemberOnboardingCaller, db: DbSession):
     """The lab's own on/off switch (holidays, overload). LAB_ADMIN or the lab's key."""
     await service.set_accepting_orders(db, caller, caller.member_id, body.accepting)
+    return await profile_of(db, caller.member_id)
+
+
+class OrderVisibility(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    doctors_see_all_clinic_orders: bool
+
+
+@router.put("/order-visibility", response_model=MemberProfileOut)
+async def set_order_visibility(body: OrderVisibility, caller: MemberOnboardingCaller, db: DbSession):
+    """A clinic's choice (CLINIC_ADMIN or the clinic's key): may every doctor of the clinic see all its orders? Off by
+    default — a doctor sees the orders placed in their name, whoever entered them. Audited."""
+    await service.set_doctors_see_all(db, caller, caller.member_id, body.doctors_see_all_clinic_orders)
     return await profile_of(db, caller.member_id)
 
 

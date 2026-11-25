@@ -410,6 +410,15 @@ class OrdersListedDetail(Payload):
 
 
 register_audit("orders.listed", OrdersListedDetail)
+register_audit("order.link_resent", OrderRefDetail)  # round 2: the clinic sent the patient a new link
+
+
+class OrderVisibilityDetail(Payload):
+    """Round 2 (ruling R2-6): the clinic switched "doctors see all the clinic's orders" on or off."""
+    doctors_see_all_clinic_orders: bool
+
+
+register_audit("member.order_visibility_changed", OrderVisibilityDetail)
 
 
 class LabUnavailableEvent(Payload):

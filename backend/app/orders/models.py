@@ -23,6 +23,7 @@ from sqlalchemy import (
     Date,
     DateTime,
     ForeignKey,
+    ForeignKeyConstraint,
     Index,
     Integer,
     PrimaryKeyConstraint,
@@ -115,6 +116,8 @@ class Patient(Base):
                                                  onupdate=_now, server_default=text("now()"))
 
     __table_args__ = (
+        #: Round 2: the target of ``fk_orders_patient_owner`` (an order's patient belongs to its sender and clinic).
+        UniqueConstraint("id", "owner_member_id", "clinic_member_id", name="uq_patients_id_owner_clinic"),
         CheckConstraint("(birth_date IS NULL) <> (age_years IS NULL)", name="ck_patients_birth_date_or_age"),
         CheckConstraint("age_years IS NULL OR age_years BETWEEN 0 AND 130", name="ck_patients_age_range"),
         CheckConstraint("(abha_digest IS NULL) = (abha_encrypted IS NULL) AND (abha_digest IS NULL) = "
@@ -202,6 +205,8 @@ class Order(Base):
     stall_alerted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     #: Timer handling that failed for this order; skipped after TIMER_MAX_FAILURES (round 1, I7).
     timer_failures: Mapped[int] = mapped_column(SmallInteger, nullable=False, default=0, server_default=text("0"))
+    #: When it last failed (round 2): a poisoned order is retried TIMER_RETRY_AFTER_MINUTES later, not never.
+    timer_failed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     # ---- "decide later" code: only its SHA-256 is stored; live only while AWAITING_PATIENT_CHOICE
     code_digest: Mapped[str | None] = mapped_column(String(64), nullable=True)
     code_issued_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -211,6 +216,9 @@ class Order(Base):
                                                  onupdate=_now, server_default=text("now()"))
 
     __table_args__ = (
+        ForeignKeyConstraint(["patient_id", "sender_member_id", "clinic_member_id"],
+                             ["patients.id", "patients.owner_member_id", "patients.clinic_member_id"],
+                             name="fk_orders_patient_owner", ondelete="RESTRICT"),
         CheckConstraint("sender_kind IN ('CLINIC', 'APP')", name="ck_orders_sender_kind"),
         CheckConstraint("sender_kind <> 'CLINIC' OR (clinic_member_id = sender_member_id AND doctor_id IS NOT NULL)",
                         name="ck_orders_clinic_has_doctor"),
@@ -282,6 +290,8 @@ class OrderSend(Base):
     recollection_reason: Mapped[RecollectionReason | None] = _enum(RecollectionReason, "order_recollection_reason",
                                                                    nullable=True)
     recollection_note: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    #: Round 2: the lab's own words when RELEASING (no longer written into decline_note).
+    release_note: Mapped[str | None] = mapped_column(String(500), nullable=True)
 
     __table_args__ = (
         UniqueConstraint("order_id", "seq_no", name="uq_order_sends_seq"),
@@ -321,6 +331,11 @@ class OrderEvent(Base):
     from_status: Mapped[OrderStatus | None] = _enum(OrderStatus, "order_status", nullable=True)
     to_status: Mapped[OrderStatus] = _enum(OrderStatus, "order_status")
     reason: Mapped[EventReason | None] = _enum(EventReason, "order_event_reason", nullable=True)
+    #: Round 2 (history kept): each recollection's own reason, and the lab's own words for it (shown to the sender;
+    #: never in a webhook, never logged).
+    recollection_reason: Mapped[RecollectionReason | None] = _enum(RecollectionReason, "order_recollection_reason",
+                                                                   nullable=True)
+    note: Mapped[str | None] = mapped_column(String(500), nullable=True)
     send_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("order_sends.id", ondelete="RESTRICT", name="fk_order_events_send"),
         nullable=True)

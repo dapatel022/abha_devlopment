@@ -105,6 +105,10 @@ class LabOrderOut(BaseModel):
     sent_at: datetime | None
     total_price_paise: int | None
     prices: list[PriceOut]
+    #: Round 2: the latest "new sample needed" reason and words, and how many there were.
+    recollection_reason: RecollectionReason | None
+    recollection_note: str | None
+    recollections: int
 
 
 class LabOrderSummary(BaseModel):

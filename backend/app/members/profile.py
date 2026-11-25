@@ -334,6 +334,8 @@ class MemberProfileOut(BaseModel):
     nabl_number: str | None = None
     nabl_verified: bool | None = None
     accepting_orders: bool | None = None
+    #: CLINIC only (plan 04A round 2): do all the clinic's doctors see all its orders?
+    doctors_see_all_clinic_orders: bool | None = None
     app_kind: AppKind | None = None
     webhook_url: str | None = None
     pending_webhook_url: str | None = None
@@ -367,6 +369,7 @@ class MemberProfileOut(BaseModel):
             nabl_number=m.nabl_number if lab else None,
             nabl_verified=(m.nabl_verified_at is not None) if lab else None,
             accepting_orders=m.accepting_orders if lab else None,
+            doctors_see_all_clinic_orders=m.doctors_see_all_clinic_orders if m.kind == MemberKind.CLINIC else None,
             app_kind=m.app_kind if app else None, webhook_url=m.webhook_url,
             pending_webhook_url=m.pending_webhook_url,
             abdm_client_id=m.abdm_client_id if app else None,

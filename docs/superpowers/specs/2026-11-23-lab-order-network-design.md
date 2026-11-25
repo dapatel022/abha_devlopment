@@ -2,6 +2,9 @@
 
 - **Date:** 2026-11-23
 - **Status:** APPROVED by the owner on 2026-11-23 ("yes let's start and make it solid").
+- **Amendments (PROPOSED, awaiting the owner):** `2026-11-26-amendments-orders.md` — behaviour added in plan 04A's
+  reviews beyond §4.3/§4.4 (lab release and recollection, 72-hour timers, 30-day cap, per-clinic patient records and
+  per-order snapshots, what a lab sees when, what a doctor sees).
 - **Inputs:** `docs/CONVERSATION-SUMMARY-2026-11-21.md`, `docs/research/01`–`05`, the owner's answers in the
   2026-11-21/23 conversation, and a read-only review of `../online-clinic/abha-identity-service` (2026-11-23).
 - **How to read the marks:** **[OWNER]** = the owner decided it. **[CALL]** = the assistant's decision, open to

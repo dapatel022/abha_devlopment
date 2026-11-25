@@ -74,8 +74,10 @@ AT_LAB = frozenset({S.SENT, S.ACCEPTED, S.SAMPLE_COLLECTED, S.IN_TESTING, S.REPO
 PATIENT_MAY_CHOOSE = frozenset({S.AWAITING_PATIENT_CHOICE, S.AWAITING_PATIENT_CONFIRMATION, S.SENT})
 
 
-def check_transition(current: OrderStatus, target: OrderStatus) -> None:
-    if target not in TRANSITIONS[OrderStatus(current)]:
+def check_transition(current: OrderStatus, target: OrderStatus, kind: str = "LAB") -> None:
+    """Against the table of the order's KIND (round 2): pharmacy/imaging get their own tables, never the lab's."""
+    table = TRANSITIONS_BY_KIND[getattr(kind, "value", kind)]
+    if target not in table[OrderStatus(current)]:
         raise ApiError(409, "ORDER_STATE_CONFLICT",
                        f"An order that is {OrderStatus(current).value} cannot become {target.value}", None)
 
@@ -204,6 +206,8 @@ class Attention(enum.StrEnum):
     RECOLLECTION_NEEDED = "RECOLLECTION_NEEDED"
     ACCEPTED_NO_PROGRESS = "ACCEPTED_NO_PROGRESS"
     LAB_DID_NOT_RESPOND = "LAB_DID_NOT_RESPOND"
+    #: Round 2: the worker failed to handle this order's timer TIMER_MAX_FAILURES times; retried on a backoff.
+    TIMER_FAILED = "TIMER_FAILED"
 
 
 class ReleaseReason(enum.StrEnum):

@@ -71,7 +71,7 @@ No new dependencies.
 | Mode ② patient told "Dr X suggests <lab>" | Task 2 (message), Task 3 (view) |
 | Name search is within the radius (say so) | Task 3 (response note `name_search_within_radius`) |
 | Order-count neutrality test | Task 6 |
-| SENT-not-accepted orders when a lab is suspended / flagged for re-verification | Task 4 (ruling O-8) |
+| SENT-not-accepted orders when a lab is suspended / flagged for re-verification | Task 4 (ruling O-8; **superseded by review round 1, I1: only suspension moves them**) |
 | What a suspended clinic/app may still see | Task 2 (ruling O-3) |
 | Captured message bodies with live tokens/OTPs purged | Task 6 (ruling M-2) |
 | A route for doctors without a login (SMS to the doctor) | not built (orders are placed by staff/EHR; ruling O-4) |
@@ -127,7 +127,8 @@ scripts/verify/orders-check.sh (+ scripts/verify/webhook_receiver.py)
 - `send_to_lab(order, lab, choice)`: sender still sendable; lab `lab_can_receive` + offers every test (locked);
   price snapshot; send row with evidence; event; messages; webhooks.
 - Public: `GET /patient-links/{token}`, `POST …/otp`, `POST …/verify` → patient token (`X-Patient-Token`, 30 min,
-  one order). Patient: `GET /patient/order`, `GET /patient/order/labs` (build_query + run, no marks),
+  one order). **Superseded by review round 1: `POST /patient-links/peek|otp|verify` with the token in the body; SMS
+  links carry it in the URL fragment.** Patient: `GET /patient/order`, `GET /patient/order/labs` (build_query + run, no marks),
   `POST /patient/order/choose|confirm|decide-later|cancel`.
 - [ ] RED `test_link_unlocks_one_order_only`, `test_patient_confirms_suggestion`, `test_patient_chooses_another`,
   `test_patient_picks_from_list_without_marks`, `test_decide_later_issues_code`, `test_patient_cancels`,
@@ -140,7 +141,9 @@ scripts/verify/orders-check.sh (+ scripts/verify/webhook_receiver.py)
 - `POST /lab/order-codes/otp {code}`, `POST /lab/order-codes/redeem {challenge_id, code, otp}` → SENT to this lab,
   `PATIENT_CODE_AT_LAB` / `PATIENT_AT_LAB_WITH_CODE`.
 - Suspension / re-verification of a lab enqueues `lab.unavailable`; its handler returns SENT-not-accepted orders to
-  the patient's choice (reason `LAB_UNAVAILABLE`). ACCEPTED and later continue (R-01).
+  the patient's choice (reason `LAB_UNAVAILABLE`). ACCEPTED and later continue (R-01). **Superseded by review round 1
+  (I1): suspension only; re-verification blocks new sends. Round 1/2 added release, recollection-needed and the
+  72-hour timers — see `docs/superpowers/specs/2026-11-26-amendments-orders.md`.**
 - [ ] RED `test_lab_accepts_and_progresses`, `test_decline_returns_to_patient`, `test_lab_sees_only_its_orders`,
   `test_code_redeemed_with_otp`, `test_suspended_lab_orders_return_to_patient`, `test_suspended_lab_continues_accepted`.
 - [ ] GREEN; suite; commit.

@@ -24,6 +24,8 @@ from app.orders.states import (
     OrderKind,
     OrderStatus,
     Pregnancy,
+    RecollectionReason,
+    ReleaseReason,
     SendEnd,
     Sex,
     TriState,
@@ -120,6 +122,9 @@ class OrderCreate(_In):
             today = datetime.now(timezone.utc).date()
             if self.lmp_date > today or (today - self.lmp_date).days > 366:
                 raise ValueError("lmp_date is not plausible")
+        if self.patient.sex == Sex.MALE and ((self.pregnancy not in (None, Pregnancy.NOT_APPLICABLE))
+                                             or self.lmp_date is not None):
+            raise ValueError("pregnancy and lmp_date do not apply to a male patient")  # round 2
         return self
 
     @model_validator(mode="after")
@@ -178,6 +183,13 @@ class SendOut(BaseModel):
     end_reason: SendEnd | None
     decline_reason: DeclineReason | None
     decline_note: str | None
+    #: Round 2: why the lab gave the accepted order back, and its own words.
+    release_reason: ReleaseReason | None
+    release_note: str | None
+    #: Round 2: the LATEST recollection's reason and words, and how many there were (each one is also an event).
+    recollection_reason: RecollectionReason | None
+    recollection_note: str | None
+    recollections: int
     total_price_paise: int
     total_price_rupees: str
     prices: list[PriceOut]
@@ -189,6 +201,9 @@ class EventOut(BaseModel):
     from_status: OrderStatus | None
     to_status: OrderStatus
     reason: EventReason | None
+    #: Round 2 (history kept): a recollection's own reason and the lab's words for it.
+    recollection_reason: RecollectionReason | None = None
+    note: str | None = None
     lab_id: uuid.UUID | None
     door: Door
     actor_type: str

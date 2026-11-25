@@ -91,7 +91,8 @@ async def create_member(db: AsyncSession, caller: Caller, kind: MemberKind, lega
 
 async def list_members(db: AsyncSession, kind: MemberKind | None, verification_status: VerificationStatus | None,
                        after: str | None, limit: int = PAGE_SIZE, *, suspended: bool | None = None,
-                       awaiting_verification: bool | None = None) -> tuple[list[Member], str | None]:
+                       awaiting_verification: bool | None = None,
+                       needs_review: bool | None = None) -> tuple[list[Member], str | None]:
     query = select(Member)
     if kind is not None:
         query = query.where(Member.kind == kind)
@@ -103,6 +104,11 @@ async def list_members(db: AsyncSession, kind: MemberKind | None, verification_s
         # The operator's queue: the member completed its own link and is waiting for a decision.
         awaiting = (Member.verification_status == VerificationStatus.PENDING) & Member.channel_confirmed_at.is_not(None)
         query = query.where(awaiting if awaiting_verification else ~awaiting)
+    if needs_review is not None:
+        # Plan 04A round 2: held changes no longer set the marker; the operator's review queue is "anything waiting".
+        waiting = or_(Member.reverification_required_at.is_not(None), Member.pending_webhook_url.is_not(None),
+                      Member.pending_abdm_client_id.is_not(None), Member.pending_changes.is_not(None))
+        query = query.where(waiting if needs_review else ~waiting)
     if after:
         created, ident = _decode_cursor(after)
         query = query.where(or_(Member.created_at > created,
@@ -270,8 +276,9 @@ async def update_profile(db: AsyncSession, caller: Any, member_id: uuid.UUID, up
     await db.flush()
     await record_for(db, caller, action="member.profile_updated", subject_type="member", subject_id=member.id,
                      member_id=member.id, detail={"changed_fields": changed + held + released})
-    # A held webhook/ABDM change is shown to the operator through the marker and applied only by an explicit
-    # approval that shows old → new (review round 2, R2-I5).
+    # Held changes (webhook, ABDM client id, HFR id, NABL number, address line 2) set NO marker (plan 04A round 1, I1):
+    # the operator finds them with GET /admin/members?needs_review=true (round 2) and applies them only by an explicit
+    # APPROVE that shows old → new.
     identity_changed = [code for code in changed if code in IDENTITY_FIELDS]
     if identity_changed and approved:
         await require_reverification(db, caller, member, identity_changed)
@@ -666,6 +673,19 @@ async def revoke_channel(db: AsyncSession, caller: Caller, member_id: uuid.UUID)
         await db.flush()
         await record_for(db, caller, action="member.channel_revoked", subject_type="member", subject_id=member.id,
                          member_id=member.id, detail={})
+    return member
+
+
+async def set_doctors_see_all(db: AsyncSession, caller: Caller, member_id: uuid.UUID, value: bool) -> Member:
+    """A CLINIC setting (plan 04A round 2, ruling R2-6, owner-reversible): every DOCTOR session sees all the clinic's
+    orders instead of those in their own name. Audited."""
+    member = await get_member(db, member_id, for_update=True)
+    _require_kind(member, MemberKind.CLINIC)
+    if member.doctors_see_all_clinic_orders != value:
+        member.doctors_see_all_clinic_orders = value
+        await db.flush()
+        await record_for(db, caller, action="member.order_visibility_changed", subject_type="member",
+                         subject_id=member.id, member_id=member.id, detail={"doctors_see_all_clinic_orders": value})
     return member
 
 

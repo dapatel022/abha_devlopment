@@ -1,7 +1,8 @@
 """The patient's routes (design §4.1 ②b/③, §7.4–7.5). The web plan renders them; this is the API.
 
-★ PUBLIC: ``/patient-links/{token}`` (+ ``/otp``, ``/verify``) need no credential — they MUST be rate-limited at the proxy
-  like plan 02's public routes (README). The app limits OTPs per phone number (plan 02's limits).
+★ PUBLIC: ``POST /patient-links/peek|otp|verify`` (the token in the BODY; the SMS link carries it in the URL fragment)
+  need no credential — they MUST be rate-limited at the proxy like plan 02's public routes (README). The app limits
+  OTPs per phone number, with the patient's own allowance (round 1, I5).
 ★ ``/patient/order*`` need ``X-Patient-Token`` (from ``/verify``): a session for ONE order, 30 minutes.
 ★ The patient's lab list goes through ``lab_list.build_query`` + ``run`` (one code path with the clinics' list) and
   carries NO doctor marks (coordinator ruling, plan 03 review round 2). A doctor's suggestion is shown only for a
@@ -11,7 +12,7 @@
 from __future__ import annotations
 
 import uuid
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Header, Query, Request
@@ -221,7 +222,8 @@ async def _view(db, order: Order) -> PatientOrderOut:
         can_choose_lab=order.status in PATIENT_MAY_CHOOSE and not paused,
         can_confirm_suggestion=order.status == OrderStatus.AWAITING_PATIENT_CONFIRMATION and not paused,
         can_decide_later=order.status in (OrderStatus.AWAITING_PATIENT_CHOICE,
-                                          OrderStatus.AWAITING_PATIENT_CONFIRMATION),
+                                          OrderStatus.AWAITING_PATIENT_CONFIRMATION)
+        and not paused and not await _too_old_for_code(db, order),
         can_cancel=order.status in CANCELLABLE, code_active=order.code_digest is not None)
 
 
@@ -294,6 +296,15 @@ async def confirm_suggestion(patient: PatientDep, db: DbSession):
     return await _view(db, await _choose(db, patient, None, confirm=True))
 
 
+async def _too_old_for_code(db, order: Order) -> bool:
+    """Round 2: a code always gets its full ORDER_EXPIRE_AFTER_HOURS inside the order's ORDER_MAX_LIFETIME_HOURS, so
+    the lifetime cap never cuts a live code short (and a code can never stretch an order past it)."""
+    s = get_settings()
+    room = func.make_interval(0, 0, 0, 0, 0, 0, (s.ORDER_MAX_LIFETIME_HOURS - s.ORDER_EXPIRE_AFTER_HOURS) * 3600)
+    return bool((await db.execute(select(Order.created_at < func.now() - room).where(Order.id == order.id)))
+                .scalar_one())
+
+
 @router.post("/patient/order/decide-later", response_model=CodeOut)
 @open_to_every_role
 async def decide_later(patient: PatientDep, db: DbSession):
@@ -303,6 +314,11 @@ async def decide_later(patient: PatientDep, db: DbSession):
     order = await service.lock_order(db, order.id)
     if order.status not in (OrderStatus.AWAITING_PATIENT_CHOICE, OrderStatus.AWAITING_PATIENT_CONFIRMATION):
         raise ApiError(409, "ORDER_STATE_CONFLICT", "A code is only for an order still waiting for its lab", None)
+    if not await service.sender_can_send(db, order):  # round 2 (O-3): nothing can be sent while paused
+        raise ApiError(409, "SENDER_NOT_SENDABLE", service.PAUSED_NOTICE, None)
+    if await _too_old_for_code(db, order):
+        raise ApiError(409, "ORDER_TOO_OLD_FOR_CODE", "This order is too old for a new code. Choose a lab now, or ask "
+                       "your clinic.", None)
     actor = service.patient_actor(patient.link_id)
     if order.status == OrderStatus.AWAITING_PATIENT_CONFIRMATION:
         await service.transition(db, order, OrderStatus.AWAITING_PATIENT_CHOICE, actor=actor,
@@ -322,9 +338,11 @@ async def decide_later(patient: PatientDep, db: DbSession):
     await service.record_event(db, order, kind=EventKind.CODE_ISSUED, from_status=order.status,
                                to_status=order.status, actor=actor)
     shown = patients.display_code(code)
+    await db.refresh(order, attribute_names=["code_issued_at"])
+    until = order.code_issued_at + timedelta(hours=get_settings().ORDER_EXPIRE_AFTER_HOURS)
     await queue_message(db, template=MessageTemplate.ORDER_CODE, channel=Channel.SMS,
                         destination=crypto.decrypt(order.phone_encrypted),
-                        body=templates.order_code(shown, int(get_settings().ORDER_EXPIRE_AFTER_HOURS)))
+                        body=templates.order_code(shown, templates.india_date(until)))
     return CodeOut(order_code=shown, status=order.status)
 
 

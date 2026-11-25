@@ -705,24 +705,28 @@ async def test_m_lookups_and_redemptions_have_separate_allowances(client, make_m
 
 async def test_m_the_lab_sees_the_full_phone_after_accepting_and_the_clinical_details(client, make_member_key,
                                                                                     owner_conn):
+    from datetime import date, timedelta
+    lmp = str(date.today() - timedelta(days=20))  # always inside the 366-day window
     w = await world(client, make_member_key, owner_conn)
     await new_secret(client, w.near)
     async with Receiver() as hook:
         await set_webhook(owner_conn, w.near.member_id, hook.url)
         o = await place(client, key_headers(w.clinic), {
             **body(w.doctor_id, "PATIENT_CHOSE_IN_CLINIC", w.near, phone="+919812300598"),
-            "fasting": "YES", "pregnancy": "YES", "lmp_date": "2026-10-20"})
+            "fasting": "YES", "pregnancy": "YES", "lmp_date": lmp})
         before = await lab_view(client, w.near, o["id"])
         assert before["patient"]["phone"] is None and before["patient"]["phone_mask"] == "******0598"
-        assert (before["fasting"], before["pregnancy"], before["lmp_date"]) == ("YES", "YES", "2026-10-20")
+        # Round 2 (R2-1): pregnancy and LMP only once the lab has accepted, like the full phone.
+        assert (before["fasting"], before["pregnancy"], before["lmp_date"]) == ("YES", None, None)
         await client.post(f"/api/v1/lab/orders/{o['id']}/accept", headers=H(w.near))
         after = await lab_view(client, w.near, o["id"])
         assert after["patient"]["phone"] == "+919812300598"
+        assert (after["pregnancy"], after["lmp_date"]) == ("YES", lmp)
         from tests.test_webhooks import drain
         await drain(0.6)
         import json
         payloads = [json.loads(raw) for _h, raw in hook.requests]
         assert payloads and all(p["clinical_details_present"] is True for p in payloads)
-        assert all(b"2026-10-20" not in raw and b"fasting" not in raw for _h, raw in hook.requests)
+        assert all(lmp.encode() not in raw and b"fasting" not in raw for _h, raw in hook.requests)
     r = await place(client, key_headers(w.clinic), {**body(w.doctor_id), "lmp_date": "2099-01-01"}, expect=422)
     assert r["detail"]["code"] == "VALIDATION_ERROR"

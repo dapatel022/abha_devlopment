@@ -27,9 +27,14 @@ Design: `docs/superpowers/specs/2026-11-23-lab-order-network-design.md`.
 - **India profiles** (design §7.2): address + pincode + state (ISO 3166-2:IN), HFR id; labs: clinical
   establishment registration, location, opening hours, NABL, the "accepting orders" switch; apps: kind,
   webhook (https), ABDM client id; clinics: doctors with council registration (+ optional HPR). Changing an
-  identity-bearing field (name, address, pincode, location, registrations, HFR, NABL, app kind) after approval
-  sets a re-verification marker: existing work continues, new business waits for the operator. A new webhook
-  URL / ABDM client id is held as pending; the approved one keeps being used until the operator approves.
+  identity-bearing field (legal name, address line 1, city, district, state, pincode, location, clinical
+  establishment registration, app kind) after approval sets a re-verification marker: existing work continues, new
+  SENDS wait for the operator (plan 04A round 1). A new webhook URL, ABDM client id, HFR id, NABL number or address
+  line 2 is HELD as pending (`pending_webhook_url`, `pending_abdm_client_id`, `pending_changes`) without pausing
+  anything; the approved values stay in force until the operator approves. The operator finds every member with
+  something waiting at `GET /api/v1/admin/members?needs_review=true`. Clinics:
+  `PUT /members/me/order-visibility {"doctors_see_all_clinic_orders": true}` lets every doctor see all the clinic's
+  orders (off by default; audited).
   Operator decisions name the `profile_version` they saw (409 if it changed). REJECT only from PENDING.
 - **Evidence** is metadata only (files arrive with object storage, plan 04) and records its source
   (MEMBER/OPERATOR); registry lookups (HFR/HPR) are operator-only.
@@ -117,7 +122,8 @@ Design: `docs/superpowers/specs/2026-11-23-lab-order-network-design.md`.
   `ABHA_MISMATCH`. **Each order keeps its own snapshot** of the patient (name, birth date/age, sex, ABHA) — a later order
   never rewrites an earlier one. The ABHA number and the order's phone are stored protected.
   `GET /orders` (audited `orders.listed`), `GET /orders/{id}` (audited `order.viewed`), `POST /orders/{id}/cancel`
-  (before the sample). An Idempotency-Key replay answers only the same declared actor (`X-Actor-Id`).
+  (before the sample; a lab that had not accepted loses the order), `POST /orders/{id}/resend-link` (a new patient
+  link, the old one stops working; at most `ORDER_LINKS_PER_ORDER_PER_DAY` = 5 links a day; audited). An Idempotency-Key replay answers only the same declared actor (`X-Actor-Id`).
   A doctor sees orders in their name; staff and the clinic's key the clinic's; an app only those it placed AND only
   while the clinic still authorises it; the operator none.
 - **Three ways to choose the lab** (`lab_choice.mode`): `PATIENT_CHOSE_IN_CLINIC` → SENT at once;
@@ -137,7 +143,9 @@ Design: `docs/superpowers/specs/2026-11-23-lab-order-network-design.md`.
   `POST /lab/orders/{id}/release {reason, note?}` (an accepted order before the sample → back to the patient) and
   `POST /lab/orders/{id}/recollection-needed {reason, note?}` (the sample must be taken again → ACCEPTED; patient and
   clinic told) (LAB_STAFF and LAB_ADMIN sessions, the lab's key); a decline returns the order to the patient at once.
-  The lab sees the patient's full phone once it has accepted; every answer carrying patient details is audited.
+  The lab sees the patient's full phone, pregnancy and LMP only once it has accepted (not before, not after a
+  cancel); every answer carrying patient details is audited. At most `ORDER_MAX_RECOLLECTIONS` (3) new samples per
+  order; every recollection's reason and note are kept on its own event.
   `POST /lab/order-codes/otp {code}` + `POST /lab/order-codes/redeem {code, challenge_id, otp}`: the patient's code at
   the counter, confirmed by an OTP to the patient naming the lab. Per hour: 120 lookups and 120 redemptions per lab;
   per code 5 OTP messages, 5 redemptions per lab, 3 different labs (labs already trying continue); a fresh code from
@@ -153,14 +161,18 @@ Design: `docs/superpowers/specs/2026-11-23-lab-order-network-design.md`.
   at most one per member at a time, 8 in parallel, checks the RESOLVED address (no private/loopback/metadata targets),
   never follows redirects, retries with backoff. One deadline (`WEBHOOK_TIMEOUT_SECONDS`, always under the lease)
   covers DNS, connect and the answer, so a receiver that trickles bytes holds one slot only; after a failure that
-  member's other deliveries pause too. The delivery log is for admins (or the member's key).
+  member's other deliveries pause too. A 4xx answer other than 408/429 is given up after 3 attempts. Events may
+  arrive out of order: apply an event only when its `seq` is higher than the last one applied for that order. The
+  delivery log is for admins (or the member's key).
 - **Timers** (worker, database clock, configuration, one order per transaction; an order failing
   `TIMER_MAX_FAILURES` (5) times is skipped and visible by `orders.timer_failures`): reminder after
   `ORDER_REMINDER_AFTER_HOURS` (24, not while a "decide later" code is live or the sender is suspended), EXPIRED after
   `ORDER_EXPIRE_AFTER_HOURS` (168; with a code, 168 h from the code) and in any case `ORDER_MAX_LIFETIME_HOURS` (720) after
   creation; SENT-not-accepted alert after `ORDER_ACCEPT_ALERT_AFTER_HOURS` (24) and back to the patient after
   `ORDER_SENT_RETURN_AFTER_HOURS` (72); ACCEPTED with no progress → clinic flag + patient message after
-  `ORDER_ACCEPTED_STALL_AFTER_HOURS` (72), never a cancel. Orders needing
+  `ORDER_ACCEPTED_STALL_AFTER_HOURS` (72), never a cancel. An order whose timer keeps failing is flagged
+  `TIMER_FAILED` for the clinic, listed by `python -m app.cli order-timer-status` and retried hourly. While the sender
+  cannot send, the patient is told "contact your clinic" instead of "choose another lab". Orders needing
   the clinic's attention: `GET /orders?attention=true`. Captured message bodies with a live link/code/OTP are redacted
   after 24 h (and at once by any real provider).
 

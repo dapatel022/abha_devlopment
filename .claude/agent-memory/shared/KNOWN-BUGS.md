@@ -26,10 +26,11 @@ With other projects' containers running, host load reached 336–500 and even `S
 Not a code fault, but suite and live-check timings from this machine are not performance evidence.
 
 ## NB-007 — The operator cannot refuse a held change except by suspending (2026-11-25, plan 02 review round 3)
-A held webhook/ABDM change or another identity change sets the re-verification marker. The operator can APPROVE it
-(applies the pending values) but cannot REJECT it: REJECT works only from PENDING. Today the only way to stop a bad
-change is to suspend the member. Needs a "refuse the change" decision (clear the pending values and the marker,
-audited) before real members.
+An identity change sets the re-verification marker; since plan 04A round 1 a held webhook / ABDM client id / HFR id /
+NABL number / address line 2 change sets NO marker but waits as a pending value (round 2: the operator finds both with
+`GET /admin/members?needs_review=true`). The operator can APPROVE (applies the pending values) but cannot REJECT them:
+REJECT works only from PENDING. Today the only way to stop a bad change is to suspend the member. Still needs a "refuse
+the change" decision (clear the pending values and the marker, audited) before real members.
 
 ## NB-008 — Accepted insider risk: one trusted operator acting alone (2026-11-25, review round 3, ruling R3-2)
 An operator can move a member's contact to a number they hold, confirm it, re-approve, and — after the 72-hour
@@ -73,7 +74,9 @@ webhook URL), five orders with fictional patients ("… Livecheck"), their sends
 "… – TEST ONLY"). Four runs on 2026-11-25: the first stopped at step 6 (doctor not yet approved — script fixed; its two
 member keys were revoked by hand through the API afterwards), the second at step 21 (the httpx log leak, since fixed),
 the third and fourth passed. 2026-11-26 (review round 1): one more passing run, which also leaves a second doctor
-with a DOCTOR login. Migration 0033 back-filled these orders' patient snapshots from their patient records. Reset the dev
+with a DOCTOR login. Migration 0033 back-filled these orders' patient snapshots from their patient records. Round 2
+(2026-11-26): three more passing runs (one stopped at step 10: 40 leftover labs at 560034 pushed lab B off the
+patient's first page — the check now asks for the largest page, 50). Past ~50 labs at that pincode, reset the volume. Reset the dev
 volume before real data (as NB-003/NB-005/NB-011).
 
 ## NB-013 — Webhook signing secrets rotate without overlap (2026-11-25, plan 04A ruling W-4)

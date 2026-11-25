@@ -46,9 +46,13 @@ async def create_member(body: MemberCreate, caller: OperatorCaller, db: DbSessio
 async def list_members(caller: OperatorCaller, db: DbSession, kind: MemberKind | None = None,
                        verification_status: VerificationStatus | None = None, suspended: bool | None = None,
                        awaiting_verification: bool | None = None,
+                       needs_review: bool | None = Query(default=None, description=(
+                           "Members with anything waiting for the operator: a re-verification marker, or a held "
+                           "webhook URL / ABDM client id / HFR id / NABL number / address line 2")),
                        after: str | None = Query(default=None, max_length=200)):
     items, next_after = await service.list_members(db, kind, verification_status, after, suspended=suspended,
-                                                   awaiting_verification=awaiting_verification)
+                                                   awaiting_verification=awaiting_verification,
+                                                   needs_review=needs_review)
     return MemberPage(items=[MemberOut.of(m) for m in items], next_after=next_after)
 
 

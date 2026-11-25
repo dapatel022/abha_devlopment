@@ -24,7 +24,8 @@ class SecretOut(BaseModel):
     signature_header: str = service.SIGNATURE_HEADER
     scheme: str = ("t=<unix seconds>,v1=<hex HMAC-SHA256(secret, '<t>.' + raw body)>; compare the signature in "
                    "constant time (hmac.compare_digest or equivalent); reject t older than 300 s; de-duplicate on "
-                   "X-Network-Event-Id")
+                   "X-Network-Event-Id; events may arrive out of order — apply one only when its seq is higher than "
+                   "the last seq you applied for that order")
 
 
 class DeliveryOut(BaseModel):

@@ -231,6 +231,20 @@ tokens/OTPs redacted from captured bodies (ruling M-2). Ledger: `.superpowers/sd
 - Operator: an AUDITED support view of an order (ids, statuses, timeline only — no patient details) before real use
   (review round 1, O-12); pending profile changes (`pending_changes`, `pending_webhook_url`) in the member view.
 
+- Operator: a REVIEW QUEUE screen over `GET /admin/members?needs_review=true` (round 2): every member with a
+  re-verification marker or a held webhook / ABDM / HFR / NABL / address-line-2 change, old → new, approve (and, once
+  NB-007 is fixed, refuse).
+- Clinic: the "doctors see all the clinic's orders" switch (`PUT /members/me/order-visibility`, admin only); a
+  "resend the patient's link" button (`POST /orders/{id}/resend-link`, 429 after 5 a day); the TIMER_FAILED flag says
+  "our system could not process this order's reminders — support has been told".
+- Lab: release/recollection reasons and notes, the recollection count (limit 3), the "limit reached" answer.
+
+#### Plan 04B (results) inherits — added by review round 2
+- An order sitting at SAMPLE_COLLECTED / IN_TESTING with no report for N days (config) needs the same treatment as
+  the accepted-no-progress alert: clinic flag + patient message, never a cancel.
+- The result link reuses `service.resend_link` / `issue_link` (one mechanism, one daily limit).
+- A lab that had not accepted loses a cancelled order (round 2); results only ever attach to the send that accepted.
+
 #### Plan 05 / plan 07 inherit (review round 1)
 - Plan 05: patient messages must not say "Your doctor" for a family order (no doctor): `templates.doctor_name` falls
   back to "Your doctor" today — give family orders their own wording.

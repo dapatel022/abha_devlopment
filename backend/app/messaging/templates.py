@@ -88,8 +88,16 @@ def order_stalled(lab: str) -> str:
             "or contact your clinic.")
 
 
-def order_code(code: str, hours: int) -> str:
-    return (f"Your lab order code is {code}. Show it at any lab on the network within {hours // 24} days; the lab "
+def india_date(moment) -> str:
+    """A date as a patient reads it, in India's time zone: "2 Dec 2026"."""
+    from zoneinfo import ZoneInfo
+    local = moment.astimezone(ZoneInfo("Asia/Kolkata"))
+    return f"{local.day} {local:%b %Y}"
+
+
+def order_code(code: str, until: str) -> str:
+    """``until``: the real last day (round 2), never a fixed "7 days" that a cap could make untrue."""
+    return (f"Your lab order code is {code}. Show it at any lab on the network until {until}; the lab "
             "will send a code to this phone to confirm it is you. Do not share it otherwise.")
 
 
@@ -97,9 +105,15 @@ def order_cancelled(doctor: str) -> str:
     return f"Your lab order from {doctor} was cancelled by the clinic."
 
 
-def order_expired(days: int) -> str:
-    return (f"Your lab order was closed because no lab was chosen within {days} days. "
+def order_expired(created_on: str) -> str:
+    """``created_on``: the order's real date (round 2) — true whichever limit closed it."""
+    return (f"Your lab order of {created_on} was closed because no lab was chosen in time. "
             "Ask your clinic if you still need the tests.")
+
+
+def order_paused(doctor: str) -> str:
+    """Round 2 (O-3): the sender cannot send right now — never "choose another lab", no link."""
+    return (f"Your lab order from {doctor} can't be sent right now. Please contact your clinic.")
 
 
 def order_access_otp(code: str, minutes: int) -> str:

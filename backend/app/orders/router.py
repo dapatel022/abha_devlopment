@@ -12,6 +12,7 @@ from __future__ import annotations
 import uuid
 
 from fastapi import APIRouter, Query
+from pydantic import BaseModel
 
 from app.auth.deps import MemberCaller, NewBusinessCaller, write_roles
 from app.db import DbSession
@@ -63,4 +64,21 @@ async def cancel_order(order_id: uuid.UUID, body: CancelIn, caller: MemberCaller
     await service.lock_parties(db, order)
     order = await service.lock_order(db, order.id)
     await service.cancel(db, order, actor=service.member_actor(caller), reason=body.reason, by_patient=False)
+    await service.record_view(db, caller, order)  # the answer carries the patient's details: a read (round 2)
     return await service.order_out(db, order)
+
+
+class LinkResent(BaseModel):
+    sent: bool = True
+
+
+@router.post("/orders/{order_id}/resend-link", status_code=202, response_model=LinkResent)
+@write_roles("DOCTOR", "CLINIC_STAFF")
+async def resend_link(order_id: uuid.UUID, caller: MemberCaller, db: DbSession):
+    """Text the patient a NEW link for this order (the old one stops working). For an order still waiting for its lab;
+    at most ``ORDER_LINKS_PER_ORDER_PER_DAY`` links a day; audited. Nothing about the patient in the answer."""
+    order = await service.visible_order(db, caller, order_id)
+    await service.lock_parties(db, order)
+    order = await service.lock_order(db, order.id)
+    await service.resend_link(db, caller, order)
+    return LinkResent()

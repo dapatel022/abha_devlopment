@@ -9,10 +9,16 @@
 ★ ONE WAY TO CHANGE A STATUS. ``transition`` checks the table (and the database trigger checks it again), writes one
   ``order_events`` row with the next per-order sequence number, and queues the webhooks — all in the caller's
   transaction. Plan 04B calls it for REPORT_READY and COMPLETED.
-★ LOCK ORDER (DONT-DO #20): member rows (sender, clinic, lab) FOR SHARE → doctor FOR SHARE → order FOR UPDATE → its
-  sends. A concurrent suspension, doctor deactivation or offer change (each takes its member row FOR UPDATE) waits for
-  us or we wait for it — never both.
-★ WHO SEES WHAT: a DOCTOR session sees the orders in its own name only (``doctor_for_caller``, R3-3); clinic staff,
+★ LOCK ORDER (DONT-DO #20, #39): member rows (sender, clinic, lab) FOR SHARE → doctor FOR SHARE → order FOR UPDATE →
+  its sends, and only THEN rows that reference the order (their foreign keys take FOR KEY SHARE on it). A concurrent
+  suspension, doctor deactivation or offer change (each takes its member row FOR UPDATE) waits for us or we wait for
+  it — never both.
+  The TIMER path is the one exception: it locks the order first (``FOR UPDATE SKIP LOCKED``) and then writes rows that
+  reference members (events, messages, webhook deliveries → FOR KEY SHARE on member rows). It cannot deadlock: KEY SHARE
+  conflicts only with a member row held FOR UPDATE, and every holder of a member row FOR UPDATE (suspension, doctor or
+  offer changes) never waits for an order row; and SKIP LOCKED means the timer never waits for an order either.
+★ WHO SEES WHAT: a DOCTOR session sees the orders in its own name — whoever entered them — unless the clinic switched
+  on ``doctors_see_all_clinic_orders`` (round 2, ruling R2-6, owner-reversible); clinic staff,
   admins and the clinic's key see the clinic's orders; an app sees the orders it placed; labs read theirs at
   ``/lab/orders``; the operator sees none (no patient data in support tools yet).
 """
@@ -225,14 +231,15 @@ async def order_test_ids(db: AsyncSession, order_id: uuid.UUID) -> list[uuid.UUI
 
 async def record_event(db: AsyncSession, order: Order, *, kind: EventKind, from_status: OrderStatus | None,
                        to_status: OrderStatus, actor: OrderActor, reason: EventReason | None = None,
-                       send_id: uuid.UUID | None = None, lab_id: uuid.UUID | None = None) -> OrderEvent:
+                       send_id: uuid.UUID | None = None, lab_id: uuid.UUID | None = None,
+                       recollection_reason: Any = None, note: str | None = None) -> OrderEvent:
     """One history row with the next per-order sequence number (the order row is locked by the caller), and the
     webhooks for it — in the caller's transaction."""
     order.event_seq += 1
     event = OrderEvent(order_id=order.id, seq=order.event_seq, kind=kind, from_status=from_status,
                        to_status=to_status, reason=reason, send_id=send_id, lab_member_id=lab_id,
                        actor_type=actor.actor_type, actor=actor.actor, actor_member_id=actor.member_id,
-                       door=actor.door)
+                       door=actor.door, recollection_reason=recollection_reason, note=note)
     db.add(event)
     await db.flush()
     from app.webhooks.service import enqueue_order_event
@@ -242,15 +249,17 @@ async def record_event(db: AsyncSession, order: Order, *, kind: EventKind, from_
 
 async def transition(db: AsyncSession, order: Order, target: OrderStatus, *, actor: OrderActor,
                      reason: EventReason | None = None, send_id: uuid.UUID | None = None,
-                     lab_id: uuid.UUID | None = None) -> OrderEvent:
+                     lab_id: uuid.UUID | None = None, **event_detail: Any) -> OrderEvent:
     """THE status change (plan 04B's hook for REPORT_READY / COMPLETED). The order row must be locked."""
     before = order.status
-    check_transition(before, target)
+    check_transition(before, target, order.order_kind or "LAB")
     order.status = target
     order.attention = None                    # a new state answers the old flag; callers flag again after this
     order.reminded_at = None                  # timers start again in the new state
     order.not_accepted_alerted_at = None
     order.stall_alerted_at = None
+    order.timer_failures = 0                  # round 2: a new state is a new chance for its timers
+    order.timer_failed_at = None
     if target != OrderStatus.AWAITING_PATIENT_CHOICE:
         order.code_digest = None              # a "decide later" code lives only while the patient decides
     await db.flush()
@@ -258,7 +267,8 @@ async def transition(db: AsyncSession, order: Order, target: OrderStatus, *, act
     if lab_id is None and (target in AT_LAB or before in AT_LAB):
         lab_id = order.lab_member_id
     return await record_event(db, order, kind=EventKind.STATUS_CHANGED, from_status=before, to_status=target,
-                              actor=actor, reason=reason, send_id=send_id or order.current_send_id, lab_id=lab_id)
+                              actor=actor, reason=reason, send_id=send_id or order.current_send_id, lab_id=lab_id,
+                              **event_detail)
 
 
 async def current_send(db: AsyncSession, order: Order) -> OrderSend | None:
@@ -279,8 +289,9 @@ async def end_current_send(db: AsyncSession, order: Order, reason: SendEnd) -> O
 
 async def leave_lab(db: AsyncSession, order: Order, *, actor: OrderActor, reason: EventReason,
                     end: SendEnd) -> None:
-    """SENT (not accepted) → AWAITING_PATIENT_CHOICE: the patient moves the order, or the lab became unavailable. The
-    old lab receives this event (its webhook), then forgets the order."""
+    """The order leaves its lab → AWAITING_PATIENT_CHOICE: from SENT when the patient moves it, the lab declines
+    (after DECLINED), the lab is suspended or did not respond in time; from ACCEPTED when the lab RELEASES it (round 1).
+    The old lab receives this event (its webhook), then forgets the order."""
     send = await end_current_send(db, order, end)
     await transition(db, order, OrderStatus.AWAITING_PATIENT_CHOICE, actor=actor, reason=reason,
                      send_id=send.id if send else None, lab_id=order.lab_member_id)
@@ -320,6 +331,8 @@ async def send_to_lab(db: AsyncSession, order: Order, lab: Member | None, choice
     await db.flush()
     db.add_all([OrderSendPrice(send_id=send.id, test_id=tid, price_paise=paise) for tid, paise in prices.items()])
     before = order.status
+    if not created:
+        check_transition(before, OrderStatus.SENT, order.order_kind or "LAB")
     order.lab_member_id = lab.id
     order.current_send_id = send.id
     order.chosen_by = choice.chosen_by
@@ -329,6 +342,8 @@ async def send_to_lab(db: AsyncSession, order: Order, lab: Member | None, choice
     order.code_digest = None
     order.reminded_at = None
     order.not_accepted_alerted_at = None
+    order.timer_failures = 0
+    order.timer_failed_at = None
     order.status = OrderStatus.SENT
     await db.flush()
     await db.refresh(order, attribute_names=["status_changed_at", "updated_at"])
@@ -346,14 +361,16 @@ async def send_to_lab(db: AsyncSession, order: Order, lab: Member | None, choice
 
 async def message_patient(db: AsyncSession, order: Order, template: MessageTemplate, *, lab: Member | None = None,
                           why: str = "declined") -> None:
-    """A fixed text to the order's phone; templates that carry a link get a NEW link (older links are revoked)."""
+    """A fixed text to the order's phone; templates that carry a link get a NEW link (older links are revoked).
+    Round 2 (O-3): while the sender cannot send, "choose another lab" becomes the plain "contact your clinic"."""
     from app.orders.patients import issue_link
+    if template == MessageTemplate.ORDER_CHOOSE_AGAIN and not await sender_can_send(db, order):
+        template = MessageTemplate.ORDER_PAUSED
     doctor = templates.doctor_name((await db.get(Doctor, order.doctor_id)).full_name if order.doctor_id else None)
     lab_text = templates.lab_name(lab.legal_name if lab is not None else None)
     url = await issue_link(db, order) if template in (MessageTemplate.ORDER_LINK, MessageTemplate.ORDER_SENT,
                                                       MessageTemplate.ORDER_REMINDER,
                                                       MessageTemplate.ORDER_CHOOSE_AGAIN) else None
-    settings = get_settings()
     if template == MessageTemplate.ORDER_LINK:
         text = (templates.order_link_suggested(doctor, lab_text, url) if lab is not None
                 else templates.order_link_choose(doctor, url))
@@ -370,7 +387,9 @@ async def message_patient(db: AsyncSession, order: Order, template: MessageTempl
     elif template == MessageTemplate.ORDER_CANCELLED:
         text = templates.order_cancelled(doctor)
     elif template == MessageTemplate.ORDER_EXPIRED:
-        text = templates.order_expired(int(settings.ORDER_EXPIRE_AFTER_HOURS // 24))
+        text = templates.order_expired(templates.india_date(order.created_at))
+    elif template == MessageTemplate.ORDER_PAUSED:
+        text = templates.order_paused(doctor)
     else:
         raise ValueError(f"not an order template: {template}")
     await queue_message(db, template=template, channel=Channel.SMS, destination=crypto.decrypt(order.phone_encrypted),
@@ -490,18 +509,72 @@ def _snapshot(order: Order, data: PatientIn) -> None:
             _protect_abha(data.abha_number)
 
 
-#: Free text a person types (names, notes, reasons) must not carry a phone or Aadhaar number (round 1): stored text is
-#: not protected like the phone column is. Ordinary clinical numbers (7.2, 120/80, a 12-digit report number that is
-#: not a valid Aadhaar) pass.
-_MOBILE_IN_TEXT = re.compile(r"(?<![0-9])(?:\+?91[\s-]?|0)?[6-9][0-9]{4}[\s-]?[0-9]{5}(?![0-9])")
-_TWELVE_IN_TEXT = re.compile(r"(?<![0-9])[2-9][0-9]{3}[\s-]?[0-9]{4}[\s-]?[0-9]{4}(?![0-9])")
+#: Free text a person types (names, notes, reasons) must not carry a phone or Aadhaar number (rounds 1 and 2): stored
+#: text is not protected like the phone column is. Ordinary clinical numbers pass (7.2, 120/80, a 12-digit report number
+#: that fails the Aadhaar checksum, dengue-style platelet counts "Plt 85000 90000").
+#: Ruling R2-G: the text is normalised (NFKC, every Unicode digit → 0-9, zero-width characters removed); a RUN is digits
+#: joined by 0–2 of space - . / ; an Aadhaar is a run of 12 digits (one group, 4-4-4 or 3-3-3-3) starting 2–9 that
+#: passes Verhoeff; a mobile is 10 digits starting 6–9, after an optional 0 / 91 / 0091 prefix, written as one group,
+#: in groups of 2+ digits, or one digit at a time with one separator — but a bare 5-5 split ("85000 90000") only after
+#: +91 / 0 / mob / ph / phone / cell / call / tel / contact / WhatsApp. A 10-digit number ending in six zeros is not a
+#: mobile. Accepted false positive: a 10-digit reference starting 6–9 ("ref 6000012345") is refused — it cannot be told
+#: from a mobile number.
+_ZERO_WIDTH = dict.fromkeys(map(ord, "\u200b\u200c\u200d\u2060\ufeff"))
+_RUN = re.compile(r"[0-9](?:[ \-./]{0,2}[0-9])*")
+_SEPARATORS = re.compile(r"[ \-./]+")
+_PHONE_PREFIX = re.compile(
+    r"(?:\+\s*91|\(\s*\+?\s*91\s*\)|(?<![0-9])0091|(?<![a-z])(?:mob(?:ile)?|ph(?:one)?|cell|call|tel(?:ephone)?"
+    r"|contact|whats\s*app|wa)(?![a-z])\.?)[\W_]{0,3}$", re.IGNORECASE)
+_AADHAAR_SHAPES = {(12,), (4, 4, 4), (3, 3, 3, 3)}
+
+
+def _normalise_digits(value: str) -> str:
+    import unicodedata
+    text = unicodedata.normalize("NFKC", value).translate(_ZERO_WIDTH)
+    return "".join(str(unicodedata.digit(ch)) if ch.isdigit() and unicodedata.digit(ch, None) is not None else ch
+                   for ch in text)
+
+
+def _strip_country(digits: str) -> tuple[str, bool]:
+    for prefix, total in (("0091", 14), ("91", 12), ("0", 11)):
+        if len(digits) == total and digits.startswith(prefix):
+            return digits[len(prefix):], True
+    return digits, False
+
+
+def _is_mobile(digits: str) -> bool:
+    return len(digits) == 10 and digits[0] in "6789" and not digits.endswith("000000")
+
+
+def _run_is_identifier(text: str, start: int, run: str) -> bool:
+    groups = _SEPARATORS.split(run)
+    seps = _SEPARATORS.findall(run)
+    digits = "".join(groups)
+    if (len(digits) == 12 and digits[0] in "23456789" and verhoeff.is_valid(digits)
+            and (tuple(map(len, groups)) in _AADHAAR_SHAPES or (set(map(len, groups)) == {1} and len(set(seps)) == 1))):
+        return True
+    # any single group that is a mobile number on its own (with or without its country prefix)
+    if any(_is_mobile(_strip_country(g)[0]) for g in groups):
+        return True
+    core, core_seps, prefixed = groups, seps, False
+    if len(groups) > 1 and groups[0] in ("0", "91", "0091"):
+        core, core_seps, prefixed = groups[1:], seps[1:], True
+    number = "".join(core)
+    if not _is_mobile(number):
+        return False
+    lengths = [len(g) for g in core]
+    if lengths == [5, 5]:
+        return prefixed or bool(_PHONE_PREFIX.search(text[:start]))
+    if set(lengths) == {1}:
+        return len(set(core_seps)) == 1
+    return min(lengths) >= 2
 
 
 def refuse_identifiers_in_text(value: str | None, field: str) -> None:
     if not value:
         return
-    if _MOBILE_IN_TEXT.search(value) or any(verhoeff.is_valid(re.sub(r"[\s-]", "", m.group(0)))
-                                            for m in _TWELVE_IN_TEXT.finditer(value)):
+    text = _normalise_digits(value)
+    if any(_run_is_identifier(text, m.start(), m.group(0)) for m in _RUN.finditer(text)):
         raise ApiError(422, "IDENTIFIER_IN_TEXT", "Do not type a phone or Aadhaar number here", field)
 
 
@@ -593,14 +666,46 @@ async def cancel(db: AsyncSession, order: Order, *, actor: OrderActor, reason: C
         raise ApiError(409, "ORDER_STATE_CONFLICT", f"An order that is {order.status.value} cannot be cancelled",
                        None)
     at_lab = order.status in AT_LAB
+    not_accepted = order.status == OrderStatus.SENT
     send = await end_current_send(db, order, SendEnd.CANCELLED) if at_lab else None
     order.cancel_reason = reason
     await transition(db, order, OrderStatus.CANCELLED, actor=actor,
                      reason=EventReason.CANCELLED_BY_PATIENT if by_patient else EventReason.CANCELLED_BY_SENDER,
                      send_id=send.id if send else None, lab_id=order.lab_member_id if at_lab else None)
+    if not_accepted:
+        # Round 2 (R2-1): a lab that never accepted is told (the event above) and then forgets the order, as when the
+        # patient moves it. A lab that ACCEPTED keeps seeing the cancelled order (it may have prepared for it).
+        order.lab_member_id = None
+        order.current_send_id = None
+        await db.flush()
     if not by_patient:
         await message_patient(db, order, MessageTemplate.ORDER_CANCELLED)
     return order
+
+
+async def resend_link(db: AsyncSession, caller: Any, order: Order) -> None:
+    """The clinic sends the patient a NEW link (older links and their sessions stop working). Round 2; plan 04B's result
+    link reuses it. Limited per order per day (all links issued for the order count); audited. The order is locked."""
+    from app.orders.models import PatientLink
+    from app.orders.states import PATIENT_MAY_CHOOSE
+    if order.status not in PATIENT_MAY_CHOOSE:
+        raise ApiError(409, "ORDER_STATE_CONFLICT", "The patient's link is only for an order still waiting for its lab",
+                       None)
+    if not await sender_can_send(db, order):
+        raise ApiError(409, "SENDER_NOT_SENDABLE", PAUSED_NOTICE, None)
+    issued = (await db.execute(select(func.count()).select_from(PatientLink).where(
+        PatientLink.order_id == order.id, PatientLink.created_at > func.now() - func.make_interval(0, 0, 0, 1)))
+    ).scalar_one()
+    if issued >= get_settings().ORDER_LINKS_PER_ORDER_PER_DAY:
+        raise ApiError(429, "TOO_MANY_LINKS", "Too many links sent for this order today. Try again tomorrow.", None)
+    if order.status == OrderStatus.SENT:
+        await message_patient(db, order, MessageTemplate.ORDER_SENT, lab=await db.get(Member, order.lab_member_id))
+    else:
+        suggested = (await db.get(Member, order.suggested_lab_member_id)
+                     if order.status == OrderStatus.AWAITING_PATIENT_CONFIRMATION else None)
+        await message_patient(db, order, MessageTemplate.ORDER_LINK, lab=suggested)
+    await record_for(db, caller, action="order.link_resent", subject_type="order", subject_id=order.id,
+                     member_id=caller.member_id, detail={"order_id": order.id})
 
 
 # =========================================================================== reading
@@ -615,6 +720,9 @@ async def visible_clauses(db: AsyncSession, caller: Any) -> list:
             own = await doctor_for_caller(db, caller)
             if own is None:
                 raise ApiError(403, "NOT_A_DOCTOR", "Your doctor record is not active in this clinic", None)
+            clinic = await db.get(Member, caller.member_id)
+            if clinic is not None and clinic.doctors_see_all_clinic_orders:  # ruling R2-6: the clinic opened it
+                return [Order.clinic_member_id == caller.member_id]
             return [Order.clinic_member_id == caller.member_id, Order.doctor_id == own.id]
         return [Order.clinic_member_id == caller.member_id]
     if caller.member_kind == MemberKind.APP:
@@ -722,17 +830,24 @@ async def sends_of(db: AsyncSession, order_id: uuid.UUID, *, lab_id: uuid.UUID |
                 .join(CatalogueTest, CatalogueTest.id == OrderSendPrice.test_id)
                 .where(OrderSendPrice.send_id.in_(prices)).order_by(CatalogueTest.code))).all():
             prices[send_id].append(PriceOut(code=code, price_paise=paise, price_rupees=rupees(paise)))
+    recollections = dict((await db.execute(
+        select(OrderEvent.send_id, func.count()).where(OrderEvent.order_id == order_id,
+                                                        OrderEvent.reason == EventReason.RECOLLECTION_NEEDED)
+        .group_by(OrderEvent.send_id))).all()) if sends else {}
     return [SendOut(seq_no=s.seq_no, lab=_lab(s.lab_member_id, names), choice_mode=s.choice_mode,
                     chosen_by=s.chosen_by, evidence=s.evidence, evidence_actor_type=s.evidence_actor_type,
                     evidence_actor=s.evidence_actor, sent_at=s.sent_at, ended_at=s.ended_at, end_reason=s.end_reason,
                     decline_reason=s.decline_reason, decline_note=s.decline_note,
+                    release_reason=s.release_reason, release_note=s.release_note,
+                    recollection_reason=s.recollection_reason, recollection_note=s.recollection_note,
+                    recollections=recollections.get(s.id, 0),
                     total_price_paise=s.total_price_paise, total_price_rupees=rupees(s.total_price_paise),
                     prices=prices[s.id]) for s in sends]
 
 
 async def events_of(db: AsyncSession, order_id: uuid.UUID) -> list[EventOut]:
     return [EventOut(seq=e.seq, kind=e.kind, from_status=e.from_status, to_status=e.to_status, reason=e.reason,
-                     lab_id=e.lab_member_id, door=e.door, actor_type=e.actor_type, at=e.created_at)
+                     recollection_reason=e.recollection_reason, note=e.note, lab_id=e.lab_member_id, door=e.door, actor_type=e.actor_type, at=e.created_at)
             for e in (await db.execute(select(OrderEvent).where(OrderEvent.order_id == order_id)
                                        .order_by(OrderEvent.seq))).scalars()]
 

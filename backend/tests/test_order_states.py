@@ -45,7 +45,8 @@ async def _bare_order(owner_conn, status="AWAITING_PATIENT_CHOICE"):
         "VALUES (:m, 'Dr. Test', 'NMC', :r, 'APPROVED') RETURNING id"), {"m": clinic, "r": uuid.uuid4().hex[:8]}))\
         .scalar_one()
     patient = (await owner_conn.execute(text(
-        "INSERT INTO patients (owner_member_id, full_name, age_years, sex) VALUES (:m, 'Test Patient', 40, 'FEMALE') "
+        "INSERT INTO patients (owner_member_id, clinic_member_id, full_name, age_years, sex) "
+        "VALUES (:m, :m, 'Test Patient', 40, 'FEMALE') "
         "RETURNING id"), {"m": clinic})).scalar_one()
     order = (await owner_conn.execute(text(
         "INSERT INTO orders (sender_member_id, sender_kind, clinic_member_id, doctor_id, patient_id, door, "

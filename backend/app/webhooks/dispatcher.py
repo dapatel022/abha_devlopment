@@ -199,17 +199,22 @@ async def _record(delivery_id: uuid.UUID, token: int, member_id: uuid.UUID, *, o
                   error: str | None) -> None:
     settings = get_settings()
     values: dict = {"last_status_code": status_code, "last_error": error, "leased_until": None}
+    # Round 2 ruling: a 4xx other than 408/429 means the receiver refuses this request as it is — retrying the same
+    # bytes 15 times only delays its other events; give up after WEBHOOK_MAX_ATTEMPTS_CLIENT_ERROR.
+    refused = status_code is not None and 400 <= status_code < 500 and status_code not in (408, 429)
     if ok:
         values.update(status=DeliveryStatus.DELIVERED, delivered_at=func.now(), last_error=None)
-    elif token >= settings.WEBHOOK_MAX_ATTEMPTS or error in ("NO_ENDPOINT", "NOT_AUTHORISED"):
+    elif (token >= settings.WEBHOOK_MAX_ATTEMPTS or error in ("NO_ENDPOINT", "NOT_AUTHORISED")
+          or (refused and token >= settings.WEBHOOK_MAX_ATTEMPTS_CLIENT_ERROR)):
         values["status"] = DeliveryStatus.FAILED
     else:
         values["available_at"] = func.now() + text(f"interval '{int(retry_delay(token))} seconds'")
     async with SessionLocal() as session, session.begin():
-        await session.execute(update(WebhookDelivery).where(
+        recorded = (await session.execute(update(WebhookDelivery).where(
             WebhookDelivery.id == delivery_id, WebhookDelivery.attempts == token,
-            WebhookDelivery.status == DeliveryStatus.PENDING).values(**values))
-        if not ok and error not in ("NO_ENDPOINT", "NOT_AUTHORISED"):
+            WebhookDelivery.status == DeliveryStatus.PENDING).values(**values))).rowcount
+        # Round 2: only an attempt that still held its lease may pause the member's other deliveries.
+        if recorded and not ok and error not in ("NO_ENDPOINT", "NOT_AUTHORISED"):
             # Per-destination backoff (round 1, C2): the member's other deliveries pause too.
             pause = int(min(retry_delay(token), 300))
             await session.execute(update(WebhookDelivery).where(

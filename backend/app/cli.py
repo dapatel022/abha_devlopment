@@ -50,6 +50,12 @@ async def _create_operator_key(name: str, actor: str) -> str:
     return raw
 
 
+async def _order_timer_status() -> list:
+    from app.orders.timers import poisoned_orders
+    async with SessionLocal() as session:
+        return await poisoned_orders(session)
+
+
 async def _outbox_status() -> dict[str, int]:
     async with SessionLocal() as session:
         return await outbox_counts(session)
@@ -149,6 +155,7 @@ def main(argv: list[str] | None = None) -> int:
     create.add_argument("--actor", required=True,
                         help="opaque id of the person issuing it, e.g. ops:asha (recorded in the audit trail)")
     sub.add_parser("outbox-status", help="count outbox events per status")
+    sub.add_parser("order-timer-status", help="orders whose timers keep failing (ids only; retried hourly)")
     requeue = sub.add_parser("outbox-requeue", help="put FAILED outbox events back in the queue")
     requeue.add_argument("--event-type", default=None)
     requeue.add_argument("--actor", required=True, help="opaque id of the person requeueing, e.g. ops:asha")
@@ -262,6 +269,12 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "outbox-status":
         for status, count in asyncio.run(_run(_outbox_status())).items():
             print(f"{status}\t{count}")
+        return 0
+    if args.command == "order-timer-status":
+        ids = asyncio.run(_run(_order_timer_status()))
+        print(f"poisoned\t{len(ids)}")
+        for order_id in ids:
+            print(order_id)
         return 0
     if args.command == "outbox-requeue":
         if not _ACTOR.match(args.actor):

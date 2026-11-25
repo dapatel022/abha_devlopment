@@ -72,6 +72,8 @@ MUTATIONS = {
     # "Accredited" is SHOWN (only from the operator's check) but must never move a lab.
     "nabl_verified_at": ("nabl_verified_at = :v", _ts),
     "accepting_orders_changed_at": ("accepting_orders_changed_at = :v", _ts),
+    # Plan 04A round 2: a clinic's own visibility setting for its doctors never moves a lab.
+    "doctors_see_all_clinic_orders": ("doctors_see_all_clinic_orders = :v", lambda rng: rng.choice([True, False])),
     "created_at": ("created_at = :v", _ts),  # joining first (or last) buys nothing
     "updated_at": ("updated_at = :v", _ts),
 }
@@ -220,7 +222,8 @@ async def test_neutrality_property_related_rows(owner_conn):
             "added_by) VALUES (:c, :d, :l, 'API_KEY', 'x')"), {"c": clinic, "d": doctor, "l": lab_id})
     # Plan 04A: real ORDERS — many for a few labs (sent, accepted, completed, declined sends), none for the rest.
     patient = (await owner_conn.execute(text(
-        "INSERT INTO patients (owner_member_id, full_name, age_years, sex) VALUES (:m, 'Test Patient', 40, 'FEMALE') "
+        "INSERT INTO patients (owner_member_id, clinic_member_id, full_name, age_years, sex) "
+        "VALUES (:m, :m, 'Test Patient', 40, 'FEMALE') "
         "RETURNING id"), {"m": clinic})).scalar_one()
     for lab_id in chosen[:3]:
         for n in range(rng.randrange(20, 40)):

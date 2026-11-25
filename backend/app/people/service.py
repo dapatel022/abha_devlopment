@@ -215,7 +215,10 @@ async def _new_challenge(db: AsyncSession, *, destination: str, channel: Channel
                          user_id: uuid.UUID | None = None, order_id: uuid.UUID | None = None,
                          patient_link_id: uuid.UUID | None = None,
                          requested_by_member_id: uuid.UUID | None = None) -> tuple[uuid.UUID, int]:
-    """Limit, record and hand to the worker. The same work for every destination."""
+    """Limit, record and hand to the worker. The same work for every destination. The per-destination, per-purpose
+    limits are ABSOLUTE (security review, plan 04A round 2): nothing a caller does — a fresh order code included — resets
+    a phone's 15-minute or daily ceiling. A fresh code gets its own allowance only in the per-code counter
+    (``order_code_attempts.otp_sent``, keyed by the code's digest)."""
     settings = get_settings()
     phone = channel == Channel.SMS
     digests = contacts.phone_digests(destination) if phone else contacts.email_digests(destination)

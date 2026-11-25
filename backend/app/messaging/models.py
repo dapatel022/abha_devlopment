@@ -40,6 +40,7 @@ class MessageTemplate(enum.StrEnum):
     ORDER_EXPIRED = "ORDER_EXPIRED"            # no lab was chosen in time (no link)
     ORDER_RECOLLECTION = "ORDER_RECOLLECTION"  # the lab must take the sample again (round 1, I3b)
     ORDER_STALLED = "ORDER_STALLED"            # accepted, nothing happened yet (round 1, I3c)
+    ORDER_PAUSED = "ORDER_PAUSED"              # the sender cannot send now: "contact your clinic" (round 2, O-3)
 
 
 class MessageStatus(enum.StrEnum):

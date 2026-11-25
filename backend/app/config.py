@@ -140,6 +140,14 @@ class Settings(BaseSettings):
     ORDER_MAX_LIFETIME_HOURS: float = 720
     #: A timer action that keeps failing for one order is skipped after this many tries (round 1, I7).
     TIMER_MAX_FAILURES: int = 5
+    #: Round 2: a poisoned order is not skipped for ever — it is tried again this long after its last failure.
+    TIMER_RETRY_AFTER_MINUTES: float = 60
+    #: Round 2: how many times a lab may ask for a new sample on one order (each one texts the patient).
+    ORDER_MAX_RECOLLECTIONS: int = 3
+    #: Round 2: patient links issued for one order per 24 hours, beyond which the clinic's "resend link" is refused.
+    ORDER_LINKS_PER_ORDER_PER_DAY: int = 5
+    #: Round 2: a receiver answering 4xx (other than 408/429) is refused for good after this many attempts.
+    WEBHOOK_MAX_ATTEMPTS_CLIENT_ERROR: int = 3
     #: On stop, the webhook dispatcher waits this long for deliveries in flight, then cancels them (round 1, C2).
     WEBHOOK_STOP_GRACE_SECONDS: float = 5
     #: OTP allowances per destination, PER PURPOSE (round 1, I5): a lab asking for codes at the counter can never use

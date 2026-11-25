@@ -258,7 +258,7 @@ call POST /api/v1/orders "key:$APP_KEY" "$EHR_BODY" "Idempotency-Key: ehr-$RUN_I
 call POST /api/v1/orders "key:$APP_KEY" "$EHR_BODY"; expect 422
 [[ "$(field .detail.code)" == "IDEMPOTENCY_KEY_REQUIRED" ]] || fail "an order without Idempotency-Key"
 open_order "$P4" ORDER_LINK
-call GET "/api/v1/patient/order/labs?pincode=$PIN" "patient:$PATIENT"; expect 200
+call GET "/api/v1/patient/order/labs?pincode=$PIN&limit=50" "patient:$PATIENT"; expect 200   # leftover test labs share the pincode (NB-011/012)
 jq -e '[.items[] | has("doctor_shortlisted")] | any | not' <<<"$BODY" >/dev/null || fail "the patient's list carries doctor marks"
 jq -e --arg b "$LAB_B" '[.items[].lab_id] | index($b) != null' <<<"$BODY" >/dev/null || fail "lab B not listed"
 call POST /api/v1/patient/order/choose "patient:$PATIENT" "{\"lab_id\":\"$LAB_B\"}"; expect 200
@@ -290,6 +290,24 @@ for s in accept:ACCEPTED sample-collected:SAMPLE_COLLECTED in-testing:IN_TESTING
 done
 call POST "/api/v1/orders/$O1/cancel" "bearer:$STAFF_TOKEN" '{}'; expect 409
 
+step "lab A: the sample must be taken again (reason + note) → ACCEPTED; patient and clinic told; sample and testing again"
+call POST "/api/v1/lab/orders/$O1/recollection-needed" "bearer:$LAB_A_TOKEN" '{"reason":"SAMPLE_HAEMOLYSED","note":"Haemolysed in transit"}'
+expect 200
+[[ "$(field .status)|$(field .recollection_reason)|$(field .recollections)" == "ACCEPTED|SAMPLE_HAEMOLYSED|1" ]] || fail "recollection"
+latest_message_text "$P1" ORDER_RECOLLECTION | grep -q "needs to take your sample again" || fail "patient not told about the new sample"
+call GET "/api/v1/orders/$O1" "bearer:$CLINIC_TOKEN"; expect 200
+[[ "$(field .attention)|$(field '[.events[] | select(.reason == "RECOLLECTION_NEEDED")][0].recollection_reason')" == "RECOLLECTION_NEEDED|SAMPLE_HAEMOLYSED" ]] || fail "the clinic does not see the recollection"
+for s in sample-collected in-testing; do call POST "/api/v1/lab/orders/$O1/$s" "bearer:$LAB_A_TOKEN"; expect 200; done
+
+step "lab A accepts order ⑤ (the redeemed code), then releases it before the sample (reason): back to the patient"
+call POST "/api/v1/lab/orders/$O5/accept" "bearer:$LAB_A_TOKEN"; expect 200
+call POST "/api/v1/lab/orders/$O5/release" "bearer:$LAB_A_TOKEN" '{"reason":"NO_CAPACITY","note":"Analyser down this week"}'
+expect 200; [[ "$(field .status)|$(field .patient.phone)" == "AWAITING_PATIENT_CHOICE|null" ]] || fail "release"
+latest_message_text "$P5" ORDER_CHOOSE_AGAIN | grep -q "can no longer do your tests" || fail "patient not told about the release"
+call GET "/api/v1/orders/$O5" "bearer:$CLINIC_TOKEN"; expect 200
+[[ "$(field .attention)|$(field '.sends[0].release_reason')|$(field '.sends[0].release_note')" == "LAB_RELEASED|NO_CAPACITY|Analyser down this week" ]] || fail "the clinic does not see why"
+call GET "/api/v1/lab/orders/$O5" "bearer:$LAB_A_TOKEN"; expect 404
+
 step "lab B's software declines order ②a: back to the patient, who is told to choose another lab"
 call POST "/api/v1/lab/orders/$O2/decline" "key:$LAB_B_KEY" '{"reason":"NO_CAPACITY","note":"Analyser down"}'; expect 200
 [[ "$(field .status)" == "AWAITING_PATIENT_CHOICE" ]] || fail "decline did not return the order to the patient"
@@ -301,6 +319,7 @@ call GET "/api/v1/lab/orders/$O2" "key:$LAB_B_KEY"; expect 404
 step "the EHR cancels its order (at lab B, not collected) — lab B and the EHR are told by webhook"
 call POST "/api/v1/orders/$O4/cancel" "keyactor:$APP_KEY" '{"reason":"ORDERED_IN_ERROR"}'; expect 200
 [[ "$(field .status)" == "CANCELLED" ]] || fail "cancel"
+call GET "/api/v1/lab/orders/$O4" "key:$LAB_B_KEY"; expect 404   # never accepted: lab B no longer sees it (round 2)
 
 step "who sees what: a DOCTOR sees only orders in their name; the clinic admin all; the EHR its own; lab A its own"
 call GET /api/v1/orders "bearer:$DOCTOR2_TOKEN"; expect 200
@@ -310,7 +329,7 @@ call GET /api/v1/orders "bearer:$CLINIC_TOKEN"; expect 200
 call GET /api/v1/orders "key:$APP_KEY"; expect 200
 [[ "$(field '[.items[].id]|join(",")')" == "$O4" ]] || fail "the EHR sees other orders"
 call GET /api/v1/lab/orders "bearer:$LAB_A_TOKEN"; expect 200
-[[ "$(field '[.items[].id]|sort|join(",")')" == "$(printf '%s\n' "$O1" "$O3" "$O5" | sort | paste -sd, -)" ]] || fail "lab A's list"
+[[ "$(field '[.items[].id]|sort|join(",")')" == "$(printf '%s\n' "$O1" "$O3" | sort | paste -sd, -)" ]] || fail "lab A's list"
 
 # --------------------------------------------------------------------------------------------- webhooks
 step "the receiver got SIGNED webhooks: the HMAC verifies for the EHR and for lab B; event ids are ids only"

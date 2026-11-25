@@ -175,6 +175,10 @@ class Member(Base):
     accepting_orders: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False,
                                                    server_default=text("false"))
     accepting_orders_changed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    #: A CLINIC setting (plan 04A round 2, coordinator ruling R2-6, owner-reversible): when on, every DOCTOR session
+    #: of the clinic sees all the clinic's orders; off (default) a doctor sees the orders in their own name.
+    doctors_see_all_clinic_orders: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False,
+                                                                server_default=text("false"))
 
     # ---- APP only (webhook_url / pending_webhook_url: every kind since plan 04A)
     app_kind: Mapped[AppKind | None] = mapped_column(SAEnum(AppKind, name="app_kind"), nullable=True)

@@ -264,3 +264,23 @@ of the generated SQL, before it shipped)
   "accept" route move a tested order back — no reason, no message.
 - **Instead:** each action checks its OWN source state(s) before calling `transition`; the table says what is possible,
   the route says what this action means. Re-read every caller when a move is added.
+
+## 41. A safety valve that stops work for good, silently (2026-11-26, plan 04A review round 2)
+- **What:** round 1's "skip an order after 5 timer failures" stopped the failures — and also, for ever, that order's
+  expiry, 30-day cap, no-response return and stall alert. Nobody was told; a later status change did not reset it.
+- **Instead:** a circuit breaker needs three parts: a way back (retry on a backoff, reset on the next real change),
+  a flag the affected party sees (the clinic's attention), and a count the operator sees (`order-timer-status`).
+
+## 42. One way out removes access; its sibling forgets to (2026-11-26, plan 04A review round 2)
+- **What:** when the patient moved an order, the lab that had not accepted lost access (`leave_lab`). When the clinic
+  CANCELLED the same order, the lab kept reading the name, birth date, clinical note and pregnancy details for ever.
+- **Instead:** list every path by which an order leaves a party (move, decline, release, no response, suspension,
+  cancel, expiry) and test access after EACH. Treat sensitive fields like the full phone: shown only in the states
+  that need them.
+
+## 43. A "reset" meant for one counter that also resets a ceiling above it (2026-11-26, plan 04A round 2 security review)
+- **What:** to let a patient's fresh order code start a new code-at-lab allowance, the per-PHONE OTP count was filtered
+  to "since this code was issued". Every fresh code then also reset the phone's daily ceiling: cycling codes = unlimited
+  texts to one phone.
+- **Instead:** keep ceilings that protect a person (per phone, per purpose, per day) absolute and unaffected by anything
+  a caller can do; put "start again" only on the narrow counter it belongs to (here: per code digest).

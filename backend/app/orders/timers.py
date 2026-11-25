@@ -4,14 +4,16 @@
   trigger, ``code_issued_at``/``created_at`` by now()) with the database's ``now()``. Tests move rows into the past.
 ★ ONE ORDER AT A TIME (round 1, I7): each order is handled in its own transaction under ``FOR UPDATE SKIP LOCKED``,
   with the condition re-checked under the lock, oldest due first. A failure is logged by order id and error class,
-  counted on the order (``timer_failures``) and the sweep moves on; after ``TIMER_MAX_FAILURES`` the order is skipped
-  (and stays visible to support by that count) instead of failing every sweep.
+  counted on the order (``timer_failures``) and the sweep moves on. Round 2: after ``TIMER_MAX_FAILURES`` the order is
+  flagged for the clinic (attention TIMER_FAILED), listed for the operator (``poisoned_orders``, CLI
+  ``order-timer-status``) and tried again ``TIMER_RETRY_AFTER_MINUTES`` after its last failure — never dropped for
+  good. Any status change clears the count.
 ★ ONCE PER WAIT: ``reminded_at`` / ``not_accepted_alerted_at`` / ``stall_alerted_at`` mark a wait as handled; every
   status change clears them (``service.transition``).
 ★ What each does:
     - waiting for the patient ≥ ORDER_REMINDER_AFTER_HOURS → one reminder (new link) + attention for the clinic —
       not while a "decide later" code is live (the patient chose to decide later, round 1 I2), not while the sender
-      cannot send (the patient is told on the page instead, O-3);
+      cannot send — the same ``sender_can_send`` check as the patient's page (the page says why; O-3, round 2);
     - waiting ≥ ORDER_EXPIRE_AFTER_HOURS → EXPIRED; with a live code, the code's own 7 days count (I2); and no order
       waits longer than ORDER_MAX_LIFETIME_HOURS from creation;
     - SENT, not accepted ≥ ORDER_ACCEPT_ALERT_AFTER_HOURS → one alert (patient may choose another lab; clinic flag);
@@ -26,7 +28,7 @@ import asyncio
 import contextlib
 import logging
 
-from sqlalchemy import and_, exists, func, or_, select, update
+from sqlalchemy import and_, case, func, literal, or_, select, update
 
 from app.config import get_settings
 from app.db import SessionLocal
@@ -48,7 +50,7 @@ def _ago(hours: float):
 async def _each(condition: list, due, act) -> int:
     """Run ``act(session, order)`` for every order matching ``condition`` (oldest ``due`` first), one locked order per
     transaction; one order's failure never stops the others (round 1, I7)."""
-    healthy = Order.timer_failures < get_settings().TIMER_MAX_FAILURES
+    healthy = _healthy()
     async with SessionLocal() as session:
         ids = (await session.execute(select(Order.id).where(*condition, healthy).order_by(due, Order.id)
                                      .limit(BATCH))).scalars().all()
@@ -60,15 +62,34 @@ async def _each(condition: list, due, act) -> int:
                                                .with_for_update(skip_locked=True))).scalar_one_or_none()
                 if order is None:  # no longer due, or someone else is handling it
                     continue
-                await act(session, order)
+                acted = await act(session, order)
                 order.timer_failures = 0
-            done += 1
+            if acted is not False:  # False: looked at, nothing to do (e.g. a reminder held back while paused)
+                done += 1
         except Exception as exc:  # ids and error classes only: never a value
             logger.error("order timer failed for order %s: %s", order_id, describe_exception(exc))
+            limit = get_settings().TIMER_MAX_FAILURES
             async with SessionLocal() as session, session.begin():
-                await session.execute(update(Order).where(Order.id == order_id)
-                                      .values(timer_failures=Order.timer_failures + 1))
+                await session.execute(update(Order).where(Order.id == order_id).values(
+                    timer_failures=Order.timer_failures + 1, timer_failed_at=func.now(),
+                    attention=case((Order.timer_failures + 1 >= limit,
+                                    literal(Attention.TIMER_FAILED, type_=Order.__table__.c.attention.type)),
+                                   else_=Order.attention)))
     return done
+
+
+def _healthy():
+    """Not poisoned — or poisoned, but its backoff has passed (round 2: retried, never dropped)."""
+    s = get_settings()
+    return or_(Order.timer_failures < s.TIMER_MAX_FAILURES,
+               Order.timer_failed_at <= func.now() - func.make_interval(0, 0, 0, 0, 0, 0,
+                                                                        s.TIMER_RETRY_AFTER_MINUTES * 60))
+
+
+async def poisoned_orders(session) -> list:
+    """Ids of orders whose timers keep failing (for the operator; ids only)."""
+    return list((await session.execute(select(Order.id).where(
+        Order.timer_failures >= get_settings().TIMER_MAX_FAILURES).order_by(Order.timer_failed_at))).scalars())
 
 
 async def _expire(session, order: Order) -> None:
@@ -77,8 +98,10 @@ async def _expire(session, order: Order) -> None:
     await service.message_patient(session, order, MessageTemplate.ORDER_EXPIRED)
 
 
-async def _remind(session, order: Order) -> None:
-    order.reminded_at = func.now()
+async def _remind(session, order: Order) -> bool | None:
+    order.reminded_at = func.now()  # handled for this wait, sent or not
+    if not await service.sender_can_send(session, order):
+        return False  # round 2 (O-3): no "choose a lab" reminder while the sender cannot send; the page says why
     order.attention = Attention.AWAITING_PATIENT_TOO_LONG
     await session.flush()
     await service.record_event(session, order, kind=EventKind.REMINDER_SENT, from_status=order.status,
@@ -118,12 +141,6 @@ async def _stall(session, order: Order) -> None:
     await service.message_patient(session, order, MessageTemplate.ORDER_STALLED, lab=lab)
 
 
-def _sender_paused():
-    """The sender or the order's clinic is suspended: no reminders (round 1, O-3; the patient page says why)."""
-    return exists(select(Member.id).where(Member.id.in_([Order.sender_member_id, Order.clinic_member_id]),
-                                          Member.suspended_at.is_not(None)))
-
-
 async def sweep() -> dict[str, int]:
     s = get_settings()
     waiting = Order.status.in_(sorted(AWAITING))
@@ -132,7 +149,7 @@ async def sweep() -> dict[str, int]:
         and_(no_code, Order.status_changed_at <= _ago(s.ORDER_EXPIRE_AFTER_HOURS)),
         and_(code, Order.code_issued_at <= _ago(s.ORDER_EXPIRE_AFTER_HOURS)),
         Order.created_at <= _ago(s.ORDER_MAX_LIFETIME_HOURS))], Order.status_changed_at, _expire)
-    reminded = await _each([waiting, no_code, Order.reminded_at.is_(None), ~_sender_paused(),
+    reminded = await _each([waiting, no_code, Order.reminded_at.is_(None),
                             Order.status_changed_at <= _ago(s.ORDER_REMINDER_AFTER_HOURS)],
                            Order.status_changed_at, _remind)
     sent = Order.status == OrderStatus.SENT

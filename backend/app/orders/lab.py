@@ -23,7 +23,7 @@ import hmac
 import uuid
 from typing import Any
 
-from sqlalchemy import func, select, text
+from sqlalchemy import func, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.audit.service import actor_handle
@@ -32,7 +32,7 @@ from app.errors import ApiError
 from app.members.models import Channel, Doctor, Member, MemberKind
 from app.messaging.models import MessageTemplate
 from app.orders import patients, service
-from app.orders.models import Order, OrderCodeAttempt, OrderItem, OrderSend
+from app.orders.models import Order, OrderCodeAttempt, OrderEvent, OrderItem, OrderSend
 from app.orders.states import (
     AT_LAB,
     Attention,
@@ -146,7 +146,7 @@ async def release(db: AsyncSession, caller: Any, order_id: uuid.UUID, reason: Re
         raise ApiError(409, "ORDER_STATE_CONFLICT", "Only an accepted order without a sample can be released", None)
     send = await service.end_current_send(db, order, SendEnd.RELEASED)
     send.release_reason = reason
-    send.decline_note = note
+    send.release_note = note  # round 2: its own column (was written into decline_note)
     await service.leave_lab(db, order, actor=service.member_actor(caller), reason=EventReason.LAB_RELEASED,
                             end=SendEnd.RELEASED)
     order.attention = Attention.LAB_RELEASED
@@ -162,11 +162,18 @@ async def recollection(db: AsyncSession, caller: Any, order_id: uuid.UUID, reaso
     order, lab = await _locked(db, caller, order_id)
     if order.status not in (OrderStatus.SAMPLE_COLLECTED, OrderStatus.IN_TESTING):
         raise ApiError(409, "ORDER_STATE_CONFLICT", "Only an order with a sample can need a new sample", None)
+    done = (await db.execute(select(func.count()).select_from(OrderEvent).where(
+        OrderEvent.order_id == order.id, OrderEvent.reason == EventReason.RECOLLECTION_NEEDED))).scalar_one()
+    if done >= get_settings().ORDER_MAX_RECOLLECTIONS:
+        # Round 2: each one texts the patient; past the limit the lab reports, or the clinic and lab talk.
+        raise ApiError(409, "RECOLLECTION_LIMIT_REACHED", "This order has had the most new samples allowed. Report "
+                       "what you can, or contact the clinic.", None)
     send = await service.current_send(db, order)
-    send.recollection_reason = reason
+    send.recollection_reason = reason  # the latest; every one is also kept on its own event (round 2)
     send.recollection_note = note
     await service.transition(db, order, OrderStatus.ACCEPTED, actor=service.member_actor(caller),
-                             reason=EventReason.RECOLLECTION_NEEDED, lab_id=lab.id)
+                             reason=EventReason.RECOLLECTION_NEEDED, lab_id=lab.id, recollection_reason=reason,
+                             note=note)
     order.attention = Attention.RECOLLECTION_NEEDED
     await db.flush()
     await service.message_patient(db, order, MessageTemplate.ORDER_RECOLLECTION, lab=lab)
@@ -286,8 +293,8 @@ async def request_code_otp(db: AsyncSession, caller: Any, typed: str) -> tuple[u
             refusal = refused
     order_id = order.id if order is not None else None
     # The OTP slot is reserved here; if sending fails below it stays counted (fail closed).
-    await _count_attempt(db, caller.member_id, digest, "LOOKUP", found=order is not None,
-                         send_otp=order is not None and refusal is None)
+    attempt_id = await _count_attempt(db, caller.member_id, digest, "LOOKUP", found=order is not None,
+                                      send_otp=order is not None and refusal is None)
     if order_id is None:
         raise _code_not_found()
     if refusal is not None:
@@ -295,9 +302,16 @@ async def request_code_otp(db: AsyncSession, caller: Any, typed: str) -> tuple[u
     order = await db.get(Order, order_id)
     if order.status != OrderStatus.AWAITING_PATIENT_CHOICE:
         raise _code_not_found()
-    challenge_id, expires_in = await _new_challenge(
-        db, destination=crypto.decrypt(order.phone_encrypted), channel=Channel.SMS,
-        purpose=OtpPurpose.ORDER_CODE_AT_LAB, order_id=order.id, requested_by_member_id=caller.member_id)
+    try:
+        challenge_id, expires_in = await _new_challenge(
+            db, destination=crypto.decrypt(order.phone_encrypted), channel=Channel.SMS,
+            purpose=OtpPurpose.ORDER_CODE_AT_LAB, order_id=order.id, requested_by_member_id=caller.member_id)
+    except ApiError as refused:
+        if refused.status_code == 429:  # no message went out: give the code's OTP slot back (round 2)
+            await db.rollback()
+            await db.execute(update(OrderCodeAttempt).where(OrderCodeAttempt.id == attempt_id).values(otp_sent=False))
+            await db.commit()
+        raise
     return challenge_id, expires_in, order.phone_mask
 
 
@@ -343,7 +357,9 @@ async def redeem_code(db: AsyncSession, caller: Any, typed: str, challenge_id: u
 
 
 async def lab_view(db: AsyncSession, order: Order) -> dict:
-    """The order's own patient snapshot (round 1, C1). The full phone once the lab has accepted (O-14)."""
+    """The order's own patient snapshot (round 1, C1). The full phone, pregnancy and LMP once the lab has accepted (O-14,
+    round 2) — not before, not after a cancel."""
+    accepted = order.status in _PHONE_VISIBLE
     doctor = await db.get(Doctor, order.doctor_id) if order.doctor_id else None
     clinic = await db.get(Member, order.clinic_member_id) if order.clinic_member_id else None
     sends = await service.sends_of(db, order.id, lab_id=order.lab_member_id) if order.lab_member_id else []
@@ -352,10 +368,12 @@ async def lab_view(db: AsyncSession, order: Order) -> dict:
         "id": order.id, "order_kind": order.order_kind, "status": order.status,
         "status_changed_at": order.status_changed_at, "urgency": order.urgency,
         "tests": await service.tests_of(db, order.id), "clinical_note": order.clinical_note,
-        "fasting": order.fasting, "pregnancy": order.pregnancy, "lmp_date": order.lmp_date,
+        "fasting": order.fasting,
+        # Round 2 (R2-1): pregnancy and LMP follow the phone rule — only once the lab has accepted, never after.
+        "pregnancy": order.pregnancy if accepted else None, "lmp_date": order.lmp_date if accepted else None,
         "patient": {"full_name": order.patient_name, "birth_date": order.patient_birth_date,
                     "age_years": order.patient_age_years, "sex": order.patient_sex, "phone_mask": order.phone_mask,
-                    "phone": crypto.decrypt(order.phone_encrypted) if order.status in _PHONE_VISIBLE else None},
+                    "phone": crypto.decrypt(order.phone_encrypted) if accepted else None},
         "doctor": {"full_name": doctor.full_name, "council": doctor.council,
                    "registration_number": doctor.registration_number} if doctor else None,
         "clinic": {"id": clinic.id, "name": clinic.legal_name} if clinic else None,
@@ -363,6 +381,9 @@ async def lab_view(db: AsyncSession, order: Order) -> dict:
         "sent_at": send.sent_at if send else None,
         "total_price_paise": send.total_price_paise if send else None,
         "prices": send.prices if send else [],
+        "recollection_reason": send.recollection_reason if send else None,
+        "recollection_note": send.recollection_note if send else None,
+        "recollections": send.recollections if send else 0,
     }
 
 
