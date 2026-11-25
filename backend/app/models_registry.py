@@ -4,6 +4,7 @@ Add one import line here whenever a new models module is created.
 """
 import app.audit.models
 import app.auth.models
+import app.catalogue.models
 import app.idempotency
 import app.joining.models
 import app.members.models

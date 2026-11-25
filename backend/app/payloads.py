@@ -320,3 +320,47 @@ class OtpRequestedEvent(Payload):
 
 register_event("message.requested", MessageRequestedEvent)
 register_event("otp.requested", OtpRequestedEvent)
+
+
+# =========================================================================== plan 03: catalogue, prices, shortlist
+
+
+class SeedLoadedDetail(Payload):
+    created: Count
+    updated: Count
+    unchanged: Count
+    seed_version: Count
+
+
+class CatalogueTestAddedDetail(Payload):
+    test_id: uuid.UUID
+    is_panel: bool
+
+
+class CatalogueTestDetail(Payload):
+    test_id: uuid.UUID
+
+
+register_audit("catalogue.seed_loaded", SeedLoadedDetail)
+register_audit("catalogue.test_added", CatalogueTestAddedDetail)
+register_audit("catalogue.test_retired", CatalogueTestDetail)
+
+
+class LabTestsUpdatedDetail(Payload):
+    """Counts only: the offer rows hold the prices; the trail records that the lab changed them."""
+    created: Count
+    updated: Count
+    withdrawn: Count
+    reinstated: Count
+
+
+register_audit("lab_tests.updated", LabTestsUpdatedDetail)
+
+
+class PincodesLoadedDetail(Payload):
+    created: Count
+    updated: Count
+    unchanged: Count
+
+
+register_audit("pincodes.loaded", PincodesLoadedDetail)

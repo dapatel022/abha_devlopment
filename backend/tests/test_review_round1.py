@@ -224,6 +224,11 @@ APP_ROLE_ALLOWLIST = {
     "user_sessions": {"SELECT", "INSERT", "UPDATE"},
     "member_invites": {"SELECT", "INSERT", "UPDATE"},
     "app_authorisations": {"SELECT", "INSERT", "UPDATE"},
+    # Plan 03: retired / withdrawn / removed, never deleted.
+    "catalogue_tests": {"SELECT", "INSERT", "UPDATE"},
+    "catalogue_panel_items": {"SELECT", "INSERT"},  # a panel's meaning never changes (new code instead)
+    "lab_test_offers": {"SELECT", "INSERT", "UPDATE"},
+    "pincode_centroids": {"SELECT", "INSERT", "UPDATE"},  # reference data, reloaded by the CLI
 }
 
 

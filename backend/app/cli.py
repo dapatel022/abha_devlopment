@@ -10,6 +10,9 @@
     python -m app.cli rotate-pii-keys [--dry-run|--verify] [--batch-size N]
                                                         convert protected values to the current PII keys
                                                         (procedure: app/security/rotation.py)
+    python -m app.cli load-catalogue --actor A          load/correct the versioned test catalogue seed (idempotent)
+    python -m app.cli load-pincodes --actor A [--csv F] pincode centroids from the India Post directory CSV
+                                                        (default: the committed seed rows; idempotent)
 
 The raw key is not stored and cannot be recovered; store it in a password manager straight away.
 """
@@ -102,6 +105,25 @@ async def _message_text(message_id: str) -> str | None:
         return crypto.decrypt(message.body_encrypted) if message else None
 
 
+async def _load_catalogue(actor: str) -> dict:
+    from app.audit.service import Actor
+    from app.catalogue.seed import load_catalogue
+    async with SessionLocal() as session:
+        result = await load_catalogue(session, Actor("CLI", actor))
+        await session.commit()
+        return result
+
+
+async def _load_pincodes(actor: str, csv_path: str | None) -> dict:
+    from app.audit.service import Actor
+    from app.catalogue import geo
+    rows = geo.read_offices_csv(csv_path or geo.SEED_OFFICES_CSV)
+    async with SessionLocal() as session:
+        result = await geo.load_pincodes(session, Actor("CLI", actor), rows, source="DOP")
+        await session.commit()
+        return result
+
+
 async def _run(coro):
     try:
         return await coro
@@ -135,6 +157,11 @@ def main(argv: list[str] | None = None) -> int:
                         help="read and decrypt one batch per table without writing (proves the previous key works)")
     rotate.add_argument("--verify", action="store_true",
                         help="count rows still on an older key; exits 1 while any remain")
+    catalogue = sub.add_parser("load-catalogue", help="load or correct the test catalogue seed (idempotent)")
+    catalogue.add_argument("--actor", required=True, help="opaque id of the person loading it, e.g. ops:asha")
+    pins = sub.add_parser("load-pincodes", help="pincode centroids from the India Post directory (idempotent)")
+    pins.add_argument("--actor", required=True, help="opaque id of the person loading it, e.g. ops:asha")
+    pins.add_argument("--csv", default=None, help="the data.gov.in 'All India Pincode Directory' CSV (default: seed)")
     args = parser.parse_args(argv)
 
     if args.command == "create-operator-key":
@@ -193,6 +220,19 @@ def main(argv: list[str] | None = None) -> int:
         if args.dry_run:
             print("dry run OK: the previous key reads at least one batch of every table. This is NOT a count "
                   "of the work remaining; use --verify for that.")
+        return 0
+    if args.command == "load-catalogue":
+        if not _ACTOR.match(args.actor):
+            parser.error("--actor must be 1-128 characters of A-Z a-z 0-9 . _ : / -")
+        result = asyncio.run(_run(_load_catalogue(args.actor)))
+        print("catalogue seed v{seed_version}: created {created}, updated {updated}, unchanged {unchanged}".format(
+            **result))
+        return 0
+    if args.command == "load-pincodes":
+        if not _ACTOR.match(args.actor):
+            parser.error("--actor must be 1-128 characters of A-Z a-z 0-9 . _ : / -")
+        result = asyncio.run(_run(_load_pincodes(args.actor, args.csv)))
+        print("pincode centroids: created {created}, updated {updated}, unchanged {unchanged}".format(**result))
         return 0
     if args.command == "outbox-status":
         for status, count in asyncio.run(_run(_outbox_status())).items():

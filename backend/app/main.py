@@ -8,6 +8,8 @@ from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 
 import app.models_registry  # noqa: F401 — every model mapped before use
+from app.catalogue.router import router as catalogue_router
+from app.catalogue.router_admin import router as catalogue_admin_router
 from app.config import get_settings
 from app.errors import install_error_handlers
 from app.joining.router import router as joining_router
@@ -57,6 +59,8 @@ def create_app() -> FastAPI:
     app.include_router(auth_router)
     app.include_router(joining_router)
     app.include_router(authorisations_router)
+    app.include_router(catalogue_router)
+    app.include_router(catalogue_admin_router)
 
     @app.get("/health", include_in_schema=False)
     async def health() -> dict:

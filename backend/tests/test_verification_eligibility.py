@@ -44,6 +44,10 @@ async def receivable_lab(client, make_member_key, owner_conn, operator_key, name
     assert (await decide(client, operator_key, lab.member_id, evidence_ids=[evidence_id])).status_code == 200
     r = await client.put("/api/v1/members/me/accepting-orders", json={"accepting": True}, headers=H(lab))
     assert r.status_code == 200, r.text
+    # Plan 03: a lab with no priced test is incomplete and cannot receive (design §7.2, carry-forward).
+    from tests.catalogue_helpers import load_seed, price
+    await load_seed()
+    await price(client, lab, "CBC", 30_000)
     return lab
 
 
@@ -166,12 +170,12 @@ async def test_rejected_member_never_receives(client, operator_key, make_member_
                          note="Licence withdrawn")).status_code == 200
     view = (await client.get(f"/api/v1/admin/members/{lab.member_id}", headers=OP(operator_key))).json()
     assert view["eligibility"] == {"can_receive_orders": False, "can_send_orders": None,
-                                   "reasons": ["NOT_APPROVED", "NOT_ACCEPTING_ORDERS"]}
+                                   "reasons": ["NOT_APPROVED", "NOT_ACCEPTING_ORDERS", "NO_PRICED_TESTS"]}
 
 
 async def test_can_receive_clause_matches_function(client, operator_key, make_member_key, owner_conn):
     from app.db import SessionLocal
-    from app.members.eligibility import lab_can_receive, lab_can_receive_clause
+    from app.members.eligibility import lab_can_receive, lab_can_receive_clause, priced_test_count
     from app.members.models import Member
     labs = [await receivable_lab(client, make_member_key, owner_conn, operator_key, f"Lab {i} – TEST ONLY")
             for i in range(4)]
@@ -182,7 +186,8 @@ async def test_can_receive_clause_matches_function(client, operator_key, make_me
     await make_member_key("CLINIC", "Clinic – TEST ONLY")
     async with SessionLocal() as s:
         in_sql = set((await s.execute(select(Member.id).where(lab_can_receive_clause()))).scalars())
-        in_python = {m.id for m in (await s.execute(select(Member))).scalars() if lab_can_receive(m).ok}
+        in_python = {m.id for m in (await s.execute(select(Member))).scalars() if lab_can_receive(
+            m, priced_tests=await priced_test_count(s, m.id)).ok}
         assert in_sql == in_python == {labs[0].member_id, labs[3].member_id}
         assert (await s.execute(select(func.count()).select_from(Member))).scalar_one() == 5
 
