@@ -208,7 +208,9 @@ call PUT /api/v1/members/me/accepting-orders "bearer:$STAFF_TOKEN" '{"accepting"
 call PATCH /api/v1/members/me "bearer:$STAFF_TOKEN" '{"legal_name":"Renamed By Staff"}'; expect 403
 
 step "a number nobody holds gets the same answer and no message"
-call POST /api/v1/auth/otp/request none '{"phone":"+919999999999"}'; expect 202
+# A fresh number each run (a fixed one hits the 10-codes-per-number-per-day limit after a few runs: plan 04A).
+NOBODY="+91999$(rnd)$(rnd | cut -c1-3)"; remember "${NOBODY#+91}"
+call POST /api/v1/auth/otp/request none "{\"phone\":\"$NOBODY\"}"; expect 202
 [[ "$(field 'keys|join(",")')" == "challenge_id,expires_in_seconds" ]] || fail "different answer shape"
 
 step "sign-out revokes the session on the very next request"

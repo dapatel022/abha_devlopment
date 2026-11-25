@@ -119,9 +119,14 @@ class Settings(BaseSettings):
     PATIENT_SESSION_MINUTES: int = 30
     #: "Decide later" codes a lab may look up per hour (found or not).
     ORDER_CODE_REQUESTS_PER_LAB_PER_HOUR: int = 30
-    #: Attempts on ONE code (lookups and redemptions, all labs together) per hour: colluding labs cannot spray the
-    #: patient's phone with OTPs (security review, plan 04A).
-    ORDER_CODE_ATTEMPTS_PER_CODE_PER_HOUR: int = 10
+    #: Per code (security review, plan 04A — never one counter shared by all labs, or one lab could lock the patient
+    #: out at the lab they walk into). A fresh code from the patient's link starts fresh windows.
+    #: OTP messages sent to the patient for one code, whichever labs ask (anti-spray):
+    ORDER_CODE_OTP_SENDS_PER_CODE_PER_HOUR: int = 5
+    #: Redemption attempts by ONE lab on one code (another lab's failures never count here):
+    ORDER_CODE_REDEEMS_PER_LAB_PER_CODE_PER_HOUR: int = 5
+    #: Different labs that may try one code; labs already trying it continue:
+    ORDER_CODE_LABS_PER_CODE_PER_HOUR: int = 3
     #: Webhooks: per-request timeout, parallel deliveries (at most one per member), attempt budget.
     WEBHOOK_TIMEOUT_SECONDS: float = 10
     WEBHOOK_CONCURRENCY: int = 8

@@ -157,26 +157,42 @@ async def announce_unavailable(db: AsyncSession, member: Member) -> None:
 
 
 async def _count_attempt(db: AsyncSession, lab_id: uuid.UUID, digest: str | None, kind: str,
-                         found: bool | None = None) -> None:
-    """Count this attempt against the lab's hourly allowance and the code's, then COMMIT at once (security review):
-    nothing that happens afterwards — a 404, a 409, a wrong OTP, a crash — can roll the count back. Called BEFORE any
-    branch on whether the code exists. Lock order: the lab's counter, then the code's."""
+                         found: bool | None = None) -> uuid.UUID:
+    """Count this attempt, then COMMIT at once (security review): nothing afterwards — a 404, a 409, a wrong OTP, a
+    crash — can roll it back. Called BEFORE any branch on whether the code exists. Returns the attempt's id.
+
+    Windows (one hour, database clock): the LAB's own allowance (all its lookups and redemptions: anti-enumeration);
+    and per CODE — OTP messages sent (anti-spray), redemptions by THIS lab (so one lab's failures never block another
+    lab), and how many DIFFERENT labs may try it (a lab already trying continues). A fresh code from the patient has a
+    new digest, so its windows start empty. Lock order: the lab's counter, then the code's."""
     settings = get_settings()
-    await db.execute(text("SELECT pg_advisory_xact_lock(hashtext(:k))"), {"k": f"order-code-lab:{lab_id}"})
     hour_ago = func.now() - text("interval '1 hour'")
+    recent = OrderCodeAttempt.created_at > hour_ago
+    await db.execute(text("SELECT pg_advisory_xact_lock(hashtext(:k))"), {"k": f"order-code-lab:{lab_id}"})
     by_lab = (await db.execute(select(func.count()).select_from(OrderCodeAttempt).where(
-        OrderCodeAttempt.lab_member_id == lab_id, OrderCodeAttempt.created_at > hour_ago))).scalar_one()
-    by_code = 0
-    if digest is not None:
+        OrderCodeAttempt.lab_member_id == lab_id, recent))).scalar_one()
+    refused = by_lab >= settings.ORDER_CODE_REQUESTS_PER_LAB_PER_HOUR
+    if digest is not None and not refused:
         await db.execute(text("SELECT pg_advisory_xact_lock(hashtext(:k))"), {"k": f"order-code:{digest}"})
-        by_code = (await db.execute(select(func.count()).select_from(OrderCodeAttempt).where(
-            OrderCodeAttempt.code_digest == digest, OrderCodeAttempt.created_at > hour_ago))).scalar_one()
-    if (by_lab >= settings.ORDER_CODE_REQUESTS_PER_LAB_PER_HOUR
-            or by_code >= settings.ORDER_CODE_ATTEMPTS_PER_CODE_PER_HOUR):
+        on_code = [OrderCodeAttempt.code_digest == digest, recent]
+        labs = set((await db.execute(select(OrderCodeAttempt.lab_member_id).where(*on_code).distinct())).scalars())
+        if lab_id not in labs and len(labs) >= settings.ORDER_CODE_LABS_PER_CODE_PER_HOUR:
+            refused = True
+        elif kind == "LOOKUP":
+            sent = (await db.execute(select(func.count()).select_from(OrderCodeAttempt).where(
+                *on_code, OrderCodeAttempt.otp_sent.is_(True)))).scalar_one()
+            refused = sent >= settings.ORDER_CODE_OTP_SENDS_PER_CODE_PER_HOUR
+        else:
+            mine = (await db.execute(select(func.count()).select_from(OrderCodeAttempt).where(
+                *on_code, OrderCodeAttempt.kind == "REDEEM", OrderCodeAttempt.lab_member_id == lab_id))).scalar_one()
+            refused = mine >= settings.ORDER_CODE_REDEEMS_PER_LAB_PER_CODE_PER_HOUR
+    if refused:
         raise ApiError(429, "TOO_MANY_CODE_ATTEMPTS", "Too many order code attempts. Try again later.", None)
-    db.add(OrderCodeAttempt(lab_member_id=lab_id, kind=kind, code_digest=digest, found=found))
+    attempt = OrderCodeAttempt(lab_member_id=lab_id, kind=kind, code_digest=digest, found=found)
+    db.add(attempt)
     await db.flush()
     await db.commit()  # ★ counted for good before anything else can fail
+    return attempt.id
 
 
 def _code_not_found() -> ApiError:
@@ -206,7 +222,7 @@ async def request_code_otp(db: AsyncSession, caller: Any, typed: str) -> tuple[u
         order = (await db.execute(select(Order).where(Order.code_digest == digest,
                                                       Order.status == OrderStatus.AWAITING_PATIENT_CHOICE))
                  ).scalar_one_or_none()
-    await _count_attempt(db, caller.member_id, digest, "LOOKUP", found=order is not None)
+    attempt_id = await _count_attempt(db, caller.member_id, digest, "LOOKUP", found=order is not None)
     if order is None:
         raise _code_not_found()
     order = await db.get(Order, order.id)
@@ -215,6 +231,8 @@ async def request_code_otp(db: AsyncSession, caller: Any, typed: str) -> tuple[u
     challenge_id, expires_in = await _new_challenge(
         db, destination=crypto.decrypt(order.phone_encrypted), channel=Channel.SMS,
         purpose=OtpPurpose.ORDER_CODE_AT_LAB, order_id=order.id, requested_by_member_id=caller.member_id)
+    from sqlalchemy import update
+    await db.execute(update(OrderCodeAttempt).where(OrderCodeAttempt.id == attempt_id).values(otp_sent=True))
     return challenge_id, expires_in, order.phone_mask
 
 

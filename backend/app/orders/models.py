@@ -344,8 +344,9 @@ class OrderCodeAttempt(Base):
     kind: Mapped[str] = mapped_column(String(8), nullable=False, server_default="LOOKUP")
     #: SHA-256 of the typed code (as orders store it), for the per-code window; NULL if it was not code-shaped.
     code_digest: Mapped[str | None] = mapped_column(String(64), nullable=True)
-    #: LOOKUP only: whether a waiting order had this code.
+    #: LOOKUP only: whether a waiting order had this code, and whether an OTP was then sent to the patient.
     found: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    otp_sent: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=text("false"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False,
                                                  server_default=text("now()"))
 

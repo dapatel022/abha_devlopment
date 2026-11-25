@@ -63,13 +63,14 @@ async def _code(client, make_member_key, owner_conn, phone):
     w = await world(client, make_member_key, owner_conn)
     await place(client, key_headers(w.clinic), body(w.doctor_id, phone=phone))
     patient = await open_order(client, phone)
-    return w, (await client.post("/api/v1/patient/order/decide-later", headers=patient)).json()["order_code"]
+    code = (await client.post("/api/v1/patient/order/decide-later", headers=patient)).json()["order_code"]
+    return w, code, patient
 
 
 async def test_every_redemption_counts_and_all_failures_look_the_same(client, make_member_key, owner_conn,
                                                                       monkeypatch):
     from app.config import get_settings
-    w, code = await _code(client, make_member_key, owner_conn, "+919812300411")
+    w, code, _patient = await _code(client, make_member_key, owner_conn, "+919812300411")
     r = await client.post("/api/v1/lab/order-codes/otp", json={"code": code}, headers=H(w.far))
     challenge = r.json()["challenge_id"]
     otp = re.search(r"\b(\d{6})\b", [b for t, b in await messages_to("+919812300411") if t == "OTP"][-1]).group(1)
@@ -101,7 +102,7 @@ async def test_a_lookup_that_errors_still_counts(client, make_member_key, owner_
     """Found-but-ineligible raises after counting: the count must survive the rolled-back request (fail closed)."""
     from app.config import get_settings
     monkeypatch.setattr(get_settings(), "ORDER_CODE_REQUESTS_PER_LAB_PER_HOUR", 2)
-    w, code = await _code(client, make_member_key, owner_conn, "+919812300421")
+    w, code, _patient = await _code(client, make_member_key, owner_conn, "+919812300421")
     await client.post("/api/v1/members/me/tests/LIPID/withdraw", headers=H(w.far))
     for _ in range(2):
         r = await client.post("/api/v1/lab/order-codes/otp", json={"code": code}, headers=H(w.far))
@@ -110,15 +111,76 @@ async def test_a_lookup_that_errors_still_counts(client, make_member_key, owner_
     assert r.status_code == 429
 
 
-async def test_one_code_cannot_be_tried_by_many_labs(client, make_member_key, owner_conn, monkeypatch):
-    """A per-code window across all labs: colluding labs cannot spray the patient's phone with OTPs."""
+async def _lookup(client, lab, code):
+    return await client.post("/api/v1/lab/order-codes/otp", json={"code": code}, headers=H(lab))
+
+
+async def _otp_for(phone, before=0):
+    bodies = [b for t, b in await messages_to(phone) if t == "OTP"]
+    return re.search(r"\b(\d{6})\b", bodies[-1]).group(1), len(bodies)
+
+
+async def test_one_labs_failures_never_lock_the_patient_out_at_another_lab(client, make_member_key, owner_conn,
+                                                                         monkeypatch):
+    """Second security finding: lab A burning its attempts on a code must not stop lab B, where the patient is."""
     from app.config import get_settings
-    monkeypatch.setattr(get_settings(), "ORDER_CODE_ATTEMPTS_PER_CODE_PER_HOUR", 2)
-    w, code = await _code(client, make_member_key, owner_conn, "+919812300431")
-    for lab in (w.near, w.mid):
-        await client.post("/api/v1/lab/order-codes/otp", json={"code": code}, headers=H(lab))
-    r = await client.post("/api/v1/lab/order-codes/otp", json={"code": code}, headers=H(w.far))
-    assert r.status_code == 429
+    monkeypatch.setattr(get_settings(), "ORDER_CODE_REDEEMS_PER_LAB_PER_CODE_PER_HOUR", 3)
+    w, code, _patient = await _code(client, make_member_key, owner_conn, "+919812300441")
+    challenge_a = (await _lookup(client, w.far, code)).json()["challenge_id"]
+    for _ in range(3):
+        r = await client.post("/api/v1/lab/order-codes/redeem", json={"code": code, "challenge_id": challenge_a,
+                                                                        "otp": "000000"}, headers=H(w.far))
+        assert r.status_code == 401
+    r = await client.post("/api/v1/lab/order-codes/redeem", json={"code": code, "challenge_id": challenge_a,
+                                                                    "otp": "000000"}, headers=H(w.far))
+    assert r.status_code == 429                                         # lab A is stopped …
+    r = await _lookup(client, w.near, code)                             # … lab B, where the patient stands, is not
+    assert r.status_code == 202, r.text
+    otp, _n = await _otp_for("+919812300441")
+    r = await client.post("/api/v1/lab/order-codes/redeem", json={"code": code, "challenge_id": r.json()["challenge_id"],
+                                                                    "otp": otp}, headers=H(w.near))
+    assert r.status_code == 200 and r.json()["status"] == "SENT", r.text
+
+
+async def test_otp_messages_per_code_are_capped(client, make_member_key, owner_conn, monkeypatch):
+    """Anti-spray: only so many OTP messages for one code per hour, whichever labs ask."""
+    from app.config import get_settings
+    monkeypatch.setattr(get_settings(), "ORDER_CODE_OTP_SENDS_PER_CODE_PER_HOUR", 2)
+    w, code, _patient = await _code(client, make_member_key, owner_conn, "+919812300451")
+    assert (await _lookup(client, w.near, code)).status_code == 202
+    assert (await _lookup(client, w.mid, code)).status_code == 202
+    r = await _lookup(client, w.far, code)
+    assert r.status_code == 429 and r.json()["detail"]["code"] == "TOO_MANY_CODE_ATTEMPTS"
+    sends = (await owner_conn.execute(text("SELECT count(*) FROM order_code_attempts WHERE otp_sent"))).scalar_one()
+    assert sends == 2
+
+
+async def test_distinct_labs_per_code_are_capped_but_known_labs_continue(client, make_member_key, owner_conn,
+                                                                        monkeypatch):
+    from app.config import get_settings
+    monkeypatch.setattr(get_settings(), "ORDER_CODE_LABS_PER_CODE_PER_HOUR", 2)
+    w, code, _patient = await _code(client, make_member_key, owner_conn, "+919812300461")
+    assert (await _lookup(client, w.near, code)).status_code == 202
+    assert (await _lookup(client, w.mid, code)).status_code == 202
+    assert (await _lookup(client, w.far, code)).status_code == 429          # a third lab: refused
+    r = await client.post("/api/v1/lab/order-codes/redeem", json={"code": code, "challenge_id":
+                                                                    "00000000-0000-0000-0000-000000000000",
+                                                                    "otp": "000000"}, headers=H(w.near))
+    assert r.status_code == 401                                             # a lab already trying may continue
+
+
+async def test_a_fresh_code_from_the_patient_resets_the_windows(client, make_member_key, owner_conn, monkeypatch):
+    from app.config import get_settings
+    monkeypatch.setattr(get_settings(), "ORDER_CODE_LABS_PER_CODE_PER_HOUR", 1)
+    phone = "+919812300471"
+    w, code, patient = await _code(client, make_member_key, owner_conn, phone)
+    assert (await _lookup(client, w.mid, code)).status_code == 202          # someone else used the code
+    assert (await _lookup(client, w.near, code)).status_code == 429
+    fresh = (await client.post("/api/v1/patient/order/decide-later", headers=patient)).json()["order_code"]
+    assert fresh != code
+    assert (await _lookup(client, w.mid, code)).status_code == 404          # the old code is dead
+    r = await _lookup(client, w.near, fresh)                                # the new one starts a new window
+    assert r.status_code == 202, r.text
 
 
 # ------------------------------------------------------------------ live-check finding: library loggers
