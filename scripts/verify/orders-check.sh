@@ -184,6 +184,10 @@ expect 200; CLINIC_ID=$(field .member_id)
 sign_in "$CLINIC_PHONE"; CLINIC_TOKEN="$SESSION"
 approve "$CLINIC_ID" "bearer:$CLINIC_TOKEN" OTHER
 call GET /api/v1/members/me/doctors "bearer:$CLINIC_TOKEN"; expect 200; DOCTOR_ID=$(field '.items[0].id')
+call POST "/api/v1/admin/members/$CLINIC_ID/evidence" op "{\"kind\":\"HPR_LOOKUP\",\"doctor_id\":\"$DOCTOR_ID\",\"document_name\":\"council-lookup.pdf\",\"content_type\":\"application/pdf\",\"size_bytes\":100}"
+expect 201; LOOKUP=$(field .id)
+call POST "/api/v1/admin/members/$CLINIC_ID/doctors/$DOCTOR_ID/verification" op "{\"decision\":\"APPROVE\",\"note\":\"Council register checked\",\"evidence_ids\":[\"$LOOKUP\"],\"profile_version\":$(version_of "$CLINIC_ID")}"
+expect 200
 call POST /api/v1/members/me/staff-invites "bearer:$CLINIC_TOKEN" "{\"role\":\"CLINIC_STAFF\",\"full_name\":\"Desk Orders Check\",\"phone\":\"$STAFF_PHONE\"}"
 expect 201
 STAFF_LINK=$(latest_message_text "$STAFF_PHONE" STAFF_INVITE | grep -oE 'oni_[A-Za-z0-9_-]+' | head -1); remember "$STAFF_LINK"

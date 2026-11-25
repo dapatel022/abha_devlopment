@@ -71,6 +71,16 @@ async def new_secret(db: AsyncSession, caller: Any) -> tuple[WebhookSecret, str]
 _NULLABLE = ("previous_status", "reason", "lab_id", "clinic_id", "doctor_id")
 
 
+async def may_receive(db: AsyncSession, member: Member, clinic_id: uuid.UUID | None) -> bool:
+    """An APP hears about a clinic's order only while that clinic authorises it (security review, plan 04A); checked
+    when the delivery is queued AND again just before it is sent."""
+    from app.members.authorisations import active_authorisation
+    from app.members.models import MemberKind
+    if member.kind != MemberKind.APP or clinic_id is None:
+        return True
+    return await active_authorisation(db, clinic_id, member.id) is not None
+
+
 def payload_for(order, event) -> dict:
     """Validated against the allow-list; absent values are sent as explicit nulls (a stable shape for receivers)."""
     return {name: None for name in _NULLABLE} | validate_event_payload("webhook.order", {
@@ -93,6 +103,8 @@ async def enqueue_order_event(db: AsyncSession, order, event) -> int:
         seen.add(member_id)
         member = await db.get(Member, member_id)
         if member is None or not member.webhook_url or await active_secret(db, member_id) is None:
+            continue
+        if not await may_receive(db, member, order.clinic_member_id):
             continue
         payload = payload or payload_for(order, event)
         await db.execute(insert(WebhookDelivery).values(

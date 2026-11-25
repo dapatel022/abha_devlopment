@@ -148,11 +148,16 @@ async def deliver(delivery_id: uuid.UUID, token: int) -> None:
         secret = await service.active_secret(session, delivery.member_id)
         secret_ciphertext = secret.secret_encrypted if secret is not None else None
         url = member.webhook_url
+        from app.orders.models import Order
+        order = await session.get(Order, delivery.order_id)
+        authorised = await service.may_receive(session, member, order.clinic_member_id)
         raw = service.body_bytes(delivery.payload)
         event_id, event_type, member_id = delivery.event_id, delivery.event_type, delivery.member_id
         await session.rollback()
     status_code, error = None, None
-    if not url or secret_ciphertext is None:
+    if not authorised:
+        error = "NOT_AUTHORISED"  # the clinic revoked this app after the event was queued: never sent
+    elif not url or secret_ciphertext is None:
         error = "NO_ENDPOINT"
     else:
         headers = {"Content-Type": "application/json", "User-Agent": "order-network-webhooks/1",
@@ -178,7 +183,7 @@ async def _record(delivery_id: uuid.UUID, token: int, *, ok: bool, status_code: 
     values: dict = {"last_status_code": status_code, "last_error": error, "leased_until": None}
     if ok:
         values.update(status=DeliveryStatus.DELIVERED, delivered_at=func.now(), last_error=None)
-    elif token >= settings.WEBHOOK_MAX_ATTEMPTS or error == "NO_ENDPOINT":
+    elif token >= settings.WEBHOOK_MAX_ATTEMPTS or error in ("NO_ENDPOINT", "NOT_AUTHORISED"):
         values["status"] = DeliveryStatus.FAILED
     else:
         values["available_at"] = func.now() + text(f"interval '{int(retry_delay(token))} seconds'")

@@ -119,6 +119,9 @@ class Settings(BaseSettings):
     PATIENT_SESSION_MINUTES: int = 30
     #: "Decide later" codes a lab may look up per hour (found or not).
     ORDER_CODE_REQUESTS_PER_LAB_PER_HOUR: int = 30
+    #: Attempts on ONE code (lookups and redemptions, all labs together) per hour: colluding labs cannot spray the
+    #: patient's phone with OTPs (security review, plan 04A).
+    ORDER_CODE_ATTEMPTS_PER_CODE_PER_HOUR: int = 10
     #: Webhooks: per-request timeout, parallel deliveries (at most one per member), attempt budget.
     WEBHOOK_TIMEOUT_SECONDS: float = 10
     WEBHOOK_CONCURRENCY: int = 8

@@ -16,6 +16,7 @@ _MARK = "_order_network_handler"
 
 
 def configure_logging(level: int = logging.INFO) -> None:
+    quiet_libraries()
     logger = logging.getLogger("app")
     if any(getattr(h, _MARK, False) for h in logger.handlers):
         return
@@ -24,3 +25,14 @@ def configure_logging(level: int = logging.INFO) -> None:
     setattr(handler, _MARK, True)
     logger.addHandler(handler)
     logger.setLevel(level)
+
+
+#: Libraries that log request URLs at INFO. A webhook URL is member configuration and may carry a receiver's own token
+#: in its path or query; the live check of plan 04A found httpx writing every one into the worker log.
+_URL_LOGGING_LIBRARIES = ("httpx", "httpcore", "urllib3")
+
+
+def quiet_libraries() -> None:
+    """Library loggers that print URLs or payloads stay at WARNING, whatever the root level is."""
+    for name in _URL_LOGGING_LIBRARIES:
+        logging.getLogger(name).setLevel(logging.WARNING)

@@ -205,6 +205,8 @@ def main() -> None:
     from app.db import dispose_engines
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
+    from app.logging_setup import quiet_libraries
+    quiet_libraries()  # httpx logs every webhook URL at INFO (plan 04A live check)
 
     async def _main() -> None:
         stop = asyncio.Event()

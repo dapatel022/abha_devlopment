@@ -555,8 +555,20 @@ async def visible_clauses(db: AsyncSession, caller: Any) -> list:
             return [Order.clinic_member_id == caller.member_id, Order.doctor_id == own.id]
         return [Order.clinic_member_id == caller.member_id]
     if caller.member_kind == MemberKind.APP:
-        return [Order.sender_member_id == caller.member_id]
+        return [Order.sender_member_id == caller.member_id, app_still_authorised_clause(caller.member_id)]
     raise ApiError(403, "KIND_NOT_ALLOWED", "Labs read the orders sent to them at /api/v1/lab/orders", None)
+
+
+def app_still_authorised_clause(app_id: uuid.UUID):
+    """An app's access to an order it placed FOR A CLINIC lasts only while that clinic's authorisation is active
+    (security review, plan 04A): revoking the app ends its reads, actions and webhooks at once. An order with no clinic
+    (a family app's own order, plan 05) depends on the app alone."""
+    from sqlalchemy import exists, or_
+
+    from app.members.models import AppAuthorisation
+    return or_(Order.clinic_member_id.is_(None), exists(select(AppAuthorisation.id).where(
+        AppAuthorisation.clinic_member_id == Order.clinic_member_id, AppAuthorisation.app_member_id == app_id,
+        AppAuthorisation.revoked_at.is_(None))))
 
 
 async def visible_order(db: AsyncSession, caller: Any, order_id: uuid.UUID, *, lock: bool = False) -> Order:

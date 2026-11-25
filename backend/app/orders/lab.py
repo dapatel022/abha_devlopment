@@ -156,15 +156,27 @@ async def announce_unavailable(db: AsyncSession, member: Member) -> None:
 # =========================================================================== "decide later" codes at the counter
 
 
-async def _count_attempt(db: AsyncSession, lab_id: uuid.UUID, found: bool) -> None:
-    await db.execute(text("SELECT pg_advisory_xact_lock(hashtext(:k))"), {"k": f"order-code:{lab_id}"})
-    recent = (await db.execute(select(func.count()).select_from(OrderCodeAttempt).where(
-        OrderCodeAttempt.lab_member_id == lab_id,
-        OrderCodeAttempt.created_at > func.now() - text("interval '1 hour'")))).scalar_one()
-    if recent >= get_settings().ORDER_CODE_REQUESTS_PER_LAB_PER_HOUR:
-        raise ApiError(429, "TOO_MANY_CODE_LOOKUPS", "Too many order codes looked up. Try again later.", None)
-    db.add(OrderCodeAttempt(lab_member_id=lab_id, found=found))
+async def _count_attempt(db: AsyncSession, lab_id: uuid.UUID, digest: str | None, kind: str,
+                         found: bool | None = None) -> None:
+    """Count this attempt against the lab's hourly allowance and the code's, then COMMIT at once (security review):
+    nothing that happens afterwards — a 404, a 409, a wrong OTP, a crash — can roll the count back. Called BEFORE any
+    branch on whether the code exists. Lock order: the lab's counter, then the code's."""
+    settings = get_settings()
+    await db.execute(text("SELECT pg_advisory_xact_lock(hashtext(:k))"), {"k": f"order-code-lab:{lab_id}"})
+    hour_ago = func.now() - text("interval '1 hour'")
+    by_lab = (await db.execute(select(func.count()).select_from(OrderCodeAttempt).where(
+        OrderCodeAttempt.lab_member_id == lab_id, OrderCodeAttempt.created_at > hour_ago))).scalar_one()
+    by_code = 0
+    if digest is not None:
+        await db.execute(text("SELECT pg_advisory_xact_lock(hashtext(:k))"), {"k": f"order-code:{digest}"})
+        by_code = (await db.execute(select(func.count()).select_from(OrderCodeAttempt).where(
+            OrderCodeAttempt.code_digest == digest, OrderCodeAttempt.created_at > hour_ago))).scalar_one()
+    if (by_lab >= settings.ORDER_CODE_REQUESTS_PER_LAB_PER_HOUR
+            or by_code >= settings.ORDER_CODE_ATTEMPTS_PER_CODE_PER_HOUR):
+        raise ApiError(429, "TOO_MANY_CODE_ATTEMPTS", "Too many order code attempts. Try again later.", None)
+    db.add(OrderCodeAttempt(lab_member_id=lab_id, kind=kind, code_digest=digest, found=found))
     await db.flush()
+    await db.commit()  # ★ counted for good before anything else can fail
 
 
 def _code_not_found() -> ApiError:
@@ -172,24 +184,32 @@ def _code_not_found() -> ApiError:
                     "code")
 
 
-async def _order_by_code(db: AsyncSession, typed: str) -> Order | None:
+def _not_redeemed() -> ApiError:
+    """THE answer for every failed redemption: unknown code, wrong or expired OTP, another lab's challenge, an order
+    no longer waiting, or a lab that cannot take it now. No oracle (security review)."""
+    return ApiError(401, "CODE_NOT_REDEEMED", "The order code or the patient's confirmation code is not valid here. "
+                                              "Check both with the patient and try again.", None)
+
+
+def _typed_digest(typed: str) -> str | None:
     normal = patients.normalise_code(typed)
-    if normal is None:
-        return None
-    return (await db.execute(select(Order).where(Order.code_digest == patients.code_digest(normal),
-                                                 Order.status == OrderStatus.AWAITING_PATIENT_CHOICE))
-            ).scalar_one_or_none()
+    return patients.code_digest(normal) if normal else None
 
 
 async def request_code_otp(db: AsyncSession, caller: Any, typed: str) -> tuple[uuid.UUID, int, str]:
     from app.people.models import OtpPurpose
     from app.people.service import _new_challenge
     _new_business(caller)
-    order = await _order_by_code(db, typed)
-    await _count_attempt(db, caller.member_id, found=order is not None)
+    digest = _typed_digest(typed)
+    order = None
+    if digest is not None:
+        order = (await db.execute(select(Order).where(Order.code_digest == digest,
+                                                      Order.status == OrderStatus.AWAITING_PATIENT_CHOICE))
+                 ).scalar_one_or_none()
+    await _count_attempt(db, caller.member_id, digest, "LOOKUP", found=order is not None)
     if order is None:
-        await db.commit()  # ★ the lookup must count even though the answer is 404
         raise _code_not_found()
+    order = await db.get(Order, order.id)
     lab = await db.get(Member, caller.member_id)
     await service.lab_prices(db, lab, await service.order_test_ids(db, order.id))  # can it take it? ask before SMS
     challenge_id, expires_in = await _new_challenge(
@@ -199,22 +219,39 @@ async def request_code_otp(db: AsyncSession, caller: Any, typed: str) -> tuple[u
 
 
 async def redeem_code(db: AsyncSession, caller: Any, typed: str, challenge_id: uuid.UUID, otp: str) -> Order:
+    """Counted first; the order comes from the OTP challenge THIS lab asked for (not from the typed code); the typed
+    code must match it; then the OTP. Every failure is the same 401."""
+    import hmac
+
     from app.people.models import OtpChallenge, OtpPurpose
     from app.people.service import _use_code
     _new_business(caller)
-    order = await _order_by_code(db, typed)
-    if order is None:
-        raise _code_not_found()
-    await _use_code(db, challenge_id, otp, OtpPurpose.ORDER_CODE_AT_LAB,
-                    bound=(OtpChallenge.order_id == order.id, OtpChallenge.requested_by_member_id == caller.member_id))
-    lab = await service.lock_parties(db, order, caller.member_id)
-    order = await service.lock_order(db, order.id)
-    if order.status != OrderStatus.AWAITING_PATIENT_CHOICE or order.code_digest is None:
-        raise _code_not_found()
-    await service.send_to_lab(db, order, lab, service.Choice(
-        mode=ChoiceMode.PATIENT_CODE_AT_LAB, chosen_by=ChosenBy.PATIENT_AT_LAB_WITH_CODE,
-        evidence=ChoiceEvidence.LAB_CODE_OTP, evidence_actor_type=caller.actor_type,
-        evidence_actor=actor_handle(caller), evidence_ref=challenge_id), actor=service.member_actor(caller))
+    digest = _typed_digest(typed)
+    await _count_attempt(db, caller.member_id, digest, "REDEEM")
+    try:
+        order_id = (await db.execute(select(OtpChallenge.order_id).where(
+            OtpChallenge.id == challenge_id, OtpChallenge.purpose == OtpPurpose.ORDER_CODE_AT_LAB,
+            OtpChallenge.requested_by_member_id == caller.member_id))).scalar_one_or_none()
+        order = await db.get(Order, order_id) if order_id else None
+        if (order is None or digest is None or order.code_digest is None
+                or not hmac.compare_digest(order.code_digest, digest)
+                or order.status != OrderStatus.AWAITING_PATIENT_CHOICE):
+            raise _not_redeemed()
+        await _use_code(db, challenge_id, otp, OtpPurpose.ORDER_CODE_AT_LAB,
+                        bound=(OtpChallenge.order_id == order.id,
+                               OtpChallenge.requested_by_member_id == caller.member_id))
+        lab = await service.lock_parties(db, order, caller.member_id)
+        order = await service.lock_order(db, order.id)
+        if order.status != OrderStatus.AWAITING_PATIENT_CHOICE or order.code_digest != digest:
+            raise _not_redeemed()
+        await service.send_to_lab(db, order, lab, service.Choice(
+            mode=ChoiceMode.PATIENT_CODE_AT_LAB, chosen_by=ChosenBy.PATIENT_AT_LAB_WITH_CODE,
+            evidence=ChoiceEvidence.LAB_CODE_OTP, evidence_actor_type=caller.actor_type,
+            evidence_actor=actor_handle(caller), evidence_ref=challenge_id), actor=service.member_actor(caller))
+    except ApiError as refused:
+        if refused.status_code == 429:
+            raise
+        raise _not_redeemed() from None
     return order
 
 

@@ -340,8 +340,15 @@ class OrderCodeAttempt(Base):
 
     id: Mapped[uuid.UUID] = _id()
     lab_member_id: Mapped[uuid.UUID] = _member_fk()
-    found: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    #: LOOKUP (the code typed, an OTP asked for) or REDEEM (code + OTP sent back). Both count (security review).
+    kind: Mapped[str] = mapped_column(String(8), nullable=False, server_default="LOOKUP")
+    #: SHA-256 of the typed code (as orders store it), for the per-code window; NULL if it was not code-shaped.
+    code_digest: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    #: LOOKUP only: whether a waiting order had this code.
+    found: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False,
                                                  server_default=text("now()"))
 
-    __table_args__ = (Index("ix_order_code_attempts_lab", "lab_member_id", "created_at"),)
+    __table_args__ = (Index("ix_order_code_attempts_lab", "lab_member_id", "created_at"),
+                      Index("ix_order_code_attempts_code", "code_digest", "created_at"),
+                      CheckConstraint("kind IN ('LOOKUP', 'REDEEM')", name="ck_order_code_attempts_kind"))
