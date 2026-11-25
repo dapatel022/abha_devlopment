@@ -274,3 +274,63 @@ tokens/OTPs redacted from captured bodies (ruling M-2). Ledger: `.superpowers/sd
   the fixed texts in `app/messaging/templates.py`.
 - Proxy rate limits for `/patient-links/*` (README). Retention jobs now include patient links/sessions, code attempts and
   webhook deliveries (NB-004). Webhook secret rotation without overlap (NB-013).
+
+
+### Added by plan 04B (2026-11-26, built, awaiting review)
+Plan 04B met these 04B items: REPORT_READY / COMPLETED only through `transition`; result webhook types in the
+allow-list (ids, version, flags, counts); `may_receive` for result webhooks; seq ordering; R3-3 acknowledgement; the
+30-minute escalation through the timer sweep (SKIP LOCKED, re-check under the lock, poison + hourly retry,
+TIMER_FAILED); escalation reaches the ordering doctor + clinic admins only; RESULT link purpose with shared caps;
+ABHA agreement per order (R-03, nothing pushed); stall alert for samples without a report; corrected reports;
+recollection after a partial report (ruling R4B-7); upload body limit raised on one route, PDF validated, binary body
+not NUL-checked; streamed downloads hold no request session; result secret-bearing texts redacted (M-2); usage
+derivable (ORDER_COMPLETED once). Ledger: `.superpowers/sdd/2026-11-26-plan-04b-results/progress.md`.
+
+#### Plan 05 (family orders) inherits
+- `results.critical.notify_family` sends the lab's plain "contact a doctor today" text with the lab's phone to the
+  order's phone and raises NO alert row (no clinic to escalate to). Check the wording with the family app and the
+  lawyer (minors: the account holder's phone).
+- The ABHA agreement channel `FAMILY_APP` exists in the enum; recording it for the app's user (with the app's own
+  consent wording) is plan 05's.
+- Result webhooks already go to the sender; a family app receives `order.report_added` / `order.critical_result` like
+  an EHR.
+- `RESULT_READY` texts say "Your lab results from <lab>" — fine for a family member; no "Your doctor" wording is used.
+
+#### Plan 06 (ABDM) inherits
+- Agreements wait as `abha_agreements.publish_status = WAITING_FOR_ABDM`; `abha.publish_requested` events (one per
+  current report, again for each new report and correction) are DONE no-ops while `ABDM_ENABLED` is false. Plan 06
+  must (a) re-queue the WAITING agreements' current reports when switched on, (b) publish a correction as the
+  replacement of the original (design §4.2b), (c) record REPORT_PUBLISHED_TO_ABHA as its own event/row for plan 07,
+  (d) refuse a lab whose HFR id is only pending (`results.abha.why_not` reads the APPROVED `hfr_id`).
+- The ABHA number on an order is unverified until plan 06 (`abha_verified` false); publishing needs verification.
+- Values are FHIR-shaped (`result_values`: LOINC — catalogue or lab-given —, decimal + comparator / text, unit,
+  reference range, interpretation code); the DiagnosticReport bundle renderer is plan 06's. Catalogue entries without a
+  LOINC code (KFT, THYROID, ELECTROLYTES, WIDAL, STOOL_RE, PERIPHERAL_SMEAR) yield values with `loinc_code` NULL unless
+  the lab sends one.
+
+#### Plan 07 (money) inherits
+- ORDER_COMPLETED = `app.results.service.completed_orders(lab_id, since, until)` (the one STATUS_CHANGED → COMPLETED
+  event per order; corrections are REPORT_CORRECTED events and never count). Bill from `order_events`.
+- **Critical alerts and the patient's ABHA agreement must never depend on a lab's plan** (design §9.2): nothing on
+  those paths reads a plan today; keep it so, and add the plan table to the neutrality related-rows test.
+- Retention (NB-004) must keep `report_files` rows and their objects under the legal hold of design §14.6; never
+  delete an object whose row exists.
+
+#### Web plan inherits
+- Lab: upload the PDF (raw body) then attach it with the tests it covers (+ values, the "critical" tick); show tests
+  reported / pending; corrections need a reason (enum + note); the critical alert box: "not yet acknowledged — phone
+  the clinic" with raised / escalated times; `overdue`.
+- Doctor/clinic: results with every version (superseded ones with the reason), values with the lab's flags and
+  reference ranges; a CRITICAL banner (`critical_unacknowledged`, `?critical=true`) with an "Acknowledge" button (the
+  ordering doctor or an admin); the dashboard link in the texts is `<web>/orders/<id>`; session idle time must not sign
+  a doctor out mid-alert (carry-forward P-07).
+- Patient: the RESULT link page (`/o#<token>`, same OTP door): results, download (the link lasts 5 minutes — fetch it
+  when the button is pressed), and the ABHA question with the honest messages (`can_add`, `reason`, `message`).
+- Downloads: `url` is relative to the API base; open it directly (no headers needed).
+
+#### Before real use
+- The proxy must not log `/api/v1/files/*` paths and must raise its body limit to 25 MiB for the upload path only.
+- MinIO in production: TLS, a KMS-backed or at least separately backed-up storage, versioning or object lock against
+  deletion, and the bucket in India (design §10). The service keeps using a restricted user.
+- A malware scan of uploaded PDFs is not done (the network only stores and serves them; viewers open them). Decide
+  before real labs.

@@ -71,6 +71,19 @@ doctor and the patient, and — if the patient agrees — into the patient's ABH
   built), family orders (plan 05), a real SMS provider, real HTTPS webhook receivers on the internet, timers firing in
   the live worker (tested in the suite with rows moved into the past), load beyond the suite's race tests. **Before
   plan 04B, read** the "Added by plan 04A" section of `plan-01-carry-forward.md`.
+- **2026-11-26: Plan 04B (results) BUILT, awaiting review** — plan `docs/superpowers/plans/2026-11-26-plan-04b-results.md`
+  (rulings R4B-1..R4B-16 in the ledger `.superpowers/sdd/2026-11-26-plan-04b-results/progress.md`). Report PDFs in
+  MinIO (own container, 127.0.0.1:9450/9451, restricted users; `docker compose up -d minio` + `run --rm minio-init`),
+  encrypted per file by the API; labs upload a PDF + values (partial → REPORT_READY, all → COMPLETED), corrections with
+  a reason supersede; doctor/lab/patient result views and 5-minute download links; RESULT patient links; the ABHA
+  agreement per order (recorded, nothing sent — ABDM off); critical alerts (doctor texted at once, admins after 30
+  min, acknowledgement); result stall; usage (ORDER_COMPLETED once). **Tested:** 1108 automated tests (real PostgreSQL
+  + real MinIO), run twice, ruff clean; live `scripts/verify/results-check.sh` (18 steps, escalation with a 30-second
+  window) + orders 25 + catalogue 16 + members-join 26 + foundation 14 PASSED on a fresh API + worker (migrations to
+  0036). **NOT tested:** independent review (not yet done); real SMS delivery; uploads over a slow network; MinIO with
+  TLS, versioning or a KMS; production hosting/proxy (body limit and path logging for `/files/*`); ABDM publishing
+  (plan 06); family orders end to end (plan 05; only the critical-text hook is tested); the web pages. Before plan 05
+  read the 04B section of `plan-01-carry-forward.md` and KNOWN-BUGS NB-004/NB-014.
 - **No ABDM sandbox access yet** — the owner's company applies for it. Steps that need ABDM wait for it.
 - Copying from `../online-clinic/abha-identity-service` and `pharmacy-network-service` is now allowed **as the
   approved design lists** (read only there; copy, never link).

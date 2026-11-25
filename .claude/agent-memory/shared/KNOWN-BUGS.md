@@ -11,7 +11,10 @@ Harmless test data; reset the dev volume before any real data goes in.
 ## NB-004 — No retention jobs yet for short-lived rows (2026-11-24; plan 04A adds tables)
 `otp_challenges` (5-minute codes), `outgoing_messages` (captured bodies, encrypted; since plan 04A secret-bearing bodies
 are redacted after 24 h, the rows stay), `idempotency_keys` (stored answers), used/expired `member_invites`, and since
-plan 04A `patient_links`, `patient_sessions`, `order_code_attempts` and DELIVERED `webhook_deliveries` grow without bound; the service role cannot delete them (by design).
+plan 04A `patient_links`, `patient_sessions`, `order_code_attempts` and DELIVERED `webhook_deliveries`, and since plan 04B
+`file_links` (expired download links) and `report_files` never attached to a report (with their encrypted objects in
+MinIO) grow without bound; the service role cannot delete them (by design). Report files themselves are records under
+the legal hold of design §14.6: never delete one whose report exists.
 Needs an owner-run retention job (with the outbox DONE-row job, plan-01 carry-forward) before real traffic.
 
 ## NB-005 — Dev database leftovers from plan 02's live check (2026-11-24, updated 2026-11-25)
@@ -83,3 +86,14 @@ volume before real data (as NB-003/NB-005/NB-011).
 A new secret replaces the old one at once; events signed in between fail the receiver's check until it stores the new
 secret (they are retried, so nothing is lost, but they arrive late). A grace period with two valid signatures is a later
 improvement.
+
+## NB-014 — Dev database and MinIO leftovers from plan 04B's live check (2026-11-26)
+Each run of `results-check.sh` leaves two approved labs (lab A priced, with HFR id `IN2900000017`), an approved clinic
+with two doctors (one with a DOCTOR login), an EHR app (revoked key, webhook URL to a closed port on 127.0.0.1), one
+COMPLETED order for a fictional patient ("Tara Resultcheck"), three reports (one superseded), their values, a critical
+alert (escalated, acknowledged), an ABHA agreement WAITING_FOR_ABDM and its DONE no-op publish events, and three
+encrypted objects in the `order-network-reports` bucket (plus one `storage-check` probe object per run). Three runs on
+2026-11-26: the first stopped at step 2 (two helper functions missing from the script — nothing created), the second at
+step 16 (a false "leak": the marker value `20711` occurred inside an event's microsecond timestamp; the markers are now
+values that cannot occur in a timestamp or UUID — its EHR key was revoked through the API afterwards), the third passed.
+Reset the dev volume and the MinIO volume before real data (as NB-003/NB-005/NB-011/NB-012).

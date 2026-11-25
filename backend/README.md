@@ -178,9 +178,63 @@ Design: `docs/superpowers/specs/2026-11-23-lab-order-network-design.md`.
   the clinic's attention: `GET /orders?attention=true`. Captured message bodies with a live link/code/OTP are redacted
   after 24 h (and at once by any real provider).
 
-**Not built yet:** the web app dashboards (plan WEB), results (plan 04B: report PDFs and values, result views,
-critical alerts, corrected reports, the ABHA agreement), family orders (plan 05), ABDM, billing; a real SMS/WhatsApp/email provider; retention jobs (KNOWN-BUGS NB-004); editing a
-doctor's registration (add a new record and deactivate the old one).
+## What exists (plan 04B, results — built, awaiting review)
+- **Report files** live in MinIO (S3-compatible; container `order-network-minio`, S3 API on `127.0.0.1:9450`, console
+  `127.0.0.1:9451`). The API encrypts every PDF before it leaves the process (a random 256-bit key per file,
+  AES-256-GCM in 64 KiB segments, the key wrapped with `PII_ENCRYPTION_KEY` and re-wrapped by `rotate-pii-keys`); MinIO
+  holds ciphertext only, its buckets are private, and the service uses a restricted MinIO user (GetObject/PutObject on
+  its own bucket), never MinIO's root credentials (refused in `backend/.env`). No client filename is stored.
+- **The lab reports** (LAB_STAFF / LAB_ADMIN sessions, the lab's key; a SUSPENDED lab still reports orders it holds):
+  `POST /lab/orders/{id}/report-files` — the PDF as the raw body (`Content-Type: application/pdf`; this route alone
+  accepts up to 25 MiB, the configured cap is `REPORT_MAX_BYTES` = 20 MiB; `%PDF-` start and `%%EOF` end checked) →
+  `file_id`; then `POST /lab/orders/{id}/reports {file_id, tests, values?, critical, comment?}`. Some tests →
+  `REPORT_READY`; every test → `COMPLETED` (one report covering everything does both). A test already reported changes
+  only by `POST /lab/orders/{id}/reports/{report_id}/correction {file_id, values?, critical, reason, note?}` — same tests,
+  a reason; the old report is kept as SUPERSEDED. Values (optional on the web page, at least one per test from lab
+  software): catalogue code (an ordered test or a component of an ordered panel), optional analyte + LOINC, a decimal
+  (+ comparator) or a text, unit, reference range, the lab's flag (NORMAL, LOW, HIGH, ABNORMAL, CRITICAL, CRITICAL_LOW,
+  CRITICAL_HIGH → FHIR N/L/H/A/AA/LL/HH). A report is critical when the lab ticks it or flags a value critical; the
+  network keeps no thresholds. After a PARTIAL report the lab may still ask for a new sample for the pending tests
+  (`recollection-needed`; the status stays REPORT_READY). The lab's order view shows `tests_reported`,
+  `tests_pending`, its reports, the critical alert (raised / acknowledged / escalated) and `overdue`.
+- **Reading results:** `GET /orders/{id}/results` (senders, with 04A's visibility; audited `order.results_viewed`),
+  `GET /lab/orders/{id}/results`, `GET /patient/order/results` (a RESULT link session). Every version is listed with its
+  values; superseded ones with the correction's reason. Downloads: `POST …/results/{report_id}/download-link` (senders,
+  labs) or `POST /patient/order/results/{report_id}/download-link` → `{url, expires_at}`; `GET /api/v1/files/onf_…`
+  streams the decrypted PDF for `REPORT_LINK_TTL_SECONDS` (300). Issuing and each download are audited (ids only).
+  `GET /orders` gains `critical_unacknowledged` and `?critical=true`; `GET /orders/{id}` gains `results` and
+  `critical_alert`.
+- **The patient** gets a RESULT link by text on the first report, every further report and every correction (`/o#…`,
+  the same OTP door as 04A; a link has a purpose — a CHOICE link never shows results, a RESULT link opens only orders
+  with results and lives `RESULT_LINK_TTL_HOURS` = 720). The clinic's `POST /orders/{id}/resend-link` takes an optional
+  `{"purpose": "CHOICE"|"RESULT"}` (default from the state; the daily caps are shared; a suspended clinic can still
+  resend a RESULT link). `GET|POST /patient/order/abha` asks "Add this report to your ABHA record?" per order and records
+  the answer (time, channel, link + session); with ABDM off nothing is sent (`WAITING_FOR_ABDM`, an
+  `abha.publish_requested` event that does nothing until plan 06). If the lab has no HFR id or the order no ABHA number,
+  the patient is told plainly that the report cannot be added.
+- **Critical results** (design §4.2a): at once — the order is flagged, the ORDERING doctor is texted if they have a
+  login (no patient name, test or value in the text), the sender/clinic get `order.critical_result`, the lab sees "not
+  yet acknowledged". `POST /orders/{id}/critical-alerts/acknowledge` by the ordering doctor, a clinic admin, or the
+  clinic's key / an authorised EHR with `X-Actor-Id`. Not acknowledged within `CRITICAL_ESCALATE_AFTER_MINUTES` (30) —
+  or at once when nothing could reach the doctor — the worker texts every active clinic admin once
+  (`order.critical_escalated`). Orders without a doctor (plan 05) get the lab's plain "contact a doctor today" text with
+  the lab's phone instead.
+- **Webhooks** gain `order.report_added`, `order.report_corrected`, `order.critical_result`,
+  `order.critical_acknowledged`, `order.critical_escalated`, `order.recollection_requested` with `report_id`,
+  `report_version`, `report_final`, `report_critical`, `corrects_report_id`, `tests_reported`, `tests_total` — never a
+  value, unit, flag of a test, or name.
+- **Timers:** escalation (above); a sample with no complete report for `ORDER_RESULT_STALL_AFTER_HOURS` (168) → clinic
+  flag `REPORT_OVERDUE`, a `STALL_ALERT` event (reason `NO_REPORT_IN_TIME`, to the lab too), the patient told; never a
+  cancel.
+- **Usage for plan 07:** ORDER_COMPLETED = the one STATUS_CHANGED event to COMPLETED per order
+  (`app.results.service.completed_orders`); corrections never count.
+- **Operator checks:** `python -m app.cli storage-check` (reachable, ciphertext at rest, anonymous read and listing
+  refused) and `python -m app.cli report-object-check FILE_ID` (the stored object is not the PDF and decrypts to it).
+
+**Not built yet:** the web app dashboards (plan WEB), family orders (plan 05; the critical-result hook for them
+exists), ABDM publishing (plan 06; agreements wait as `WAITING_FOR_ABDM`), billing (plan 07); a real
+SMS/WhatsApp/email provider; retention jobs (KNOWN-BUGS NB-004); editing a doctor's registration (add a new record and
+deactivate the old one).
 
 ## Public endpoints and the proxy
 These routes have no authentication and **must** be rate-limited by the reverse proxy, per client address as
@@ -188,17 +242,20 @@ the proxy itself sees it (never `X-Forwarded-For` supplied by the client), with 
 `POST /api/v1/public/sign-up`, `GET|POST /api/v1/public/invites/{token}`,
 `GET|POST /api/v1/public/api-key-claims/{token}`, `POST /api/v1/auth/otp/request`, `POST /api/v1/auth/otp/verify`,
 and since plan 04A `POST /api/v1/patient-links/peek|otp|verify` (the
-`/api/v1/patient/*` routes need a patient token). Keep `/ready` off the public proxy. The app's own limits are database-backed
+`/api/v1/patient/*` routes need a patient token), and since plan 04B `GET /api/v1/files/{token}` (a report download:
+the short-lived token IS the credential — the proxy must also **not log the path** of `/api/v1/files/*`).
+The upload route `POST /api/v1/lab/orders/{id}/report-files` needs the proxy's body limit raised to 25 MiB for that path
+only. Keep `/ready` off the public proxy. The app's own limits are database-backed
 and keyed on the protected destination (3 OTP requests per number per 15 minutes, 10 per day; 3 sign-ups per
 destination per day; 100 public sign-ups per hour overall). No proxy exists yet (no hosting).
 
 ## Where secrets live (one folder each; every `.env` is git-ignored)
 | File | Read by | Holds |
 |---|---|---|
-| `.env` (repository root) | docker compose → PostgreSQL | the database's own three passwords |
-| `backend/.env` | API, worker, CLI | `ENVIRONMENT`, the **app-role** URL, the PII and audit-reference keys |
+| `.env` (repository root) | docker compose → PostgreSQL, MinIO | the database's own three passwords; MinIO's root credentials and the two restricted users' keys (plan 04B) |
+| `backend/.env` | API, worker, CLI | `ENVIRONMENT`, the **app-role** URL, the PII and audit-reference keys, the **restricted** MinIO user (`STORAGE_*`) |
 | `backend/alembic/.env` | migrations only | the **owner-role** URL |
-| `backend/tests/.env` | test suite only | the two `*_test` database URLs |
+| `backend/tests/.env` | test suite only | the two `*_test` database URLs; the test bucket and its restricted user (`TEST_STORAGE_*`) |
 
 Each has a `.env.example` next to it. The API and worker never see the owner URL or the database
 passwords; outside local/test they refuse to start if those are in their environment.
@@ -210,6 +267,7 @@ Prerequisites on the host: Docker, Python 3.12, `uv`, and for the live check `ps
 for f in .env backend/.env backend/alembic/.env backend/tests/.env; do cp "$f.example" "$f"; done
 # fill in every value (key commands are in backend/.env.example)
 docker compose up -d postgres              # first start creates both roles and both databases
+docker compose up -d minio && docker compose run --rm minio-init   # private buckets + restricted users (re-runnable)
 cd backend
 uv venv .venv --python 3.12 && uv pip install -e ".[dev]" --python .venv/bin/python
 .venv/bin/alembic upgrade head             # reads backend/alembic/.env; runs as network_owner
@@ -222,6 +280,7 @@ strings); the app writes timestamped access lines with route templates only.
 ```bash
 .venv/bin/uvicorn app.main:create_app --factory --host 127.0.0.1 --port 8300 --no-access-log 2>&1 | tee api.log
 .venv/bin/python -m app.outbox.worker      # second terminal: outbox, webhook dispatcher and order timers
+.venv/bin/python -m app.cli storage-check  # MinIO reachable, ciphertext at rest, anonymous read + listing refused
 ```
 On startup the API checks which database role it is connected as and refuses to run as the owner,
 a superuser, or any role that can create objects or owns tables. Request bodies over 1 MB are refused (413).
@@ -255,7 +314,12 @@ OPERATOR_KEY=... API_LOG=api.log ../scripts/verify/foundation-check.sh
 OPERATOR_KEY=... API_LOG=api.log WORKER_LOG=worker.log ../scripts/verify/members-join-check.sh
 OPERATOR_KEY=... API_LOG=api.log WORKER_LOG=worker.log ../scripts/verify/catalogue-check.sh
 OPERATOR_KEY=... API_LOG=api.log WORKER_LOG=worker.log ../scripts/verify/orders-check.sh   # starts its own receiver
+# results: start the API with CRITICAL_ESCALATE_AFTER_MINUTES=0.5 and the worker with TIMER_SWEEP_SECONDS=5
+# (environment variables of those two processes only) so the escalation step completes within a minute:
+OPERATOR_KEY=... API_LOG=api.log WORKER_LOG=worker.log ../scripts/verify/results-check.sh
 ```
+The suite also needs the local MinIO (`docker compose up -d minio` + `minio-init`): report files go to the real test
+bucket, never to mocks.
 Stop the API and worker after a live check (DONT-DO #16). Their command lines use RELATIVE paths
 (`.venv/bin/python .venv/bin/uvicorn …`), so stop them by PID (`lsof -ti tcp:8300`, and the worker's PID after checking
 its working directory is this `backend/`), not by an absolute-path pattern.
