@@ -78,7 +78,7 @@ async def test_otp_request_does_identical_work_for_known_and_unknown_numbers(cli
     await make_user(member_key.member_id)
     states, bodies = [], []
     for phone in ("9000000101", "9000000999"):  # the first has an account, the second does not
-        await owner_conn.execute(text("TRUNCATE otp_challenges, outbox_events"))
+        await owner_conn.execute(text("TRUNCATE otp_challenges, outbox_events CASCADE"))
         r = await client.post("/api/v1/auth/otp/request", json={"phone": phone})
         assert r.status_code == 202
         bodies.append(r.json())

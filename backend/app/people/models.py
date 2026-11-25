@@ -75,6 +75,10 @@ class User(Base):
 class OtpPurpose(enum.StrEnum):
     SIGN_IN = "SIGN_IN"
     EMAIL_CONFIRM = "EMAIL_CONFIRM"
+    #: Plan 04A: a patient opens ONE order through its link (code to the order's phone).
+    ORDER_ACCESS = "ORDER_ACCESS"
+    #: Plan 04A: a lab redeems a "decide later" code; the patient reads this code to the lab.
+    ORDER_CODE_AT_LAB = "ORDER_CODE_AT_LAB"
 
 
 class Membership(Base):
@@ -132,8 +136,23 @@ class OtpChallenge(Base):
     consumed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_now,
                                                  server_default=text("now()"))
+    #: Plan 04A: the order a patient code is for, the link it was asked through, and the lab that asked (code at lab).
+    order_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("orders.id", ondelete="RESTRICT"),
+                                                       nullable=True)
+    patient_link_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("patient_links.id", ondelete="RESTRICT"), nullable=True)
+    requested_by_member_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("members.id", ondelete="RESTRICT"), nullable=True)
 
-    __table_args__ = (Index("ix_otp_challenges_destination", "destination_digest", "created_at"),)
+    __table_args__ = (
+        Index("ix_otp_challenges_destination", "destination_digest", "created_at"),
+        Index("ix_otp_challenges_lab", "requested_by_member_id", "created_at"),
+        CheckConstraint("(purpose::text IN ('ORDER_ACCESS', 'ORDER_CODE_AT_LAB')) = (order_id IS NOT NULL)",
+                        name="ck_otp_challenges_order"),
+        CheckConstraint("(purpose::text = 'ORDER_ACCESS') = (patient_link_id IS NOT NULL)", name="ck_otp_challenges_link"),
+        CheckConstraint("(purpose::text = 'ORDER_CODE_AT_LAB') = (requested_by_member_id IS NOT NULL)",
+                        name="ck_otp_challenges_lab"),
+    )
 
 
 class UserSession(Base):

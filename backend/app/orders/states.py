@@ -1,0 +1,185 @@
+"""Order states (design §4.3) and THE transition table.
+
+★ ONE TABLE. ``TRANSITIONS`` is the only list of allowed moves. The database holds the same list in the trigger
+  ``orders_status_guard`` (migration 0029), so a writer that skips this module is refused too;
+  ``tests/test_order_states.py`` proves the two agree on every pair.
+★ DECLINED is a real state (stored, evented, sent by webhook) that immediately moves on to AWAITING_PATIENT_CHOICE in
+  the same transaction: two events, one request.
+★ A patient who moves an order away from a lab that has not accepted it yet (or a lab that became unavailable) goes
+  SENT → AWAITING_PATIENT_CHOICE → SENT: the old lab is told it lost the order, the new one receives it.
+★ Plan 04B drives SAMPLE_COLLECTED/IN_TESTING → REPORT_READY → COMPLETED through ``service.transition`` (the hook).
+"""
+
+from __future__ import annotations
+
+import enum
+
+from app.errors import ApiError
+
+
+class OrderStatus(enum.StrEnum):
+    AWAITING_PATIENT_CHOICE = "AWAITING_PATIENT_CHOICE"
+    AWAITING_PATIENT_CONFIRMATION = "AWAITING_PATIENT_CONFIRMATION"
+    SENT = "SENT"
+    ACCEPTED = "ACCEPTED"
+    DECLINED = "DECLINED"
+    SAMPLE_COLLECTED = "SAMPLE_COLLECTED"
+    IN_TESTING = "IN_TESTING"
+    REPORT_READY = "REPORT_READY"
+    COMPLETED = "COMPLETED"
+    CANCELLED = "CANCELLED"
+    EXPIRED = "EXPIRED"
+
+
+S = OrderStatus
+
+TRANSITIONS: dict[OrderStatus, frozenset[OrderStatus]] = {
+    S.AWAITING_PATIENT_CHOICE: frozenset({S.SENT, S.CANCELLED, S.EXPIRED}),
+    # "Decide later" from a doctor's suggestion: the patient declined it for now → choice.
+    S.AWAITING_PATIENT_CONFIRMATION: frozenset({S.SENT, S.AWAITING_PATIENT_CHOICE, S.CANCELLED, S.EXPIRED}),
+    # → AWAITING_PATIENT_CHOICE: the patient moves the order before the lab accepted it, or the lab became unavailable.
+    S.SENT: frozenset({S.ACCEPTED, S.DECLINED, S.AWAITING_PATIENT_CHOICE, S.CANCELLED}),
+    S.ACCEPTED: frozenset({S.SAMPLE_COLLECTED, S.CANCELLED}),
+    S.DECLINED: frozenset({S.AWAITING_PATIENT_CHOICE}),
+    # A lab may report without a separate "in testing" step (plan 04B).
+    S.SAMPLE_COLLECTED: frozenset({S.IN_TESTING, S.REPORT_READY}),
+    S.IN_TESTING: frozenset({S.REPORT_READY}),
+    S.REPORT_READY: frozenset({S.COMPLETED}),
+    S.COMPLETED: frozenset(),
+    S.CANCELLED: frozenset(),
+    S.EXPIRED: frozenset(),
+}
+
+#: The states an order may START in (creation).
+INITIAL = frozenset({S.AWAITING_PATIENT_CHOICE, S.AWAITING_PATIENT_CONFIRMATION, S.SENT})
+#: Cancel: doctor/staff/patient/sender app, any time before SAMPLE_COLLECTED (design §4.1).
+CANCELLABLE = frozenset(s for s, targets in TRANSITIONS.items() if S.CANCELLED in targets)
+TERMINAL = frozenset(s for s, targets in TRANSITIONS.items() if not targets)
+#: Waiting for the patient (reminder and expiry timers apply).
+AWAITING = frozenset({S.AWAITING_PATIENT_CHOICE, S.AWAITING_PATIENT_CONFIRMATION})
+#: The order is at a lab (it has a current lab, a chooser and a send).
+AT_LAB = frozenset({S.SENT, S.ACCEPTED, S.SAMPLE_COLLECTED, S.IN_TESTING, S.REPORT_READY, S.COMPLETED})
+#: The patient may still choose or change the lab (a lab that has not accepted can be left).
+PATIENT_MAY_CHOOSE = frozenset({S.AWAITING_PATIENT_CHOICE, S.AWAITING_PATIENT_CONFIRMATION, S.SENT})
+
+
+def check_transition(current: OrderStatus, target: OrderStatus) -> None:
+    if target not in TRANSITIONS[OrderStatus(current)]:
+        raise ApiError(409, "ORDER_STATE_CONFLICT",
+                       f"An order that is {OrderStatus(current).value} cannot become {target.value}", None)
+
+
+def trigger_sql() -> str:
+    """The same table as a PL/pgSQL CASE, for the migration (generated here so the two cannot drift)."""
+    branches = []
+    for source, targets in TRANSITIONS.items():
+        allowed = ", ".join(f"'{t.value}'" for t in sorted(targets))
+        # A terminal state allows nothing: "IN ()" is a syntax error and "IN (NULL)" is NULL — which an IF NOT treats
+        # as "allowed". Write false.
+        branches.append(f"WHEN '{source.value}' THEN " + (f"NEW.status::text IN ({allowed})" if allowed else "false"))
+    return "CASE OLD.status::text " + " ".join(branches) + " ELSE false END"
+
+
+class ChoiceMode(enum.StrEnum):
+    PATIENT_CHOSE_IN_CLINIC = "PATIENT_CHOSE_IN_CLINIC"   # ① staff record the lab the patient named
+    DOCTOR_PRESELECTED = "DOCTOR_PRESELECTED"             # ② the doctor suggests; the patient agrees or changes
+    ASK_PATIENT = "ASK_PATIENT"                           # ③ the patient chooses through the link
+    PATIENT_CODE_AT_LAB = "PATIENT_CODE_AT_LAB"           # ③ "decide later": the code redeemed at a lab
+
+
+class ChosenBy(enum.StrEnum):
+    PATIENT = "PATIENT"
+    DOCTOR_WITH_PATIENT_AGREEMENT = "DOCTOR_WITH_PATIENT_AGREEMENT"
+    PATIENT_AT_LAB_WITH_CODE = "PATIENT_AT_LAB_WITH_CODE"
+
+
+class ChoiceEvidence(enum.StrEnum):
+    """What proves the patient's choice or agreement (design §4.4)."""
+    CLINIC_RECORDED_PATIENT_CHOICE = "CLINIC_RECORDED_PATIENT_CHOICE"        # ① the signed-in staff / declared actor
+    CLINIC_RECORDED_PATIENT_AGREEMENT = "CLINIC_RECORDED_PATIENT_AGREEMENT"  # ②a the "patient agreed" tick
+    PATIENT_LINK_OTP = "PATIENT_LINK_OTP"                                    # ②b/③ the patient, link + OTP
+    LAB_CODE_OTP = "LAB_CODE_OTP"                                            # code + the patient's OTP at the lab
+
+
+#: (choice mode, chosen by, evidence) combinations a send may have — the database CHECK ``ck_order_sends_choice``.
+ALLOWED_CHOICES = frozenset({
+    (ChoiceMode.PATIENT_CHOSE_IN_CLINIC, ChosenBy.PATIENT, ChoiceEvidence.CLINIC_RECORDED_PATIENT_CHOICE),
+    (ChoiceMode.DOCTOR_PRESELECTED, ChosenBy.DOCTOR_WITH_PATIENT_AGREEMENT,
+     ChoiceEvidence.CLINIC_RECORDED_PATIENT_AGREEMENT),
+    (ChoiceMode.DOCTOR_PRESELECTED, ChosenBy.DOCTOR_WITH_PATIENT_AGREEMENT, ChoiceEvidence.PATIENT_LINK_OTP),
+    (ChoiceMode.DOCTOR_PRESELECTED, ChosenBy.PATIENT, ChoiceEvidence.PATIENT_LINK_OTP),
+    (ChoiceMode.ASK_PATIENT, ChosenBy.PATIENT, ChoiceEvidence.PATIENT_LINK_OTP),
+    (ChoiceMode.PATIENT_CODE_AT_LAB, ChosenBy.PATIENT_AT_LAB_WITH_CODE, ChoiceEvidence.LAB_CODE_OTP),
+})
+
+
+def choice_check_sql() -> str:
+    rows = " OR ".join(f"(choice_mode = '{m.value}' AND chosen_by = '{b.value}' AND evidence = '{e.value}')"
+                       for m, b, e in sorted(ALLOWED_CHOICES))
+    return (f"({rows}) AND ((evidence IN ('PATIENT_LINK_OTP', 'LAB_CODE_OTP')) = (evidence_ref IS NOT NULL))")
+
+
+class Urgency(enum.StrEnum):
+    ROUTINE = "ROUTINE"
+    URGENT = "URGENT"
+
+
+class Sex(enum.StrEnum):
+    FEMALE = "FEMALE"
+    MALE = "MALE"
+    OTHER = "OTHER"
+
+
+class Door(enum.StrEnum):
+    API = "API"                  # an API key
+    DASHBOARD = "DASHBOARD"      # a signed-in dashboard user
+    PATIENT_LINK = "PATIENT_LINK"
+    SYSTEM = "SYSTEM"            # the worker (timers, unavailable labs)
+
+
+class EventKind(enum.StrEnum):
+    STATUS_CHANGED = "STATUS_CHANGED"
+    REMINDER_SENT = "REMINDER_SENT"
+    NOT_ACCEPTED_ALERT = "NOT_ACCEPTED_ALERT"
+    CODE_ISSUED = "CODE_ISSUED"
+
+
+class EventReason(enum.StrEnum):
+    LAB_DECLINED = "LAB_DECLINED"
+    PATIENT_CHANGED_LAB = "PATIENT_CHANGED_LAB"
+    LAB_UNAVAILABLE = "LAB_UNAVAILABLE"
+    DECIDED_LATER = "DECIDED_LATER"
+    CANCELLED_BY_SENDER = "CANCELLED_BY_SENDER"
+    CANCELLED_BY_PATIENT = "CANCELLED_BY_PATIENT"
+    NO_CHOICE_IN_TIME = "NO_CHOICE_IN_TIME"
+    NOT_ACCEPTED_IN_TIME = "NOT_ACCEPTED_IN_TIME"
+
+
+class SendEnd(enum.StrEnum):
+    """Why an order stopped being at a lab before the lab finished it."""
+    DECLINED = "DECLINED"
+    PATIENT_CHANGED_LAB = "PATIENT_CHANGED_LAB"
+    LAB_UNAVAILABLE = "LAB_UNAVAILABLE"
+    CANCELLED = "CANCELLED"
+
+
+class DeclineReason(enum.StrEnum):
+    TEST_NOT_AVAILABLE = "TEST_NOT_AVAILABLE"
+    NO_CAPACITY = "NO_CAPACITY"
+    CANNOT_COLLECT_SAMPLE = "CANNOT_COLLECT_SAMPLE"
+    OTHER = "OTHER"
+
+
+class CancelReason(enum.StrEnum):
+    PATIENT_REQUEST = "PATIENT_REQUEST"
+    ORDERED_IN_ERROR = "ORDERED_IN_ERROR"
+    DUPLICATE = "DUPLICATE"
+    OTHER = "OTHER"
+
+
+class Attention(enum.StrEnum):
+    """Why an order needs the clinic's attention (shown on its list; the web plan draws the banner)."""
+    AWAITING_PATIENT_TOO_LONG = "AWAITING_PATIENT_TOO_LONG"
+    NOT_ACCEPTED_IN_TIME = "NOT_ACCEPTED_IN_TIME"
+    LAB_DECLINED = "LAB_DECLINED"
+    LAB_UNAVAILABLE = "LAB_UNAVAILABLE"

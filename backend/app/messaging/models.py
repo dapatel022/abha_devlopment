@@ -30,6 +30,14 @@ class MessageTemplate(enum.StrEnum):
     KEY_CLAIM = "KEY_CLAIM"
     CONTACT_CHANGE = "CONTACT_CHANGE"
     DOCTOR_RELINK = "DOCTOR_RELINK"
+    # ---- plan 04A: messages to patients about one order (fixed texts: app/messaging/templates.py)
+    ORDER_LINK = "ORDER_LINK"                  # choose / confirm a lab (link)
+    ORDER_SENT = "ORDER_SENT"                  # your tests were sent to <lab> (link to see or cancel)
+    ORDER_REMINDER = "ORDER_REMINDER"          # still waiting for your choice (new link)
+    ORDER_CHOOSE_AGAIN = "ORDER_CHOOSE_AGAIN"  # the lab declined / is unavailable / has not accepted (link)
+    ORDER_CODE = "ORDER_CODE"                  # your "decide later" code
+    ORDER_CANCELLED = "ORDER_CANCELLED"        # the clinic cancelled the order (no link)
+    ORDER_EXPIRED = "ORDER_EXPIRED"            # no lab was chosen in time (no link)
 
 
 class MessageStatus(enum.StrEnum):
@@ -55,6 +63,9 @@ class OutgoingMessage(Base):
                                                   default=MessageStatus.QUEUED, server_default="QUEUED")
     provider: Mapped[str | None] = mapped_column(String(40), nullable=True)
     delivered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    #: Plan 04A (carry-forward "purge live tokens/OTPs"): set when a body that carried a live link, code or OTP was
+    #: replaced by a fixed marker (after delivery by a real provider; after MESSAGE_SECRET_RETENTION_HOURS in capture).
+    redacted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False,
                                                  default=lambda: datetime.now(timezone.utc),
                                                  server_default=text("now()"))

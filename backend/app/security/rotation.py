@@ -63,6 +63,9 @@ PROTECTED_TABLES: tuple[ProtectedTable, ...] = (
     ProtectedTable("outgoing_messages", (ProtectedValue("destination", "channel"),),
                    encrypted_only=("body_encrypted",)),
     ProtectedTable("otp_challenges", (ProtectedValue("destination", "channel"),)),
+    # Plan 04A: the order's phone (links and OTPs go there) and the patient's ABHA number.
+    ProtectedTable("orders", (ProtectedValue("phone", "phone"),)),
+    ProtectedTable("patients", (ProtectedValue("abha", "abha"),)),
 )
 
 

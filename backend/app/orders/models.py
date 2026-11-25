@@ -1,0 +1,347 @@
+"""Orders (plan 04A): patients per sender, orders, their tests, every send to a lab with its price snapshot, the
+append-only order history, and the patient's link and short session.
+
+★ PATIENT DATA. A patient's name, birth date/age and sex live ONLY in ``patients``; the order's phone (where OTPs and
+  links go) and the ABHA number are protected values (digest + Fernet + mask + key fingerprints, rotated by
+  ``app/security/rotation.py``). Nothing here is copied into logs, audit details, outbox or webhook payloads.
+★ A PATIENT RECORD BELONGS TO ITS SENDER (design §7.5): ``patients.owner_member_id`` is the member whose credential
+  placed the order; ``sender_ref`` is that member's own reference. Records of different senders are never joined by
+  phone or name (only a verified ABHA may join them, plan 06).
+★ HISTORY. ``order_events`` is append-only (trigger + no UPDATE/DELETE grant), one row per change with a per-order
+  sequence number (``orders.event_seq`` is the last one used, incremented under the order's row lock).
+★ Nothing is deleted by the service (no DELETE grant on any table here).
+"""
+
+from __future__ import annotations
+
+import uuid
+from datetime import date, datetime, timezone
+
+from sqlalchemy import (
+    Boolean,
+    CheckConstraint,
+    Date,
+    DateTime,
+    ForeignKey,
+    Index,
+    Integer,
+    PrimaryKeyConstraint,
+    SmallInteger,
+    String,
+    Text,
+    UniqueConstraint,
+    text,
+)
+from sqlalchemy import Enum as SAEnum
+from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy.orm import Mapped, mapped_column
+
+from app.db import Base
+from app.members.models import MemberKind
+from app.orders.states import (
+    Attention,
+    CancelReason,
+    ChoiceEvidence,
+    ChoiceMode,
+    ChosenBy,
+    DeclineReason,
+    Door,
+    EventKind,
+    EventReason,
+    OrderStatus,
+    SendEnd,
+    Sex,
+    Urgency,
+    choice_check_sql,
+)
+
+#: The order's clinical note: free text for the lab (newlines allowed). Never logged, never in a payload.
+NOTE_MAX = 2000
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _id() -> Mapped[uuid.UUID]:
+    return mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4,
+                         server_default=text("gen_random_uuid()"))
+
+
+def _member_fk(nullable: bool = False) -> Mapped:
+    return mapped_column(UUID(as_uuid=True), ForeignKey("members.id", ondelete="RESTRICT"), nullable=nullable)
+
+
+def _enum(cls, name: str, nullable: bool = False) -> Mapped:
+    return mapped_column(SAEnum(cls, name=name), nullable=nullable)
+
+
+def _created() -> Mapped[datetime]:
+    return mapped_column(DateTime(timezone=True), nullable=False, default=_now, server_default=text("now()"))
+
+
+class Patient(Base):
+    __tablename__ = "patients"
+
+    id: Mapped[uuid.UUID] = _id()
+    owner_member_id: Mapped[uuid.UUID] = _member_fk()
+    #: The sender's own patient reference (optional). Refused if it looks like a phone, ABHA or Aadhaar number.
+    sender_ref: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    full_name: Mapped[str] = mapped_column(String(120), nullable=False)
+    birth_date: Mapped[date | None] = mapped_column(Date, nullable=True)
+    #: When only an age is known: the age and when it was given.
+    age_years: Mapped[int | None] = mapped_column(SmallInteger, nullable=True)
+    age_recorded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True,
+                                                             server_default=text("now()"))
+    sex: Mapped[Sex] = _enum(Sex, "patient_sex")
+    # ---- ABHA number (optional), protected exactly like plan 01's crypto; verification is plan 06.
+    abha_digest: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    abha_encrypted: Mapped[str | None] = mapped_column(Text, nullable=True)
+    abha_mask: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    abha_checksum_valid: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    abha_verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    hmac_key_fp: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    enc_key_fp: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    created_at: Mapped[datetime] = _created()
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_now,
+                                                 onupdate=_now, server_default=text("now()"))
+
+    __table_args__ = (
+        CheckConstraint("(birth_date IS NULL) <> (age_years IS NULL)", name="ck_patients_birth_date_or_age"),
+        CheckConstraint("age_years IS NULL OR age_years BETWEEN 0 AND 130", name="ck_patients_age_range"),
+        CheckConstraint("(abha_digest IS NULL) = (abha_encrypted IS NULL) AND (abha_digest IS NULL) = "
+                        "(abha_mask IS NULL) AND (abha_digest IS NULL) = (abha_checksum_valid IS NULL)",
+                        name="ck_patients_abha_complete"),
+        CheckConstraint("abha_digest IS NULL OR (hmac_key_fp IS NOT NULL AND enc_key_fp IS NOT NULL)",
+                        name="ck_patients_protected_fp"),
+        Index("uq_patients_owner_ref", "owner_member_id", "sender_ref", unique=True,
+              postgresql_where=text("sender_ref IS NOT NULL")),
+        Index("ix_patients_owner", "owner_member_id"),
+        Index("ix_patients_abha_digest", "abha_digest"),
+    )
+
+
+class Order(Base):
+    __tablename__ = "orders"
+
+    id: Mapped[uuid.UUID] = _id()
+    #: The member whose credential placed the order (a clinic, or an app acting for one).
+    sender_member_id: Mapped[uuid.UUID] = _member_fk()
+    sender_kind: Mapped[MemberKind] = _enum(MemberKind, "member_kind")
+    #: The clinic the order is from (= sender for clinic orders; the authorising clinic for an EHR/EMR app;
+    #: NULL for a family app's order, plan 05).
+    clinic_member_id: Mapped[uuid.UUID | None] = _member_fk(nullable=True)
+    doctor_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("doctors.id",
+                                                                                       ondelete="RESTRICT"),
+                                                        nullable=True)
+    patient_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("patients.id", ondelete="RESTRICT"),
+                                                  nullable=False)
+    door: Mapped[Door] = _enum(Door, "order_door")
+    entered_by_actor_type: Mapped[str] = mapped_column(String(16), nullable=False)
+    #: Signed-in user id, the API key's declared actor, or ``key:<id>`` (audit.actor_handle).
+    entered_by: Mapped[str] = mapped_column(String(128), nullable=False)
+    entered_by_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="RESTRICT"), nullable=True)
+    entered_by_key_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("api_keys.id", ondelete="RESTRICT"), nullable=True)
+    urgency: Mapped[Urgency] = _enum(Urgency, "order_urgency")
+    clinical_note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # ---- the order's phone: where the patient's link and OTPs go (protected)
+    phone_digest: Mapped[str] = mapped_column(String(64), nullable=False)
+    phone_encrypted: Mapped[str] = mapped_column(Text, nullable=False)
+    phone_mask: Mapped[str] = mapped_column(String(16), nullable=False)
+    hmac_key_fp: Mapped[str] = mapped_column(String(16), nullable=False)
+    enc_key_fp: Mapped[str] = mapped_column(String(16), nullable=False)
+    # ---- state
+    status: Mapped[OrderStatus] = _enum(OrderStatus, "order_status")
+    #: Written by the DATABASE clock (DONT-DO #30): timers compare it with now().
+    status_changed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False,
+                                                        server_default=text("now()"))
+    event_seq: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default=text("0"))
+    # ---- the lab choice (design §4.4)
+    choice_mode: Mapped[ChoiceMode] = _enum(ChoiceMode, "order_choice_mode")
+    chosen_by: Mapped[ChosenBy | None] = _enum(ChosenBy, "order_chosen_by", nullable=True)
+    chosen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    suggested_lab_member_id: Mapped[uuid.UUID | None] = _member_fk(nullable=True)
+    lab_member_id: Mapped[uuid.UUID | None] = _member_fk(nullable=True)
+    #: The current (latest) send; no foreign key (order_sends points back here).
+    current_send_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    # ---- what needs the clinic's attention, and timer stamps (reset when the status changes)
+    attention: Mapped[Attention | None] = _enum(Attention, "order_attention", nullable=True)
+    reminded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    not_accepted_alerted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # ---- "decide later" code: only its SHA-256 is stored; live only while AWAITING_PATIENT_CHOICE
+    code_digest: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    code_issued_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    cancel_reason: Mapped[CancelReason | None] = _enum(CancelReason, "order_cancel_reason", nullable=True)
+    created_at: Mapped[datetime] = _created()
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_now,
+                                                 onupdate=_now, server_default=text("now()"))
+
+    __table_args__ = (
+        CheckConstraint("sender_kind IN ('CLINIC', 'APP')", name="ck_orders_sender_kind"),
+        CheckConstraint("sender_kind <> 'CLINIC' OR (clinic_member_id = sender_member_id AND doctor_id IS NOT NULL)",
+                        name="ck_orders_clinic_has_doctor"),
+        CheckConstraint("sender_kind <> 'APP' OR ((clinic_member_id IS NULL) = (doctor_id IS NULL))",
+                        name="ck_orders_app_clinic_and_doctor"),
+        CheckConstraint("choice_mode <> 'DOCTOR_PRESELECTED' OR (doctor_id IS NOT NULL "
+                        "AND suggested_lab_member_id IS NOT NULL)", name="ck_orders_preselection"),
+        CheckConstraint("status NOT IN ('SENT', 'ACCEPTED', 'SAMPLE_COLLECTED', 'IN_TESTING', 'REPORT_READY', "
+                        "'COMPLETED') OR (lab_member_id IS NOT NULL AND chosen_by IS NOT NULL "
+                        "AND current_send_id IS NOT NULL)", name="ck_orders_sent_has_lab"),
+        CheckConstraint("code_digest IS NULL OR status = 'AWAITING_PATIENT_CHOICE'", name="ck_orders_code_live"),
+        CheckConstraint(f"char_length(clinical_note) <= {NOTE_MAX}", name="ck_orders_note_length"),
+        CheckConstraint("event_seq >= 0", name="ck_orders_event_seq"),
+        Index("uq_orders_code_digest", "code_digest", unique=True, postgresql_where=text("code_digest IS NOT NULL")),
+        Index("ix_orders_clinic_created", "clinic_member_id", "created_at"),
+        Index("ix_orders_sender_created", "sender_member_id", "created_at"),
+        Index("ix_orders_doctor_created", "doctor_id", "created_at"),
+        Index("ix_orders_lab_status", "lab_member_id", "status"),
+        Index("ix_orders_status_changed", "status", "status_changed_at"),
+        Index("ix_orders_patient", "patient_id"),
+    )
+
+
+class OrderItem(Base):
+    """The catalogue tests on an order (fixed at creation)."""
+    __tablename__ = "order_items"
+
+    order_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("orders.id", ondelete="RESTRICT"),
+                                                nullable=False)
+    test_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True),
+                                               ForeignKey("catalogue_tests.id", ondelete="RESTRICT"), nullable=False)
+    position: Mapped[int] = mapped_column(SmallInteger, nullable=False)
+
+    __table_args__ = (PrimaryKeyConstraint("order_id", "test_id", name="pk_order_items"),
+                      UniqueConstraint("order_id", "position", name="uq_order_items_position"))
+
+
+class OrderSend(Base):
+    """One sending of the order to one lab: who chose it, how, on what evidence, and the price at that moment."""
+    __tablename__ = "order_sends"
+
+    id: Mapped[uuid.UUID] = _id()
+    order_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("orders.id", ondelete="RESTRICT"),
+                                                nullable=False)
+    seq_no: Mapped[int] = mapped_column(SmallInteger, nullable=False)
+    lab_member_id: Mapped[uuid.UUID] = _member_fk()
+    choice_mode: Mapped[ChoiceMode] = _enum(ChoiceMode, "order_choice_mode")
+    chosen_by: Mapped[ChosenBy] = _enum(ChosenBy, "order_chosen_by")
+    evidence: Mapped[ChoiceEvidence] = _enum(ChoiceEvidence, "order_choice_evidence")
+    #: Who gave the evidence: API_KEY / DASHBOARD_USER (clinic staff, lab staff) or PATIENT_LINK.
+    evidence_actor_type: Mapped[str] = mapped_column(String(16), nullable=False)
+    evidence_actor: Mapped[str] = mapped_column(String(128), nullable=False)
+    #: The patient link (link choices) or the OTP challenge (code at the lab) that proves it.
+    evidence_ref: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    total_price_paise: Mapped[int] = mapped_column(Integer, nullable=False)
+    sent_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=text("now()"))
+    ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    end_reason: Mapped[SendEnd | None] = _enum(SendEnd, "order_send_end", nullable=True)
+    decline_reason: Mapped[DeclineReason | None] = _enum(DeclineReason, "order_decline_reason", nullable=True)
+    #: The lab's own words when declining (shown to the clinic; never logged, never in a payload).
+    decline_note: Mapped[str | None] = mapped_column(String(500), nullable=True)
+
+    __table_args__ = (
+        UniqueConstraint("order_id", "seq_no", name="uq_order_sends_seq"),
+        CheckConstraint("total_price_paise > 0", name="ck_order_sends_total"),
+        CheckConstraint("(ended_at IS NULL) = (end_reason IS NULL)", name="ck_order_sends_end"),
+        CheckConstraint("decline_reason IS NULL OR end_reason = 'DECLINED'", name="ck_order_sends_decline"),
+        #: "No silent auto-send" in the database: only the combinations in states.ALLOWED_CHOICES.
+        CheckConstraint(choice_check_sql(), name="ck_order_sends_choice"),
+        Index("ix_order_sends_lab", "lab_member_id", "sent_at"),
+    )
+
+
+class OrderSendPrice(Base):
+    """The lab's own price for each test at the moment the order was SENT (prices change daily; no history table)."""
+    __tablename__ = "order_send_prices"
+
+    send_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("order_sends.id", ondelete="RESTRICT"),
+                                               nullable=False)
+    test_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True),
+                                               ForeignKey("catalogue_tests.id", ondelete="RESTRICT"), nullable=False)
+    price_paise: Mapped[int] = mapped_column(Integer, nullable=False)
+
+    __table_args__ = (PrimaryKeyConstraint("send_id", "test_id", name="pk_order_send_prices"),
+                      CheckConstraint("price_paise > 0", name="ck_order_send_prices_positive"))
+
+
+class OrderEvent(Base):
+    """One change in an order's life: who, when, through which door. Append-only."""
+    __tablename__ = "order_events"
+
+    id: Mapped[uuid.UUID] = _id()
+    order_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("orders.id", ondelete="RESTRICT"),
+                                                nullable=False)
+    seq: Mapped[int] = mapped_column(Integer, nullable=False)
+    kind: Mapped[EventKind] = _enum(EventKind, "order_event_kind")
+    from_status: Mapped[OrderStatus | None] = _enum(OrderStatus, "order_status", nullable=True)
+    to_status: Mapped[OrderStatus] = _enum(OrderStatus, "order_status")
+    reason: Mapped[EventReason | None] = _enum(EventReason, "order_event_reason", nullable=True)
+    send_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    #: The lab this event concerns (the lab of ``send_id``), for scoping and webhooks.
+    lab_member_id: Mapped[uuid.UUID | None] = _member_fk(nullable=True)
+    actor_type: Mapped[str] = mapped_column(String(16), nullable=False)
+    actor: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    actor_member_id: Mapped[uuid.UUID | None] = _member_fk(nullable=True)
+    door: Mapped[Door] = _enum(Door, "order_door")
+    #: Set by the database clock on insert (trigger).
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False,
+                                                 server_default=text("now()"))
+
+    __table_args__ = (
+        UniqueConstraint("order_id", "seq", name="uq_order_events_seq"),
+        CheckConstraint("seq > 0", name="ck_order_events_seq"),
+        Index("ix_order_events_created", "created_at"),
+    )
+
+
+class PatientLink(Base):
+    """A link sent to the order's phone. It opens ONE order, and only after an OTP to that phone (design §7.4–7.5).
+    Only the SHA-256 of the token is stored; the newest link of an order revokes the older ones."""
+    __tablename__ = "patient_links"
+
+    id: Mapped[uuid.UUID] = _id()
+    order_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("orders.id", ondelete="RESTRICT"),
+                                                nullable=False)
+    token_hash: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_opened_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = _created()
+
+    __table_args__ = (Index("ix_patient_links_order", "order_id"),)
+
+
+class PatientSession(Base):
+    """What a correct OTP on a link buys: a short session for THAT order only (``X-Patient-Token``)."""
+    __tablename__ = "patient_sessions"
+
+    id: Mapped[uuid.UUID] = _id()
+    link_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("patient_links.id",
+                                                                              ondelete="RESTRICT"), nullable=False)
+    order_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("orders.id", ondelete="RESTRICT"),
+                                                nullable=False)
+    challenge_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True),
+                                                    ForeignKey("otp_challenges.id", ondelete="RESTRICT"),
+                                                    nullable=False)
+    token_hash: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = _created()
+
+    __table_args__ = (Index("ix_patient_sessions_order", "order_id"),)
+
+
+class OrderCodeAttempt(Base):
+    """Every "decide later" code a lab typed, found or not — the per-lab rate limit counts these (a lab cannot probe
+    codes faster than ``ORDER_CODE_REQUESTS_PER_LAB_PER_HOUR``)."""
+    __tablename__ = "order_code_attempts"
+
+    id: Mapped[uuid.UUID] = _id()
+    lab_member_id: Mapped[uuid.UUID] = _member_fk()
+    found: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False,
+                                                 server_default=text("now()"))
+
+    __table_args__ = (Index("ix_order_code_attempts_lab", "lab_member_id", "created_at"),)

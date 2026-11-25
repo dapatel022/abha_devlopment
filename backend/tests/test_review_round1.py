@@ -230,6 +230,16 @@ APP_ROLE_ALLOWLIST = {
     "lab_test_offers": {"SELECT", "INSERT", "UPDATE"},
     "pincode_centroids": {"SELECT", "INSERT", "UPDATE"},  # reference data, reloaded by the CLI
     "doctor_lab_shortlist": {"SELECT", "INSERT", "UPDATE"},
+    # Plan 04A: nothing deleted; history and price snapshots never rewritten.
+    "patients": {"SELECT", "INSERT", "UPDATE"},
+    "orders": {"SELECT", "INSERT", "UPDATE"},
+    "order_items": {"SELECT", "INSERT"},
+    "order_sends": {"SELECT", "INSERT", "UPDATE"},  # a send is ENDED (declined, moved, cancelled), never removed
+    "order_send_prices": {"SELECT", "INSERT"},
+    "order_events": {"SELECT", "INSERT"},  # append-only (trigger as well)
+    "patient_links": {"SELECT", "INSERT", "UPDATE"},
+    "patient_sessions": {"SELECT", "INSERT", "UPDATE"},
+    "order_code_attempts": {"SELECT", "INSERT"},
 }
 
 
