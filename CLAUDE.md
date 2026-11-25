@@ -42,17 +42,20 @@ doctor and the patient, and — if the patient agrees — into the patient's ABH
   channel is never exercised); proxy rate limits (no proxy); email OTP in the LIVE check (API tests only); retention
   jobs (not built, NB-004); Linux/hosting; webhook DNS names that resolve to internal addresses (plan 04 delivery-time
   check); behaviour under host overload (NB-006).
-- **2026-11-25: Plan 03 (catalogue and lab list) built; review rounds 1–2 fixed (no Critical), awaiting round 3** — `docs/superpowers/plans/2026-11-25-plan-03-catalogue-and-lab-list.md`.
-  **Tested:** 747 automated tests against real PostgreSQL (run twice after round 2), ruff clean; live checks
-  `catalogue-check.sh` (16 steps), `members-join-check.sh` (26) and `foundation-check.sh` (14) passed against the
-  running API + worker; neutrality tests shown to FAIL when the order is sabotaged (name, join date) — before review round 1 the join-date
-  sabotage was missed by 1 of 3 seeds (only the static ORDER BY check caught it); after strengthening, both are caught
-  by all 3 seeds and the static check. 63 LOINC codes
-  verified in seed v1 + 3 in v2 = 66 (LOINC 2.83 via the HL7 terminology server + NLM table; loinc.org itself refused
-  automated access), 6 null.
+- **2026-11-25: Plan 03 (catalogue and lab list) DONE** — 3 review rounds × 3 reviewers, no Critical left.
+  Plan: `docs/superpowers/plans/2026-11-25-plan-03-catalogue-and-lab-list.md`; ledger
+  `.superpowers/sdd/2026-11-25-plan-03-catalogue/progress.md`.
+  **Tested:** 758 automated tests against real PostgreSQL (run twice), ruff clean; live checks `catalogue-check.sh`
+  (16 steps), `members-join-check.sh` (26) and `foundation-check.sh` (14) passed against the running API + worker.
+  Catalogue seed v2: 72 entries, 66 LOINC codes verified (LOINC 2.83 via the HL7 terminology server + NLM table;
+  loinc.org itself refused automated access), 6 without a code on purpose. Neutrality: property tests over generated
+  labs + column guards + a static ORDER BY check; deliberate sabotage (sort by name, join date) is caught — before
+  round 1 the join-date sabotage was missed by 1 of 3 seeds; now all seeds and the static check catch both.
   Plan-02 follow-up fixed (doctor re-link to another phone needs the operator).
   **NOT tested:** the web app (not built); orders (plan 04 — the neutrality test has no real order count yet); the full
-  India Post pincode file (only the 19-pincode seed was loaded); performance with thousands of labs; Linux hosting.
+  India Post pincode file (only the 19-pincode seed is loaded); performance at thousands of labs on real hosting; Linux.
+  **Before plan 04, read** the plan-03 sections of `plan-01-carry-forward.md` (one list code path, COMPONENT_IN_PANEL /
+  PANELS_OVERLAP at order creation, price snapshot, upload content checks, lock order, mode ②/③ marks).
 - **No ABDM sandbox access yet** — the owner's company applies for it. Steps that need ABDM wait for it.
 - Copying from `../online-clinic/abha-identity-service` and `pharmacy-network-service` is now allowed **as the
   approved design lists** (read only there; copy, never link).
