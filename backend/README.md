@@ -14,7 +14,8 @@ Design: `docs/superpowers/specs/2026-11-23-lab-order-network-design.md`.
   ABHA numbers/addresses, Aadhaar and phone-shaped values; people appear only as keyed references
   under their own `AUDIT_REF_KEY`.
 - Members (clinic, lab, app) and per-member API keys; the key decides what a caller can see.
-- Operator API: create/list members, issue/revoke keys. Member API: `GET /api/v1/members/me`.
+- Operator API: create/list members, authorise a key (sent as a one-time claim link to the member, never shown
+  to the operator, since plan 02 round 2), revoke keys. Member API: `GET /api/v1/members/me`.
 - Transactional outbox and a worker process with leases, handler timeouts and retry with backoff.
 - Unexpected errors are logged by class name, SQLSTATE and code location only — never messages or values.
 
@@ -52,9 +53,13 @@ Design: `docs/superpowers/specs/2026-11-23-lab-order-network-design.md`.
   pending) issue/list/revoke their own keys (`/members/me/api-keys`, at most `MAX_ACTIVE_KEYS_PER_MEMBER` = 10
   active). The operator NEVER sees a member key: `POST /admin/members/{id}/api-keys` (and `/api-key-claims`)
   sends a one-time 48-hour claim link to the member's confirmed contact and returns only the claim id and expiry.
-  Claim links die when the contact changes or is revoked. Operator keys are made only by the CLI.
+  Claim links die when the contact changes or is revoked; no new key (claim or self-service) for 72 hours after a
+  contact change (`KEY_CLAIM_COOLDOWN_AFTER_CONTACT_CHANGE_HOURS`), and the old contact is told. Operator keys are
+  made only by the CLI.
 - **Doctors and logins:** one person is at most one doctor per clinic; a join form's "I am this doctor" waits for
-  the person's acceptance; admins and the operator can unlink (`…/doctors/{id}/unlink`). Authorised apps list a
+  the person's acceptance; admins and the operator can unlink (`…/doctors/{id}/unlink`). An admin can link THEMSELVES
+  only to a doctor record that never had a login; re-linking goes through a DOCTOR staff invite to the doctor's phone.
+  Every link and unlink is audited with how it happened (`via`). Authorised apps list a
   clinic's active approved doctors (`GET /members/me/authorised-clinics/{clinic_id}/doctors`, no phones).
 - **Live answers, never stored flags:** lab "can receive orders" (§7.3) and "sendable" for clinics, doctors
   and apps (§7.2), as functions and as a SQL clause for plan 03's lab list.

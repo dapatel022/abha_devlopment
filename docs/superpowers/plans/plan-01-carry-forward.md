@@ -13,7 +13,7 @@ left for a later plan, or needs the owner's decision. **Read this before writing
    (`MemberOnboardingCaller`). Every other member route requires APPROVED by default (`MemberCaller`).
    Confirm this onboarding rule.
 
-## Obligations for plan 02 (members join) — STATUS 2026-11-24: built (awaiting review)
+## Obligations for plan 02 (members join) — STATUS 2026-11-25: DONE (built, 3 review rounds fixed)
 Owner decisions 1–2 above were ruled as R-01/R-02 (`release-1-progress.md`). Status split, typed payloads,
 Idempotency-Key, professional/facility ids kept out of payloads, and the rotation script are built and tested.
 The proxy item is documented (`backend/README.md`, "Public endpoints and the proxy") but no proxy exists yet:
@@ -88,4 +88,43 @@ it moves to "Deployment" below.
   by whoever types it first at join (owner to confirm).
 - **Keys:** email digests use `PII_HMAC_KEY`; the confirmed-email unique index must be rebuilt in the same rotation
   run (check `rotation.py` before the first real rotation). Migration 0017's downgrade is lossy (refused by the guard).
+
+### Added by plan 02 review round 3 (2026-11-25, final)
+
+#### Obligations for the web plan (dashboard and public pages)
+- **Acting membership (P-06):** a person with more than one membership picks one; every request sends
+  `X-Membership-Id` for it.
+- **Pending memberships:** a screen to accept or decline each membership awaiting the person
+  (`/auth/pending-memberships/{id}/accept|decline`); signing in never accepts.
+- **Email:** the confirmation flow (`/auth/email/confirmation-request`, `/auth/email/confirm`); an unconfirmed email
+  cannot sign in.
+- **Session length (P-07):** sessions last a fixed 12 hours. Decide the idle timeout against the 30-minute
+  critical-alert acknowledgement (a doctor must not be signed out mid-alert, nor a shared screen left open).
+- **Operator decision screens:** send the `profile_version` they show; show `reverification_fields` and, for a held
+  webhook/ABDM change, the approved value → the pending value side by side.
+- **Lab location:** set by map pin or pincode lookup, never by typing coordinates.
+- **Key-claim page** (`/claim-key/{token}`): shows the key once, with "store it now"; a used or expired link says so.
+- **"Accredited"** shown only from `nabl_verified_at` (operator-checked), never from `nabl_number`.
+- **Opening hours:** overnight hours (closes before opens) need a clear entry and display.
+- **Status messages to members:** approve / reject / suspend / re-verification needed, and a nudge to switch
+  "accepting orders" on after approval (deferred from round 2: no message is sent today).
+
+#### Plan 03 (lab list)
+- A lab with **no priced tests is incomplete and is not listed** (design §7.2).
+- The neutrality test includes `member_invites.nominated_by_member_id` (who nominated a lab never affects its order).
+
+#### Plan 04 (orders) — explicit
+- Order creation opens itself to CLINIC_STAFF and DOCTOR with `@write_roles(...)` (the global guard otherwise allows
+  only admins/operator for sessions) and checks **sendability at send time**, not at form load.
+- **Idempotency-Key is mandatory** on order creation.
+- **Doctor identity (R3-3):** an order "in the doctor's name" records the doctor id. "The doctor sees all orders in
+  their name" and acknowledging a critical alert **as the doctor** must come from a DOCTOR membership, or from an
+  admin self-link that passed the never-linked rule (`members.service.doctor_for_caller`). Re-linking a doctor that
+  had a login only through a DOCTOR staff invite to the doctor's own phone.
+- Decide what a suspended clinic or app may still see (doctor list, existing orders).
+- Decide what happens to orders SENT but not yet accepted when a lab is suspended or flagged for re-verification.
+
+#### Before approving any real lab (owner decision)
+- Clinical establishment registration differs by state: some states use other schemes, some none. Add a
+  registration **type** and a "not required in my state" option (with the operator's evidence) before real labs.
 

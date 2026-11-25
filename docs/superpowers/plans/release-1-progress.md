@@ -31,7 +31,7 @@ Branch: `release-1` (from `main` @ ca8e3d6 = plan 01).
 | Plan | Step | Status |
 |---|---|---|
 | 01 | Foundation | DONE (committed ca8e3d6) |
-| 02 | Members join | review rounds 1–2 fixed, awaiting round 3 (597 tests ×2 green; `members-join-check.sh` 25 steps + `foundation-check.sh` 14 steps passed 2026-11-25) |
+| 02 | Members join | DONE — 3 review rounds (634 tests ×2 green; `members-join-check.sh` 26 steps + `foundation-check.sh` 14 steps passed 2026-11-25) |
 | 03 | Catalogue and lab list | — |
 | 04 | Doctor order → lab → result | — |
 | 05 | Family-ordered tests | — |

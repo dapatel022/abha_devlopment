@@ -374,7 +374,7 @@ migration `0012_invites.py`, `tests/test_joining.py`; modify `app/config.py`, `a
   `NOT_APPROVED`, `CHANNEL_NOT_CONFIRMED`, `NOT_ACCEPTING_ORDERS`, `SUSPENDED`, `DOCTOR_NOT_APPROVED`,
   `DOCTOR_NOT_IN_CLINIC`, `APP_NOT_AUTHORISED`, `NOT_A_CLINIC`.
 - `lab_can_receive(member) -> Eligibility` (§7.3: approved, channel confirmed, accepting, not suspended — computed,
-  never stored); `lab_can_receive_clause() -> ColumnElement[bool]` (the same four checks as SQL, for plan 03's list);
+  never stored); `lab_can_receive_clause() -> ColumnElement[bool]` (the same checks as SQL — the spec's four plus no re-verification pending — for plan 03's list);
   `member_may_start_new_business(member) -> Eligibility`; `async sendability(db, *, sender: Member, clinic_id: UUID |
   None, doctor_id: UUID | None) -> Eligibility` (§7.2: clinic approved, not suspended, channel confirmed; doctor
   approved, active, in that clinic; APP sender approved + not suspended + active authorisation from the clinic —
@@ -490,10 +490,10 @@ release-1-progress.md` (plan 02 → "built, awaiting review"), `plan-01-carry-fo
 - **P-03 Evidence is document METADATA only** (name, type, size, optional sha256) until object storage arrives in
   plan 04. — §10 puts files in encrypted object storage, which is plan 04 work. — Cost if wrong: operator approvals
   in the ecosystem phase rest on a described document, not a stored file.
-- **P-04 No secondary contact and no contact-change flow in plan 02.** The confirmed channel is the member's only
+- [SUPERSEDED by round-1 V-I4 (operator contact change, confirmed by the NEW destination) and round-2/3 R2-I1/R3-2 (old contact warned, key cooling-off)] **P-04 No secondary contact and no contact-change flow in plan 02.** The confirmed channel is the member's only
   contact; re-invites go to the destination on record (pharmacy rule). — avoids an unconfirmed second channel and an
   operator-redirectable link. — Cost if wrong: a member that changes phone number needs a new invite by the operator.
-- **P-05 APP members get no dashboard users.** — §3: the APP door is "API only"; no APP role exists in §7.4.
+- [SUPERSEDED in part by round-1 V-I3 and round-2 R2-I1: still no APP dashboard users, but keys come through one-time claim links to the member's contact, never through the operator] **P-05 APP members get no dashboard users.** — §3: the APP door is "API only"; no APP role exists in §7.4.
   — Cost if wrong: an app company manages its key only through the operator.
 - **P-06 `X-Membership-Id` selects which of a person's memberships a dashboard request acts as**; it can only pick
   among the signed-in user's own active memberships (never widens scope). Required only when the person has >1.
@@ -506,7 +506,7 @@ release-1-progress.md` (plan 02 → "built, awaiting review"), `plan-01-carry-fo
 - **P-09 OTP request limits are counted per protected destination digest, identically for known and unknown
   numbers** (unknown numbers get a challenge row that can never verify). — no user enumeration, no forwarded-header
   trust. — Cost if wrong: an attacker can exhaust one person's OTP allowance for 15 minutes.
-- **P-10 Changing identity-bearing details after approval returns the member (or doctor) to PENDING.** — copied from
+- [SUPERSEDED by round-1 V-C1: a re-verification marker, not a return to PENDING] **P-10 Changing identity-bearing details after approval returns the member (or doctor) to PENDING.** — copied from
   the pharmacy service: an approval must describe the details that exist. — Cost if wrong: a lab that fixes an
   address typo stops receiving orders until the operator re-approves.
 - **P-11 Phone numbers: Indian mobiles only** (10 digits starting 6–9, stored as +91…). — release 1 is India-only;
@@ -515,7 +515,7 @@ release-1-progress.md` (plan 02 → "built, awaiting review"), `plan-01-carry-fo
   data of staff; one rule is easier to keep. — Cost if wrong: a little more code.
 - **P-13 Nominations may name a LAB or a CLINIC only and create no preference of any kind.** — §7.1 example; §5
   neutrality. — Cost if wrong: an app cannot nominate another app.
-- **P-14 (security review 2026-11-24) Changing `webhook_url` or `abdm_client_id` resets an APPROVED member to
+- [SUPERSEDED by round-1 V-C1 and round-2 R2-I5: the new value is held as pending, sets the re-verification marker, and is applied only by the operator's approval] **P-14 (security review 2026-11-24) Changing `webhook_url` or `abdm_client_id` resets an APPROVED member to
   PENDING**, like every other identity-bearing field. — webhooks will carry order and result data; a new destination
   must be re-approved before any data goes there. Chosen over "pending URL awaiting approval" because it reuses the
   one identity-change rule (P-10). — Cost if wrong: an app that rotates its webhook host stops being sendable until

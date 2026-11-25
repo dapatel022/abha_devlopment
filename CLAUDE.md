@@ -24,22 +24,24 @@ doctor and the patient, and — if the patient agrees — into the patient's ABH
   Committed as ca8e3d6. **Before each new plan, read `docs/superpowers/plans/plan-01-carry-forward.md`**
   (obligations, incl. those added by plan 02) and `.claude/agent-memory/shared/KNOWN-BUGS.md`. Secrets are split
   by folder (`.env`, `backend/.env`, `backend/alembic/.env`, `backend/tests/.env`).
-- **2026-11-24/25: Plan 02 (members join) built; review rounds 1 and 2 fixed, awaiting round-3 review** —
-  `docs/superpowers/plans/2026-11-24-plan-02-members-join.md` (rulings P-01..P-21; round-1/round-2 rulings in the
-  ledger `.superpowers/sdd/2026-11-24-plan-02-members-join/progress.md`; R-01/R-02 in `release-1-progress.md`).
-  **Tested:** 597 automated tests against real PostgreSQL, run twice (both 597 passed), ruff clean: status split,
-  typed payloads, Idempotency-Key (per membership), India profiles, doctors (deactivate, link-me, unlink, one doctor
-  per person per clinic), evidence, version-checked decisions (every decision bumps the version), invites/sign-up/
-  staff invites/contact change (old contact warned, re-verification)/key-claim links (die with the contact; need
-  good standing), phone-OTP and confirmed-email-OTP sign-in through the API, explicit acceptance of pending
-  memberships (doctor link waits for it), held webhook changes, operator verification, can-receive/sendable incl.
-  negatives produced through the API, app authorisations and the app's view of a clinic's doctors, self-service keys
-  (capped), key rotation, app-wide write guard. **The operator never receives a member key** (the old raw-key route
-  now sends a claim link). Live checks `scripts/verify/members-join-check.sh` (25 steps) and `foundation-check.sh`
-  (14 steps, now taking its key through a claim link) both PASSED against a fresh API + worker on 2026-11-25.
-  **NOT tested:** the web app (not built); a real SMS/WhatsApp/email provider (local capture only); proxy rate limits
-  (no proxy); email OTP in the LIVE check (API tests only); retention jobs (not built, NB-004); Linux/hosting;
-  webhook DNS names that resolve to internal addresses (plan 04); behaviour under host overload (NB-006).
+- **2026-11-25: Plan 02 (members join) DONE — built, 3 review rounds fixed** —
+  `docs/superpowers/plans/2026-11-24-plan-02-members-join.md` (rulings P-01..P-21, superseded ones marked; round 1–3
+  rulings in the ledger `.superpowers/sdd/2026-11-24-plan-02-members-join/progress.md`; R-01/R-02 in
+  `release-1-progress.md`). **Before plan 03, read the round-3 sections of `plan-01-carry-forward.md`** (web-plan,
+  plan 03 and plan 04 obligations) and KNOWN-BUGS NB-007/NB-008.
+  **Tested:** 634 automated tests against real PostgreSQL, run twice (both 634 passed), ruff clean: status split,
+  typed payloads, Idempotency-Key, India profiles, doctors (one per person per clinic; self-link only on a never-linked
+  record, enforced by a DB constraint; concurrent links → 409; every link/unlink audited), version-checked decisions,
+  invites/sign-up/staff invites, contact change (old contact warned twice, re-verification, 72-hour key cooling-off),
+  key-claim links (operator never sees a key), phone-OTP and confirmed-email-OTP sign-in, explicit acceptance of
+  pending memberships, held webhook changes, webhook host checks (IDNA, embedded IPv4, reserved names), sendability
+  negatives through the API, app authorisations and the app's doctor list, key cap, key rotation, write guard, outbox due times on the database clock (fixed flaky runs, NB-009). Live
+  checks `scripts/verify/members-join-check.sh` (26 steps) and `foundation-check.sh` (14 steps) both PASSED against a
+  fresh API + worker on 2026-11-25.
+  **NOT tested:** the web app (not built); a real SMS, WhatsApp or email provider (local capture only; the WhatsApp
+  channel is never exercised); proxy rate limits (no proxy); email OTP in the LIVE check (API tests only); retention
+  jobs (not built, NB-004); Linux/hosting; webhook DNS names that resolve to internal addresses (plan 04 delivery-time
+  check); behaviour under host overload (NB-006).
 - **No ABDM sandbox access yet** — the owner's company applies for it. Steps that need ABDM wait for it.
 - Copying from `../online-clinic/abha-identity-service` and `pharmacy-network-service` is now allowed **as the
   approved design lists** (read only there; copy, never link).

@@ -15,7 +15,7 @@ Needs an owner-run retention job (with the outbox DONE-row job, plan-01 carry-fo
 
 ## NB-005 — Dev database leftovers from plan 02's live check (2026-11-24, updated 2026-11-25)
 Each run of `members-join-check.sh` leaves an approved test lab, a test clinic with one doctor, a test EHR app with
-its claimed key and authorisation, their users, and a revoked operator key (all "… – TEST ONLY"). Four runs so far.
+its claimed key and authorisation, their users, and a revoked operator key (all "… – TEST ONLY"). Seven runs so far (rounds 1–3).
 Since 2026-11-25 `foundation-check.sh` also leaves an approved test app ("Foundation Check EHR – TEST ONLY") with a
 revoked key, and the live check revokes its app's contact channel (step 21).
 Harmless test data; reset the dev volume before real data (as NB-003).
@@ -23,3 +23,25 @@ Harmless test data; reset the dev volume before real data (as NB-003).
 ## NB-006 — Shared host overload stalls the database (2026-11-24)
 With other projects' containers running, host load reached 336–500 and even `SELECT 1` hung for over 30 minutes.
 Not a code fault, but suite and live-check timings from this machine are not performance evidence.
+
+## NB-007 — The operator cannot refuse a held change except by suspending (2026-11-25, plan 02 review round 3)
+A held webhook/ABDM change or another identity change sets the re-verification marker. The operator can APPROVE it
+(applies the pending values) but cannot REJECT it: REJECT works only from PENDING. Today the only way to stop a bad
+change is to suspend the member. Needs a "refuse the change" decision (clear the pending values and the marker,
+audited) before real members.
+
+## NB-008 — Accepted insider risk: one trusted operator acting alone (2026-11-25, review round 3, ruling R3-2)
+An operator can move a member's contact to a number they hold, confirm it, re-approve, and — after the 72-hour
+cooling-off (`KEY_CLAIM_COOLDOWN_AFTER_CONTACT_CHANGE_HOURS`) — collect a new API key. The real member is warned at
+its old contact twice (when the change is requested and when it completes) with "call the network if this was not
+you". Accepted for the ecosystem phase (the operator is the owner). Fix in the hosting phase: a **two-person rule**
+for contact changes and re-approvals.
+
+
+## NB-009 — Flaky sign-in tests: the outbox mixed two clocks (2026-11-25, plan 02 review round 3) — FIXED
+Runs failed nondeterministically (5, then 20 tests, all inside the `sign_in` test helper: no OTP message yet). Cause:
+`outbox_events.available_at` was stamped by the Python (host) clock while the worker asks
+`available_at <= now()` on the DATABASE clock (Docker VM). When the VM clock trails the host, a new event is "not yet
+due"; the live worker catches up a moment later, but the tests' one-shot `run_once()` found nothing. Fixed: the
+database stamps `available_at` (server default only); test `test_outbox_due_time_comes_from_the_database_clock`.
+Separate from NB-006 (overload timeouts), which also struck the same evening (load 198).

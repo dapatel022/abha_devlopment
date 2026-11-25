@@ -153,3 +153,28 @@ describe a different system; copy one here only when it has actually applied to 
 ## 26. A "does this look like an IP" pattern that also matches real domain names (2026-11-25)
 - **What:** `[0-9a-fx.]+` matches `face1.be`; treating a failed parse as "internal" refused real webhook domains.
 - **Instead:** let `socket.inet_aton` decide; whatever it cannot parse is a DNS name (checked at delivery, plan 04).
+
+## 27. Check-then-write against a unique index without handling the race (2026-11-25, plan 02 review round 3)
+- **What:** "is this person already another doctor here?" was checked, then the link written. Two concurrent link-me
+  calls both passed the check; the second hit the unique index → 500.
+- **Instead:** the check is for a good message; the write runs in `begin_nested()` and the unique violation becomes a
+  409 (`members.service.link_login`, the one place a doctor gets a login). Look for the same pattern on every write
+  guarded by a unique index.
+
+## 28. A safety rule that relies on every writer setting a field (2026-11-25, review round 3)
+- **What:** "an admin may self-link only to a doctor that never had a login" read `first_login_linked_at`; a login
+  written without it (a probe's SQL) slipped past.
+- **Instead:** put the invariant in the database (`ck_doctors_login_has_first_link`).
+
+## 29. Validating a URL host as typed instead of as the client will resolve it (2026-11-25, review round 3)
+- **What:** `127。0。0。1` (ideographic dots) and `[64:ff9b::a9fe:a9fe]` passed; HTTP clients normalise the first to
+  127.0.0.1, and Python calls the NAT64 range "global".
+- **Instead:** IDNA-normalise first (refuse if it fails), then check; refuse IPv6 ranges that embed IPv4; refuse
+  reserved private suffixes (.internal, .local, .home.arpa).
+
+## 30. Comparing a host-clock timestamp with the database clock (2026-11-25, review round 3)
+- **What:** the outbox stamped `available_at` in Python and the worker compared it with PostgreSQL `now()`. With
+  Docker the database runs in a VM whose clock can trail the host: "due now" events looked future → flaky tests.
+- **Instead:** a value compared with `func.now()` is written with `func.now()` (or a server default). Expiries far in
+  the future (OTP 5 min, sessions, invites) tolerate sub-second skew; "due now" comparisons do not.
+
