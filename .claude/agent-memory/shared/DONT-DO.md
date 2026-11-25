@@ -188,3 +188,12 @@ describe a different system; copy one here only when it has actually applied to 
 - **Instead:** when an identity was already bound to a person, re-binding it compares with that person
   (`doctors.previous_user_id`, digest/user-id match) or needs a party other than the requester (the operator), and
   tells the previous holder. Check at issue AND at redemption (under the row lock).
+
+## 32. A second, looser gate for READING what a first gate protects (2026-11-25, plan 03)
+- **What:** the shortlist routes resolved "whose shortlist" with `shortlist.resolve_doctor` (a doctor may name only
+  themselves), but the lab list's marks had their own small rule that fell through to "any doctor of this clinic"
+  when a signed-in doctor named a colleague.
+- **Why it broke:** two code paths answered the same question ("may this caller see doctor X's shortlist?"), and the
+  read-only one was written as a convenience.
+- **Instead:** one function decides access to a resource; every route that reveals any part of it (marks, counts,
+  flags) calls that function. Look for "derived" views (marks, badges, counts) of protected data.

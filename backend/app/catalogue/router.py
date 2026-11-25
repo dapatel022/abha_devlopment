@@ -147,21 +147,27 @@ async def lab_list(caller: AnyCaller, db: DbSession,
 
 
 async def shortlist_marks(db, caller, context, doctor_id: uuid.UUID | None) -> set[uuid.UUID] | None:
-    """The lab ids on the asking doctor's shortlist, or None when no doctor is involved. A doctor's own session marks
-    their own; anyone allowed to list for a clinic may name one of that clinic's doctors (staff place orders in the
-    doctor's name). Applied AFTER ordering: a mark never moves an entry."""
+    """The lab ids on the asking doctor's shortlist, or None when no doctor is involved. Applied AFTER ordering: a mark
+    never moves an entry.
+
+    ★ ONE GATE (automated commit review, 2026-11-25): naming a doctor goes through ``shortlist.resolve_doctor`` —
+      the same rule as reading the shortlist itself. A linked doctor naming anyone but themselves → 403
+      NOT_YOUR_DOCTOR_RECORD; staff, admins and the clinic's key only within their own clinic; an EHR/EMR app only
+      for a clinic that authorised it; a family app and the operator never. Without ``doctor_id``, a signed-in
+      doctor sees their own marks; everyone else sees none."""
     from app.catalogue import shortlist
-    from app.errors import ApiError
+    from app.members.models import MemberKind
     from app.members.service import doctor_for_caller
-    if caller.user_id is not None and context.clinic_id is not None:
-        own = await doctor_for_caller(db, caller)
-        if own is not None and doctor_id in (None, own.id):
-            doctor_id = own.id
     if doctor_id is None:
-        return None
-    if context.clinic_id is None:
-        raise ApiError(422, "DOCTOR_NEEDS_CLINIC", "Name the clinic the doctor belongs to", "clinic_id")
-    ref = shortlist.DoctorRef(context.clinic_id, (await shortlist._clinic_doctor(db, context.clinic_id, doctor_id)).id)
+        if caller.user_id is None or caller.member_kind != MemberKind.CLINIC:
+            return None
+        own = await doctor_for_caller(db, caller)
+        if own is None:
+            return None
+        ref = shortlist.DoctorRef(caller.member_id, own.id)
+    else:
+        ref = await shortlist.resolve_doctor(db, caller, doctor_id=doctor_id, clinic_id=context.clinic_id,
+                                             for_write=False)
     return {e.lab_member_id for e in await shortlist.active_entries(db, ref)}
 
 

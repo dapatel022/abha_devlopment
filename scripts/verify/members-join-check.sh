@@ -169,10 +169,15 @@ VERSION=$(version_of "$MEMBER_ID")
 call POST "/api/v1/admin/members/$MEMBER_ID/verification" op "{\"decision\":\"APPROVE\",\"note\":\"State clinical establishment register checked\",\"evidence_ids\":[\"$EVIDENCE_ID\"],\"profile_version\":$VERSION}"
 expect 200; [[ "$(field .verification_status)" == "APPROVED" ]] || fail "not approved"
 
-step "the admin turns 'accepting orders' on; the lab can now receive orders (computed live)"
+step "the admin turns 'accepting orders' on and prices a test; the lab can now receive orders (computed live)"
 call GET /api/v1/members/me/eligibility "bearer:$ADMIN_TOKEN"; expect 200
 [[ "$(field .reasons[0])" == "NOT_ACCEPTING_ORDERS" ]] || fail "expected NOT_ACCEPTING_ORDERS first"
 call PUT /api/v1/members/me/accepting-orders "bearer:$ADMIN_TOKEN" '{"accepting":true}'; expect 200
+call GET /api/v1/members/me/eligibility "bearer:$ADMIN_TOKEN"; expect 200
+# Plan 03: a lab with no priced test is incomplete and cannot receive.
+[[ "$(field '.reasons|join(",")')" == "NO_PRICED_TESTS" ]] || fail "expected NO_PRICED_TESTS only"
+cli load-catalogue --actor "$ACTOR"
+call PUT /api/v1/members/me/tests/CBC "bearer:$ADMIN_TOKEN" '{"price_paise":30000}'; expect 200
 call GET /api/v1/members/me/eligibility "bearer:$ADMIN_TOKEN"; expect 200
 [[ "$(field .can_receive_orders)" == "true" ]] || fail "lab cannot receive"
 

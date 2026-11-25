@@ -168,3 +168,30 @@ async def test_remove_and_per_doctor_scope(client, make_member_key, owner_conn):
     assert (await owner_conn.execute(text(
         "SELECT has_table_privilege('network_app', 'doctor_lab_shortlist', 'DELETE')"))).scalar_one() is False
     assert doc_b_id
+
+
+async def test_list_marks_use_the_same_gate_as_the_shortlist(client, make_member_key, owner_conn, operator_key):
+    """Automated commit review (2026-11-25): the list's marks must not be a side door to a colleague's shortlist.
+    One gate (shortlist.resolve_doctor) for reading marks and for editing."""
+    _near, _mid, far = await _three_labs(client, make_member_key, owner_conn)
+    clinic = await approved_clinic(make_member_key, owner_conn)
+    doc_a_id, doc_a = await doctor_session(client, owner_conn, clinic.member_id, "9000050361", "KA/A")
+    _doc_b_id, doc_b = await doctor_session(client, owner_conn, clinic.member_id, "9000050362", "KA/B")
+    await client.post("/api/v1/lab-shortlist", json={"lab_id": str(far.member_id)}, headers=B(doc_a))
+    params = {"tests": TESTS, "pincode": KORAMANGALA}
+    r = await client.get("/api/v1/lab-list", params={**params, "doctor_id": str(doc_a_id)}, headers=B(doc_b))
+    assert r.status_code == 403 and r.json()["detail"]["code"] == "NOT_YOUR_DOCTOR_RECORD", r.text
+    # Another clinic's key naming this doctor: not found (no cross-clinic reads).
+    other = await approved_clinic(make_member_key, owner_conn, "Other Clinic – TEST ONLY")
+    r = await client.get("/api/v1/lab-list", params={**params, "doctor_id": str(doc_a_id)}, headers=H(other))
+    assert r.status_code == 404
+    # A family app has no doctors; the operator does not read doctors' shortlists.
+    phr = await approved_app(make_member_key, owner_conn, "PHR", "Family App – TEST ONLY")
+    r = await client.get("/api/v1/lab-list", params={**params, "doctor_id": str(doc_a_id)}, headers=H(phr))
+    assert r.status_code == 403
+    r = await client.get("/api/v1/lab-list", params={**params, "doctor_id": str(doc_a_id)},
+                         headers={"X-API-Key": operator_key.raw, "X-Actor-Id": "ops:test"})
+    assert r.status_code == 403
+    # The clinic's own key may name its doctor (its EHR acting for the doctor).
+    marks = await lab_list(client, clinic, doctor_id=str(doc_a_id), **params)
+    assert {i["lab_id"]: i["doctor_shortlisted"] for i in marks["items"]}[str(far.member_id)] is True
