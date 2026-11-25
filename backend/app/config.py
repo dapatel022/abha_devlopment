@@ -32,7 +32,13 @@ from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 BACKEND_ROOT = Path(__file__).resolve().parents[1]
 _HEX_KEY = re.compile(r"[0-9a-f]{64,}")  # used with fullmatch: "$" would accept a trailing newline
-_FORBIDDEN_IN_SERVICE_ENV = ("MIGRATION_DATABASE_URL", "NETWORK_OWNER_PASSWORD", "POSTGRES_PASSWORD")
+#: Plan 04B: MinIO's root credentials are refused like the database owner's (the service uses a restricted user).
+_FORBIDDEN_IN_SERVICE_ENV = ("MIGRATION_DATABASE_URL", "NETWORK_OWNER_PASSWORD", "POSTGRES_PASSWORD", "MINIO_ROOT_USER",
+                             "MINIO_ROOT_PASSWORD")
+
+
+#: The upload route's fixed body ceiling (bytes); REPORT_MAX_BYTES is the configured cap below it.
+UPLOAD_BODY_CEILING = 25 * 1024 * 1024
 
 
 def _env_file() -> Path | None:
@@ -164,6 +170,27 @@ class Settings(BaseSettings):
     #: a real provider's copy is redacted right after delivery).
     MESSAGE_SECRET_RETENTION_HOURS: int = 24
 
+    # ---- plan 04B: results. Report files live in S3-compatible storage (MinIO locally), encrypted by the API before
+    #: they arrive (ruling R4B-2), read only through the API (R4B-3). A restricted storage user, never MinIO's root.
+    STORAGE_ENDPOINT_URL: str | None = None
+    STORAGE_REGION: str = "us-east-1"
+    STORAGE_BUCKET: str | None = None
+    STORAGE_ACCESS_KEY: str | None = None
+    STORAGE_SECRET_KEY: str | None = None
+    STORAGE_TIMEOUT_SECONDS: float = 30
+    #: The largest report PDF accepted (bytes). The upload route's own body ceiling is fixed at 25 MiB above it.
+    REPORT_MAX_BYTES: int = 20 * 1024 * 1024
+    #: How long a download link works after the API issued it (after authorisation).
+    REPORT_LINK_TTL_SECONDS: int = 300
+    #: An uploaded file must be attached to a report by the same lab within this long.
+    REPORT_FILE_ATTACH_HOURS: float = 24
+    #: A patient's RESULT link lives this long (each opening still needs an OTP); the clinic can resend it.
+    RESULT_LINK_TTL_HOURS: int = 720
+    #: Design §4.2a: an unacknowledged critical result goes to the clinic's admins after this long.
+    CRITICAL_ESCALATE_AFTER_MINUTES: float = 30
+    #: SAMPLE_COLLECTED / IN_TESTING / REPORT_READY unchanged this long → clinic flag, patient and lab told (R4B-12).
+    ORDER_RESULT_STALL_AFTER_HOURS: float = 168
+
     DB_POOL_SIZE: int = 5
     DB_MAX_OVERFLOW: int = 5
     DB_POOL_TIMEOUT_SECONDS: int = 5
@@ -226,7 +253,13 @@ class Settings(BaseSettings):
             raise ValueError("AUDIT_REF_KEY must differ from the PII_HMAC keys")
         if self.AUDIT_REF_KEY in self.AUDIT_REF_KEYS_RETIRED:
             raise ValueError("AUDIT_REF_KEY must not also be listed as retired")
+        if self.REPORT_MAX_BYTES > UPLOAD_BODY_CEILING:
+            raise ValueError("REPORT_MAX_BYTES must not exceed the upload route's ceiling (25 MiB)")
         if self.ENVIRONMENT in ("staging", "production"):
+            missing = [n for n in ("STORAGE_ENDPOINT_URL", "STORAGE_BUCKET", "STORAGE_ACCESS_KEY",
+                                   "STORAGE_SECRET_KEY") if not getattr(self, n)]
+            if missing:
+                raise ValueError(f"report storage is not configured: {', '.join(missing)}")
             present = [n for n in _FORBIDDEN_IN_SERVICE_ENV if os.environ.get(n)]
             if present:
                 raise ValueError(f"the service must not run with {', '.join(present)} in its environment")

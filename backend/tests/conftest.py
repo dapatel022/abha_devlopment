@@ -71,6 +71,16 @@ if not is_safe_test_database(TEST_MIGRATION_DATABASE_URL, _REAL_MIGRATION_URL) o
 os.environ["DATABASE_URL"] = TEST_DATABASE_URL
 os.environ["MIGRATION_DATABASE_URL"] = TEST_MIGRATION_DATABASE_URL
 os.environ["ENVIRONMENT"] = "test"
+# Plan 04B: report files go to a REAL MinIO — the test bucket, with its own restricted user (never mocks, never the
+# service's bucket). Missing → stop, like the database.
+for _name in ("ENDPOINT_URL", "BUCKET", "ACCESS_KEY", "SECRET_KEY"):
+    _value = os.environ.get(f"TEST_STORAGE_{_name}") or _test_env.get(f"TEST_STORAGE_{_name}")
+    if not _value:
+        pytest.exit(f"TEST_STORAGE_{_name} must be set (backend/tests/.env); the suite needs the local MinIO",
+                    returncode=2)
+    os.environ[f"STORAGE_{_name}"] = _value
+if not os.environ["STORAGE_BUCKET"].endswith("-test"):
+    pytest.exit("Refusing to run: the test storage bucket must be named *-test", returncode=2)
 os.environ.pop("PII_HMAC_KEY_PREVIOUS", None)
 os.environ.pop("PII_ENCRYPTION_KEY_PREVIOUS", None)
 os.environ.pop("AUDIT_REF_KEYS_RETIRED", None)
