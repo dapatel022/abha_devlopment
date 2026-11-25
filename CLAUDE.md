@@ -43,7 +43,7 @@ doctor and the patient, and — if the patient agrees — into the patient's ABH
   jobs (not built, NB-004); Linux/hosting; webhook DNS names that resolve to internal addresses (plan 04 delivery-time
   check); behaviour under host overload (NB-006).
 - **2026-11-25: Plan 03 (catalogue and lab list) built; review rounds 1–2 fixed (no Critical), awaiting round 3** — `docs/superpowers/plans/2026-11-25-plan-03-catalogue-and-lab-list.md`.
-  **Tested:** 729 automated tests against real PostgreSQL (run twice after round 1), ruff clean; live checks
+  **Tested:** 747 automated tests against real PostgreSQL (run twice after round 2), ruff clean; live checks
   `catalogue-check.sh` (16 steps), `members-join-check.sh` (26) and `foundation-check.sh` (14) passed against the
   running API + worker; neutrality tests shown to FAIL when the order is sabotaged (name, join date) — before review round 1 the join-date
   sabotage was missed by 1 of 3 seeds (only the static ORDER BY check caught it); after strengthening, both are caught
