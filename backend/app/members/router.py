@@ -17,6 +17,7 @@ from app.members.profile import (
     EvidenceCreate,
     EvidenceOut,
     MemberProfileOut,
+    NablVerification,
     SuspendRequest,
     VerificationDecision,
 )
@@ -73,7 +74,8 @@ async def member_detail(member_id: uuid.UUID, caller: OperatorCaller, db: DbSess
     doctors = await service.list_doctors(db, member_id)
     return AdminMemberView(
         profile=MemberProfileOut.of(member, sum(1 for d in doctors if d.is_active)),
-        eligibility=eligibility.summary(member),
+        profile_version=member.profile_version,
+        eligibility=await eligibility.summary(db, member),
         verification_note=member.verification_note, nominated_by_member_id=member.nominated_by_member_id,
         doctors=[DoctorOut.of(d) for d in doctors],
         evidence=[EvidenceOut.model_validate(e) for e in await service.list_evidence(db, member_id)])
@@ -114,3 +116,19 @@ async def unsuspend_member(member_id: uuid.UUID, caller: OperatorCaller, db: DbS
 async def revoke_member_channel(member_id: uuid.UUID, caller: OperatorCaller, db: DbSession):
     """Revocation only. There is deliberately no route that CONFIRMS a channel (design §7.3)."""
     return MemberOut.of(await service.revoke_channel(db, caller, member_id))
+
+
+@router.post("/admin/members/{member_id}/doctors/{doctor_id}/deactivate", **admin, response_model=DoctorOut)
+async def deactivate_doctor(member_id: uuid.UUID, doctor_id: uuid.UUID, caller: OperatorCaller, db: DbSession):
+    return DoctorOut.of(await service.set_doctor_active(db, caller, member_id, doctor_id, False))
+
+
+@router.post("/admin/members/{member_id}/doctors/{doctor_id}/reactivate", **admin, response_model=DoctorOut)
+async def reactivate_doctor(member_id: uuid.UUID, doctor_id: uuid.UUID, caller: OperatorCaller, db: DbSession):
+    return DoctorOut.of(await service.set_doctor_active(db, caller, member_id, doctor_id, True))
+
+
+@router.post("/admin/members/{member_id}/nabl-verification", **admin, response_model=MemberOut)
+async def verify_nabl(member_id: uuid.UUID, body: NablVerification, caller: OperatorCaller, db: DbSession):
+    """The operator checked the NABL certificate; only then does plan 03 show the lab as accredited."""
+    return MemberOut.of(await service.verify_nabl(db, caller, member_id, body))

@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import uuid
 from typing import Annotated
 
 from fastapi import APIRouter, Depends
@@ -52,13 +53,15 @@ async def request_code(body: OtpRequest, db: DbSession):
 async def verify_code(body: OtpVerify, db: DbSession):
     user, session, raw = await service.verify_otp(db, body.challenge_id, body.code)
     return SignedIn(session_token=raw, expires_at=session.expires_at, user=_user(user),
-                    memberships=_memberships(await service.active_memberships(db, user.id)))
+                    memberships=_memberships(await service.active_memberships(db, user.id)),
+                    pending_memberships=_memberships(await service.pending_memberships(db, user.id)))
 
 
 @router.get("/me", response_model=Me)
 async def me(found: SessionDep, db: DbSession):
     _, user = found
-    return Me(user=_user(user), memberships=_memberships(await service.active_memberships(db, user.id)))
+    return Me(user=_user(user), memberships=_memberships(await service.active_memberships(db, user.id)),
+              pending_memberships=_memberships(await service.pending_memberships(db, user.id)))
 
 
 @router.post("/sign-out")
@@ -84,3 +87,20 @@ async def confirm_email(body: EmailConfirm, found: SessionDep, db: DbSession):
     _, user = found
     user = await service.confirm_email(db, user, body.challenge_id, body.code)
     return EmailConfirmed(email_mask=user.email_mask, confirmed=True)
+
+
+@router.post("/pending-memberships/{membership_id}/accept", response_model=MembershipOut)
+@open_to_every_role
+async def accept_membership(membership_id: uuid.UUID, found: SessionDep, db: DbSession):
+    """Someone added you to a member using your phone number; nothing is usable until you accept."""
+    _, user = found
+    await service.decide_pending_membership(db, user, membership_id, accept=True)
+    return next(m for m in _memberships(await service.active_memberships(db, user.id)) if m.id == membership_id)
+
+
+@router.post("/pending-memberships/{membership_id}/decline")
+@open_to_every_role
+async def decline_membership(membership_id: uuid.UUID, found: SessionDep, db: DbSession):
+    _, user = found
+    membership = await service.decide_pending_membership(db, user, membership_id, accept=False)
+    return {"id": str(membership.id), "declined_at": membership.revoked_at.isoformat()}

@@ -101,7 +101,7 @@ async def add_membership(db: AsyncSession, actor: Any, user: User, member: Membe
 
     ``active=False`` when the creating step did not PROVE the person's phone (a join form naming an
     admin phone other than the link's destination; the operator CLI): the membership awaits that
-    person's own phone-OTP sign-in (S-C1(c))."""
+    person's explicit acceptance after a phone-OTP sign-in (S-C1(c) and its follow-up)."""
     role = UserRole(role)
     if (role == UserRole.OPERATOR) != (member is None):
         raise ApiError(422, "ROLE_NOT_FOR_KIND", "OPERATOR is the only role without a member", "role")
@@ -305,19 +305,15 @@ async def _use_code(db: AsyncSession, challenge_id: uuid.UUID, code: str, purpos
 
 async def verify_otp(db: AsyncSession, challenge_id: uuid.UUID, code: str) -> tuple[User, UserSession, str]:
     """Returns ``(user, session, raw session token)``; raises 401 ``OTP_INVALID`` identically for every
-    failure. A PHONE sign-in activates the person's memberships awaiting acceptance (S-C1(c))."""
+    failure."""
     settings = get_settings()
     row = await _use_code(db, challenge_id, code, OtpPurpose.SIGN_IN)
     user = await db.get(User, row.user_id)
-    if user is not None and row.channel == Channel.SMS:
-        pending = (await db.execute(update(Membership).where(
-            Membership.user_id == user.id, Membership.activated_at.is_(None), Membership.revoked_at.is_(None))
-            .values(activated_at=func.now()).returning(Membership.id, Membership.member_id))).all()
-        for membership_id, member_id in pending:
-            await record_for(db, Actor("DASHBOARD_USER", str(user.id)), action="membership.activated",
-                             subject_type="membership", subject_id=membership_id, member_id=member_id,
-                             detail={"membership_id": membership_id})
-    if user is None or not user.is_active or not await active_memberships(db, user.id):
+    # A PHONE sign-in may proceed with only memberships awaiting acceptance, so the person can see and
+    # accept or decline them. It does NOT accept them: that needs an explicit act (review round 1 follow-up).
+    usable = user is not None and user.is_active and bool(await active_memberships(
+        db, user.id, include_pending=row.channel == Channel.SMS))
+    if not usable:
         await db.commit()
         raise _otp_invalid()
     raw = SESSION_PREFIX + secrets.token_urlsafe(32)
@@ -331,6 +327,36 @@ async def verify_otp(db: AsyncSession, challenge_id: uuid.UUID, code: str) -> tu
     await record_for(db, Actor("DASHBOARD_USER", str(user.id)), action="user.signed_in", subject_type="user",
                      subject_id=user.id, detail={"session_id": session.id, "channel": row.channel.value})
     return user, session, raw
+
+
+# =========================================================================== accepting memberships
+
+
+async def pending_memberships(db: AsyncSession, user_id: uuid.UUID) -> list[MembershipView]:
+    active_ids = {m.id for m in await active_memberships(db, user_id)}
+    return [m for m in await active_memberships(db, user_id, include_pending=True) if m.id not in active_ids]
+
+
+async def decide_pending_membership(db: AsyncSession, user: User, membership_id: uuid.UUID,
+                                    accept: bool) -> Membership:
+    """The signed-in person accepts or declines a membership someone else created for their phone number.
+    Scoped to that person AND that membership: nobody else can accept it for them."""
+    membership = (await db.execute(select(Membership).where(
+        Membership.id == membership_id, Membership.user_id == user.id, Membership.activated_at.is_(None),
+        Membership.revoked_at.is_(None)).with_for_update())).scalar_one_or_none()
+    if membership is None or not user.is_active:
+        raise ApiError(404, "MEMBERSHIP_NOT_FOUND", "No membership awaiting your acceptance with this id",
+                       "membership_id")
+    if accept:
+        membership.activated_at = _now()
+    else:
+        membership.revoked_at = _now()
+    await db.flush()
+    await record_for(db, Actor("DASHBOARD_USER", str(user.id)),
+                     action="membership.accepted" if accept else "membership.declined",
+                     subject_type="membership", subject_id=membership.id, member_id=membership.member_id,
+                     detail={"membership_id": membership.id})
+    return membership
 
 
 # =========================================================================== confirming an email

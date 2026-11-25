@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import ipaddress
 import re
 import uuid
 from datetime import datetime
@@ -61,12 +62,27 @@ def _hpr_digits(value: object) -> object:
 HprId = Annotated[str, BeforeValidator(_hpr_digits), StringConstraints(pattern=r"^[0-9]{14}$")]
 
 
+def _internal_host(host: str) -> bool:
+    if host == "localhost" or host.endswith(".localhost"):
+        return True
+    try:
+        ip = ipaddress.ip_address(host.strip("[]"))
+    except ValueError:
+        return False
+    return (ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_reserved
+            or ip.is_unspecified)
+
+
 def _webhook(value: str) -> str:
-    """https only; plain http only to this machine in local/test (the ecosystem simulators).
-    Delivery-time checks against private addresses belong to plan 04 (webhooks)."""
+    """https only; plain http only to this machine in local/test (the ecosystem simulators). Outside
+    local/test, internal addresses written as IP literals or ``localhost`` are refused (review round 1).
+    Plan 04 must re-check the RESOLVED address at delivery time (DNS can point anywhere)."""
     parts = urlsplit(value)
     if parts.username or parts.password or not parts.hostname:
         raise ValueError("must be an https URL without credentials")
+    local = get_settings().ENVIRONMENT in ("local", "test")
+    if not local and _internal_host(parts.hostname):
+        raise ValueError("must not point at an internal address")
     if parts.scheme == "https":
         return value
     if (parts.scheme == "http" and parts.hostname in ("localhost", "127.0.0.1")
@@ -148,13 +164,15 @@ KIND_FIELDS: dict[MemberKind, frozenset[str]] = {
     MemberKind.APP: frozenset({"legal_name", "address", "app_kind", "webhook_url", "abdm_client_id"}),
 }
 
-#: Profile field codes (app.payloads.FieldCode) whose change resets an approval (ruling P-10).
-#: ``webhook_url`` and ``abdm_client_id`` decide WHERE order and result data will be delivered, so a
-#: change to either needs the operator again before any data goes there (security review 2026-11-24,
-#: ruling P-14).
+#: Profile field codes (app.payloads.FieldCode) whose change after approval needs the operator again
+#: (ruling P-10 as amended in review round 1, V-C1: the member keeps its approval for EXISTING work and
+#: only new business waits). ``location`` and ``pincode`` decide list order (§5, V-I1).
 IDENTITY_FIELDS = frozenset({"legal_name", "address_line1", "address_line2", "city", "district", "state", "pincode",
                              "hfr_id", "ce_registration_number", "ce_registration_state", "nabl_number",
-                             "app_kind", "webhook_url", "abdm_client_id"})
+                             "app_kind", "location"})
+#: Where order and result data goes. A change to an APPROVED app is HELD as pending; the approved value
+#: keeps being used until the operator approves the new one (V-C1; replaces ruling P-14).
+HELD_FOR_APPROVAL = ("webhook_url", "abdm_client_id")
 
 #: Column → field code; latitude/longitude are one code ("location").
 _COLUMN_CODES = (("legal_name", "legal_name"), ("address_line1", "address_line1"), ("address_line2", "address_line2"),
@@ -258,6 +276,8 @@ class MemberProfileOut(BaseModel):
     verified_at: datetime | None
     suspended: bool
     suspension_reason: str | None
+    reverification_required: bool
+    reverification_fields: list[str]
     channel_confirmed: bool
     contact: ContactOut | None
     address: AddressOut | None
@@ -266,10 +286,13 @@ class MemberProfileOut(BaseModel):
     location: Location | None = None
     opening_hours: list[OpeningSlot] | None = None
     nabl_number: str | None = None
+    nabl_verified: bool | None = None
     accepting_orders: bool | None = None
     app_kind: AppKind | None = None
     webhook_url: str | None = None
+    pending_webhook_url: str | None = None
     abdm_client_id: str | None = None
+    pending_abdm_client_id: str | None = None
     missing_fields: list[str]
     created_at: datetime
 
@@ -280,6 +303,8 @@ class MemberProfileOut(BaseModel):
             id=m.id, kind=m.kind, legal_name=m.legal_name, verification_status=m.verification_status,
             verified_at=m.verified_at, suspended=m.suspended_at is not None,
             suspension_reason=m.suspension_reason.value if m.suspension_reason else None,
+            reverification_required=m.reverification_required_at is not None,
+            reverification_fields=list(m.reverification_fields or []),
             channel_confirmed=m.channel_confirmed_at is not None,
             contact=ContactOut(channel=m.contact_channel, phone_mask=m.contact_phone_mask,
                                email_mask=m.contact_email_mask) if m.contact_channel else None,
@@ -292,9 +317,12 @@ class MemberProfileOut(BaseModel):
             if lab and m.latitude is not None else None,
             opening_hours=[OpeningSlot(**slot) for slot in m.opening_hours] if lab and m.opening_hours else None,
             nabl_number=m.nabl_number if lab else None,
+            nabl_verified=(m.nabl_verified_at is not None) if lab else None,
             accepting_orders=m.accepting_orders if lab else None,
             app_kind=m.app_kind if app else None, webhook_url=m.webhook_url if app else None,
+            pending_webhook_url=m.pending_webhook_url if app else None,
             abdm_client_id=m.abdm_client_id if app else None,
+            pending_abdm_client_id=m.pending_abdm_client_id if app else None,
             missing_fields=missing_fields(m, active_doctors), created_at=m.created_at,
         )
 
@@ -363,6 +391,8 @@ class EvidenceOut(BaseModel):
 
 class AdminMemberView(BaseModel):
     profile: MemberProfileOut
+    #: Name this in a verification decision: a decision on details the operator did not see is refused.
+    profile_version: int
     eligibility: dict
     verification_note: str | None
     nominated_by_member_id: uuid.UUID | None
@@ -382,6 +412,13 @@ class VerificationDecision(_In):
     #: What the operator checked (approval) or why it refused. Stored on the row, never in the audit trail.
     note: VerificationNote
     evidence_ids: Annotated[list[uuid.UUID], Field(max_length=20)] = []
+    #: The ``profile_version`` the operator was looking at (review round 1, D-I4).
+    profile_version: int = Field(ge=1)
+
+
+class NablVerification(_In):
+    evidence_ids: Annotated[list[uuid.UUID], Field(min_length=1, max_length=20)]
+    profile_version: int = Field(ge=1)
 
 
 class SuspendRequest(_In):

@@ -26,7 +26,10 @@ Design: `docs/superpowers/specs/2026-11-23-lab-order-network-design.md`.
 - **India profiles** (design §7.2): address + pincode + state (ISO 3166-2:IN), HFR id; labs: clinical
   establishment registration, location, opening hours, NABL, the "accepting orders" switch; apps: kind,
   webhook (https), ABDM client id; clinics: doctors with council registration (+ optional HPR). Changing an
-  identity-bearing field (incl. webhook/ABDM client id) after approval returns the member to PENDING.
+  identity-bearing field (name, address, pincode, location, registrations, HFR, NABL, app kind) after approval
+  sets a re-verification marker: existing work continues, new business waits for the operator. A new webhook
+  URL / ABDM client id is held as pending; the approved one keeps being used until the operator approves.
+  Operator decisions name the `profile_version` they saw (409 if it changed). REJECT only from PENDING.
 - **Evidence** is metadata only (files arrive with object storage, plan 04) and records its source
   (MEMBER/OPERATOR); registry lookups (HFR/HPR) are operator-only.
 - **Joining:** operator invites, nominations by approved members, public sign-up; single-use 14-day links
@@ -34,12 +37,18 @@ Design: `docs/superpowers/specs/2026-11-23-lab-order-network-design.md`.
   channel and creates the first admin. Staff invites by admins; they die if the inviting admin/key is revoked.
 - **People and sign-in:** users (phone/email protected: digest + ciphertext + mask), memberships with roles
   DOCTOR, CLINIC_STAFF, CLINIC_ADMIN, LAB_STAFF, LAB_ADMIN, OPERATOR; phone-OTP sign-in (6 digits, HMAC only,
-  5 minutes, 5 attempts, single use; the worker issues the code so the request reveals nothing); sessions
-  (`ons_…`, SHA-256 only, 12 hours, sign-out). Dashboard sessions are the second door
-  (`Authorization: Bearer`, `X-Membership-Id` to pick a membership), audited as `DASHBOARD_USER`; staff
-  sessions are read-only on member data (writes need an admin role or the member's key).
-- **Operator:** member detail view, evidence, verification with evidence (member and doctor), suspend /
-  unsuspend, channel revoke (never confirm), invite re-issue, app authorisations.
+  5 minutes from issue, 5 attempts, single use; the worker issues the code so the request reveals nothing);
+  email-OTP sign-in only for an email its owner CONFIRMED by code; sessions (`ons_…`, SHA-256 only, 12 hours,
+  sign-out). A membership created for a phone the creating link did not prove (or by the CLI) waits until that
+  person signs in and explicitly accepts it. Dashboard sessions are the second door (`Authorization: Bearer`,
+  `X-Membership-Id` to pick a membership), audited as `DASHBOARD_USER`. App-wide, dashboard writes are
+  admin/operator-only unless a route opts in to more roles; staff and doctors read.
+- **Operator:** member detail view (with `profile_version`), evidence, verification with evidence (member and
+  doctor), NABL check, suspend / unsuspend, channel revoke (never confirm), invite re-issue, contact change (a link
+  to the NEW destination; only its holder confirms), doctor deactivate/reactivate, app authorisations, API-key
+  claim links for apps.
+- **API keys:** admins of approved members issue/list/revoke their own keys (`/members/me/api-keys`); apps
+  collect theirs through a one-time 48-hour claim link the operator never sees.
 - **Live answers, never stored flags:** lab "can receive orders" (§7.3) and "sendable" for clinics, doctors
   and apps (§7.2), as functions and as a SQL clause for plan 03's lab list.
 - **App-acts-for-clinic** authorisations (grant, list, revoke) and a directory of verified apps.
@@ -50,14 +59,14 @@ Design: `docs/superpowers/specs/2026-11-23-lab-order-network-design.md`.
 - **Key rotation** for protected values: `python -m app.cli rotate-pii-keys`.
 
 **Not built yet:** the web app dashboards (plan WEB), catalogue and lab list (plan 03), orders and results
-(plan 04), ABDM, billing; a real SMS/WhatsApp/email provider; retention jobs (KNOWN-BUGS NB-004); doctor
-edits/deactivation; a contact-change flow (ruling P-04).
+(plan 04), ABDM, billing; a real SMS/WhatsApp/email provider; retention jobs (KNOWN-BUGS NB-004); editing a
+doctor's registration (add a new record and deactivate the old one).
 
 ## Public endpoints and the proxy
 These routes have no authentication and **must** be rate-limited by the reverse proxy, per client address as
 the proxy itself sees it (never `X-Forwarded-For` supplied by the client), with a body-size limit:
-`POST /api/v1/public/sign-up`, `GET|POST /api/v1/public/invites/{token}`, `POST /api/v1/auth/otp/request`,
-`POST /api/v1/auth/otp/verify`. Keep `/ready` off the public proxy. The app's own limits are database-backed
+`POST /api/v1/public/sign-up`, `GET|POST /api/v1/public/invites/{token}`,
+`GET|POST /api/v1/public/api-key-claims/{token}`, `POST /api/v1/auth/otp/request`, `POST /api/v1/auth/otp/verify`. Keep `/ready` off the public proxy. The app's own limits are database-backed
 and keyed on the protected destination (3 OTP requests per number per 15 minutes, 10 per day; 3 sign-ups per
 destination per day; 100 public sign-ups per hour overall). No proxy exists yet (no hosting).
 
@@ -117,7 +126,8 @@ Delivery is at-least-once. Failed events are retried with backoff for more than 
 
 ## Test
 ```bash
-.venv/bin/pytest            # needs all four .env files; rebuilds order_network_test from the migrations
+.venv/bin/pytest            # needs all four .env files; rebuilds order_network_test from the migrations;
+                            # refuses to start while another test session holds the test database
 # live checks; API (logging to api.log) and worker (logging to worker.log) running:
 OPERATOR_KEY=... API_LOG=api.log ../scripts/verify/foundation-check.sh
 OPERATOR_KEY=... API_LOG=api.log WORKER_LOG=worker.log ../scripts/verify/members-join-check.sh

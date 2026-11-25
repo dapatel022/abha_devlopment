@@ -28,9 +28,14 @@ from app.idempotency import IdempotencyDep
 from app.joining import service
 from app.joining.models import InvitePurpose
 from app.joining.schemas import (
+    ContactChangeCreate,
     InviteCompleted,
     InviteIssued,
     InvitePeek,
+    KeyClaimCollect,
+    KeyClaimCreate,
+    KeyClaimIssued,
+    KeyClaimPeek,
     MemberInviteCreate,
     NominationCreate,
     PendingStaffInvite,
@@ -39,6 +44,7 @@ from app.joining.schemas import (
     StaffInviteIssued,
 )
 from app.members.models import MemberKind
+from app.members.schemas import ApiKeyIssued
 
 router = APIRouter(prefix="/api/v1")
 admin = {"include_in_schema": False}
@@ -124,6 +130,43 @@ async def complete_invite(token: str, db: DbSession, body: Any = Body(...)):
     """MEMBER_JOIN: the profile (by kind) — confirms the contact channel. STAFF_JOIN: ``{"accept": true}``."""
     invite, member = await service.complete(db, token, body)
     joining_app = invite.purpose == InvitePurpose.MEMBER_JOIN and member.kind == MemberKind.APP
+    next_step = ("NONE" if invite.purpose == InvitePurpose.CONTACT_CHANGE
+                 else "AWAIT_VERIFICATION" if joining_app else "SIGN_IN")
     return InviteCompleted(purpose=invite.purpose.value, member_id=member.id,
-                           channel_confirmed=member.channel_confirmed_at is not None,
-                           next_step="AWAIT_VERIFICATION" if joining_app else "SIGN_IN")
+                           channel_confirmed=member.channel_confirmed_at is not None, next_step=next_step)
+
+
+@router.post("/admin/members/{member_id}/contact-change", **admin, status_code=201, response_model=InviteIssued)
+async def change_contact(member_id: uuid.UUID, body: ContactChangeCreate, caller: OperatorCaller, db: DbSession):
+    """Sends a confirmation link to the NEW destination; nothing changes until its holder confirms."""
+    invite = await service.request_contact_change(db, caller, member_id, body)
+    return _issued(member_id, invite)
+
+
+@router.post("/admin/members/{member_id}/api-key-claims", **admin, status_code=201, response_model=KeyClaimIssued)
+async def issue_key_claim(member_id: uuid.UUID, body: KeyClaimCreate, caller: OperatorCaller, db: DbSession,
+                          idem: IdempotencyDep):
+    """For APP members (no dashboard users): the key is collected by the app through a one-time link
+    sent to its confirmed contact. The operator never sees it."""
+    if (replay := await idem.begin(caller, body)) is not None:
+        return replay
+    invite = await service.issue_key_claim(db, caller, member_id, body.name)
+    return await idem.finish(201, KeyClaimIssued(member_id=member_id, claim_id=invite.id,
+                                                 expires_at=invite.expires_at,
+                                                 destination_mask=invite.destination_mask))
+
+
+@router.get("/public/api-key-claims/{token}", response_model=KeyClaimPeek, tags=["joining"])
+@open_to_every_role
+async def open_key_claim(token: str, db: DbSession):
+    invite, _ = await service.peek(db, token, service.CLAIM_PURPOSES)
+    return KeyClaimPeek(key_name=invite.invitee_name, expires_at=invite.expires_at,
+                        destination_mask=invite.destination_mask)
+
+
+@router.post("/public/api-key-claims/{token}", status_code=201, response_model=ApiKeyIssued, tags=["joining"])
+@open_to_every_role
+async def collect_key(token: str, body: KeyClaimCollect, db: DbSession):
+    """Public, unauthenticated: the link IS the credential. The key is shown once, here, and never again."""
+    key, raw = await service.claim_key(db, token)
+    return ApiKeyIssued(id=key.id, key=raw, key_prefix=key.key_prefix, created_at=key.created_at)

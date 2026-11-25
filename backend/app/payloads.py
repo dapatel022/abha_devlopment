@@ -229,6 +229,15 @@ class AcceptingOrdersDetail(Payload):
     accepting: bool
 
 
+class EvidenceCountDetail(Payload):
+    evidence_count: Count
+
+
+register_audit("member.reverification_required", ChangedFieldsDetail)
+register_audit("member.nabl_verified", EvidenceCountDetail)
+register_audit("doctor.deactivated", DoctorDetail)
+register_audit("doctor.reactivated", DoctorDetail)
+register_audit("doctor.login_linked", DoctorDetail)
 register_audit("member.verification_decided", VerificationDecidedDetail)
 register_audit("doctor.verification_decided", DoctorVerificationDecidedDetail)
 register_audit("member.suspended", SuspendedDetail)
@@ -237,6 +246,9 @@ register_audit("member.channel_revoked", EmptyDetail)
 register_audit("member.accepting_orders_changed", AcceptingOrdersDetail)
 register_audit("app_authorisation.granted", AuthorisationGrantedDetail)
 register_audit("app_authorisation.revoked", AuthorisationRevokedDetail)
+register_audit("api_key_claim.issued", InviteChannelDetail)
+register_audit("member.contact_change_requested", InviteChannelDetail)
+register_audit("member.contact_changed", InviteChannelDetail)
 register_audit("member.invited", MemberInvitedDetail)
 register_audit("member.signed_up", SignedUpDetail)
 register_audit("invite.reissued", InviteChannelDetail)
@@ -248,7 +260,8 @@ class MembershipActivatedDetail(Payload):
     membership_id: uuid.UUID
 
 
-register_audit("membership.activated", MembershipActivatedDetail)
+register_audit("membership.accepted", MembershipActivatedDetail)
+register_audit("membership.declined", MembershipActivatedDetail)
 register_audit("user.email_confirmed", UserCreatedDetail)
 register_audit("user.created", UserCreatedDetail)
 register_audit("membership.created", MembershipCreatedDetail)

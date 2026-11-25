@@ -20,10 +20,10 @@ from __future__ import annotations
 import uuid
 from dataclasses import dataclass
 
-from sqlalchemy import ColumnElement, and_, select
+from sqlalchemy import ColumnElement, and_, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.members.models import Doctor, Member, MemberKind, VerificationStatus
+from app.members.models import AppKind, Doctor, Member, MemberKind, VerificationStatus
 
 
 @dataclass(frozen=True)
@@ -53,6 +53,8 @@ def lab_can_receive(member: Member) -> Eligibility:
         reasons.append("NOT_ACCEPTING_ORDERS")
     if member.suspended_at is not None:
         reasons.append("SUSPENDED")
+    if member.reverification_required_at is not None:
+        reasons.append("REVERIFICATION_REQUIRED")
     return Eligibility.of(reasons)
 
 
@@ -60,7 +62,7 @@ def lab_can_receive_clause() -> ColumnElement[bool]:
     """The same four checks as ``lab_can_receive``, as a WHERE clause on ``members``."""
     return and_(Member.kind == MemberKind.LAB, Member.verification_status == VerificationStatus.APPROVED,
                 Member.channel_confirmed_at.is_not(None), Member.accepting_orders.is_(True),
-                Member.suspended_at.is_(None))
+                Member.suspended_at.is_(None), Member.reverification_required_at.is_(None))
 
 
 def member_may_send(member: Member) -> Eligibility:
@@ -70,6 +72,8 @@ def member_may_send(member: Member) -> Eligibility:
     reasons = _standing(member)
     if member.suspended_at is not None:
         reasons.append("SUSPENDED")
+    if member.reverification_required_at is not None:
+        reasons.append("REVERIFICATION_REQUIRED")
     return Eligibility.of(reasons)
 
 
@@ -79,7 +83,9 @@ async def _doctor_reasons(db: AsyncSession, clinic_id: uuid.UUID, doctor_id: uui
     doctor = (await db.execute(select(Doctor).where(Doctor.id == doctor_id))).scalar_one_or_none()
     if doctor is None or doctor.member_id != clinic_id:
         return ["DOCTOR_NOT_IN_CLINIC"]
-    if doctor.verification_status != VerificationStatus.APPROVED or not doctor.is_active:
+    if not doctor.is_active:
+        return ["DOCTOR_INACTIVE"]
+    if doctor.verification_status != VerificationStatus.APPROVED:
         return ["DOCTOR_NOT_APPROVED"]
     return []
 
@@ -95,7 +101,11 @@ async def sendability(db: AsyncSession, *, sender: Member, clinic_id: uuid.UUID 
         return Eligibility.of(list(own.reasons) + await _doctor_reasons(db, sender.id, doctor_id))
     if sender.kind != MemberKind.APP:
         return own
-    if clinic_id is None:  # a family order: the app alone (plan 05)
+    if clinic_id is None:
+        # Only a family (PHR) app sends without a clinic (plan 05); an EHR/EMR always names an
+        # authorising clinic and its doctor (review round 1, V-I2).
+        if sender.app_kind != AppKind.PHR:
+            return Eligibility.of([*own.reasons, "CLINIC_REQUIRED"])
         return own
     if await active_authorisation(db, clinic_id, sender.id) is None:
         return Eligibility.of([*own.reasons, "APP_NOT_AUTHORISED"])
@@ -104,10 +114,17 @@ async def sendability(db: AsyncSession, *, sender: Member, clinic_id: uuid.UUID 
                           + await _doctor_reasons(db, clinic.id, doctor_id))
 
 
-def summary(member: Member) -> dict:
-    """The block shown on a member's own and the operator's view."""
+async def summary(db: AsyncSession, member: Member) -> dict:
+    """The block shown on a member's own and the operator's view. A clinic with no approved, active
+    doctor cannot send (review round 1)."""
     if member.kind == MemberKind.LAB:
         receive = lab_can_receive(member)
         return {"can_receive_orders": receive.ok, "can_send_orders": None, "reasons": list(receive.reasons)}
-    send = member_may_send(member)
-    return {"can_receive_orders": None, "can_send_orders": send.ok, "reasons": list(send.reasons)}
+    reasons = list(member_may_send(member).reasons)
+    if member.kind == MemberKind.CLINIC:
+        doctors = (await db.execute(select(func.count()).select_from(Doctor).where(
+            Doctor.member_id == member.id, Doctor.is_active.is_(True),
+            Doctor.verification_status == VerificationStatus.APPROVED))).scalar_one()
+        if not doctors:
+            reasons.append("NO_APPROVED_DOCTOR")
+    return {"can_receive_orders": None, "can_send_orders": not reasons, "reasons": reasons}

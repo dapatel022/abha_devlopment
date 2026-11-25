@@ -21,6 +21,8 @@ generic over every table that stores protected values. Run as:
   (never a version number: the source service's version-number design matched nothing on the
   second rotation and its "verify" then reported success).
 ★ NEVER PRINTS VALUES: counts, table names and key fingerprints only.
+★ OTP codes in flight (5 minutes) are HMACs under the old key and stop verifying when PII_HMAC_KEY changes;
+  people simply ask for a new code. Rotate outside busy hours.
 """
 
 from __future__ import annotations

@@ -6,8 +6,10 @@ import base64
 import binascii
 import uuid
 from datetime import datetime, timezone
+from typing import Any
 
 from sqlalchemy import and_, func, or_, select
+from sqlalchemy import update as sa_update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -26,6 +28,7 @@ from app.members.models import (
     VerificationStatus,
 )
 from app.members.profile import (
+    HELD_FOR_APPROVAL,
     IDENTITY_FIELDS,
     KIND_FIELDS,
     DoctorCreate,
@@ -130,6 +133,19 @@ async def issue_key(db: AsyncSession, caller: Caller, member_id: uuid.UUID, name
     return key, raw
 
 
+async def member_keys(db: AsyncSession, member_id: uuid.UUID) -> list[ApiKey]:
+    return list((await db.execute(select(ApiKey).where(ApiKey.member_id == member_id)
+                                  .order_by(ApiKey.created_at, ApiKey.id))).scalars())
+
+
+async def revoke_own_key(db: AsyncSession, caller: Caller, member_id: uuid.UUID, key_id: uuid.UUID) -> ApiKey:
+    owned = (await db.execute(select(ApiKey.id).where(ApiKey.id == key_id, ApiKey.member_id == member_id)))\
+        .scalar_one_or_none()
+    if owned is None:  # another member's key looks exactly like a missing one
+        raise ApiError(404, "API_KEY_NOT_FOUND", "No API key with this id", "key_id")
+    return await revoke_key(db, caller, key_id)
+
+
 async def revoke_key(db: AsyncSession, caller: Caller, key_id: uuid.UUID) -> ApiKey:
     key = (await db.execute(select(ApiKey).where(ApiKey.id == key_id).with_for_update())).scalar_one_or_none()
     if key is None:
@@ -168,32 +184,48 @@ async def active_doctor_count(db: AsyncSession, member_id: uuid.UUID) -> int:
         Doctor.member_id == member_id, Doctor.is_active.is_(True)))).scalar_one()
 
 
-def reset_verification(member: Member) -> None:
-    member.verification_status = VerificationStatus.PENDING
-    member.verified_at = None
-    member.verified_by = None
-    member.verification_note = None
+async def bump_version(db: AsyncSession, member_id: uuid.UUID) -> None:
+    """Something an operator decision rests on changed (review round 1, D-I4)."""
+    await db.execute(sa_update(Member).where(Member.id == member_id)
+                     .values(profile_version=Member.profile_version + 1))
 
 
-async def update_profile(db: AsyncSession, caller: Caller, member_id: uuid.UUID, update: ProfileUpdate) -> Member:
+async def update_profile(db: AsyncSession, caller: Any, member_id: uuid.UUID, update: ProfileUpdate) -> Member:
+    """Apply a profile change. For an APPROVED member (review round 1, V-C1):
+    - identity-bearing changes set the re-verification marker: existing work continues (R-01), new
+      business waits for the operator;
+    - a new webhook URL / ABDM client id is HELD as pending; the approved value keeps being used."""
     member = await get_member(db, member_id, for_update=True)
     not_allowed = sorted(update.model_fields_set - KIND_FIELDS[member.kind])
     if not_allowed:
         raise ApiError(422, "FIELD_NOT_FOR_KIND", "This field does not apply to this kind of member", not_allowed[0])
     for field, value in free_text_values(update):
         refuse_identifier(value, field)
+    approved = member.verification_status == VerificationStatus.APPROVED
+    held: list[str] = []
+    if approved and member.kind == MemberKind.APP:
+        for field in HELD_FOR_APPROVAL:
+            if field in update.model_fields_set and getattr(update, field) != getattr(member, field):
+                setattr(member, f"pending_{field}", getattr(update, field))
+                held.append(field)
+        update = ProfileUpdate.model_validate(update.model_dump(exclude_unset=True, exclude=set(HELD_FOR_APPROVAL)))
+    nabl_before = member.nabl_number
     changed = apply_update(member, update)
-    if not changed:
+    if member.nabl_number != nabl_before:
+        member.nabl_verified_at = None  # the operator checked a different number
+    if not changed and not held:
         return member
+    member.profile_version += 1
     await db.flush()
     await record_for(db, caller, action="member.profile_updated", subject_type="member", subject_id=member.id,
-                     member_id=member.id, detail={"changed_fields": changed})
+                     member_id=member.id, detail={"changed_fields": changed + held})
     identity_changed = [code for code in changed if code in IDENTITY_FIELDS]
-    if identity_changed and member.verification_status == VerificationStatus.APPROVED:
-        # Ruling P-10: an approval must describe details that still exist.
-        reset_verification(member)
+    if identity_changed and approved:
+        member.reverification_required_at = member.reverification_required_at or datetime.now(timezone.utc)
+        earlier = list(member.reverification_fields or [])
+        member.reverification_fields = earlier + [code for code in identity_changed if code not in earlier]
         await db.flush()
-        await record_for(db, caller, action="member.verification_reset", subject_type="member",
+        await record_for(db, caller, action="member.reverification_required", subject_type="member",
                          subject_id=member.id, member_id=member.id, detail={"changed_fields": identity_changed})
     return member
 
@@ -216,6 +248,7 @@ async def add_doctor(db: AsyncSession, caller: Caller, member_id: uuid.UUID, bod
     except IntegrityError:
         raise ApiError(409, "DOCTOR_EXISTS", "This clinic already has a doctor with this council registration",
                        "registration_number") from None
+    await bump_version(db, member.id)
     await record_for(db, caller, action="doctor.added", subject_type="doctor", subject_id=doctor.id,
                      member_id=member.id, detail={"doctor_id": doctor.id})
     return doctor
@@ -226,9 +259,12 @@ async def list_doctors(db: AsyncSession, member_id: uuid.UUID) -> list[Doctor]:
                                   .order_by(Doctor.created_at, Doctor.id))).scalars())
 
 
-async def get_doctor(db: AsyncSession, member_id: uuid.UUID, doctor_id: uuid.UUID) -> Doctor:
-    doctor = (await db.execute(select(Doctor).where(Doctor.id == doctor_id, Doctor.member_id == member_id)))\
-        .scalar_one_or_none()
+async def get_doctor(db: AsyncSession, member_id: uuid.UUID, doctor_id: uuid.UUID, *,
+                     for_update: bool = False) -> Doctor:
+    query = select(Doctor).where(Doctor.id == doctor_id, Doctor.member_id == member_id)
+    if for_update:
+        query = query.with_for_update()
+    doctor = (await db.execute(query)).scalar_one_or_none()
     if doctor is None:  # another member's doctor looks exactly like a missing one
         raise ApiError(404, "DOCTOR_NOT_FOUND", "No doctor with this id in this member", "doctor_id")
     return doctor
@@ -255,6 +291,7 @@ async def add_evidence(db: AsyncSession, caller: Caller, member_id: uuid.UUID, b
                         added_by=actor_handle(caller))
     db.add(evidence)
     await db.flush()
+    await bump_version(db, member.id)
     await record_for(db, caller, action="evidence.added", subject_type="evidence", subject_id=evidence.id,
                      member_id=member.id, detail={"evidence_id": evidence.id, "kind": body.kind.value,
                                                   "source": source.value, "doctor_id": body.doctor_id})
@@ -286,18 +323,38 @@ def _require_evidence(count: int, wanted: int) -> None:
                        "doctor: an approval with no record of what was checked is an assertion", "evidence_ids")
 
 
+def _check_version(member: Member, seen: int) -> None:
+    if member.profile_version != seen:
+        raise ApiError(409, "PROFILE_CHANGED", "The member's details changed since you looked; review them again",
+                       "profile_version")
+
+
 async def decide_member(db: AsyncSession, caller: Caller, member_id: uuid.UUID, body) -> Member:
+    """APPROVE: from PENDING (first verification), or APPROVED (clearing a re-verification marker and
+    applying held webhook/ABDM values), or REJECTED. REJECT: only from PENDING — an approved member is
+    suspended instead (review round 1, V-C1). Both name the profile_version the operator saw (D-I4)."""
     from app.members.profile import missing_fields
     member = await get_member(db, member_id, for_update=True)
+    _check_version(member, body.profile_version)
     refuse_identifier(body.note, "note")
     evidence_ids = list(dict.fromkeys(body.evidence_ids))
     count = await _evidence_count(db, member.id, None, evidence_ids)
+    if body.decision == "REJECT" and member.verification_status != VerificationStatus.PENDING:
+        raise ApiError(409, "REJECT_ONLY_PENDING", "Only a member awaiting its first decision can be rejected; "
+                       "suspend an approved member instead", "decision")
     if body.decision == "APPROVE":
         if missing_fields(member, await active_doctor_count(db, member.id)):
             raise ApiError(409, "PROFILE_INCOMPLETE", "The member's profile is not complete yet", None)
         _require_evidence(count, len(evidence_ids))
-    member.verification_status = (VerificationStatus.APPROVED if body.decision == "APPROVE"
-                                  else VerificationStatus.REJECTED)
+        member.verification_status = VerificationStatus.APPROVED
+        member.reverification_required_at = None
+        member.reverification_fields = None
+        if member.pending_webhook_url is not None:
+            member.webhook_url, member.pending_webhook_url = member.pending_webhook_url, None
+        if member.pending_abdm_client_id is not None:
+            member.abdm_client_id, member.pending_abdm_client_id = member.pending_abdm_client_id, None
+    else:
+        member.verification_status = VerificationStatus.REJECTED
     member.verified_at = datetime.now(timezone.utc)
     member.verified_by = actor_handle(caller)
     member.verification_note = body.note
@@ -310,8 +367,9 @@ async def decide_member(db: AsyncSession, caller: Caller, member_id: uuid.UUID, 
 
 async def decide_doctor(db: AsyncSession, caller: Caller, member_id: uuid.UUID, doctor_id: uuid.UUID,
                         body) -> Doctor:
-    await get_member(db, member_id)
-    doctor = await get_doctor(db, member_id, doctor_id)
+    member = await get_member(db, member_id, for_update=True)
+    _check_version(member, body.profile_version)
+    doctor = await get_doctor(db, member_id, doctor_id, for_update=True)
     refuse_identifier(body.note, "note")
     evidence_ids = list(dict.fromkeys(body.evidence_ids))
     count = await _evidence_count(db, member_id, doctor.id, evidence_ids)
@@ -327,6 +385,65 @@ async def decide_doctor(db: AsyncSession, caller: Caller, member_id: uuid.UUID, 
                      subject_id=doctor.id, member_id=member_id,
                      detail={"doctor_id": doctor.id, "decision": body.decision, "evidence_count": count})
     return doctor
+
+
+async def verify_nabl(db: AsyncSession, caller: Caller, member_id: uuid.UUID, body) -> Member:
+    """The operator checked the lab's NABL accreditation (plan 03 shows "accredited" only then)."""
+    member = await get_member(db, member_id, for_update=True)
+    _check_version(member, body.profile_version)
+    _require_kind(member, MemberKind.LAB)
+    if not member.nabl_number:
+        raise ApiError(409, "NO_NABL_NUMBER", "The lab has not given a NABL number", None)
+    evidence_ids = list(dict.fromkeys(body.evidence_ids))
+    count = (await db.execute(select(func.count()).select_from(Evidence).where(
+        Evidence.id.in_(evidence_ids), Evidence.member_id == member.id,
+        Evidence.kind == EvidenceKind.NABL_CERTIFICATE))).scalar_one()
+    _require_evidence(count, len(evidence_ids))
+    member.nabl_verified_at = datetime.now(timezone.utc)
+    await db.flush()
+    await record_for(db, caller, action="member.nabl_verified", subject_type="member", subject_id=member.id,
+                     member_id=member.id, detail={"evidence_count": count})
+    return member
+
+
+async def set_doctor_active(db: AsyncSession, caller: Any, member_id: uuid.UUID, doctor_id: uuid.UUID,
+                            active: bool) -> Doctor:
+    """An inactive doctor cannot be named on new orders (review round 1, V-I5)."""
+    await get_member(db, member_id, for_update=True)
+    doctor = await get_doctor(db, member_id, doctor_id, for_update=True)
+    if doctor.is_active != active:
+        doctor.is_active = active
+        await db.flush()
+        await bump_version(db, member_id)
+        await record_for(db, caller, action="doctor.reactivated" if active else "doctor.deactivated",
+                         subject_type="doctor", subject_id=doctor.id, member_id=member_id,
+                         detail={"doctor_id": doctor.id})
+    return doctor
+
+
+async def link_doctor_to_caller(db: AsyncSession, caller: Any, doctor_id: uuid.UUID) -> Doctor:
+    """A signed-in person says "this doctor record is me" (the solo doctor-admin, review round 1, V-I6)."""
+    if caller.user_id is None:
+        raise ApiError(403, "SESSION_REQUIRED", "Only a signed-in person can link themselves to a doctor", None)
+    doctor = await get_doctor(db, caller.member_id, doctor_id, for_update=True)
+    if doctor.user_id not in (None, caller.user_id):
+        raise ApiError(409, "DOCTOR_HAS_LOGIN", "This doctor is already linked to someone else", "doctor_id")
+    if doctor.user_id is None:
+        doctor.user_id = caller.user_id
+        await db.flush()
+        await record_for(db, caller, action="doctor.login_linked", subject_type="doctor", subject_id=doctor.id,
+                         member_id=caller.member_id, detail={"doctor_id": doctor.id})
+    return doctor
+
+
+async def doctor_for_caller(db: AsyncSession, caller: Any) -> Doctor | None:
+    """The active doctor record of the signed-in person in the clinic they act for, or None.
+    Plan 04 uses it ("a doctor sees all orders in their name")."""
+    if caller.user_id is None or caller.member_id is None or caller.member_kind != MemberKind.CLINIC:
+        return None
+    return (await db.execute(select(Doctor).where(
+        Doctor.member_id == caller.member_id, Doctor.user_id == caller.user_id,
+        Doctor.is_active.is_(True)))).scalar_one_or_none()
 
 
 async def suspend(db: AsyncSession, caller: Caller, member_id: uuid.UUID, reason: str) -> Member:

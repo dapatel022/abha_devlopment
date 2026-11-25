@@ -112,3 +112,24 @@ describe a different system; copy one here only when it has actually applied to 
 ## 18. A rolled-back request transaction undoing a security counter (2026-11-24, plan 02 — designed in, not hit)
 - An OTP attempt counter incremented in the request transaction is rolled back when the request answers 401.
   Commit the attempt BEFORE raising (`people/service.verify_otp`), and test that it survives the failed request.
+
+## 19. Letting an unconfirmed identifier authenticate (2026-11-24, plan 02 review round 1 — CRITICAL)
+- **What:** a join form's admin `{phone, email}` created a person with that email; email-OTP sign-in looked the
+  email up. Anyone could pre-register a victim's phone with THEIR email and later sign in as the victim.
+- **Instead:** an identifier authenticates only after its holder confirmed it with a code sent to it
+  (`email_confirmed_at`); uniqueness applies only to confirmed values; never attach an identifier to an existing
+  person; memberships created for a phone nobody proved wait for that person's explicit acceptance.
+
+## 20. Locking two rows in different orders in two code paths (2026-11-24, plan 02 review round 1)
+- **What:** completing a link locked the invite then the member; re-issuing locked the member then the invites.
+- **Why it broke:** concurrent calls deadlocked (40P01 → 500), and the link was revoked anyway.
+- **Instead:** one lock order everywhere — the MEMBER row first, then its invites (`joining.service.consume`).
+
+## 21. Scoping idempotency to the person instead of the acting membership (2026-11-24, review round 1)
+- **What:** dashboard Idempotency-Keys were scoped by user id. A person who is admin of A and B, retrying as B,
+  got A's stored answer. **Instead:** scope by the credential that defines the caller's authority
+  (`membership:<id>` for sessions, `key:<id>` for API keys).
+
+## 22. Treating "the machine is slow" as "the code hangs" (2026-11-24)
+- A full-suite run hung for 9 minutes; even `docker exec … psql` as superuser hung. The host load average was
+  336–389 (the Docker VM at ~200% CPU, other projects). Check `uptime` and a plain `SELECT 1` before debugging.

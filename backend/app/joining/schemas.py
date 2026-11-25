@@ -4,7 +4,7 @@ import uuid
 from datetime import datetime
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator, model_validator
 
 from app.members.models import AppKind, Channel, MemberKind
 from app.members.profile import (
@@ -69,7 +69,10 @@ class InvitePeek(BaseModel):
 class AdminIn(_In):
     full_name: PersonName
     phone: Phone
+    #: Stored UNCONFIRMED: it cannot sign in until its owner confirms it (review round 1, S-C1).
     email: Email | None = None
+    #: CLINIC only: "I am this doctor" — the position of the admin's own record in ``doctors``.
+    doctor_index: int | None = Field(default=None, ge=0, le=49)
 
 
 class _JoinBase(_In):
@@ -83,6 +86,16 @@ class ClinicJoin(_JoinBase):
     doctors: Annotated[list[DoctorCreate], Field(min_length=1, max_length=50)]
     admin: AdminIn
 
+    @model_validator(mode="after")
+    def _doctor_index_in_range(self) -> ClinicJoin:
+        if self.admin.doctor_index is not None and self.admin.doctor_index >= len(self.doctors):
+            raise ValueError("admin.doctor_index must point at one of the doctors")
+        return self
+
+
+class _NoDoctorAdmin(AdminIn):
+    doctor_index: None = None
+
 
 class LabJoin(_JoinBase):
     kind: Literal["LAB"]
@@ -91,7 +104,7 @@ class LabJoin(_JoinBase):
     location: Location
     opening_hours: OpeningHours
     nabl_number: NablNumber | None = None
-    admin: AdminIn
+    admin: _NoDoctorAdmin
 
 
 class AppJoin(_In):
@@ -110,12 +123,50 @@ class StaffAccept(_In):
     accept: Literal[True]
 
 
+class ContactConfirm(_In):
+    confirm: Literal[True]
+
+
+class ContactChangeCreate(_In):
+    channel: Channel
+    destination: Annotated[str, Field(max_length=254)]
+
+    @field_validator("destination")
+    @classmethod
+    def _fits_channel(cls, value: str, info: ValidationInfo) -> str:
+        channel = info.data.get("channel")
+        if channel is None:
+            return value
+        return contacts.normalise_phone(value) if channel.is_phone else contacts.normalise_email(value)
+
+
+class KeyClaimCreate(_In):
+    name: Annotated[str, Field(min_length=1, max_length=100)]
+
+
+class KeyClaimCollect(_In):
+    claim: Literal[True]
+
+
+class KeyClaimIssued(BaseModel):
+    member_id: uuid.UUID
+    claim_id: uuid.UUID
+    expires_at: datetime
+    destination_mask: str
+
+
+class KeyClaimPeek(BaseModel):
+    key_name: str
+    expires_at: datetime
+    destination_mask: str
+
+
 class InviteCompleted(BaseModel):
     purpose: str
     member_id: uuid.UUID
     channel_confirmed: bool
     #: What to do next: sign in by phone OTP (CLINIC/LAB) or wait for the operator (APP: API only).
-    next_step: Literal["SIGN_IN", "AWAIT_VERIFICATION"]
+    next_step: Literal["SIGN_IN", "AWAIT_VERIFICATION", "NONE"]
 
 
 class StaffInviteCreate(_In):

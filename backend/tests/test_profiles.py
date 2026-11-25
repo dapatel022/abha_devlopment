@@ -147,18 +147,20 @@ async def test_pending_member_can_complete_profile(client, make_member_key):
     assert (await client.patch("/api/v1/members/me", json=LAB_PROFILE, headers=H(lab))).status_code == 200
 
 
-async def test_identity_change_after_approval_resets_verification(client, make_member_key, owner_conn):
+async def test_identity_change_after_approval_requires_reverification(client, make_member_key, owner_conn):
+    """Review round 1 (V-C1): the member stays APPROVED for existing work (R-01); only new business stops."""
     lab = await make_member_key("LAB", "Lab – TEST ONLY")
     await client.patch("/api/v1/members/me", json=LAB_PROFILE, headers=H(lab))
     await _approve(owner_conn, lab.member_id)
     moved = {**LAB_PROFILE["address"], "line1": "99 New Road"}
     r = await client.patch("/api/v1/members/me", json={"address": moved}, headers=H(lab))
-    assert r.status_code == 200 and r.json()["verification_status"] == "PENDING"
-    row = (await owner_conn.execute(text("SELECT verified_at, verified_by FROM members WHERE id = :id"),
-                                    {"id": lab.member_id})).one()
-    assert tuple(row) == (None, None)
+    assert r.status_code == 200 and r.json()["verification_status"] == "APPROVED"
+    assert r.json()["reverification_required"] is True and r.json()["reverification_fields"] == ["address_line1"]
+    row = (await owner_conn.execute(text("SELECT verified_by, reverification_required_at FROM members "
+                                         "WHERE id = :id"), {"id": lab.member_id})).one()
+    assert row.verified_by == "ops:test" and row.reverification_required_at is not None
     audit = (await owner_conn.execute(text(
-        "SELECT detail FROM audit_events WHERE action = 'member.verification_reset' AND subject_id = :id"),
+        "SELECT detail FROM audit_events WHERE action = 'member.reverification_required' AND subject_id = :id"),
         {"id": str(lab.member_id)})).scalar_one()
     assert audit == {"changed_fields": ["address_line1"]}
 
@@ -168,13 +170,13 @@ async def test_non_identity_change_keeps_approval(client, make_member_key, owner
     await client.patch("/api/v1/members/me", json=LAB_PROFILE, headers=H(lab))
     await _approve(owner_conn, lab.member_id)
     r = await client.patch("/api/v1/members/me", json={
-        "opening_hours": [{"day": "TUE", "opens": "09:00", "closes": "17:00"}],
-        "location": {"latitude": 18.52, "longitude": 73.85}}, headers=H(lab))
+        "opening_hours": [{"day": "TUE", "opens": "09:00", "closes": "17:00"}]}, headers=H(lab))
     assert r.status_code == 200 and r.json()["verification_status"] == "APPROVED"
+    assert r.json()["reverification_required"] is False
     audit = (await owner_conn.execute(text(
         "SELECT detail FROM audit_events WHERE action = 'member.profile_updated' AND subject_id = :id "
         "ORDER BY occurred_at DESC LIMIT 1"), {"id": str(lab.member_id)})).scalar_one()
-    assert audit == {"changed_fields": ["location", "opening_hours"]}
+    assert audit == {"changed_fields": ["opening_hours"]}
 
 
 # ------------------------------------------------------------------ doctors
@@ -280,22 +282,25 @@ async def test_operator_sees_full_profile_with_doctors_and_evidence(client, oper
 
 
 # ------------------------------------------------------------------ security review fixes (2026-11-24)
-@pytest.mark.parametrize("patch,code", [
-    ({"webhook_url": "https://elsewhere.test/hooks"}, "webhook_url"),
-    ({"abdm_client_id": "OTHER_CLIENT"}, "abdm_client_id"),
+@pytest.mark.parametrize("patch,column,old", [
+    ({"webhook_url": "https://elsewhere.test/hooks"}, "webhook_url", "https://app.test/hooks"),
+    ({"abdm_client_id": "OTHER_CLIENT"}, "abdm_client_id", "SBX_CLIENT"),
 ])
-async def test_changing_where_data_goes_resets_app_verification(client, make_member_key, owner_conn, patch, code):
-    """Webhooks will carry order and result data: a new destination needs the operator again."""
+async def test_new_data_destination_waits_for_operator_approval(client, make_member_key, owner_conn, patch, column,
+                                                                old):
+    """Webhooks will carry order and result data. Review round 1 (V-C1): the new value is held as PENDING and
+    the approved one keeps being used until the operator approves; the app keeps working meanwhile."""
     app = await make_member_key("APP", "App – TEST ONLY")
     await client.patch("/api/v1/members/me", json={"app_kind": "EHR", "webhook_url": "https://app.test/hooks",
                                                    "abdm_client_id": "SBX_CLIENT"}, headers=H(app))
     await _approve(owner_conn, app.member_id)
     r = await client.patch("/api/v1/members/me", json=patch, headers=H(app))
-    assert r.status_code == 200 and r.json()["verification_status"] == "PENDING"
-    audit = (await owner_conn.execute(text(
-        "SELECT detail FROM audit_events WHERE action = 'member.verification_reset' AND subject_id = :id"),
-        {"id": str(app.member_id)})).scalar_one()
-    assert audit == {"changed_fields": [code]}
+    assert r.status_code == 200 and r.json()["verification_status"] == "APPROVED"
+    assert r.json()[column] == old and r.json()[f"pending_{column}"] == patch[column]
+    assert r.json()["reverification_required"] is False
+    stored = (await owner_conn.execute(text(f"SELECT {column}, pending_{column} FROM members WHERE id = :id"),
+                                       {"id": app.member_id})).one()
+    assert tuple(stored) == (old, patch[column])
 
 
 @pytest.mark.parametrize("kind", ["HFR_LOOKUP", "HPR_LOOKUP"])

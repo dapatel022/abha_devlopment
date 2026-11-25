@@ -99,6 +99,10 @@ async def test_submit_confirms_channel_and_stores_profile(client, operator_key, 
     assert (await client.get(f"/api/v1/public/invites/{token}")).status_code == 404
     # the admin can now sign in by phone OTP and sees the PENDING lab (R-02)
     session = await sign_in(client, "90000 01002", ADMIN_PHONE)
+    # the form named a phone the link was not sent to: that person accepts explicitly (review round 1)
+    assert session["memberships"] == []
+    await client.post(f"/api/v1/auth/pending-memberships/{session['pending_memberships'][0]['id']}/accept",
+                      headers=B(session["session_token"]))
     me = await client.get("/api/v1/members/me", headers=B(session["session_token"]))
     assert me.json()["id"] == invited["member_id"] and me.json()["missing_fields"] == []
 

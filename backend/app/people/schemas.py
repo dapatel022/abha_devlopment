@@ -54,11 +54,14 @@ class SignedIn(BaseModel):
     expires_at: datetime
     user: UserOut
     memberships: list[MembershipOut]
+    #: Created for your phone by someone else; usable only after you accept each one.
+    pending_memberships: list[MembershipOut]
 
 
 class Me(BaseModel):
     user: UserOut
     memberships: list[MembershipOut]
+    pending_memberships: list[MembershipOut]
 
 
 class MemberPersonOut(BaseModel):

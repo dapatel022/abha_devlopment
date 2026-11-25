@@ -29,7 +29,14 @@ from app.auth.models import ApiKey
 from app.config import get_settings
 from app.errors import ApiError
 from app.joining.models import Invite, InvitePurpose
-from app.joining.schemas import JoinSubmission, MemberInviteCreate, StaffAccept, StaffInviteCreate
+from app.joining.schemas import (
+    ContactChangeCreate,
+    ContactConfirm,
+    JoinSubmission,
+    MemberInviteCreate,
+    StaffAccept,
+    StaffInviteCreate,
+)
 from app.members import service as members
 from app.members.models import Channel, Doctor, Member, MemberKind, VerificationStatus
 from app.members.profile import ProfileUpdate
@@ -88,17 +95,29 @@ async def issue_invite(db: AsyncSession, actor: Any, *, purpose: InvitePurpose, 
                     nominated_by_member_id=nominated_by,
                     invited_by_key_id=getattr(actor, "key_id", None),
                     invited_by_membership_id=getattr(actor, "membership_id", None),
-                    expires_at=now + timedelta(days=settings.INVITE_TTL_DAYS))
+                    expires_at=now + (timedelta(hours=settings.KEY_CLAIM_TTL_HOURS)
+                                      if purpose == InvitePurpose.API_KEY_CLAIM
+                                      else timedelta(days=settings.INVITE_TTL_DAYS)))
     db.add(invite)
     await db.flush()
-    link = f"{settings.PUBLIC_WEB_BASE_URL.rstrip('/')}/join/{raw}"
+    base = settings.PUBLIC_WEB_BASE_URL.rstrip("/")
+    link = f"{base}/claim-key/{raw}" if purpose == InvitePurpose.API_KEY_CLAIM else f"{base}/join/{raw}"
     days = settings.INVITE_TTL_DAYS
     # ★ Security review finding 5 + follow-up: a message carries a member's name ONLY when an operator has
     #   APPROVED that member (i.e. checked the legal name) and the name passes ``message_name``'s allow-list;
     #   otherwise the fixed template with no member text. Never any text typed by the caller of this request
     #   (public sign-up, invitee names typed by an admin). Refusal never fails the send.
     name = message_name(member)
-    if purpose == InvitePurpose.MEMBER_JOIN:
+    if purpose == InvitePurpose.API_KEY_CLAIM:
+        template = MessageTemplate.KEY_CLAIM
+        body = (f"A key for the health order network API is ready for your organisation. Open {link} to collect "
+                f"it; it is shown only once. The link works once and expires in {settings.KEY_CLAIM_TTL_HOURS} "
+                "hours.")
+    elif purpose == InvitePurpose.CONTACT_CHANGE:
+        template = MessageTemplate.CONTACT_CHANGE
+        body = (f"Please confirm this contact for an organisation on the health order network: open {link}. "
+                f"If you did not expect this, ignore it. The link works once and expires in {days} days.")
+    elif purpose == InvitePurpose.MEMBER_JOIN:
         template = MessageTemplate.MEMBER_INVITE
         who = f" as {name}" if name else ""
         body = (f"You are invited to join the health order network{who}. Open {link} to confirm this contact "
@@ -150,36 +169,46 @@ def _token_shape_ok(raw: str) -> bool:
     return raw.startswith(TOKEN_PREFIX) and len(raw) == _TOKEN_LENGTH
 
 
-async def peek(db: AsyncSession, raw: str) -> tuple[Invite, Member]:
+LINK_PURPOSES = (InvitePurpose.MEMBER_JOIN, InvitePurpose.STAFF_JOIN, InvitePurpose.CONTACT_CHANGE)
+CLAIM_PURPOSES = (InvitePurpose.API_KEY_CLAIM,)
+
+
+def _live(raw: str, purposes):
+    return (Invite.token_hash == hash_token(raw), Invite.used_at.is_(None), Invite.revoked_at.is_(None),
+            Invite.expires_at > func.now(), Invite.purpose.in_(purposes))
+
+
+async def peek(db: AsyncSession, raw: str, purposes=LINK_PURPOSES) -> tuple[Invite, Member]:
     """Look at a link WITHOUT using it up (opening the page must not burn the only credential)."""
     if not _token_shape_ok(raw):
         raise _not_found()
     row = (await db.execute(
         select(Invite, Member).join(Member, Member.id == Invite.member_id)
-        .where(Invite.token_hash == hash_token(raw), Invite.used_at.is_(None), Invite.revoked_at.is_(None),
-               Invite.expires_at > func.now(), Member.verification_status != VerificationStatus.REJECTED)
+        .where(*_live(raw, purposes), Member.verification_status != VerificationStatus.REJECTED)
     )).first()
     if row is None:
         raise _not_found()
     return row[0], row[1]
 
 
-async def consume(db: AsyncSession, raw: str) -> Invite:
-    """Use the link up — ONE atomic statement (same WHERE as ``peek``), so it is single-use under
-    concurrency: a second caller waits on the row lock, then finds ``used_at`` set."""
+async def consume(db: AsyncSession, raw: str, purposes=LINK_PURPOSES) -> tuple[Invite, Member]:
+    """Use the link up — ONE atomic statement, so it is single-use under concurrency.
+
+    ★ LOCK ORDER: the MEMBER row first, then its invite (review round 1, D-I3). ``reissue`` takes the
+      same order; the old order (invite, then member) deadlocked against it and answered 500."""
     if not _token_shape_ok(raw):
         raise _not_found()
+    member_id = (await db.execute(select(Invite.member_id).where(*_live(raw, purposes)))).scalar_one_or_none()
+    if member_id is None:
+        raise _not_found()
+    member = await members.get_member(db, member_id, for_update=True)
     invite = (await db.execute(
-        update(Invite)
-        .where(Invite.token_hash == hash_token(raw), Invite.used_at.is_(None), Invite.revoked_at.is_(None),
-               Invite.expires_at > func.now())
-        .values(used_at=func.now())
-        .returning(Invite)
-        .execution_options(synchronize_session=False)
+        update(Invite).where(*_live(raw, purposes), Invite.member_id == member_id)
+        .values(used_at=func.now()).returning(Invite).execution_options(synchronize_session=False)
     )).scalar_one_or_none()
     if invite is None:
         raise _not_found()
-    return invite
+    return invite, member
 
 
 async def invalidate_outstanding(db: AsyncSession, member_id: uuid.UUID, purpose: InvitePurpose) -> None:
@@ -194,17 +223,9 @@ async def invalidate_outstanding(db: AsyncSession, member_id: uuid.UUID, purpose
 async def create_invited_member(db: AsyncSession, actor: Any, body: MemberInviteCreate, *,
                                 nominated_by: uuid.UUID | None = None) -> tuple[Member, Invite]:
     members.refuse_identifier(body.legal_name, "legal_name")
-    protected = contacts.protect(body.destination, _channel_kind(body.channel))
-    hmac_fp, enc_fp = contacts.current_fingerprints()
     member = Member(kind=body.kind, legal_name=body.legal_name, verification_status=VerificationStatus.PENDING,
-                    contact_channel=body.channel, hmac_key_fp=hmac_fp, enc_key_fp=enc_fp,
                     nominated_by_member_id=nominated_by)
-    if body.channel.is_phone:
-        member.contact_phone_digest, member.contact_phone_encrypted = protected.digest, protected.encrypted
-        member.contact_phone_mask = protected.mask
-    else:
-        member.contact_email_digest, member.contact_email_encrypted = protected.digest, protected.encrypted
-        member.contact_email_mask = protected.mask
+    _set_contact(member, body.channel, body.destination)
     db.add(member)
     await db.flush()
     invite, _ = await issue_invite(db, actor, purpose=InvitePurpose.MEMBER_JOIN, member=member,
@@ -214,8 +235,21 @@ async def create_invited_member(db: AsyncSession, actor: Any, body: MemberInvite
     return member, invite
 
 
+async def _member_daily_cap(db: AsyncSession, member_id: uuid.UUID) -> None:
+    """Staff invites + nominations one member may send per 24 hours (review round 1)."""
+    await db.execute(text("SELECT pg_advisory_xact_lock(hashtext(:k))"), {"k": f"invites:{member_id}"})
+    sent = (await db.execute(select(func.count()).select_from(Invite).where(
+        Invite.created_at > _now() - timedelta(days=1),
+        ((Invite.purpose == InvitePurpose.STAFF_JOIN) & (Invite.member_id == member_id))
+        | (Invite.nominated_by_member_id == member_id)))).scalar_one()
+    if sent >= get_settings().MEMBER_INVITES_PER_DAY:
+        raise ApiError(429, "TOO_MANY_INVITES", "This member has sent too many invites today", None)
+
+
 async def invite_member(db: AsyncSession, caller: Any, body: MemberInviteCreate, *,
                         nominated_by: uuid.UUID | None = None) -> tuple[Member, Invite]:
+    if nominated_by is not None:
+        await _member_daily_cap(db, nominated_by)
     member, invite = await create_invited_member(db, caller, body, nominated_by=nominated_by)
     await record_for(db, caller, action="member.invited", subject_type="member", subject_id=member.id,
                      member_id=member.id, detail={"kind": member.kind.value, "channel": body.channel.value,
@@ -270,6 +304,7 @@ async def reissue(db: AsyncSession, caller: Any, member_id: uuid.UUID) -> Invite
 
 async def invite_staff(db: AsyncSession, caller: Any, member_id: uuid.UUID, body: StaffInviteCreate) -> Invite:
     member = await members.get_member(db, member_id)
+    await _member_daily_cap(db, member.id)
     if body.role not in ROLES_BY_KIND[member.kind]:
         raise ApiError(422, "ROLE_NOT_FOR_KIND", "This role does not exist for this kind of member", "role")
     members.refuse_identifier(body.full_name, "full_name")
@@ -310,19 +345,47 @@ def _validate(adapter: TypeAdapter, body: Any):
 
 _JOIN = TypeAdapter(JoinSubmission)
 _ACCEPT = TypeAdapter(StaffAccept)
+_CONFIRM = TypeAdapter(ContactConfirm)
 
 
 async def complete(db: AsyncSession, raw: str, body: Any) -> tuple[Invite, Member]:
-    invite = await consume(db, raw)
-    member = await members.get_member(db, invite.member_id, for_update=True)
+    invite, member = await consume(db, raw)
     if member.verification_status == VerificationStatus.REJECTED:
         raise _not_found()
     if invite.purpose == InvitePurpose.MEMBER_JOIN:
         await _complete_join(db, invite, member, _validate(_JOIN, body))
+    elif invite.purpose == InvitePurpose.CONTACT_CHANGE:
+        _validate(_CONFIRM, body)
+        await _complete_contact_change(db, invite, member)
     else:
         _validate(_ACCEPT, body)
         await _complete_staff(db, invite, member)
     return invite, member
+
+
+def _set_contact(member: Member, channel: Channel, destination: str) -> None:
+    """The member's ONE contact (ruling P-04), protected under the current keys."""
+    protected = contacts.protect(destination, _channel_kind(channel))
+    member.contact_channel = channel
+    member.contact_phone_digest = member.contact_phone_encrypted = member.contact_phone_mask = None
+    member.contact_email_digest = member.contact_email_encrypted = member.contact_email_mask = None
+    if channel.is_phone:
+        member.contact_phone_digest, member.contact_phone_encrypted = protected.digest, protected.encrypted
+        member.contact_phone_mask = protected.mask
+    else:
+        member.contact_email_digest, member.contact_email_encrypted = protected.digest, protected.encrypted
+        member.contact_email_mask = protected.mask
+    member.hmac_key_fp, member.enc_key_fp = contacts.current_fingerprints()
+
+
+async def _complete_contact_change(db: AsyncSession, invite: Invite, member: Member) -> None:
+    _set_contact(member, invite.channel, crypto.decrypt(invite.destination_encrypted))
+    # ★ The ONLY other place a channel is confirmed: the NEW destination completed its own link.
+    member.channel_confirmed_at = _now()
+    await invalidate_outstanding(db, member.id, InvitePurpose.MEMBER_JOIN)  # links to the old contact die
+    await db.flush()
+    await record_for(db, LINK, action="member.contact_changed", subject_type="member", subject_id=member.id,
+                     member_id=member.id, detail={"invite_id": invite.id, "channel": invite.channel.value})
 
 
 async def _complete_join(db: AsyncSession, invite: Invite, member: Member, submission) -> None:
@@ -330,16 +393,28 @@ async def _complete_join(db: AsyncSession, invite: Invite, member: Member, submi
         raise ApiError(422, "KIND_MISMATCH", "This link is for a different kind of member", "kind")
     profile = submission.model_dump(exclude={"kind", "doctors", "admin"}, exclude_unset=True)
     await members.update_profile(db, LINK, member.id, ProfileUpdate.model_validate(profile))
+    doctors = []
     for doctor in getattr(submission, "doctors", None) or []:
-        await members.add_doctor(db, LINK, member.id, doctor)
+        # Completing a link again (after a channel revocation) must not fail on doctors already added
+        # (review round 1, V-I4): an existing registration is reused, not duplicated.
+        existing = (await db.execute(select(Doctor).where(
+            Doctor.member_id == member.id, Doctor.council == doctor.council,
+            Doctor.registration_number == doctor.registration_number))).scalar_one_or_none()
+        doctors.append(existing or await members.add_doctor(db, LINK, member.id, doctor))
     admin = getattr(submission, "admin", None)
     if admin is not None:
         members.refuse_identifier(admin.full_name, "admin.full_name")
         user, _ = await people.ensure_user(db, LINK, full_name=admin.full_name, phone=admin.phone, email=admin.email)
         # Active only if THIS link proved the admin's phone (it was sent there); otherwise the membership
-        # waits for that person's own phone-OTP sign-in (review round 1, S-C1(c)).
+        # waits for that person to sign in by phone and ACCEPT it (review round 1, S-C1(c)).
         proven = invite.channel.is_phone and crypto.decrypt(invite.destination_encrypted) == admin.phone
         await people.add_membership(db, LINK, user, member, _ADMIN_ROLE[member.kind], active=proven)
+        if admin.doctor_index is not None:  # the solo doctor-admin (review round 1, V-I6)
+            doctor = doctors[admin.doctor_index]
+            if doctor.user_id not in (None, user.id):
+                raise ApiError(409, "DOCTOR_HAS_LOGIN", "This doctor is already linked to someone else",
+                               "admin.doctor_index")
+            doctor.user_id = user.id
     # ★ The ONLY place a channel is confirmed: the member completed its own link.
     member.channel_confirmed_at = _now()
     await db.flush()
@@ -408,3 +483,51 @@ async def withdraw_invites_issued_by(db: AsyncSession, *, membership_id: uuid.UU
         column == (membership_id if membership_id is not None else key_id),
         Invite.purpose == InvitePurpose.STAFF_JOIN, Invite.used_at.is_(None), Invite.revoked_at.is_(None))
         .values(revoked_at=func.now()))
+
+
+# =========================================================================== API-key claim links (V-I3)
+
+
+async def issue_key_claim(db: AsyncSession, caller: Any, member_id: uuid.UUID, key_name: str) -> Invite:
+    """An APP member has no dashboard users (P-05). The operator authorises a key; the raw key is shown
+    only to whoever opens the one-time link sent to the app's CONFIRMED contact — never to the operator."""
+    member = await members.get_member(db, member_id, for_update=True)
+    members.refuse_identifier(key_name, "name")
+    if (member.kind != MemberKind.APP or member.verification_status != VerificationStatus.APPROVED
+            or member.channel_confirmed_at is None or member.contact_channel is None):
+        raise ApiError(409, "CLAIM_NOT_POSSIBLE", "Key links go only to an approved app with a confirmed contact",
+                       "member_id")
+    await invalidate_outstanding(db, member.id, InvitePurpose.API_KEY_CLAIM)
+    encrypted = member.contact_phone_encrypted if member.contact_channel.is_phone else member.contact_email_encrypted
+    invite, _ = await issue_invite(db, caller, purpose=InvitePurpose.API_KEY_CLAIM, member=member,
+                                   channel=member.contact_channel, destination=crypto.decrypt(encrypted),
+                                   invitee_name=key_name)
+    await record_for(db, caller, action="api_key_claim.issued", subject_type="member", subject_id=member.id,
+                     member_id=member.id, detail={"invite_id": invite.id, "channel": invite.channel.value})
+    return invite
+
+
+async def claim_key(db: AsyncSession, raw: str):
+    invite, member = await consume(db, raw, CLAIM_PURPOSES)
+    if member.kind != MemberKind.APP or member.verification_status != VerificationStatus.APPROVED:
+        raise _not_found()
+    return await members.issue_key(db, LINK, member.id, invite.invitee_name)
+
+
+# =========================================================================== contact change (V-I4)
+
+
+async def request_contact_change(db: AsyncSession, caller: Any, member_id: uuid.UUID,
+                                 body: ContactChangeCreate) -> Invite:
+    """The operator starts it; only the holder of the NEW destination can confirm it (design §7.3). The
+    member's contact stays as it is until then. Also gives a contact to members created without one."""
+    member = await members.get_member(db, member_id, for_update=True)
+    if member.verification_status == VerificationStatus.REJECTED:
+        raise ApiError(409, "MEMBER_NOT_ACTIVE", "This member was not approved", "member_id")
+    await invalidate_outstanding(db, member.id, InvitePurpose.CONTACT_CHANGE)
+    invite, _ = await issue_invite(db, caller, purpose=InvitePurpose.CONTACT_CHANGE, member=member,
+                                   channel=body.channel, destination=body.destination)
+    await record_for(db, caller, action="member.contact_change_requested", subject_type="member",
+                     subject_id=member.id, member_id=member.id,
+                     detail={"invite_id": invite.id, "channel": body.channel.value})
+    return invite

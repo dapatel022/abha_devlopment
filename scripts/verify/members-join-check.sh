@@ -48,7 +48,18 @@ rnd() { printf '%04d' $(( (RANDOM * 32768 + RANDOM) % 10000 )); }
 LAB_PHONE="+91990$(rnd)$(rnd | cut -c1-3)"
 ADMIN_PHONE="+91991$(rnd)$(rnd | cut -c1-3)"
 STAFF_PHONE="+91992$(rnd)$(rnd | cut -c1-3)"
-for p in "$LAB_PHONE" "$ADMIN_PHONE" "$STAFF_PHONE"; do remember "${p#+91}"; done
+CLINIC_PHONE="+91993$(rnd)$(rnd | cut -c1-3)"
+APP_PHONE="+91994$(rnd)$(rnd | cut -c1-3)"
+for p in "$LAB_PHONE" "$ADMIN_PHONE" "$STAFF_PHONE" "$CLINIC_PHONE" "$APP_PHONE"; do remember "${p#+91}"; done
+version_of() { call GET "/api/v1/admin/members/$1" op >/dev/null; jq -r .profile_version <<<"$BODY"; }
+# sign_in PHONE → sets SESSION (the session token) and SIGNED (the verify response); codes read from the inbox
+sign_in() {
+  call POST /api/v1/auth/otp/request none "{\"phone\":\"$1\"}"; expect 202
+  local challenge; challenge=$(field .challenge_id)
+  local code; code=$(latest_message_text "$1" OTP | grep -oE '\b[0-9]{6}\b' | head -1); remember "$code"
+  call POST /api/v1/auth/otp/verify none "{\"challenge_id\":\"$challenge\",\"code\":\"$code\"}"; expect 200
+  SESSION=$(field .session_token); remember "$SESSION"; SIGNED="$BODY"
+}
 
 STEP=0
 fail() { echo "FAILED at step $STEP: $*" >&2; exit 1; }
@@ -62,12 +73,13 @@ call() {
   case "$auth" in
     op) printf 'X-API-Key: %s\nX-Actor-Id: %s\n' "$OPERATOR_KEY" "$ACTOR" >> "$HEADERS" ;;
     bearer:*) printf 'Authorization: Bearer %s\n' "${auth#bearer:}" >> "$HEADERS" ;;
+    key:*) printf 'X-API-Key: %s\n' "${auth#key:}" >> "$HEADERS" ;;
   esac
   local args=(-s -o "$BODY_FILE" -w '%{http_code}' -X "$method" "$API_BASE$path" -H @"$HEADERS")
   [[ -n "$data" ]] && args+=(-H 'Content-Type: application/json' --data-binary @-)
   STATUS=$(printf '%s' "$data" | curl "${args[@]}")
   BODY=$(cat "$BODY_FILE")
-  local who="$auth"; [[ "$auth" == bearer:* ]] && who="session"
+  local who="$auth"; [[ "$auth" == bearer:* ]] && who="session"; [[ "$auth" == key:* ]] && who="member key"
   echo "\$ curl -X $method $(mask <<<"$path") [$who]${data:+ -d '$(mask <<<"$data")'}"
   echo "→ $STATUS $(mask <<<"$BODY")"
 }
@@ -135,8 +147,14 @@ CHALLENGE=$(field .challenge_id)
 OTP=$(latest_message_text "$ADMIN_PHONE" OTP | grep -oE '\b[0-9]{6}\b' | head -1); remember "$OTP"
 call POST /api/v1/auth/otp/verify none "{\"challenge_id\":\"$CHALLENGE\",\"code\":\"$OTP\"}"; expect 200
 ADMIN_TOKEN=$(field .session_token); remember "$ADMIN_TOKEN"; ADMIN_USER=$(field .user.id)
-[[ "$(field '.memberships[0].role')" == "LAB_ADMIN" ]] || fail "admin membership missing"
+# The join form named a phone the link was NOT sent to: that membership waits for this person's explicit
+# acceptance (review round 1, S-C1 and its follow-up). Signing in did not accept it.
+[[ "$(field '.memberships|length')|$(field '.pending_memberships[0].role')" == "0|LAB_ADMIN" ]] \
+  || fail "the admin membership should be pending acceptance"
+PENDING_ID=$(field '.pending_memberships[0].id')
 call POST /api/v1/auth/otp/verify none "{\"challenge_id\":\"$CHALLENGE\",\"code\":\"$OTP\"}"; expect 401
+call GET /api/v1/members/me "bearer:$ADMIN_TOKEN"; expect 403
+call POST "/api/v1/auth/pending-memberships/$PENDING_ID/accept" "bearer:$ADMIN_TOKEN"; expect 200
 
 step "the PENDING lab sees its own complete profile (R-02) and adds its registration evidence"
 call GET /api/v1/members/me "bearer:$ADMIN_TOKEN"; expect 200
@@ -145,8 +163,9 @@ call POST /api/v1/members/me/evidence "bearer:$ADMIN_TOKEN" '{"kind":"CE_REGISTR
 expect 201; EVIDENCE_ID=$(field .id)
 [[ "$(field .source)" == "MEMBER" ]] || fail "evidence source not recorded"
 
-step "the operator approves with that evidence"
-call POST "/api/v1/admin/members/$MEMBER_ID/verification" op "{\"decision\":\"APPROVE\",\"note\":\"State clinical establishment register checked\",\"evidence_ids\":[\"$EVIDENCE_ID\"]}"
+step "the operator approves with that evidence, naming the profile version it saw"
+VERSION=$(version_of "$MEMBER_ID")
+call POST "/api/v1/admin/members/$MEMBER_ID/verification" op "{\"decision\":\"APPROVE\",\"note\":\"State clinical establishment register checked\",\"evidence_ids\":[\"$EVIDENCE_ID\"],\"profile_version\":$VERSION}"
 expect 200; [[ "$(field .verification_status)" == "APPROVED" ]] || fail "not approved"
 
 step "the admin turns 'accepting orders' on; the lab can now receive orders (computed live)"
@@ -173,11 +192,8 @@ STAFF_TEXT=$(latest_message_text "$STAFF_PHONE" STAFF_INVITE)
 STAFF_INVITE=$(grep -oE 'oni_[A-Za-z0-9_-]+' <<<"$STAFF_TEXT" | head -1); remember "$STAFF_INVITE"
 grep -q "Sam Live Check" <<<"$STAFF_TEXT" && fail "the invitee name typed by the admin was put in the message"
 call POST "/api/v1/public/invites/$STAFF_INVITE" none '{"accept":true}'; expect 200
-call POST /api/v1/auth/otp/request none "{\"phone\":\"$STAFF_PHONE\"}"; expect 202
-STAFF_CHALLENGE=$(field .challenge_id)
-STAFF_OTP=$(latest_message_text "$STAFF_PHONE" OTP | grep -oE '\b[0-9]{6}\b' | head -1); remember "$STAFF_OTP"
-call POST /api/v1/auth/otp/verify none "{\"challenge_id\":\"$STAFF_CHALLENGE\",\"code\":\"$STAFF_OTP\"}"; expect 200
-STAFF_TOKEN=$(field .session_token); remember "$STAFF_TOKEN"
+sign_in "$STAFF_PHONE"; STAFF_TOKEN="$SESSION"
+[[ "$(jq -r '.memberships[0].role' <<<"$SIGNED")" == "LAB_STAFF" ]] || fail "staff membership not active (the link proved the phone)"
 
 step "staff can read but cannot change the lab's switch or profile"
 call GET /api/v1/members/me "bearer:$STAFF_TOKEN"; expect 200
@@ -194,6 +210,67 @@ call POST /api/v1/auth/sign-out "bearer:$STAFF_TOKEN"; expect 200
 call GET /api/v1/members/me "bearer:$STAFF_TOKEN"; expect 401
 call POST /api/v1/auth/sign-out "bearer:$ADMIN_TOKEN"; expect 200
 
+# --------------------------------------------------------------------------------------------- clinic and app
+step "a clinic signs up on the public page and joins; its admin is also its doctor"
+call POST /api/v1/public/sign-up none "{\"kind\":\"CLINIC\",\"legal_name\":\"Rao Live Check Clinic – TEST ONLY\",\"channel\":\"SMS\",\"destination\":\"$CLINIC_PHONE\"}"
+expect 202
+CLINIC_TOKEN_LINK=$(latest_message_text "$CLINIC_PHONE" MEMBER_INVITE | grep -oE 'oni_[A-Za-z0-9_-]+' | head -1)
+remember "$CLINIC_TOKEN_LINK"
+call POST "/api/v1/public/invites/$CLINIC_TOKEN_LINK" none "{\"kind\":\"CLINIC\",\"legal_name\":\"Rao Live Check Clinic – TEST ONLY\",\"address\":{\"line1\":\"4 Test Lane\",\"city\":\"Nashik\",\"state\":\"MH\",\"pincode\":\"422001\"},\"doctors\":[{\"full_name\":\"Dr. Live Rao\",\"council\":\"SMC-MH\",\"registration_number\":\"LIVE/2004/1\"}],\"admin\":{\"full_name\":\"Dr. Live Rao\",\"phone\":\"$CLINIC_PHONE\",\"doctor_index\":0}}"
+expect 200; CLINIC_ID=$(field .member_id)
+sign_in "$CLINIC_PHONE"; CLINIC_ADMIN_TOKEN="$SESSION"
+[[ "$(jq -r '.memberships[0].role' <<<"$SIGNED")" == "CLINIC_ADMIN" ]] || fail "clinic admin not active (the link proved the phone)"
+call GET /api/v1/members/me/doctors "bearer:$CLINIC_ADMIN_TOKEN"; expect 200
+DOCTOR_ID=$(field '.items[0].id'); [[ "$(field '.items[0].has_login')" == "true" ]] || fail "admin not linked to the doctor"
+call POST /api/v1/members/me/evidence "bearer:$CLINIC_ADMIN_TOKEN" '{"kind":"OTHER","document_name":"clinic-registration.pdf","content_type":"application/pdf","size_bytes":5000}'
+expect 201; CLINIC_EVIDENCE=$(field .id)
+
+step "the operator verifies the doctor (its own registry lookup) and approves the clinic"
+call POST "/api/v1/admin/members/$CLINIC_ID/evidence" op "{\"kind\":\"HPR_LOOKUP\",\"doctor_id\":\"$DOCTOR_ID\",\"document_name\":\"state-council-lookup.pdf\",\"content_type\":\"application/pdf\",\"size_bytes\":100}"
+expect 201; LOOKUP=$(field .id)
+call POST "/api/v1/admin/members/$CLINIC_ID/doctors/$DOCTOR_ID/verification" op "{\"decision\":\"APPROVE\",\"note\":\"State council register checked\",\"evidence_ids\":[\"$LOOKUP\"],\"profile_version\":$(version_of "$CLINIC_ID")}"
+expect 200
+call POST "/api/v1/admin/members/$CLINIC_ID/verification" op "{\"decision\":\"APPROVE\",\"note\":\"Clinic registration checked\",\"evidence_ids\":[\"$CLINIC_EVIDENCE\"],\"profile_version\":$(version_of "$CLINIC_ID")}"
+expect 200
+call GET "/api/v1/members/me/sendability?doctor_id=$DOCTOR_ID" "bearer:$CLINIC_ADMIN_TOKEN"; expect 200
+[[ "$(field .ok)" == "true" ]] || fail "the approved clinic cannot send for its approved doctor"
+
+step "an EHR app is invited (retried with the same Idempotency-Key: one member) and joins"
+IDEM="live-check-$(rnd)$(rnd)"
+APP_INVITE="{\"kind\":\"APP\",\"legal_name\":\"Live Check EHR – TEST ONLY\",\"channel\":\"SMS\",\"destination\":\"$APP_PHONE\"}"
+idem_call() {
+  printf 'X-API-Key: %s\nX-Actor-Id: %s\nIdempotency-Key: %s\nContent-Type: application/json\n' "$OPERATOR_KEY" "$ACTOR" "$IDEM" > "$HEADERS"
+  STATUS=$(printf '%s' "$APP_INVITE" | curl -s -o "$BODY_FILE" -w '%{http_code}' -X POST "$API_BASE/api/v1/admin/invites" -H @"$HEADERS" --data-binary @-)
+  BODY=$(cat "$BODY_FILE"); echo "\$ curl -X POST /api/v1/admin/invites [op, Idempotency-Key] → $STATUS $(mask <<<"$BODY")"
+}
+idem_call; expect 201; APP_ID=$(field .member_id)
+idem_call; expect 201; [[ "$(field .member_id)" == "$APP_ID" ]] || fail "the retry created a second member"
+APP_LINK=$(latest_message_text "$APP_PHONE" MEMBER_INVITE | grep -oE 'oni_[A-Za-z0-9_-]+' | head -1); remember "$APP_LINK"
+call POST "/api/v1/public/invites/$APP_LINK" none '{"kind":"APP","legal_name":"Live Check EHR – TEST ONLY","app_kind":"EHR","webhook_url":"https://ehr.example/hooks"}'
+expect 200
+call POST "/api/v1/admin/members/$APP_ID/evidence" op '{"kind":"COMPANY_REGISTRATION","document_name":"mca-record.pdf","content_type":"application/pdf","size_bytes":100}'
+expect 201; APP_EVIDENCE=$(field .id)
+call POST "/api/v1/admin/members/$APP_ID/verification" op "{\"decision\":\"APPROVE\",\"note\":\"Company register checked\",\"evidence_ids\":[\"$APP_EVIDENCE\"],\"profile_version\":$(version_of "$APP_ID")}"
+expect 200
+
+step "the app collects its API key through a one-time link the operator never sees"
+call POST "/api/v1/admin/members/$APP_ID/api-key-claims" op '{"name":"ehr production"}'; expect 201
+grep -qE '(oni|onk)_' <<<"$BODY" && fail "the operator's response contains a token or key"
+CLAIM=$(latest_message_text "$APP_PHONE" KEY_CLAIM | grep -oE 'oni_[A-Za-z0-9_-]+' | head -1); remember "$CLAIM"
+call POST "/api/v1/public/api-key-claims/$CLAIM" none '{"claim":true}'; expect 201
+APP_KEY=$(field .key); remember "$APP_KEY"
+call POST "/api/v1/public/api-key-claims/$CLAIM" none '{"claim":true}'; expect 404
+
+step "the clinic authorises the app: sendable for that clinic and doctor, not for another"
+call GET "/api/v1/members/me/sendability?clinic_id=$CLINIC_ID&doctor_id=$DOCTOR_ID" "key:$APP_KEY"; expect 200
+[[ "$(field '.reasons|join(",")')" == "APP_NOT_AUTHORISED" ]] || fail "app sendable before authorisation"
+call POST /api/v1/members/me/app-authorisations "bearer:$CLINIC_ADMIN_TOKEN" "{\"app_member_id\":\"$APP_ID\"}"; expect 201
+call GET "/api/v1/members/me/sendability?clinic_id=$CLINIC_ID&doctor_id=$DOCTOR_ID" "key:$APP_KEY"; expect 200
+[[ "$(field .ok)" == "true" ]] || fail "authorised app not sendable"
+call GET "/api/v1/members/me/sendability?clinic_id=$MEMBER_ID&doctor_id=$DOCTOR_ID" "key:$APP_KEY"; expect 200
+[[ "$(field '.reasons|join(",")')" == "APP_NOT_AUTHORISED" ]] || fail "app sendable for a clinic that never authorised it"
+call POST /api/v1/auth/sign-out "bearer:$CLINIC_ADMIN_TOKEN"; expect 200
+
 # --------------------------------------------------------------------------------------------- stored values
 step "stored people: phone numbers protected (digest + ciphertext + mask), never plain"
 USERS=$(owner_sql "SELECT phone_mask || '|' || length(phone_digest) || '|' || (phone_encrypted LIKE 'gAAAA%') FROM users WHERE id = '$ADMIN_USER'")
@@ -201,6 +278,7 @@ echo "→ admin user: $USERS"
 [[ "$USERS" == "******${ADMIN_PHONE: -4}|64|true" ]] || fail "admin phone not stored protected: $USERS"
 CODES=$(owner_sql "SELECT count(*) FILTER (WHERE length(code_hash) = 64) || '|' || count(*) FROM otp_challenges WHERE user_id = '$ADMIN_USER'")
 echo "→ admin OTP challenges with a 64-hex code hash | total: $CODES"
+[[ "$CODES" == "1|1" ]] || fail "expected exactly one issued, hashed sign-in code for the admin, got $CODES"
 SESS=$(owner_sql "SELECT count(*) FILTER (WHERE revoked_at IS NOT NULL AND length(token_hash) = 64) FROM user_sessions WHERE user_id = '$ADMIN_USER'")
 [[ "$SESS" -ge 1 ]] || fail "admin session not stored as a revoked hash"
 

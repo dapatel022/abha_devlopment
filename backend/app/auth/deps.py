@@ -70,6 +70,9 @@ class Caller:
     actor_user_id: str | None
     actor_type: str = "API_KEY"
     suspended: bool = False
+    #: An identity-bearing detail changed after approval (review round 1, V-C1): existing work continues,
+    #: new business waits for the operator.
+    reverification_required: bool = False
     #: Dashboard sessions only (plan 02 task 5).
     user_id: uuid.UUID | None = None
     membership_id: uuid.UUID | None = None
@@ -149,6 +152,10 @@ async def _session_caller(db, authorization: str, x_membership_id: str | None) -
             raise ApiError(400, "MEMBERSHIP_INVALID", "X-Membership-Id must be a membership id",
                            "X-Membership-Id") from None
         chosen = next((m for m in memberships if m.id == wanted), None)
+        if chosen is None and any(m.id == wanted for m in await active_memberships(
+                db, user.id, include_rejected=True, include_pending=True)):
+            raise ApiError(403, "MEMBERSHIP_NOT_ACCEPTED", "Accept this membership before using it",
+                           "X-Membership-Id")
         if chosen is None:
             # Not this person's, revoked, or in a rejected member: the same answer for all three.
             raise ApiError(403, "MEMBERSHIP_NOT_YOURS", "You do not hold this membership", "X-Membership-Id")
@@ -163,7 +170,8 @@ async def _session_caller(db, authorization: str, x_membership_id: str | None) -
     return Caller(key_id=None, role=KeyRole.OPERATOR if operator else KeyRole.MEMBER, member_id=chosen.member_id,
                   member_kind=MemberKind(chosen.member_kind) if chosen.member_kind else None,
                   verification_status=chosen.verification_status, actor_user_id=str(user.id),
-                  actor_type="DASHBOARD_USER", suspended=chosen.suspended, user_id=user.id,
+                  actor_type="DASHBOARD_USER", suspended=chosen.suspended,
+                  reverification_required=chosen.reverification_required, user_id=user.id,
                   membership_id=chosen.id, user_role=chosen.role.value, session_id=session.id)
 
 
@@ -185,7 +193,7 @@ async def require_caller(
         raise _unauthorized()
     row = (await db.execute(
         select(ApiKey.id, ApiKey.role, ApiKey.member_id, ApiKey.last_used_at, Member.kind,
-               Member.verification_status, Member.suspended_at)
+               Member.verification_status, Member.suspended_at, Member.reverification_required_at)
         .outerjoin(Member, Member.id == ApiKey.member_id)
         .where(ApiKey.key_hash == hash_api_key(x_api_key), ApiKey.is_active.is_(True))
     )).first()
@@ -198,7 +206,8 @@ async def require_caller(
         await _touch_last_used(row.id)
     return Caller(key_id=row.id, role=row.role, member_id=row.member_id, member_kind=row.kind,
                   verification_status=row.verification_status, actor_user_id=actor, actor_type="API_KEY",
-                  suspended=row.suspended_at is not None)
+                  suspended=row.suspended_at is not None,
+                  reverification_required=row.reverification_required_at is not None)
 
 
 async def require_operator(caller: Caller = Depends(require_caller)) -> Caller:
@@ -230,6 +239,9 @@ async def require_new_business(caller: Caller = Depends(require_member)) -> Call
     """APPROVED and NOT suspended: anything that starts new business (R-01)."""
     if caller.suspended:
         raise ApiError(403, "MEMBER_SUSPENDED", "This member is suspended and cannot start new business", None)
+    if caller.reverification_required:
+        raise ApiError(403, "MEMBER_REVERIFICATION_REQUIRED",
+                       "Changed details are waiting for the network operator's check", None)
     return caller
 
 

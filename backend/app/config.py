@@ -97,6 +97,10 @@ class Settings(BaseSettings):
     OTP_MAX_PER_DESTINATION_15MIN: int = 3
     OTP_MAX_PER_DESTINATION_DAY: int = 10
     SESSION_TTL_HOURS: int = 12
+    #: An APP member's one-time link to collect an API key (review round 1, V-I3).
+    KEY_CLAIM_TTL_HOURS: int = 48
+    #: Staff invites + nominations one member may send per 24 hours (review round 1).
+    MEMBER_INVITES_PER_DAY: int = 50
 
     DB_POOL_SIZE: int = 5
     DB_MAX_OVERFLOW: int = 5

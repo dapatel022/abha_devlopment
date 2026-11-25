@@ -27,6 +27,8 @@ class MessageTemplate(enum.StrEnum):
     MEMBER_INVITE = "MEMBER_INVITE"
     STAFF_INVITE = "STAFF_INVITE"
     OTP = "OTP"
+    KEY_CLAIM = "KEY_CLAIM"
+    CONTACT_CHANGE = "CONTACT_CHANGE"
 
 
 class MessageStatus(enum.StrEnum):

@@ -24,9 +24,19 @@ async def complete_lab(client, make_member_key, owner_conn, name="Lab – TEST O
     return lab, evidence["id"]
 
 
-async def decide(client, operator_key, member_id, decision="APPROVE", evidence_ids=(), note="Checked state CE register"):
+async def version(client, operator_key, member_id):
+    """The profile version the operator saw (review round 1, D-I4: decisions name it)."""
+    r = await client.get(f"/api/v1/admin/members/{member_id}", headers=OP(operator_key))
+    return r.json()["profile_version"] if r.status_code == 200 else 1
+
+
+async def decide(client, operator_key, member_id, decision="APPROVE", evidence_ids=(), note="Checked state CE register",
+                 profile_version=None):
+    if profile_version is None:
+        profile_version = await version(client, operator_key, member_id)
     return await client.post(f"/api/v1/admin/members/{member_id}/verification", json={
-        "decision": decision, "note": note, "evidence_ids": list(evidence_ids)}, headers=OP(operator_key))
+        "decision": decision, "note": note, "evidence_ids": list(evidence_ids), "profile_version": profile_version},
+        headers=OP(operator_key))
 
 
 async def receivable_lab(client, make_member_key, owner_conn, operator_key, name="Lab – TEST ONLY"):
@@ -94,19 +104,24 @@ async def test_doctor_verification_needs_that_doctors_evidence(client, operator_
     member_evidence = (await client.post("/api/v1/members/me/evidence", json={**CE_EVIDENCE, "kind": "OTHER"},
                                          headers=H(clinic))).json()
     r = await client.post(url, json={"decision": "APPROVE", "note": "NMC register checked",
-                                     "evidence_ids": [member_evidence["id"]]}, headers=OP(operator_key))
+                                     "evidence_ids": [member_evidence["id"]],
+                                     "profile_version": await version(client, operator_key, clinic.member_id)},
+                          headers=OP(operator_key))
     assert r.status_code == 409 and r.json()["detail"]["code"] == "EVIDENCE_REQUIRED"
     lookup = (await client.post(f"/api/v1/admin/members/{clinic.member_id}/evidence", json={
         "kind": "HPR_LOOKUP", "doctor_id": doctor["id"], "document_name": "hpr.pdf",
         "content_type": "application/pdf", "size_bytes": 5}, headers=OP(operator_key))).json()
     r = await client.post(url, json={"decision": "APPROVE", "note": "NMC register checked",
-                                     "evidence_ids": [lookup["id"]]}, headers=OP(operator_key))
+                                     "evidence_ids": [lookup["id"]],
+                                     "profile_version": await version(client, operator_key, clinic.member_id)},
+                          headers=OP(operator_key))
     assert r.status_code == 200 and r.json()["verification_status"] == "APPROVED"
     audit = (await owner_conn.execute(text(
         "SELECT detail FROM audit_events WHERE action = 'doctor.verification_decided'"))).scalar_one()
     assert audit == {"doctor_id": doctor["id"], "decision": "APPROVE", "evidence_count": 1}
     other = await client.post(f"/api/v1/admin/members/{uuid.uuid4()}/doctors/{doctor['id']}/verification",
-                              json={"decision": "REJECT", "note": "x x"}, headers=OP(operator_key))
+                              json={"decision": "REJECT", "note": "x x", "profile_version": 1},
+                              headers=OP(operator_key))
     assert other.status_code == 404
 
 
@@ -146,10 +161,12 @@ async def test_suspension_flips_can_receive_and_back(client, operator_key, make_
 
 
 async def test_rejected_member_never_receives(client, operator_key, make_member_key, owner_conn):
-    lab = await receivable_lab(client, make_member_key, owner_conn, operator_key)
-    await decide(client, operator_key, lab.member_id, decision="REJECT", note="Licence withdrawn")
+    lab, _ = await complete_lab(client, make_member_key, owner_conn)  # REJECT only from PENDING (review round 1)
+    assert (await decide(client, operator_key, lab.member_id, decision="REJECT",
+                         note="Licence withdrawn")).status_code == 200
     view = (await client.get(f"/api/v1/admin/members/{lab.member_id}", headers=OP(operator_key))).json()
-    assert view["eligibility"] == {"can_receive_orders": False, "can_send_orders": None, "reasons": ["NOT_APPROVED"]}
+    assert view["eligibility"] == {"can_receive_orders": False, "can_send_orders": None,
+                                   "reasons": ["NOT_APPROVED", "NOT_ACCEPTING_ORDERS"]}
 
 
 async def test_can_receive_clause_matches_function(client, operator_key, make_member_key, owner_conn):
@@ -253,8 +270,8 @@ async def test_app_sendable_only_with_authorisation(client, operator_key, make_m
     assert await sendable(client, app, **params) == {"ok": True, "reasons": []}
     await client.post(f"/api/v1/members/me/app-authorisations/{grant['id']}/revoke", headers=H(clinic))
     assert await sendable(client, app, **params) == {"ok": False, "reasons": ["APP_NOT_AUTHORISED"]}
-    # family orders (plan 05): an app with no clinic is checked on its own
-    assert await sendable(client, app) == {"ok": True, "reasons": []}
+    # review round 1 (V-I2): only a family (PHR) app may send without naming a clinic
+    assert await sendable(client, app) == {"ok": False, "reasons": ["CLINIC_REQUIRED"]}
 
 
 async def test_unauthorised_app_learns_nothing_about_a_clinic(client, operator_key, make_member_key, owner_conn):

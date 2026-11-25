@@ -335,7 +335,13 @@ async def test_operator_user_can_use_admin_routes(client, owner_conn):
                             capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
     assert "9000000606" not in result.stdout + result.stderr and "******0606" in result.stdout
-    token = (await sign_in(client, "9000000606", "+919000000606"))["session_token"]
+    signed = await sign_in(client, "9000000606", "+919000000606")
+    token = signed["session_token"]
+    # the CLI did not prove the phone: the operator role waits for this person's explicit acceptance
+    assert signed["memberships"] == [] and [m["role"] for m in signed["pending_memberships"]] == ["OPERATOR"]
+    accepted = await client.post(f"/api/v1/auth/pending-memberships/{signed['pending_memberships'][0]['id']}/accept",
+                                 headers=B(token))
+    assert accepted.status_code == 200
     r = await client.post("/api/v1/admin/members", json={"kind": "LAB", "legal_name": "Ops Lab – TEST ONLY"},
                           headers=B(token))
     assert r.status_code == 201

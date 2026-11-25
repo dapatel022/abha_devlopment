@@ -56,3 +56,20 @@ it moves to "Deployment" below.
 
 ## Small gaps with no automated test (known)
 - Migration `lock_timeout` 5 s and the migration advisory lock (manual review only).
+
+## Obligations from plan 02 review round 1 (2026-11-24) for plans 03–04 and hosting
+- **Plan 03:** the lab list uses `members.eligibility.lab_can_receive_clause()` (includes the re-verification
+  marker) and shows "accredited" only when `nabl_verified_at` is set (operator-checked), never from `nabl_number`.
+- **Plan 04:** Idempotency-Key MANDATORY on order creation (P-08 is optional only for plan 02's creates).
+- **Plan 04:** webhooks re-check the RESOLVED IP at delivery (private/loopback/link-local/multicast refused);
+  plan 02 refuses only IP-literal and `localhost` URLs outside local/test. Use the APPROVED `webhook_url`, never
+  `pending_webhook_url`.
+- **Plan 04:** "a doctor sees all orders in their name" uses `members.service.doctor_for_caller(db, caller)`.
+- **Plan 04:** new write routes inherit the app-wide `global_write_guard` (admins/operator only for dashboard
+  sessions); open a route to staff/doctors explicitly with `@write_roles(...)`.
+- **Before any real messaging provider:** captured message bodies keep live tokens and OTPs (encrypted). Purge or
+  redact bodies after delivery and before switching `MESSAGING_PROVIDER` from `capture`.
+- **Before approving any real lab:** a stored, encrypted evidence document (P-03 metadata-only is for test labs).
+- **Proxy:** OTP request flooding can exhaust one number's allowance (M-3); public sign-up can tie up the pool
+  (one global lock) — both need per-address limits at the proxy.
+- **Keys:** rotating `PII_HMAC_KEY` invalidates OTP codes in flight (5 minutes) — note in `app/security/rotation.py`.
