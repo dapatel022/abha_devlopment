@@ -227,6 +227,25 @@ class DoctorRef(BaseModel):
     full_name: str
 
 
+class CriticalAlertOut(BaseModel):
+    """Plan 04B: a critical result's alert (design §4.2a) — when raised, due to escalate, escalated, acknowledged."""
+    id: uuid.UUID
+    report_id: uuid.UUID
+    raised_at: datetime
+    escalate_due_at: datetime
+    escalated_at: datetime | None
+    acknowledged_at: datetime | None
+    acknowledged_role: str | None
+
+
+class ResultsSummary(BaseModel):
+    """Plan 04B: where the order's results stand (details at ``GET /orders/{id}/results``)."""
+    tests_reported: list[str]
+    tests_pending: list[str]
+    report_count: int
+    current_report_ids: list[uuid.UUID]
+
+
 class OrderSummary(BaseModel):
     id: uuid.UUID
     order_kind: OrderKind
@@ -241,6 +260,8 @@ class OrderSummary(BaseModel):
     patient_name: str
     lab: LabRef | None
     attention: Attention | None
+    #: Plan 04B: a critical result nobody has acknowledged yet (the alert row is the truth, not ``attention``).
+    critical_unacknowledged: bool = False
 
 
 class OrderOut(OrderSummary):
@@ -259,6 +280,9 @@ class OrderOut(OrderSummary):
     lmp_date: date | None
     sends: list[SendOut]
     events: list[EventOut]
+    #: Plan 04B.
+    results: ResultsSummary | None = None
+    critical_alert: CriticalAlertOut | None = None
 
 
 class OrderPage(BaseModel):

@@ -43,6 +43,13 @@ EVENT_TYPES = {
     EventKind.NOT_ACCEPTED_ALERT: "order.not_accepted_alert",
     EventKind.CODE_ISSUED: "order.code_issued",
     EventKind.STALL_ALERT: "order.stall_alert",
+    # ---- plan 04B (ruling R4B-14)
+    EventKind.REPORT_ADDED: "order.report_added",
+    EventKind.REPORT_CORRECTED: "order.report_corrected",
+    EventKind.CRITICAL_RESULT: "order.critical_result",
+    EventKind.CRITICAL_ACKNOWLEDGED: "order.critical_acknowledged",
+    EventKind.CRITICAL_ESCALATED: "order.critical_escalated",
+    EventKind.RECOLLECTION_REQUESTED: "order.recollection_requested",
 }
 
 
@@ -69,7 +76,8 @@ async def new_secret(db: AsyncSession, caller: Any) -> tuple[WebhookSecret, str]
     return row, raw
 
 
-_NULLABLE = ("previous_status", "reason", "lab_id", "clinic_id", "doctor_id")
+_NULLABLE = ("previous_status", "reason", "lab_id", "clinic_id", "doctor_id", "report_id", "report_version",
+             "report_final", "report_critical", "corrects_report_id", "tests_reported", "tests_total")
 
 
 async def may_receive(db: AsyncSession, member: Member, clinic_id: uuid.UUID | None) -> bool:
@@ -82,9 +90,27 @@ async def may_receive(db: AsyncSession, member: Member, clinic_id: uuid.UUID | N
     return await active_authorisation(db, clinic_id, member.id) is not None
 
 
-def payload_for(order, event) -> dict:
+async def report_facts(db: AsyncSession, order, report_id: uuid.UUID | None) -> dict:
+    """Plan 04B: what a result webhook says about its report — ids, the version, flags and COUNTS only."""
+    if report_id is None:
+        return {}
+    from sqlalchemy import func
+
+    from app.orders.models import OrderItem
+    from app.results.models import OrderReport, OrderReportTest
+    report = await db.get(OrderReport, report_id)
+    reported = (await db.execute(select(func.count()).select_from(OrderReportTest).where(
+        OrderReportTest.order_id == order.id, OrderReportTest.current.is_(True)))).scalar_one()
+    total = (await db.execute(select(func.count()).select_from(OrderItem).where(OrderItem.order_id == order.id))
+             ).scalar_one()
+    return {"report_id": report.id, "report_version": report.version, "report_final": report.completes_order,
+            "report_critical": report.critical, "corrects_report_id": report.corrects_report_id,
+            "tests_reported": reported, "tests_total": total}
+
+
+def payload_for(order, event, facts: dict | None = None) -> dict:
     """Validated against the allow-list; absent values are sent as explicit nulls (a stable shape for receivers)."""
-    return {name: None for name in _NULLABLE} | validate_event_payload("webhook.order", {
+    return {name: None for name in _NULLABLE} | validate_event_payload("webhook.order", {**(facts or {}),
         "id": event.id, "type": EVENT_TYPES[event.kind], "order_kind": order.order_kind.value, "order_id": order.id,
         "seq": event.seq, "clinical_details_present": any(
             v is not None for v in (order.fasting, order.pregnancy, order.lmp_date)),
@@ -109,7 +135,7 @@ async def enqueue_order_event(db: AsyncSession, order, event) -> int:
             continue
         if not await may_receive(db, member, order.clinic_member_id):
             continue
-        payload = payload or payload_for(order, event)
+        payload = payload or payload_for(order, event, await report_facts(db, order, event.report_id))
         await db.execute(insert(WebhookDelivery).values(
             member_id=member_id, event_id=event.id, order_id=order.id, event_type=payload["type"], seq=event.seq,
             payload=payload).on_conflict_do_nothing(constraint="uq_webhook_deliveries_member_event"))

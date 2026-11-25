@@ -123,6 +123,8 @@ class PatientOrderOut(BaseModel):
     code_active: bool
     #: A plain sentence for the patient when the order cannot move right now (round 1, O-3), else null.
     notice: str | None = None
+    #: Plan 04B: results exist (see ``/patient/order/results`` with a RESULT link).
+    results_available: bool = False
 
 
 class PatientListItem(BaseModel):
@@ -224,7 +226,8 @@ async def _view(db, order: Order) -> PatientOrderOut:
         can_decide_later=order.status in (OrderStatus.AWAITING_PATIENT_CHOICE,
                                           OrderStatus.AWAITING_PATIENT_CONFIRMATION)
         and not paused and not await _too_old_for_code(db, order),
-        can_cancel=order.status in CANCELLABLE, code_active=order.code_digest is not None)
+        can_cancel=order.status in CANCELLABLE, code_active=order.code_digest is not None,
+        results_available=order.status in (OrderStatus.REPORT_READY, OrderStatus.COMPLETED))
 
 
 @router.get("/patient/order", response_model=PatientOrderOut)

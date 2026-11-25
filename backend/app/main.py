@@ -21,6 +21,10 @@ from app.orders.router import router as orders_router
 from app.orders.router_lab import router as lab_orders_router
 from app.orders.router_patient import router as patient_router
 from app.people.router import router as auth_router
+from app.results.router import router as results_router
+from app.results.router_files import router as files_router
+from app.results.router_lab import router as lab_results_router
+from app.results.router_patient import router as patient_results_router
 from app.webhooks.router import router as webhooks_router
 
 
@@ -70,6 +74,10 @@ def create_app() -> FastAPI:
     app.include_router(patient_router)
     app.include_router(lab_orders_router)
     app.include_router(webhooks_router)
+    app.include_router(results_router)
+    app.include_router(lab_results_router)
+    app.include_router(patient_results_router)
+    app.include_router(files_router)
 
     @app.get("/health", include_in_schema=False)
     async def health() -> dict:

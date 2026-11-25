@@ -20,6 +20,7 @@ SECRET_TEMPLATES = frozenset({
     MessageTemplate.OTP, MessageTemplate.MEMBER_INVITE, MessageTemplate.STAFF_INVITE, MessageTemplate.KEY_CLAIM,
     MessageTemplate.CONTACT_CHANGE, MessageTemplate.ORDER_LINK, MessageTemplate.ORDER_SENT,
     MessageTemplate.ORDER_REMINDER, MessageTemplate.ORDER_CHOOSE_AGAIN, MessageTemplate.ORDER_CODE,
+    MessageTemplate.RESULT_READY, MessageTemplate.RESULT_CORRECTED,
 })
 REDACTED_BODY = "[redacted: this message held a one-time link or code]"
 
@@ -133,3 +134,40 @@ def order_access_otp(code: str, minutes: int) -> str:
 def code_at_lab_otp(lab: str, code: str, minutes: int) -> str:
     return (f"{lab} is asking to take your lab order. Only if you are at {lab} now, tell them this code: {code}. "
             f"It expires in {minutes} minutes. Otherwise ignore this message.")
+
+
+# =========================================================================== plan 04B: results
+# Never a test name, a value, a flag or a unit: a family member reading the phone learns nothing clinical, and a text to
+# a doctor or an admin never names the patient (ruling R4B-9).
+
+
+def result_ready(lab: str, url: str, *, complete: bool) -> str:
+    if complete:
+        return f"Your lab results from {lab} are ready. Open this link to see and download them: {url}"
+    return (f"Some of your lab results from {lab} are ready; the rest will follow. Open this link to see them: "
+            f"{url}")
+
+
+def result_corrected(lab: str, url: str) -> str:
+    return f"{lab} has issued a corrected lab report for you. Open this link to see it: {url}"
+
+
+def result_overdue(lab: str) -> str:
+    return (f"Your lab results from {lab} are taking longer than expected. Please contact {lab} or your clinic "
+            "if you have questions.")
+
+
+def critical_doctor(lab: str, clinic: str, url: str) -> str:
+    return (f"URGENT: {lab} reported a critical result for an order from {clinic}. Please open your dashboard now "
+            f"and acknowledge it: {url}")
+
+
+def critical_escalation(lab: str, minutes: int, url: str) -> str:
+    return (f"URGENT: a critical result from {lab} has not been acknowledged by the ordering doctor for {minutes} "
+            f"minutes. Please open the dashboard now: {url}")
+
+
+def critical_patient(lab: str, lab_phone: str | None) -> str:
+    """Design §4.2a, family orders (no doctor): the lab's plain message, with the lab's phone number."""
+    call = f" You can call {lab} on {lab_phone}." if lab_phone else ""
+    return f"One result from {lab} needs a doctor's attention soon. Please contact a doctor today.{call}"

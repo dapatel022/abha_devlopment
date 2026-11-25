@@ -434,14 +434,15 @@ OrderStatusCode = Literal["AWAITING_PATIENT_CHOICE", "AWAITING_PATIENT_CONFIRMAT
                           "SAMPLE_COLLECTED", "IN_TESTING", "REPORT_READY", "COMPLETED", "CANCELLED", "EXPIRED"]
 OrderReasonCode = Literal["LAB_DECLINED", "PATIENT_CHANGED_LAB", "LAB_UNAVAILABLE", "DECIDED_LATER",
                           "CANCELLED_BY_SENDER", "CANCELLED_BY_PATIENT", "NO_CHOICE_IN_TIME", "NOT_ACCEPTED_IN_TIME",
-                          "LAB_RELEASED", "RECOLLECTION_NEEDED", "LAB_DID_NOT_RESPOND"]
+                          "LAB_RELEASED", "RECOLLECTION_NEEDED", "LAB_DID_NOT_RESPOND", "NO_REPORT_IN_TIME"]
 
 
 class WebhookOrderEvent(Payload):
     """The body of every order webhook: ids, statuses, reason codes, times. Receivers fetch details with their key."""
     id: uuid.UUID
     type: Literal["order.status_changed", "order.reminder_sent", "order.not_accepted_alert", "order.code_issued",
-                  "order.stall_alert"]
+                  "order.stall_alert", "order.report_added", "order.report_corrected", "order.critical_result",
+                  "order.critical_acknowledged", "order.critical_escalated", "order.recollection_requested"]
     order_kind: Literal["LAB"]
     order_id: uuid.UUID
     seq: Count
@@ -454,9 +455,72 @@ class WebhookOrderEvent(Payload):
     #: Only WHETHER structured clinical details (fasting, pregnancy, LMP) exist — never their values (round 1, O-14).
     clinical_details_present: bool
     occurred_at: datetime
+    # ---- plan 04B (ruling R4B-14): which report, its version and flags — never a value, unit, test name or name.
+    report_id: uuid.UUID | None = None
+    report_version: Count | None = None
+    #: After this report every test on the order is reported.
+    report_final: bool | None = None
+    report_critical: bool | None = None
+    corrects_report_id: uuid.UUID | None = None
+    tests_reported: Count | None = None
+    tests_total: Count | None = None
 
 
 register_event("webhook.order", WebhookOrderEvent)
+
+
+# =========================================================================== plan 04B: results
+
+class ReportFileUploadedDetail(Payload):
+    order_id: uuid.UUID
+    file_id: uuid.UUID
+    size_bytes: Annotated[int, Field(ge=1, le=100 * 1024 * 1024)]
+
+
+class ReportAddedDetail(Payload):
+    order_id: uuid.UUID
+    report_id: uuid.UUID
+    version: Count
+    kind: Literal["ORIGINAL", "CORRECTION"]
+    critical: bool
+    completes_order: bool
+    test_count: Count
+    value_count: Count
+
+
+class ReportLinkDetail(Payload):
+    order_id: uuid.UUID
+    report_id: uuid.UUID
+    link_id: uuid.UUID
+
+
+class CriticalAcknowledgedDetail(Payload):
+    order_id: uuid.UUID
+    alert_count: Count
+    role: Literal["DOCTOR", "CLINIC_ADMIN", "API_KEY"]
+
+
+class AbhaAgreementDetail(Payload):
+    order_id: uuid.UUID
+    decision: Literal["AGREED", "DECLINED"]
+
+
+register_audit("report_file.uploaded", ReportFileUploadedDetail)
+register_audit("report.added", ReportAddedDetail)
+register_audit("order.results_viewed", OrderRefDetail)
+register_audit("report.download_link_issued", ReportLinkDetail)
+register_audit("report.downloaded", ReportLinkDetail)
+register_audit("critical.acknowledged", CriticalAcknowledgedDetail)
+register_audit("abha.agreement_recorded", AbhaAgreementDetail)
+
+
+class AbhaPublishRequestedEvent(Payload):
+    """Plan 04B (R-03, ruling R4B-11): the patient agreed; publish this report when ABDM is switched on (plan 06)."""
+    order_id: uuid.UUID
+    report_id: uuid.UUID
+
+
+register_event("abha.publish_requested", AbhaPublishRequestedEvent)
 
 
 class WebhookSecretCreatedDetail(Payload):

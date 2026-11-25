@@ -157,11 +157,16 @@ async def release(db: AsyncSession, caller: Any, order_id: uuid.UUID, reason: Re
 
 async def recollection(db: AsyncSession, caller: Any, order_id: uuid.UUID, reason: RecollectionReason,
                        note: str | None) -> Order:
-    """SAMPLE_COLLECTED / IN_TESTING → ACCEPTED (round 1, I3b): the sample must be taken again. Patient and clinic told."""
+    """SAMPLE_COLLECTED / IN_TESTING → ACCEPTED (round 1, I3b): the sample must be taken again. Patient and clinic told.
+    Plan 04B (ruling R4B-7): after a PARTIAL report (REPORT_READY) a new sample for the pending tests is allowed
+    WITHOUT moving the status back — the results already sent stay valid; the event RECOLLECTION_REQUESTED records it and
+    counts toward the same per-send limit."""
+    from app.orders.states import EventKind
     service.refuse_identifiers_in_text(note, "note")
     order, lab = await _locked(db, caller, order_id)
-    if order.status not in (OrderStatus.SAMPLE_COLLECTED, OrderStatus.IN_TESTING):
-        raise ApiError(409, "ORDER_STATE_CONFLICT", "Only an order with a sample can need a new sample", None)
+    if order.status not in (OrderStatus.SAMPLE_COLLECTED, OrderStatus.IN_TESTING, OrderStatus.REPORT_READY):
+        raise ApiError(409, "ORDER_STATE_CONFLICT", "Only an order with a sample (and tests still pending) can need a "
+                       "new sample", None)
     # Counted per SEND (round 3): an order the patient moved to a new lab starts again there.
     done = (await db.execute(select(func.count()).select_from(OrderEvent).where(
         OrderEvent.order_id == order.id, OrderEvent.send_id == order.current_send_id,
@@ -173,10 +178,18 @@ async def recollection(db: AsyncSession, caller: Any, order_id: uuid.UUID, reaso
     send = await service.current_send(db, order)
     send.recollection_reason = reason  # the latest; every one is also kept on its own event (round 2)
     send.recollection_note = note
-    await service.transition(db, order, OrderStatus.ACCEPTED, actor=service.member_actor(caller),
-                             reason=EventReason.RECOLLECTION_NEEDED, lab_id=lab.id, recollection_reason=reason,
-                             note=note)
-    order.attention = Attention.RECOLLECTION_NEEDED
+    if order.status == OrderStatus.REPORT_READY:
+        await service.record_event(db, order, kind=EventKind.RECOLLECTION_REQUESTED, from_status=order.status,
+                                   to_status=order.status, actor=service.member_actor(caller),
+                                   reason=EventReason.RECOLLECTION_NEEDED, send_id=order.current_send_id,
+                                   lab_id=lab.id, recollection_reason=reason, note=note)
+    else:
+        await service.transition(db, order, OrderStatus.ACCEPTED, actor=service.member_actor(caller),
+                                 reason=EventReason.RECOLLECTION_NEEDED, lab_id=lab.id, recollection_reason=reason,
+                                 note=note)
+    from app.results.service import has_open_alert
+    if order.attention != Attention.CRITICAL_RESULT or not await has_open_alert(db, order.id):
+        order.attention = Attention.RECOLLECTION_NEEDED
     await db.flush()
     await service.message_patient(db, order, MessageTemplate.ORDER_RECOLLECTION, lab=lab)
     return order
@@ -386,7 +399,21 @@ async def lab_view(db: AsyncSession, order: Order) -> dict:
         "recollection_reason": send.recollection_reason if send else None,
         "recollection_note": send.recollection_note if send else None,
         "recollections": send.recollections if send else 0,
+        **await _result_view(db, order),
     }
+
+
+async def _result_view(db: AsyncSession, order: Order) -> dict:
+    """Plan 04B: what is reported and pending, the lab's reports, the critical alert ("not yet acknowledged" — so the
+    lab can phone the clinic, design §4.2a) and whether the result is overdue."""
+    from app.orders.states import REPORTABLE
+    from app.results import service as results
+    reported, pending = await results.coverage_codes(db, order.id)
+    reports = [{"id": r.id, "version": r.version, "kind": r.kind, "status": r.status, "tests": r.tests,
+                "critical": r.critical, "created_at": r.created_at} for r in await results.report_outs(db, order.id)]
+    return {"tests_reported": reported, "tests_pending": pending, "reports": reports,
+            "critical_alert": await results.latest_alert(db, order.id),
+            "overdue": order.status in REPORTABLE and order.stall_alerted_at is not None}
 
 
 async def lab_summaries(db: AsyncSession, orders: list[Order]) -> list[dict]:

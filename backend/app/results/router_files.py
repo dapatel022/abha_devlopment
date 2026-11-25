@@ -1,0 +1,50 @@
+"""The download of a report PDF through a short-lived link (ruling R4B-3).
+
+★ PUBLIC route: the link (``onf_`` + 256 bits, issued after authorisation, a few minutes long) IS the credential, like
+  an invite link; it must be rate-limited at the proxy, and the proxy must not log ``/api/v1/files/*`` paths (README).
+  Our logs carry the route template only.
+★ The request transaction counts the use and writes the audit row BEFORE any byte leaves; the stream itself uses NO
+  database session (carry-forward: a streaming response runs after the request session closed) — it gets plain values.
+★ The bytes are decrypted segment by segment; a segment that fails its check stops the stream (no unverified byte is
+  sent).
+"""
+
+from __future__ import annotations
+
+import logging
+from typing import Annotated
+
+from fastapi import APIRouter, Path
+from fastapi.responses import StreamingResponse
+
+from app.db import DbSession
+from app.errors import ApiError, describe_exception
+from app.results import service
+from app.storage import envelope, s3
+
+router = APIRouter(prefix="/api/v1", tags=["results"])
+logger = logging.getLogger("app.results")
+
+
+async def _guarded(download: service.Download):
+    try:
+        async for piece in envelope.open_stream(download.file_id, download.object_key, download.wrapped_key):
+            yield piece
+    except Exception as exc:  # ids and error classes only
+        logger.error("report download of file %s stopped: %s", download.file_id, describe_exception(exc))
+        raise
+
+
+@router.get("/files/{token}", response_class=StreamingResponse,
+            responses={200: {"content": {"application/pdf": {}}}, 404: {}})
+async def download(token: Annotated[str, Path(max_length=100)], db: DbSession):
+    found = await service.open_download(db, token)
+    try:
+        await s3.client().head(found.object_key)
+    except s3.StorageError:
+        logger.error("report file %s is not readable from storage", found.file_id)
+        raise ApiError(503, "FILE_UNAVAILABLE", "The report cannot be downloaded right now. Try again shortly.",
+                       None) from None
+    return StreamingResponse(_guarded(found), media_type="application/pdf", headers={
+        "Content-Disposition": f'attachment; filename="lab-report-v{found.version}.pdf"',
+        "Content-Length": str(found.size_bytes), "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})

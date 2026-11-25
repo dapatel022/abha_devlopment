@@ -19,7 +19,7 @@ from sqlalchemy import func, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
-from app.orders.models import Order, PatientLink
+from app.orders.models import LinkPurpose, Order, PatientLink
 
 LINK_PREFIX = "onp_"
 SESSION_PREFIX = "onps_"
@@ -31,15 +31,17 @@ def hash_token(raw: str) -> str:
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
-async def issue_link(db: AsyncSession, order: Order) -> str:
-    """A new link for the order (older ones are revoked). Returns the URL for the message; the raw token exists only
-    in the message body (captured, encrypted, redacted later — ruling M-2)."""
+async def issue_link(db: AsyncSession, order: Order, purpose: LinkPurpose = LinkPurpose.CHOICE) -> str:
+    """A new link for the order (older ones are revoked, whatever their purpose: one live link per order — ruling
+    R4B-10). Returns the URL for the message; the raw token exists only in the message body (captured, encrypted,
+    redacted later — ruling M-2)."""
     settings = get_settings()
     await db.execute(update(PatientLink).where(PatientLink.order_id == order.id, PatientLink.revoked_at.is_(None))
                      .values(revoked_at=func.now()))
     raw = LINK_PREFIX + secrets.token_urlsafe(32)
-    db.add(PatientLink(order_id=order.id, token_hash=hash_token(raw),
-                       expires_at=datetime.now(timezone.utc) + timedelta(hours=settings.PATIENT_LINK_TTL_HOURS)))
+    hours = settings.RESULT_LINK_TTL_HOURS if purpose == LinkPurpose.RESULT else settings.PATIENT_LINK_TTL_HOURS
+    db.add(PatientLink(order_id=order.id, token_hash=hash_token(raw), purpose=purpose,
+                       expires_at=datetime.now(timezone.utc) + timedelta(hours=hours)))
     await db.flush()
     # The token rides in the URL FRAGMENT: browsers never send it to a server, so no proxy or access log sees it
     # (round 1); the web page posts it to /api/v1/patient-links/* in the body.
@@ -71,8 +73,23 @@ def _session_invalid() -> ApiError:
                     "X-Patient-Token")
 
 
-#: Orders a link no longer opens (round 1): nothing left for the patient to do. Plan 04B adds a RESULT link purpose.
+#: Orders a CHOICE link no longer opens (round 1): nothing left to choose.
 CLOSED = (OrderStatus.CANCELLED, OrderStatus.EXPIRED, OrderStatus.COMPLETED)
+#: Plan 04B: a RESULT link opens only an order with results.
+RESULT_STATES = (OrderStatus.REPORT_READY, OrderStatus.COMPLETED)
+
+
+def link_opens():
+    """The one rule for "does this link still open its order" (links, sessions, OTP texts): by PURPOSE (R4B-10)."""
+    from sqlalchemy import and_, or_
+    return or_(and_(PatientLink.purpose == LinkPurpose.CHOICE, Order.status.not_in(CLOSED)),
+               and_(PatientLink.purpose == LinkPurpose.RESULT, Order.status.in_(RESULT_STATES)))
+
+
+def link_opens_now(link: PatientLink, order: Order) -> bool:
+    if link.purpose == LinkPurpose.RESULT:
+        return order.status in RESULT_STATES
+    return order.status not in CLOSED
 
 
 async def live_link(db: AsyncSession, raw: str) -> tuple[PatientLink, Order]:
@@ -81,7 +98,7 @@ async def live_link(db: AsyncSession, raw: str) -> tuple[PatientLink, Order]:
     row = (await db.execute(
         select(PatientLink, Order).join(Order, Order.id == PatientLink.order_id)
         .where(PatientLink.token_hash == hash_token(raw), PatientLink.revoked_at.is_(None),
-               PatientLink.expires_at > func.now(), Order.status.not_in(CLOSED)))).first()
+               PatientLink.expires_at > func.now(), link_opens()))).first()
     if row is None:
         raise _link_not_found()
     return row[0], row[1]
@@ -119,21 +136,24 @@ class PatientCaller:
     session_id: uuid.UUID
     link_id: uuid.UUID
     order_id: uuid.UUID
+    #: Plan 04B: what the link was sent for. Result routes need a RESULT session.
+    purpose: LinkPurpose = LinkPurpose.CHOICE
 
 
 async def patient_caller(db: AsyncSession, raw: str | None) -> PatientCaller:
     if not raw or not (raw.startswith(SESSION_PREFIX) and len(raw) == _SESSION_LENGTH):
         raise _session_invalid()
     # Round 1: the session lives only while its link does (a newer message replaces the link) and the order is open.
-    session = (await db.execute(
-        select(PatientSession).join(PatientLink, PatientLink.id == PatientSession.link_id)
+    row = (await db.execute(
+        select(PatientSession, PatientLink.purpose).join(PatientLink, PatientLink.id == PatientSession.link_id)
         .join(Order, Order.id == PatientSession.order_id)
         .where(PatientSession.token_hash == hash_token(raw), PatientSession.revoked_at.is_(None),
                PatientSession.expires_at > func.now(), PatientLink.revoked_at.is_(None),
-               PatientLink.expires_at > func.now(), Order.status.not_in(CLOSED)))).scalar_one_or_none()
-    if session is None:
+               PatientLink.expires_at > func.now(), link_opens()))).first()
+    if row is None:
         raise _session_invalid()
-    return PatientCaller(session.id, session.link_id, session.order_id)
+    session, purpose = row
+    return PatientCaller(session.id, session.link_id, session.order_id, purpose)
 
 
 async def order_code_text(db: AsyncSession, challenge) -> Callable[[str], str] | None:
@@ -149,7 +169,7 @@ async def order_code_text(db: AsyncSession, challenge) -> Callable[[str], str] |
     if challenge.purpose == OtpPurpose.ORDER_ACCESS:
         link = await db.get(PatientLink, challenge.patient_link_id)
         if (link is None or link.revoked_at is not None or link.expires_at <= datetime.now(timezone.utc)
-                or order.status in CLOSED):
+                or not link_opens_now(link, order)):
             return None
         return lambda code: templates.order_access_otp(code, minutes)
     # ORDER_CODE_AT_LAB: only while the patient is still deciding and the code is live.

@@ -122,6 +122,17 @@ class S3Client:
         except httpx.HTTPError as exc:
             raise StorageError(0, type(exc).__name__) from None
 
+    async def head(self, key: str) -> None:
+        """The object exists and this user may read it (HeadObject needs only s3:GetObject) — or ``StorageError``."""
+        url, headers = self._signed("HEAD", self._object_path(key), EMPTY_SHA256)
+        try:
+            async with httpx.AsyncClient(timeout=self.timeout, follow_redirects=False) as http:
+                response = await http.head(url, headers=headers)
+        except httpx.HTTPError as exc:
+            raise StorageError(0, type(exc).__name__) from None
+        if response.status_code >= 300:
+            raise StorageError(response.status_code, "HEAD_FAILED")
+
     async def get(self, key: str) -> bytes:
         async with self.stream(key) as chunks:
             return b"".join([c async for c in chunks])

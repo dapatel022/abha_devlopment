@@ -1,0 +1,56 @@
+"""The patient's result routes (design §4.1 step 4, §8.2): a RESULT link + OTP opens ONE order's results (ruling
+R4B-10). The patient sees the reports (current and superseded, with the reason), their own values and the lab's flags
+(R4B-16), downloads the PDF through a short-lived link, and answers the ABHA question for this order (R4B-11)."""
+
+from __future__ import annotations
+
+import uuid
+
+from fastapi import APIRouter
+
+from app.auth.deps import open_to_every_role
+from app.db import DbSession
+from app.errors import ApiError
+from app.orders.models import LinkPurpose, Order
+from app.orders.router_patient import PatientDep
+from app.results import abha, service
+from app.results.schemas import AbhaIn, AbhaOut, DownloadLink, ResultsOut
+
+router = APIRouter(prefix="/api/v1", tags=["patient"])
+
+
+def _result_session(patient) -> None:
+    if patient.purpose != LinkPurpose.RESULT:
+        raise ApiError(403, "RESULT_LINK_REQUIRED", "Open the results link we texted you to see your results", None)
+
+
+@router.get("/patient/order/results", response_model=ResultsOut)
+async def my_results(patient: PatientDep, db: DbSession):
+    _result_session(patient)
+    return await service.results_out(db, await db.get(Order, patient.order_id))
+
+
+@router.post("/patient/order/results/{report_id}/download-link", response_model=DownloadLink)
+@open_to_every_role
+async def my_download_link(report_id: uuid.UUID, patient: PatientDep, db: DbSession):
+    _result_session(patient)
+    order = await db.get(Order, patient.order_id)
+    report = await service.report_of(db, order.id, report_id)
+    url, expires = await service.issue_download_link(db, order, report, service.patient_issuer(patient))
+    return DownloadLink(url=url, expires_at=expires)
+
+
+@router.get("/patient/order/abha", response_model=AbhaOut)
+async def my_abha(patient: PatientDep, db: DbSession):
+    """"Add this report to your ABHA record?" — or, plainly, why it cannot be added."""
+    _result_session(patient)
+    return await abha.view(db, await db.get(Order, patient.order_id))
+
+
+@router.post("/patient/order/abha", response_model=AbhaOut)
+@open_to_every_role
+async def answer_abha(body: AbhaIn, patient: PatientDep, db: DbSession):
+    """Recorded with the time and the channel (this link). ABDM is switched off: nothing is sent; the report is added
+    when the connection is available (plan 06)."""
+    _result_session(patient)
+    return await abha.record(db, patient, await db.get(Order, patient.order_id), body.agree)

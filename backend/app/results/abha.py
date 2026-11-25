@@ -1,0 +1,119 @@
+"""The patient's ABHA agreement for one order, and the publish request that waits behind the ABDM switch (design §8.2;
+R-03; ruling R4B-11).
+
+★ ASKED PER ORDER in the result link ("Add this report to your ABHA record?"); recorded append-only with the database
+  time, the channel and the link + session as evidence; the latest answer wins.
+★ HONEST: when the lab has no approved HFR id, or the order carries no ABHA number, the patient is told plainly that
+  this report cannot be added, and no agreement is recorded (409 ``ABHA_NOT_POSSIBLE``).
+★ NOTHING IS PUSHED while ABDM is switched off: an AGREED answer queues ``abha.publish_requested`` per current report;
+  the handler does nothing while ``ABDM_ENABLED`` is false (the agreement stays WAITING_FOR_ABDM — plan 06 publishes
+  the waiting ones), and refuses loudly if ABDM is switched on before plan 06 exists. A new report or a correction of
+  an agreed order queues again (the corrected report replaces the original, design §4.2b).
+"""
+
+from __future__ import annotations
+
+import uuid
+from typing import Any
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.audit.service import AuditService
+from app.config import get_settings
+from app.errors import ApiError
+from app.members.models import Member
+from app.orders.models import Order
+from app.results.models import AbhaAgreement, AbhaDecision, AgreementChannel, OrderReport, PublishStatus
+from app.results.schemas import AbhaOut
+
+QUESTION = "Add this report to your ABHA record?"
+
+
+async def latest(db: AsyncSession, order_id: uuid.UUID) -> AbhaAgreement | None:
+    return (await db.execute(select(AbhaAgreement).where(AbhaAgreement.order_id == order_id)
+                             .order_by(AbhaAgreement.recorded_at.desc(), AbhaAgreement.id.desc()).limit(1))
+            ).scalar_one_or_none()
+
+
+async def why_not(db: AsyncSession, order: Order) -> str | None:
+    """None when the report CAN be added to an ABHA record (once ABDM is on)."""
+    lab = await db.get(Member, order.lab_member_id) if order.lab_member_id else None
+    if lab is None or not lab.hfr_id:      # the APPROVED HFR id only (a held change is not in force)
+        return "LAB_HAS_NO_HFR_ID"
+    if order.abha_digest is None:
+        return "NO_ABHA_NUMBER"
+    return None
+
+
+_NOT_POSSIBLE = {
+    "LAB_HAS_NO_HFR_ID": "This lab is not yet connected to ABHA, so this report cannot be added to your ABHA record. "
+                         "You can still see and download it here.",
+    "NO_ABHA_NUMBER": "No ABHA number was given with this order, so this report cannot be added to your ABHA record. "
+                      "You can still see and download it here.",
+}
+
+
+def _message(decision: AbhaDecision | None) -> str:
+    if decision == AbhaDecision.AGREED:
+        return ("Thank you. Your report will be added to your ABHA record when the connection is available. "
+                "Nothing has been sent yet.")
+    if decision == AbhaDecision.DECLINED:
+        return "Your report will not be added to your ABHA record."
+    return "You decide whether this report is added to your ABHA record."
+
+
+async def view(db: AsyncSession, order: Order) -> AbhaOut:
+    reason = await why_not(db, order)
+    row = await latest(db, order.id)
+    if reason is not None:
+        return AbhaOut(can_add=False, reason=reason, question=None, message=_NOT_POSSIBLE[reason], decision=None,
+                       recorded_at=None, publish_status=None)
+    return AbhaOut(can_add=True, reason=None, question=QUESTION, message=_message(row.decision if row else None),
+                   decision=row.decision.value if row else None, recorded_at=row.recorded_at if row else None,
+                   publish_status=row.publish_status.value if row else None)
+
+
+async def record(db: AsyncSession, patient: Any, order: Order, agree: bool) -> AbhaOut:
+    reason = await why_not(db, order)
+    if reason is not None:
+        raise ApiError(409, "ABHA_NOT_POSSIBLE", _NOT_POSSIBLE[reason], None)
+    decision = AbhaDecision.AGREED if agree else AbhaDecision.DECLINED
+    row = AbhaAgreement(order_id=order.id, decision=decision, channel=AgreementChannel.PATIENT_LINK,
+                        patient_link_id=patient.link_id, patient_session_id=patient.session_id,
+                        publish_status=(PublishStatus.WAITING_FOR_ABDM if agree else PublishStatus.NOT_REQUESTED))
+    db.add(row)
+    await db.flush()
+    handle = f"patient_link:{patient.link_id}"
+    await AuditService(db).record(actor_key_id=None, actor_type="LINK", actor_user_id=handle,
+                                  action="abha.agreement_recorded", subject_type="order", subject_id=str(order.id),
+                                  member_id=None, detail={"order_id": order.id, "decision": decision.value})
+    if agree:
+        current = list((await db.execute(select(OrderReport.id).where(
+            OrderReport.order_id == order.id, OrderReport.superseded_at.is_(None)).order_by(OrderReport.version))
+        ).scalars())
+        await _queue(db, order, current)
+    return await view(db, order)
+
+
+async def _queue(db: AsyncSession, order: Order, report_ids: list[uuid.UUID]) -> None:
+    from app.outbox.service import enqueue
+    for report_id in report_ids:
+        await enqueue(db, event_type="abha.publish_requested", payload={"order_id": order.id, "report_id": report_id},
+                      member_id=order.lab_member_id)
+
+
+async def queue_publish_if_agreed(db: AsyncSession, order: Order, report_ids: list[uuid.UUID]) -> None:
+    """After a new report or a correction: queue it if the patient's latest answer for this order is AGREED."""
+    row = await latest(db, order.id)
+    if row is not None and row.decision == AbhaDecision.AGREED and await why_not(db, order) is None:
+        await _queue(db, order, report_ids)
+
+
+async def publish_requested(session: AsyncSession | None, payload: dict) -> None:
+    """Outbox handler body (``abha.publish_requested``). With ABDM off: nothing (the agreement stays WAITING_FOR_ABDM;
+    plan 06 publishes the waiting ones). Switched on before plan 06: fail loudly — the outbox retries and the operator
+    sees FAILED events — never a silent success."""
+    if not get_settings().ABDM_ENABLED:
+        return
+    raise RuntimeError("ABDM publishing is not built yet (plan 06); switch ABDM_ENABLED off")

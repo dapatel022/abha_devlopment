@@ -12,7 +12,7 @@ from pydantic import BaseModel, ConfigDict, StringConstraints
 from app.auth.deps import MemberCaller, write_roles
 from app.db import DbSession
 from app.orders import lab
-from app.orders.schemas import Note, PriceOut, TestRef
+from app.orders.schemas import CriticalAlertOut, Note, PriceOut, TestRef
 from app.orders.states import (
     ChoiceMode,
     ChosenBy,
@@ -86,6 +86,16 @@ class LabClinic(BaseModel):
     name: str
 
 
+class LabReportSummary(BaseModel):
+    id: uuid.UUID
+    version: int
+    kind: str
+    status: str
+    tests: list[str]
+    critical: bool
+    created_at: datetime
+
+
 class LabOrderOut(BaseModel):
     id: uuid.UUID
     order_kind: OrderKind
@@ -109,6 +119,12 @@ class LabOrderOut(BaseModel):
     recollection_reason: RecollectionReason | None
     recollection_note: str | None
     recollections: int
+    #: Plan 04B: results — what is reported / pending, the lab's reports, the critical alert, overdue.
+    tests_reported: list[str] = []
+    tests_pending: list[str] = []
+    reports: list[LabReportSummary] = []
+    critical_alert: CriticalAlertOut | None = None
+    overdue: bool = False
 
 
 class LabOrderSummary(BaseModel):

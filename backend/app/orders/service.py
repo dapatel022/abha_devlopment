@@ -232,14 +232,16 @@ async def order_test_ids(db: AsyncSession, order_id: uuid.UUID) -> list[uuid.UUI
 async def record_event(db: AsyncSession, order: Order, *, kind: EventKind, from_status: OrderStatus | None,
                        to_status: OrderStatus, actor: OrderActor, reason: EventReason | None = None,
                        send_id: uuid.UUID | None = None, lab_id: uuid.UUID | None = None,
-                       recollection_reason: Any = None, note: str | None = None) -> OrderEvent:
+                       recollection_reason: Any = None, note: str | None = None,
+                       report_id: uuid.UUID | None = None) -> OrderEvent:
     """One history row with the next per-order sequence number (the order row is locked by the caller), and the
-    webhooks for it — in the caller's transaction."""
+    webhooks for it — in the caller's transaction. ``report_id``: plan 04B's result events (and the status change a
+    report caused)."""
     order.event_seq += 1
     event = OrderEvent(order_id=order.id, seq=order.event_seq, kind=kind, from_status=from_status,
                        to_status=to_status, reason=reason, send_id=send_id, lab_member_id=lab_id,
                        actor_type=actor.actor_type, actor=actor.actor, actor_member_id=actor.member_id,
-                       door=actor.door, recollection_reason=recollection_reason, note=note)
+                       door=actor.door, recollection_reason=recollection_reason, note=note, report_id=report_id)
     db.add(event)
     await db.flush()
     from app.webhooks.service import enqueue_order_event
@@ -360,10 +362,23 @@ async def send_to_lab(db: AsyncSession, order: Order, lab: Member | None, choice
 
 
 async def message_patient(db: AsyncSession, order: Order, template: MessageTemplate, *, lab: Member | None = None,
-                          why: str = "declined") -> None:
+                          why: str = "declined", complete: bool = True) -> None:
     """A fixed text to the order's phone; templates that carry a link get a NEW link (older links are revoked).
-    Round 2 (O-3): while the sender cannot send, "choose another lab" becomes the plain "contact your clinic"."""
+    Round 2 (O-3): while the sender cannot send, "choose another lab" becomes the plain "contact your clinic".
+    Plan 04B: RESULT_READY / RESULT_CORRECTED carry a RESULT link (``complete``: every test reported)."""
+    from app.orders.models import LinkPurpose
     from app.orders.patients import issue_link
+    if template in (MessageTemplate.RESULT_READY, MessageTemplate.RESULT_CORRECTED, MessageTemplate.RESULT_OVERDUE):
+        lab_text = templates.lab_name(lab.legal_name if lab is not None else None)
+        if template == MessageTemplate.RESULT_OVERDUE:
+            text = templates.result_overdue(lab_text)
+        else:
+            url = await issue_link(db, order, LinkPurpose.RESULT)
+            text = (templates.result_ready(lab_text, url, complete=complete) if template == MessageTemplate.RESULT_READY
+                    else templates.result_corrected(lab_text, url))
+        await queue_message(db, template=template, channel=Channel.SMS,
+                            destination=crypto.decrypt(order.phone_encrypted), body=text)
+        return
     paused_why = None
     if template == MessageTemplate.ORDER_CHOOSE_AGAIN and not await sender_can_send(db, order):
         template, paused_why = MessageTemplate.ORDER_PAUSED, why
@@ -702,16 +717,24 @@ async def cancel(db: AsyncSession, order: Order, *, actor: OrderActor, reason: C
     return order
 
 
-async def resend_link(db: AsyncSession, caller: Any, order: Order) -> None:
-    """The clinic sends the patient a NEW link (older links and their sessions stop working). Round 2; plan 04B's result
-    link reuses it. Limited per order per day (all links issued for the order count); audited. The order is locked."""
-    from app.orders.models import PatientLink
-    from app.orders.states import PATIENT_MAY_CHOOSE
-    if order.status not in PATIENT_MAY_CHOOSE:
-        raise ApiError(409, "ORDER_STATE_CONFLICT", "The patient's link is only for an order still waiting for its lab",
-                       None)
-    if not await sender_can_send(db, order):
-        raise ApiError(409, "SENDER_NOT_SENDABLE", PAUSED_NOTICE, None)
+async def resend_link(db: AsyncSession, caller: Any, order: Order, purpose: str | None = None) -> None:
+    """The clinic sends the patient a NEW link (older links and their sessions stop working). Round 2; plan 04B widened
+    it with a PURPOSE (ruling R4B-10): CHOICE while the order waits for its lab, RESULT once results exist (default:
+    from the state). Limited per order per day and per phone per day — every link issued counts, whatever its purpose;
+    audited. A paused sender does not block a RESULT link (R-01: results continue). The order is locked."""
+    from app.orders.models import LinkPurpose, PatientLink
+    from app.orders.states import PATIENT_MAY_CHOOSE, WITH_RESULTS
+    wanted = LinkPurpose(purpose) if purpose else (LinkPurpose.RESULT if order.status in WITH_RESULTS
+                                                  else LinkPurpose.CHOICE)
+    if wanted == LinkPurpose.RESULT:
+        if order.status not in WITH_RESULTS:
+            raise ApiError(409, "ORDER_STATE_CONFLICT", "A result link is only for an order with results", None)
+    else:
+        if order.status not in PATIENT_MAY_CHOOSE:
+            raise ApiError(409, "ORDER_STATE_CONFLICT", "The patient's link is only for an order still waiting for "
+                           "its lab", None)
+        if not await sender_can_send(db, order):
+            raise ApiError(409, "SENDER_NOT_SENDABLE", PAUSED_NOTICE, None)
     issued = (await db.execute(select(func.count()).select_from(PatientLink).where(
         PatientLink.order_id == order.id, PatientLink.created_at > func.now() - func.make_interval(0, 0, 0, 1)))
     ).scalar_one()
@@ -724,7 +747,10 @@ async def resend_link(db: AsyncSession, caller: Any, order: Order) -> None:
                 ).scalar_one()
     if to_phone >= get_settings().PATIENT_LINKS_PER_PHONE_PER_DAY:
         raise ApiError(429, "TOO_MANY_LINKS", "Too many links sent to this phone today. Try again tomorrow.", None)
-    if order.status == OrderStatus.SENT:
+    if wanted == LinkPurpose.RESULT:
+        await message_patient(db, order, MessageTemplate.RESULT_READY, lab=await db.get(Member, order.lab_member_id),
+                              complete=order.status == OrderStatus.COMPLETED)
+    elif order.status == OrderStatus.SENT:
         await message_patient(db, order, MessageTemplate.ORDER_SENT, lab=await db.get(Member, order.lab_member_id))
     else:
         suggested = (await db.get(Member, order.suggested_lab_member_id)
@@ -805,16 +831,26 @@ def _lab(lab_id, names) -> LabRef | None:
     return LabRef(id=lab_id, name=names.get(lab_id, "")) if lab_id is not None else None
 
 
+async def _open_critical(db: AsyncSession, order_ids: list[uuid.UUID]) -> set[uuid.UUID]:
+    """Plan 04B: which of these orders have a critical result nobody acknowledged yet."""
+    from app.results.models import CriticalAlert
+    if not order_ids:
+        return set()
+    return set((await db.execute(select(CriticalAlert.order_id).where(
+        CriticalAlert.order_id.in_(order_ids), CriticalAlert.acknowledged_at.is_(None)))).scalars())
+
+
 async def summaries(db: AsyncSession, orders: list[Order]) -> list[OrderSummary]:
     names = await _names(db, {o.lab_member_id for o in orders})
     doctors = await _doctors(db, {o.doctor_id for o in orders})
+    critical = await _open_critical(db, [o.id for o in orders])
     return [OrderSummary(
         id=o.id, order_kind=o.order_kind, status=o.status, status_changed_at=o.status_changed_at, created_at=o.created_at, urgency=o.urgency,
         choice_mode=o.choice_mode, chosen_by=o.chosen_by, clinic_id=o.clinic_member_id,
         doctor=DoctorRef(id=o.doctor_id, full_name=doctors.get(o.doctor_id, "")) if o.doctor_id else None,
         patient_name=o.patient_name, lab=_lab(o.lab_member_id if o.status in AT_LAB or
                                                                o.status == OrderStatus.CANCELLED else None, names),
-        attention=o.attention) for o in orders]
+        attention=o.attention, critical_unacknowledged=o.id in critical) for o in orders]
 
 
 async def record_list(db: AsyncSession, caller: Any, order_ids: list[uuid.UUID]) -> None:
@@ -827,12 +863,19 @@ async def record_list(db: AsyncSession, caller: Any, order_ids: list[uuid.UUID])
 
 
 async def list_orders(db: AsyncSession, caller: Any, *, statuses: list[OrderStatus] | None, attention: bool | None,
-                      limit: int, offset: int) -> tuple[list[OrderSummary], int]:
+                      limit: int, offset: int, critical: bool | None = None) -> tuple[list[OrderSummary], int]:
+    from sqlalchemy import and_, not_, or_
+
+    from app.results.critical import open_clause
     clauses = await visible_clauses(db, caller)
     if statuses:
         clauses.append(Order.status.in_(statuses))
     if attention is not None:
-        clauses.append(Order.attention.is_not(None) if attention else Order.attention.is_(None))
+        # Plan 04B: an unacknowledged critical result always needs attention, whatever the flag says.
+        needs = or_(Order.attention.is_not(None), open_clause())
+        clauses.append(needs if attention else not_(needs))
+    if critical is not None:
+        clauses.append(open_clause() if critical else and_(not_(open_clause())))
     total = (await db.execute(select(func.count()).select_from(Order).where(*clauses))).scalar_one()
     rows = list((await db.execute(select(Order).where(*clauses).order_by(Order.created_at.desc(), Order.id)
                                   .limit(limit).offset(offset))).scalars())
@@ -899,7 +942,19 @@ async def order_out(db: AsyncSession, order: Order) -> OrderOut:
                     suggested_lab=_lab(order.suggested_lab_member_id, names), chosen_at=order.chosen_at,
                     cancel_reason=order.cancel_reason, event_seq=order.event_seq, fasting=order.fasting,
                     pregnancy=order.pregnancy, lmp_date=order.lmp_date,
-                    sends=await sends_of(db, order.id), events=await events_of(db, order.id))
+                    sends=await sends_of(db, order.id), events=await events_of(db, order.id),
+                    results=await _results_summary(db, order), critical_alert=await _latest_alert(db, order))
+
+
+async def _results_summary(db: AsyncSession, order: Order):
+    from app.results.service import results_summary
+    return await results_summary(db, order) if order.status in (OrderStatus.REPORT_READY, OrderStatus.COMPLETED) \
+        else None
+
+
+async def _latest_alert(db: AsyncSession, order: Order):
+    from app.results.service import latest_alert
+    return await latest_alert(db, order.id)
 
 
 __all__ = [

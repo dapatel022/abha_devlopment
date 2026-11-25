@@ -36,3 +36,11 @@ async def _lab_unavailable(session: AsyncSession, event: OutboxEvent) -> None:
     from app.orders.lab import make_unavailable
 
     await make_unavailable(session, uuid.UUID(event.payload["member_id"]))
+
+
+@register("abha.publish_requested")
+async def _abha_publish_requested(session: AsyncSession, event: OutboxEvent) -> None:
+    """Plan 04B (R-03, ruling R4B-11): a no-op while ABDM is switched off; plan 06 publishes the waiting agreements."""
+    from app.results.abha import publish_requested
+
+    await publish_requested(session, event.payload)

@@ -21,6 +21,7 @@ from app.idempotency import IdempotencyDep
 from app.orders import service
 from app.orders.schemas import CancelIn, OrderCreate, OrderCreated, OrderOut, OrderPage
 from app.orders.states import Attention, OrderStatus  # noqa: F401 — documented in OpenAPI
+from app.results.schemas import ResendIn
 
 router = APIRouter(prefix="/api/v1", tags=["orders"])
 
@@ -43,9 +44,11 @@ async def place_order(body: OrderCreate, caller: NewBusinessCaller, db: DbSessio
 async def list_orders(caller: MemberCaller, db: DbSession,
                       status: list[OrderStatus] | None = Query(default=None),
                       attention: bool | None = Query(default=None, description="Only orders needing attention"),
+                      critical: bool | None = Query(default=None, description="Only orders with a critical result "
+                                                    "nobody has acknowledged yet (plan 04B)"),
                       limit: int = Query(default=50, ge=1, le=100), offset: int = Query(default=0, ge=0, le=10_000)):
     items, total = await service.list_orders(db, caller, statuses=status, attention=attention, limit=limit,
-                                             offset=offset)
+                                             offset=offset, critical=critical)
     return OrderPage(items=items, total=total, limit=limit, offset=offset)
 
 
@@ -75,12 +78,13 @@ class LinkResent(BaseModel):
 
 @router.post("/orders/{order_id}/resend-link", status_code=202, response_model=LinkResent)
 @write_roles("DOCTOR", "CLINIC_STAFF")
-async def resend_link(order_id: uuid.UUID, caller: MemberCaller, db: DbSession):
-    """Text the patient a NEW link for this order (the old one stops working). For an order still waiting for its lab;
-    at most ``ORDER_LINKS_PER_ORDER_PER_DAY`` links a day per order and ``PATIENT_LINKS_PER_PHONE_PER_DAY`` per phone;
-    audited. A doctor only for orders in their own name. Nothing about the patient in the answer."""
+async def resend_link(order_id: uuid.UUID, caller: MemberCaller, db: DbSession, body: ResendIn | None = None):
+    """Text the patient a NEW link for this order (the old one stops working): a CHOICE link while the order waits for
+    its lab, a RESULT link once results exist (plan 04B; ``purpose`` optional, default from the state). At most
+    ``ORDER_LINKS_PER_ORDER_PER_DAY`` links a day per order and ``PATIENT_LINKS_PER_PHONE_PER_DAY`` per phone, whatever
+    the purpose; audited. A doctor only for orders in their own name. Nothing about the patient in the answer."""
     order = await service.visible_order(db, caller, order_id, own_only=True)
     await service.lock_parties(db, order)
     order = await service.lock_order(db, order.id)
-    await service.resend_link(db, caller, order)
+    await service.resend_link(db, caller, order, body.purpose if body else None)
     return LinkResent()

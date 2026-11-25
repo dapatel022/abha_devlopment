@@ -1,0 +1,175 @@
+"""Result API request and response models (plan 04B). Values are FHIR Observation-shaped (ruling R4B-6)."""
+
+from __future__ import annotations
+
+import uuid
+from datetime import datetime
+from decimal import Decimal
+from typing import Annotated, Literal
+
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StringConstraints, model_validator
+
+from app.catalogue.schemas import TestCode
+from app.orders.schemas import CriticalAlertOut, LabRef, ResultsSummary, _no_control, _note  # noqa: F401
+from app.orders.states import OrderStatus
+from app.results.models import CorrectionReason, ReportKind, ResultFlag
+
+Quantity = Annotated[Decimal, Field(max_digits=20, decimal_places=8, allow_inf_nan=False)]
+ShortText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200),
+                      AfterValidator(_no_control)]
+Unit = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=30), AfterValidator(_no_control)]
+Analyte = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80),
+                    AfterValidator(_no_control)]
+RangeText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120),
+                      AfterValidator(_no_control)]
+Comment = Annotated[str, StringConstraints(max_length=500), AfterValidator(_note)]
+ReportComment = Annotated[str, StringConstraints(max_length=1000), AfterValidator(_note)]
+Loinc = Annotated[str, StringConstraints(pattern=r"^[0-9]{1,7}-[0-9]$")]
+
+
+class _In(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class ValueIn(_In):
+    #: An ordered test, or a component of an ordered panel (HB under CBC).
+    test_code: TestCode
+    #: A component the catalogue does not list separately ("Neutrophils" in a CBC); then send its LOINC too.
+    analyte: Analyte | None = None
+    loinc_code: Loinc | None = None
+    value_quantity: Quantity | None = None
+    comparator: Literal["<", "<=", ">", ">="] | None = None
+    value_text: ShortText | None = None
+    unit: Unit | None = None
+    reference_low: Quantity | None = None
+    reference_high: Quantity | None = None
+    reference_text: RangeText | None = None
+    #: The LAB's flag; CRITICAL* makes the report critical (the network keeps no thresholds, design §4.2a).
+    flag: ResultFlag | None = None
+    comment: Comment | None = None
+
+    @model_validator(mode="after")
+    def _shape(self) -> ValueIn:
+        if (self.value_quantity is None) == (self.value_text is None):
+            raise ValueError("send value_quantity or value_text (exactly one)")
+        if self.comparator is not None and self.value_quantity is None:
+            raise ValueError("comparator goes with value_quantity")
+        if (self.reference_low is not None and self.reference_high is not None
+                and self.reference_low > self.reference_high):
+            raise ValueError("reference_low must not exceed reference_high")
+        return self
+
+
+class ReportIn(_In):
+    #: From ``POST /lab/orders/{id}/report-files``.
+    file_id: uuid.UUID
+    #: The ordered tests this report covers (a partial report covers some of them).
+    tests: list[TestCode] = Field(min_length=1, max_length=20)
+    values: list[ValueIn] = Field(default_factory=list, max_length=200)
+    #: The lab's "critical" tick (design §4.2a).
+    critical: bool = False
+    comment: ReportComment | None = None
+
+    @model_validator(mode="after")
+    def _distinct(self) -> ReportIn:
+        if len(set(self.tests)) != len(self.tests):
+            raise ValueError("each test may appear once")
+        return self
+
+
+class CorrectionIn(_In):
+    """A corrected report (design §4.2b): it replaces ONE current report and covers the same tests."""
+    file_id: uuid.UUID
+    #: Optional: defaults to the tests of the report being corrected (and must equal them).
+    tests: list[TestCode] | None = Field(default=None, min_length=1, max_length=20)
+    values: list[ValueIn] = Field(default_factory=list, max_length=200)
+    critical: bool = False
+    comment: ReportComment | None = None
+    reason: CorrectionReason
+    note: Comment | None = None
+
+
+class FileUploaded(BaseModel):
+    file_id: uuid.UUID
+    size_bytes: int
+    sha256: str
+
+
+class ValueOut(BaseModel):
+    test_code: str
+    analyte: str | None
+    loinc_code: str | None
+    #: Decimal as a string, exactly as stored ("13.50" stays "13.50"; FHIR valueQuantity.value is a decimal).
+    value_quantity: str | None
+    comparator: str | None
+    value_text: str | None
+    unit: str | None
+    reference_low: str | None
+    reference_high: str | None
+    reference_text: str | None
+    flag: ResultFlag | None
+    #: FHIR v3 ObservationInterpretation code (N, L, H, A, AA, LL, HH).
+    interpretation: str | None
+    comment: str | None
+
+
+class ReportOut(BaseModel):
+    id: uuid.UUID
+    version: int
+    kind: ReportKind
+    status: Literal["CURRENT", "SUPERSEDED"]
+    tests: list[str]
+    file_id: uuid.UUID
+    size_bytes: int
+    critical: bool
+    critical_ticked: bool
+    completes_order: bool
+    comment: str | None
+    corrects_report_id: uuid.UUID | None
+    correction_reason: CorrectionReason | None
+    correction_note: str | None
+    superseded_at: datetime | None
+    superseded_by_report_id: uuid.UUID | None
+    lab: LabRef
+    created_at: datetime
+    values: list[ValueOut]
+
+
+class ResultsOut(BaseModel):
+    order_id: uuid.UUID
+    status: OrderStatus
+    tests_reported: list[str]
+    tests_pending: list[str]
+    complete: bool
+    reports: list[ReportOut]
+    critical_alerts: list[CriticalAlertOut]
+
+
+class DownloadLink(BaseModel):
+    #: Relative to the API base; the link is the credential, valid until ``expires_at`` (a few minutes).
+    url: str
+    expires_at: datetime
+
+
+class Acknowledged(BaseModel):
+    acknowledged: int
+    at: datetime | None
+
+
+class ResendIn(_In):
+    purpose: Literal["CHOICE", "RESULT"] | None = None
+
+
+class AbhaIn(_In):
+    agree: bool
+
+
+class AbhaOut(BaseModel):
+    can_add: bool
+    #: Why it cannot be added: LAB_HAS_NO_HFR_ID | NO_ABHA_NUMBER (null when it can).
+    reason: str | None
+    question: str | None
+    message: str
+    decision: Literal["AGREED", "DECLINED"] | None
+    recorded_at: datetime | None
+    publish_status: Literal["WAITING_FOR_ABDM", "NOT_REQUESTED"] | None
