@@ -117,8 +117,10 @@ class Settings(BaseSettings):
     PATIENT_LINK_TTL_HOURS: int = 192
     #: What one correct OTP on a link buys: this long on that ONE order.
     PATIENT_SESSION_MINUTES: int = 30
-    #: "Decide later" codes a lab may look up per hour (found or not).
-    ORDER_CODE_REQUESTS_PER_LAB_PER_HOUR: int = 30
+    #: "Decide later" codes a lab may look up per hour (found or not), and redemptions it may try per hour — separate
+    #: allowances, sized for a busy collection centre (round 1, O-13).
+    ORDER_CODE_LOOKUPS_PER_LAB_PER_HOUR: int = 120
+    ORDER_CODE_REDEEMS_PER_LAB_PER_HOUR: int = 120
     #: Per code (security review, plan 04A — never one counter shared by all labs, or one lab could lock the patient
     #: out at the lab they walk into). A fresh code from the patient's link starts fresh windows.
     #: OTP messages sent to the patient for one code, whichever labs ask (anti-spray):
@@ -131,6 +133,21 @@ class Settings(BaseSettings):
     WEBHOOK_TIMEOUT_SECONDS: float = 10
     WEBHOOK_CONCURRENCY: int = 8
     WEBHOOK_MAX_ATTEMPTS: int = 15
+    #: Round 1: an ACCEPTED order with no progress this long → the clinic is flagged and the patient told (never a
+    #: silent cancel); a SENT order the lab ignores this long goes back to the patient; no order waits forever.
+    ORDER_ACCEPTED_STALL_AFTER_HOURS: float = 72
+    ORDER_SENT_RETURN_AFTER_HOURS: float = 72
+    ORDER_MAX_LIFETIME_HOURS: float = 720
+    #: A timer action that keeps failing for one order is skipped after this many tries (round 1, I7).
+    TIMER_MAX_FAILURES: int = 5
+    #: On stop, the webhook dispatcher waits this long for deliveries in flight, then cancels them (round 1, C2).
+    WEBHOOK_STOP_GRACE_SECONDS: float = 5
+    #: OTP allowances per destination, PER PURPOSE (round 1, I5): a lab asking for codes at the counter can never use
+    #: up the codes a patient needs to open their own link, nor a staff member's sign-in codes.
+    PATIENT_OTP_MAX_PER_DESTINATION_15MIN: int = 3
+    PATIENT_OTP_MAX_PER_DESTINATION_DAY: int = 10
+    CODE_AT_LAB_OTP_MAX_PER_DESTINATION_15MIN: int = 3
+    CODE_AT_LAB_OTP_MAX_PER_DESTINATION_DAY: int = 10
     #: How often the worker checks the order timers.
     TIMER_SWEEP_SECONDS: int = 60
     #: Captured message bodies that carried a live link, code or OTP are redacted after this long (capture only;

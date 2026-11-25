@@ -188,14 +188,14 @@ it moves to "Deployment" below.
 - **Lock order** (DONT-DO #20, round 3): any new code that locks a doctor row locks the clinic's member row FIRST.
 
 
-### Added by plan 04A (2026-11-26, built, awaiting review)
+### Added by plan 04A (2026-11-25, built; review round 1 fixed 2026-11-26, awaiting re-review)
 Plan 04A met these plan-04 items: per-order event sequence; idempotent async delivery with per-destination isolation;
 resolved-IP SSRF check at delivery (approved URL only); Idempotency-Key mandatory on order creation; sendability at
 creation and at send; `@write_roles` for DOCTOR/CLINIC_STAFF; R3-3 doctor identity; member → doctor → order lock order;
 price snapshot + re-check at send; COMPONENT_IN_PANEL / PANELS_OVERLAP / TEST_RETIRED at creation; the patient page
 through `build_query` + `run` without doctor marks; "Dr X suggests <lab>" in mode ② only; order-count neutrality;
-SENT-not-accepted orders of suspended/re-verification labs (ruling O-8); suspended clinic/app (ruling O-3); live
-tokens/OTPs redacted from captured bodies (ruling M-2). Ledger: `.superpowers/sdd/2026-11-26-plan-04a-orders/progress.md`.
+SENT-not-accepted orders of SUSPENDED labs (ruling O-8 as amended in round 1: re-verification only blocks new sends); suspended clinic/app (ruling O-3); live
+tokens/OTPs redacted from captured bodies (ruling M-2). Ledger: `.superpowers/sdd/2026-11-25-plan-04a-orders/progress.md`.
 
 #### Plan 04B (results) inherits
 - Drive REPORT_READY / COMPLETED only through `app.orders.service.transition` (events, sequence, webhooks, the trigger).
@@ -216,12 +216,26 @@ tokens/OTPs redacted from captured bodies (ruling M-2). Ledger: `.superpowers/sd
 - `app_still_authorised_clause` lets clinic-less orders depend on the app alone.
 
 #### Web plan inherits
-- Patient pages: `/o/<token>` (link) → OTP → `X-Patient-Token`; show "Dr X suggests <lab>" for a suggestion; the lab
+- Patient pages: `/o#<token>` — read the token from the URL FRAGMENT (never sent to a server; round 1) and POST it to
+  `/api/v1/patient-links/peek|otp|verify` in the body → `X-Patient-Token`; show the order's `notice` when present; show "Dr X suggests <lab>" for a suggestion; the lab
   list says name search is within the radius (`name_search_within_radius`); show the order code as `ABCD-EFGH`.
-- Clinic: `attention` banner (AWAITING_PATIENT_TOO_LONG, NOT_ACCEPTED_IN_TIME, LAB_DECLINED, LAB_UNAVAILABLE), the
+- Clinic: `attention` banner (AWAITING_PATIENT_TOO_LONG, NOT_ACCEPTED_IN_TIME, LAB_DECLINED, LAB_UNAVAILABLE,
+  LAB_RELEASED, RECOLLECTION_NEEDED, ACCEPTED_NO_PROGRESS, LAB_DID_NOT_RESPOND) — and (review round 1, T-1) the same
+  attention also reaches the clinic by SMS/email, not only the screen; the
   timeline (`events`), each send's evidence and price snapshot; staff must pick the doctor.
 - Lab: incoming list, accept/decline (reason + note), sample/testing, the code-at-the-counter flow (one 401 for every
   failure: tell staff to check both codes with the patient).
+
+- Lab: release (reason) and recollection-needed (reason) buttons; the full phone appears once accepted; fasting /
+  pregnancy / LMP shown with the tests.
+- Operator: an AUDITED support view of an order (ids, statuses, timeline only — no patient details) before real use
+  (review round 1, O-12); pending profile changes (`pending_changes`, `pending_webhook_url`) in the member view.
+
+#### Plan 05 / plan 07 inherit (review round 1)
+- Plan 05: patient messages must not say "Your doctor" for a family order (no doctor): `templates.doctor_name` falls
+  back to "Your doctor" today — give family orders their own wording.
+- Plan 07: API_ORDER_RECEIVED is derivable from `orders.door` (kept for that); `webhook_deliveries` retention (NB-004)
+  must not delete rows that are billing evidence — bill from `order_events`/`order_sends`, or keep what billing needs.
 
 #### Before real use
 - A real SMS/WhatsApp provider: redaction after delivery is already in `messaging.service.deliver`; DLT templates for

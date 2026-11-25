@@ -19,6 +19,7 @@
 
 from __future__ import annotations
 
+import re
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -63,6 +64,7 @@ from app.orders.states import (
     Door,
     EventKind,
     EventReason,
+    OrderKind,
     OrderStatus,
     SendEnd,
     check_transition,
@@ -175,8 +177,21 @@ async def require_sendable(db: AsyncSession, order_or_none: Order | None, *, sen
         raise ApiError(403, "APP_NOT_AUTHORISED", "This clinic has not authorised your app", "clinic_id")
     if "DOCTOR_NOT_IN_CLINIC" in result.reasons:
         raise ApiError(422, "DOCTOR_NOT_FOUND", "No doctor with this id in this clinic", "doctor_id")
-    raise ApiError(409 if at_send else 403, "SENDER_NOT_SENDABLE",
-                   "This order cannot be sent now: " + ", ".join(result.reasons), None)
+    if at_send:  # the patient may be the one asking: say it plainly (round 1, O-3)
+        raise ApiError(409, "SENDER_NOT_SENDABLE", PAUSED_NOTICE, None)
+    raise ApiError(403, "SENDER_NOT_SENDABLE", "This order cannot be sent now: " + ", ".join(result.reasons), None)
+
+
+PAUSED_NOTICE = "This order can't be sent right now. Please contact your clinic."
+
+
+async def sender_can_send(db: AsyncSession, order: Order) -> bool:
+    """Read-only: could this order be sent now as far as its sender is concerned (O-3: tell the patient if not)?"""
+    from app.members.eligibility import sendability
+    sender = await db.get(Member, order.sender_member_id)
+    result = await sendability(db, sender=sender, clinic_id=order.clinic_member_id
+                               if sender.kind == MemberKind.APP else None, doctor_id=order.doctor_id)
+    return result.ok
 
 
 async def lab_prices(db: AsyncSession, lab: Member | None, test_ids: list[uuid.UUID]) -> dict[uuid.UUID, int]:
@@ -235,6 +250,7 @@ async def transition(db: AsyncSession, order: Order, target: OrderStatus, *, act
     order.attention = None                    # a new state answers the old flag; callers flag again after this
     order.reminded_at = None                  # timers start again in the new state
     order.not_accepted_alerted_at = None
+    order.stall_alerted_at = None
     if target != OrderStatus.AWAITING_PATIENT_CHOICE:
         order.code_digest = None              # a "decide later" code lives only while the patient decides
     await db.flush()
@@ -329,7 +345,7 @@ async def send_to_lab(db: AsyncSession, order: Order, lab: Member | None, choice
 
 
 async def message_patient(db: AsyncSession, order: Order, template: MessageTemplate, *, lab: Member | None = None,
-                          not_accepted: bool = False) -> None:
+                          why: str = "declined") -> None:
     """A fixed text to the order's phone; templates that carry a link get a NEW link (older links are revoked)."""
     from app.orders.patients import issue_link
     doctor = templates.doctor_name((await db.get(Doctor, order.doctor_id)).full_name if order.doctor_id else None)
@@ -346,7 +362,11 @@ async def message_patient(db: AsyncSession, order: Order, template: MessageTempl
     elif template == MessageTemplate.ORDER_REMINDER:
         text = templates.order_reminder(url)
     elif template == MessageTemplate.ORDER_CHOOSE_AGAIN:
-        text = templates.order_choose_again(lab_text, url, not_accepted=not_accepted)
+        text = templates.order_choose_again(lab_text, url, why=why)
+    elif template == MessageTemplate.ORDER_RECOLLECTION:
+        text = templates.order_recollection(lab_text)
+    elif template == MessageTemplate.ORDER_STALLED:
+        text = templates.order_stalled(lab_text)
     elif template == MessageTemplate.ORDER_CANCELLED:
         text = templates.order_cancelled(doctor)
     elif template == MessageTemplate.ORDER_EXPIRED:
@@ -406,12 +426,13 @@ def _protect_abha(raw: str) -> tuple[str, str, str, bool]:
 
 
 def _fill_patient(patient: Patient, data: PatientIn) -> None:
+    """The sender's latest details for its own record. Earlier orders keep their own snapshot (round 1, C1)."""
     patient.full_name = data.full_name
     patient.sex = data.sex
     patient.birth_date = data.birth_date
     patient.age_years = data.age_years
     patient.age_recorded_at = _now() if data.age_years is not None else None
-    if data.abha_number:
+    if data.abha_number and patient.abha_digest is None:
         hf, ef = contacts.current_fingerprints()
         patient.abha_digest, patient.abha_encrypted, patient.abha_mask, patient.abha_checksum_valid = \
             _protect_abha(data.abha_number)
@@ -419,23 +440,31 @@ def _fill_patient(patient: Patient, data: PatientIn) -> None:
         patient.abha_verified_at = None
 
 
-async def _patient_for(db: AsyncSession, owner_id: uuid.UUID, data: PatientIn) -> Patient:
-    """The sender's own record: found by ITS reference only (never by phone or name — design §7.5)."""
+async def _patient_for(db: AsyncSession, owner_id: uuid.UUID, clinic_id: uuid.UUID | None, data: PatientIn) -> Patient:
+    """The sender's own record, found by ITS reference only (never by phone or name — design §7.5), and per clinic:
+    an EHR's "MRN-77" at clinic A and at clinic B are two people (round 1, C1). An ABHA number that differs from the
+    one already on the record is refused (409 ABHA_MISMATCH): the reference points at someone else."""
     from app.security.identifiers import looks_like_identifier
     if data.ref is not None and looks_like_identifier(data.ref, allow_generated=False):
         raise ApiError(422, "PATIENT_REF_LOOKS_LIKE_IDENTIFIER",
                        "Use your own record number, not a phone, ABHA or Aadhaar number", "patient.ref")
+    digits = None
     if data.abha_number:
         _protect_abha(data.abha_number)  # validate before anything is written
+        digits = verhoeff.normalise(data.abha_number)
     if data.ref is not None:
-        existing = (await db.execute(select(Patient).where(Patient.owner_member_id == owner_id,
-                                                           Patient.sender_ref == data.ref).with_for_update())
-                    ).scalar_one_or_none()
+        existing = (await db.execute(select(Patient).where(
+            Patient.owner_member_id == owner_id, Patient.clinic_member_id.is_not_distinct_from(clinic_id),
+            Patient.sender_ref == data.ref).with_for_update())).scalar_one_or_none()
         if existing is not None:
+            if (digits is not None and existing.abha_digest is not None
+                    and existing.abha_digest not in crypto.lookup_digests(digits, purpose="abha")):
+                raise ApiError(409, "ABHA_MISMATCH", "This patient reference already has a different ABHA number; "
+                               "check the reference", "patient.abha_number")
             _fill_patient(existing, data)
             await db.flush()
             return existing
-    patient = Patient(owner_member_id=owner_id, sender_ref=data.ref)
+    patient = Patient(owner_member_id=owner_id, clinic_member_id=clinic_id, sender_ref=data.ref)
     _fill_patient(patient, data)
     try:
         async with db.begin_nested():
@@ -444,8 +473,36 @@ async def _patient_for(db: AsyncSession, owner_id: uuid.UUID, data: PatientIn) -
     except IntegrityError:  # the same reference created concurrently (DONT-DO #27): use that record
         if data.ref is None:
             raise
-        return await _patient_for(db, owner_id, data)
+        return await _patient_for(db, owner_id, clinic_id, data)
     return patient
+
+
+def _snapshot(order: Order, data: PatientIn) -> None:
+    """The patient AS SENT WITH THIS ORDER (round 1, C1): what the lab, the sender, the patient page and later results
+    show — never the live record, which a later order may change."""
+    order.patient_name = data.full_name
+    order.patient_birth_date = data.birth_date
+    order.patient_age_years = data.age_years
+    order.patient_age_recorded_at = _now() if data.age_years is not None else None
+    order.patient_sex = data.sex
+    if data.abha_number:
+        order.abha_digest, order.abha_encrypted, order.abha_mask, order.abha_checksum_valid = \
+            _protect_abha(data.abha_number)
+
+
+#: Free text a person types (names, notes, reasons) must not carry a phone or Aadhaar number (round 1): stored text is
+#: not protected like the phone column is. Ordinary clinical numbers (7.2, 120/80, a 12-digit report number that is
+#: not a valid Aadhaar) pass.
+_MOBILE_IN_TEXT = re.compile(r"(?<![0-9])(?:\+?91[\s-]?|0)?[6-9][0-9]{4}[\s-]?[0-9]{5}(?![0-9])")
+_TWELVE_IN_TEXT = re.compile(r"(?<![0-9])[2-9][0-9]{3}[\s-]?[0-9]{4}[\s-]?[0-9]{4}(?![0-9])")
+
+
+def refuse_identifiers_in_text(value: str | None, field: str) -> None:
+    if not value:
+        return
+    if _MOBILE_IN_TEXT.search(value) or any(verhoeff.is_valid(re.sub(r"[\s-]", "", m.group(0)))
+                                            for m in _TWELVE_IN_TEXT.finditer(value)):
+        raise ApiError(422, "IDENTIFIER_IN_TEXT", "Do not type a phone or Aadhaar number here", field)
 
 
 async def create_order(db: AsyncSession, caller: Any, body: OrderCreate) -> Order:
@@ -464,6 +521,8 @@ async def create_order(db: AsyncSession, caller: Any, body: OrderCreate) -> Orde
     except ValueError:
         raise ApiError(422, "PHONE_INVALID", "An Indian mobile number of 10 digits is required",
                        "patient.phone") from None
+    refuse_identifiers_in_text(body.patient.full_name, "patient.full_name")
+    refuse_identifiers_in_text(body.clinical_note, "clinical_note")
     tests = await resolve_codes(db, list(body.tests))
     # Locks: sender → clinic → lab (members) → doctor.
     sender = await share_member(db, caller.member_id)
@@ -474,7 +533,7 @@ async def create_order(db: AsyncSession, caller: Any, body: OrderCreate) -> Orde
     await require_sendable(db, None, sender=sender, clinic_id=ctx.clinic_id, doctor_id=ctx.doctor_id, at_send=False)
     if mode != ChoiceMode.ASK_PATIENT:
         await lab_prices(db, lab, [t.id for t in tests])  # the lab named or suggested can take this order now
-    patient = await _patient_for(db, sender.id, body.patient)
+    patient = await _patient_for(db, sender.id, ctx.clinic_id, body.patient)
     protected = contacts.protect_phone(phone)
     hf, ef = contacts.current_fingerprints()
     actor = member_actor(caller)
@@ -488,7 +547,10 @@ async def create_order(db: AsyncSession, caller: Any, body: OrderCreate) -> Orde
                           if mode == ChoiceMode.DOCTOR_PRESELECTED and not send_now
                           else OrderStatus.AWAITING_PATIENT_CHOICE),
                   choice_mode=mode,
-                  suggested_lab_member_id=lab.id if mode == ChoiceMode.DOCTOR_PRESELECTED else None)
+                  suggested_lab_member_id=lab.id if mode == ChoiceMode.DOCTOR_PRESELECTED else None,
+                  order_kind=OrderKind(body.order_kind), fasting=body.fasting, pregnancy=body.pregnancy,
+                  lmp_date=body.lmp_date)
+    _snapshot(order, body.patient)
     db.add(order)
     await db.flush()
     db.add_all([OrderItem(order_id=order.id, test_id=t.id, position=i) for i, t in enumerate(tests)])
@@ -515,7 +577,8 @@ async def create_order(db: AsyncSession, caller: Any, body: OrderCreate) -> Orde
 
 
 def created_out(order: Order) -> OrderCreated:
-    return OrderCreated(id=order.id, status=order.status, choice_mode=order.choice_mode, chosen_by=order.chosen_by,
+    return OrderCreated(id=order.id, order_kind=order.order_kind, status=order.status, choice_mode=order.choice_mode,
+                        chosen_by=order.chosen_by,
                         lab_id=order.lab_member_id if order.status in AT_LAB else None,
                         suggested_lab_id=order.suggested_lab_member_id, created_at=order.created_at)
 
@@ -608,15 +671,22 @@ def _lab(lab_id, names) -> LabRef | None:
 async def summaries(db: AsyncSession, orders: list[Order]) -> list[OrderSummary]:
     names = await _names(db, {o.lab_member_id for o in orders})
     doctors = await _doctors(db, {o.doctor_id for o in orders})
-    patients = dict((await db.execute(select(Patient.id, Patient.full_name).where(
-        Patient.id.in_({o.patient_id for o in orders})))).all()) if orders else {}
     return [OrderSummary(
-        id=o.id, status=o.status, status_changed_at=o.status_changed_at, created_at=o.created_at, urgency=o.urgency,
+        id=o.id, order_kind=o.order_kind, status=o.status, status_changed_at=o.status_changed_at, created_at=o.created_at, urgency=o.urgency,
         choice_mode=o.choice_mode, chosen_by=o.chosen_by, clinic_id=o.clinic_member_id,
         doctor=DoctorRef(id=o.doctor_id, full_name=doctors.get(o.doctor_id, "")) if o.doctor_id else None,
-        patient_name=patients.get(o.patient_id, ""), lab=_lab(o.lab_member_id if o.status in AT_LAB or
+        patient_name=o.patient_name, lab=_lab(o.lab_member_id if o.status in AT_LAB or
                                                                o.status == OrderStatus.CANCELLED else None, names),
         attention=o.attention) for o in orders]
+
+
+async def record_list(db: AsyncSession, caller: Any, order_ids: list[uuid.UUID]) -> None:
+    """A list shows patients' names: who saw which orders is recorded too (round 1), one row per list, ids only."""
+    if order_ids:
+        await AuditService(db).record_read(
+            actor_key_id=caller.key_id, actor_type=caller.actor_type, actor_user_id=caller.actor_user_id,
+            action="orders.listed", subject_type="member", subject_id=str(caller.member_id),
+            member_id=caller.member_id, detail={"order_ids": order_ids[:100], "count": len(order_ids)})
 
 
 async def list_orders(db: AsyncSession, caller: Any, *, statuses: list[OrderStatus] | None, attention: bool | None,
@@ -629,6 +699,7 @@ async def list_orders(db: AsyncSession, caller: Any, *, statuses: list[OrderStat
     total = (await db.execute(select(func.count()).select_from(Order).where(*clauses))).scalar_one()
     rows = list((await db.execute(select(Order).where(*clauses).order_by(Order.created_at.desc(), Order.id)
                                   .limit(limit).offset(offset))).scalars())
+    await record_list(db, caller, [o.id for o in rows])
     return await summaries(db, rows), total
 
 
@@ -667,10 +738,11 @@ async def events_of(db: AsyncSession, order_id: uuid.UUID) -> list[EventOut]:
 
 
 def patient_out(patient: Patient, order: Order) -> PatientOut:
-    return PatientOut(ref=patient.sender_ref, full_name=patient.full_name, birth_date=patient.birth_date,
-                      age_years=patient.age_years, sex=patient.sex, phone_mask=order.phone_mask,
-                      abha_mask=patient.abha_mask, abha_checksum_valid=patient.abha_checksum_valid,
-                      abha_verified=patient.abha_verified_at is not None)
+    """The order's own snapshot (round 1, C1); only the reference comes from the sender's record."""
+    return PatientOut(ref=patient.sender_ref, full_name=order.patient_name, birth_date=order.patient_birth_date,
+                      age_years=order.patient_age_years, sex=order.patient_sex, phone_mask=order.phone_mask,
+                      abha_mask=order.abha_mask, abha_checksum_valid=order.abha_checksum_valid,
+                      abha_verified=False)
 
 
 async def order_out(db: AsyncSession, order: Order) -> OrderOut:
@@ -681,7 +753,8 @@ async def order_out(db: AsyncSession, order: Order) -> OrderOut:
                     entered_by_actor_type=order.entered_by_actor_type, tests=await tests_of(db, order.id),
                     clinical_note=order.clinical_note, patient=patient_out(patient, order),
                     suggested_lab=_lab(order.suggested_lab_member_id, names), chosen_at=order.chosen_at,
-                    cancel_reason=order.cancel_reason, event_seq=order.event_seq,
+                    cancel_reason=order.cancel_reason, event_seq=order.event_seq, fasting=order.fasting,
+                    pregnancy=order.pregnancy, lmp_date=order.lmp_date,
                     sends=await sends_of(db, order.id), events=await events_of(db, order.id))
 
 

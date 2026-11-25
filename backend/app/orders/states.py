@@ -39,16 +39,27 @@ TRANSITIONS: dict[OrderStatus, frozenset[OrderStatus]] = {
     S.AWAITING_PATIENT_CONFIRMATION: frozenset({S.SENT, S.AWAITING_PATIENT_CHOICE, S.CANCELLED, S.EXPIRED}),
     # → AWAITING_PATIENT_CHOICE: the patient moves the order before the lab accepted it, or the lab became unavailable.
     S.SENT: frozenset({S.ACCEPTED, S.DECLINED, S.AWAITING_PATIENT_CHOICE, S.CANCELLED}),
-    S.ACCEPTED: frozenset({S.SAMPLE_COLLECTED, S.CANCELLED}),
+    # → AWAITING_PATIENT_CHOICE: the lab RELEASES an accepted order it cannot do (before the sample; round 1, I3).
+    S.ACCEPTED: frozenset({S.SAMPLE_COLLECTED, S.CANCELLED, S.AWAITING_PATIENT_CHOICE}),
     S.DECLINED: frozenset({S.AWAITING_PATIENT_CHOICE}),
-    # A lab may report without a separate "in testing" step (plan 04B).
-    S.SAMPLE_COLLECTED: frozenset({S.IN_TESTING, S.REPORT_READY}),
-    S.IN_TESTING: frozenset({S.REPORT_READY}),
+    # A lab may report without a separate "in testing" step (plan 04B). → ACCEPTED: the sample must be taken again
+    # ("recollection needed", round 1, I3).
+    S.SAMPLE_COLLECTED: frozenset({S.IN_TESTING, S.REPORT_READY, S.ACCEPTED}),
+    S.IN_TESTING: frozenset({S.REPORT_READY, S.ACCEPTED}),
     S.REPORT_READY: frozenset({S.COMPLETED}),
     S.COMPLETED: frozenset(),
     S.CANCELLED: frozenset(),
     S.EXPIRED: frozenset(),
 }
+
+class OrderKind(enum.StrEnum):
+    """What is being ordered (round 1, I4). Release 1: labs only; pharmacy and imaging are new kinds with their own
+    transition tables, not new systems (design §1)."""
+    LAB = "LAB"
+
+
+#: One transition table per kind of order; the database trigger is keyed the same way.
+TRANSITIONS_BY_KIND: dict[str, dict[OrderStatus, frozenset[OrderStatus]]] = {OrderKind.LAB.value: TRANSITIONS}
 
 #: The states an order may START in (creation).
 INITIAL = frozenset({S.AWAITING_PATIENT_CHOICE, S.AWAITING_PATIENT_CONFIRMATION, S.SENT})
@@ -69,10 +80,10 @@ def check_transition(current: OrderStatus, target: OrderStatus) -> None:
                        f"An order that is {OrderStatus(current).value} cannot become {target.value}", None)
 
 
-def trigger_sql() -> str:
-    """The same table as a PL/pgSQL CASE, for the migration (generated here so the two cannot drift)."""
+def trigger_sql(table: dict | None = None) -> str:
+    """One kind's table as a PL/pgSQL CASE, for a migration (the test compares the database with Python)."""
     branches = []
-    for source, targets in TRANSITIONS.items():
+    for source, targets in (table or TRANSITIONS).items():
         allowed = ", ".join(f"'{t.value}'" for t in sorted(targets))
         # A terminal state allows nothing: "IN ()" is a syntax error and "IN (NULL)" is NULL — which an IF NOT treats
         # as "allowed". Write false.
@@ -142,6 +153,7 @@ class EventKind(enum.StrEnum):
     REMINDER_SENT = "REMINDER_SENT"
     NOT_ACCEPTED_ALERT = "NOT_ACCEPTED_ALERT"
     CODE_ISSUED = "CODE_ISSUED"
+    STALL_ALERT = "STALL_ALERT"  # round 1, I3(c): accepted, no progress
 
 
 class EventReason(enum.StrEnum):
@@ -153,6 +165,9 @@ class EventReason(enum.StrEnum):
     CANCELLED_BY_PATIENT = "CANCELLED_BY_PATIENT"
     NO_CHOICE_IN_TIME = "NO_CHOICE_IN_TIME"
     NOT_ACCEPTED_IN_TIME = "NOT_ACCEPTED_IN_TIME"
+    LAB_RELEASED = "LAB_RELEASED"                # round 1, I3(a)
+    RECOLLECTION_NEEDED = "RECOLLECTION_NEEDED"  # round 1, I3(b)
+    LAB_DID_NOT_RESPOND = "LAB_DID_NOT_RESPOND"  # round 1: SENT and ignored past ORDER_SENT_RETURN_AFTER_HOURS
 
 
 class SendEnd(enum.StrEnum):
@@ -161,6 +176,8 @@ class SendEnd(enum.StrEnum):
     PATIENT_CHANGED_LAB = "PATIENT_CHANGED_LAB"
     LAB_UNAVAILABLE = "LAB_UNAVAILABLE"
     CANCELLED = "CANCELLED"
+    RELEASED = "RELEASED"
+    LAB_DID_NOT_RESPOND = "LAB_DID_NOT_RESPOND"
 
 
 class DeclineReason(enum.StrEnum):
@@ -183,3 +200,39 @@ class Attention(enum.StrEnum):
     NOT_ACCEPTED_IN_TIME = "NOT_ACCEPTED_IN_TIME"
     LAB_DECLINED = "LAB_DECLINED"
     LAB_UNAVAILABLE = "LAB_UNAVAILABLE"
+    LAB_RELEASED = "LAB_RELEASED"
+    RECOLLECTION_NEEDED = "RECOLLECTION_NEEDED"
+    ACCEPTED_NO_PROGRESS = "ACCEPTED_NO_PROGRESS"
+    LAB_DID_NOT_RESPOND = "LAB_DID_NOT_RESPOND"
+
+
+class ReleaseReason(enum.StrEnum):
+    """Why a lab gives back an order it accepted (round 1, I3a)."""
+    CANNOT_COLLECT_SAMPLE = "CANNOT_COLLECT_SAMPLE"
+    TEST_NOT_AVAILABLE = "TEST_NOT_AVAILABLE"
+    NO_CAPACITY = "NO_CAPACITY"
+    PATIENT_DID_NOT_ATTEND = "PATIENT_DID_NOT_ATTEND"
+    OTHER = "OTHER"
+
+
+class RecollectionReason(enum.StrEnum):
+    """Why the sample must be taken again (round 1, I3b)."""
+    SAMPLE_INSUFFICIENT = "SAMPLE_INSUFFICIENT"
+    SAMPLE_HAEMOLYSED = "SAMPLE_HAEMOLYSED"
+    SAMPLE_CLOTTED = "SAMPLE_CLOTTED"
+    SAMPLE_DAMAGED = "SAMPLE_DAMAGED"
+    WRONG_CONTAINER = "WRONG_CONTAINER"
+    OTHER = "OTHER"
+
+
+class TriState(enum.StrEnum):
+    YES = "YES"
+    NO = "NO"
+    UNKNOWN = "UNKNOWN"
+
+
+class Pregnancy(enum.StrEnum):
+    YES = "YES"
+    NO = "NO"
+    UNKNOWN = "UNKNOWN"
+    NOT_APPLICABLE = "NOT_APPLICABLE"

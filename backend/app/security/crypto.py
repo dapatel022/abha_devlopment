@@ -42,7 +42,7 @@ from cryptography.fernet import Fernet, InvalidToken
 
 from app.config import get_settings
 
-DigestPurpose = Literal["abha", "abha_address", "phone", "email"]
+DigestPurpose = Literal["abha", "abha_address", "phone", "email", "order_code"]
 
 
 class DecryptionError(RuntimeError):

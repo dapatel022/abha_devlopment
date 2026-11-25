@@ -180,6 +180,7 @@ async def test_who_may_create_and_in_whose_name(client, make_member_key, owner_c
     assert r["detail"]["code"] == "ACTOR_REQUIRED"
     # Labs never place orders; a family app's orders are plan 05.
     r = await place(client, H(w.near), body(w.doctor_id), expect=403)
+    assert r["detail"]["code"] == "KIND_NOT_ALLOWED"
     phr = await approved_app(make_member_key, owner_conn, "PHR", "Family App – TEST ONLY")
     r = await place(client, H(phr), body(), expect=403)
     assert r["detail"]["code"] == "FAMILY_ORDERS_NOT_YET"
@@ -195,6 +196,7 @@ async def test_who_may_create_and_in_whose_name(client, make_member_key, owner_c
     assert (row.sender_member_id, row.sender_kind, row.clinic_member_id) == (ehr.member_id, "APP", w.clinic.member_id)
     r = await place(client, H(ehr), {**as_ehr, "doctor_id": str(other_doctor), "clinic_id": str(phr.member_id)},
                     expect=403)
+    assert r["detail"]["code"] == "APP_NOT_AUTHORISED"
 
 
 async def test_who_sees_which_orders(client, make_member_key, owner_conn, operator_key):

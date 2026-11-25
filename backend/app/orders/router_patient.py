@@ -11,12 +11,12 @@
 from __future__ import annotations
 
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Header, Query, Request
 from pydantic import BaseModel, ConfigDict, StringConstraints
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 
 from app.auth.deps import open_to_every_role
@@ -66,7 +66,11 @@ class CodeSent(BaseModel):
     expires_in_seconds: int
 
 
-class VerifyIn(_In):
+class LinkIn(_In):
+    token: LinkToken
+
+
+class VerifyIn(LinkIn):
     challenge_id: uuid.UUID
     code: Annotated[str, StringConstraints(pattern=r"^[0-9]{6}$")]
 
@@ -116,6 +120,8 @@ class PatientOrderOut(BaseModel):
     can_decide_later: bool
     can_cancel: bool
     code_active: bool
+    #: A plain sentence for the patient when the order cannot move right now (round 1, O-3), else null.
+    notice: str | None = None
 
 
 class PatientListItem(BaseModel):
@@ -160,24 +166,26 @@ PatientDep = Annotated[patients.PatientCaller, Depends(_patient)]
 # =========================================================================== link → code → session (public)
 
 
-@router.get("/patient-links/{token}", response_model=LinkPeek)
-async def open_link(token: LinkToken, db: DbSession):
-    """Opening the link shows only where the code will go. Nothing about the order until the code is entered."""
-    link, order = await patients.live_link(db, token)
+@router.post("/patient-links/peek", response_model=LinkPeek)
+@open_to_every_role
+async def open_link(body: LinkIn, db: DbSession):
+    """Opening the link shows only where the code will go. Nothing about the order until the code is entered. The
+    token travels in the BODY (round 1): never in a path or query a proxy might log."""
+    link, order = await patients.live_link(db, body.token)
     return LinkPeek(phone_mask=order.phone_mask, expires_at=link.expires_at)
 
 
-@router.post("/patient-links/{token}/otp", status_code=202, response_model=CodeSent)
+@router.post("/patient-links/otp", status_code=202, response_model=CodeSent)
 @open_to_every_role
-async def send_code(token: LinkToken, db: DbSession):
-    challenge_id, expires_in = await patients.request_access_code(db, token)
+async def send_code(body: LinkIn, db: DbSession):
+    challenge_id, expires_in = await patients.request_access_code(db, body.token)
     return CodeSent(challenge_id=challenge_id, expires_in_seconds=expires_in)
 
 
-@router.post("/patient-links/{token}/verify", response_model=PatientSessionOut)
+@router.post("/patient-links/verify", response_model=PatientSessionOut)
 @open_to_every_role
-async def verify_code(token: LinkToken, body: VerifyIn, db: DbSession):
-    access, expires, _order = await patients.verify_access_code(db, token, body.challenge_id, body.code)
+async def verify_code(body: VerifyIn, db: DbSession):
+    access, expires, _order = await patients.verify_access_code(db, body.token, body.challenge_id, body.code)
     return PatientSessionOut(access_token=access, expires_at=expires)
 
 
@@ -204,12 +212,14 @@ async def _view(db, order: Order) -> PatientOrderOut:
         lab = _lab_out(await db.get(Member, order.lab_member_id))
         send = (await service.sends_of(db, order.id))[-1]   # the latest send: this lab, its prices at that moment
         prices, total = send.prices, send.total_price_rupees
+    paused = order.status in PATIENT_MAY_CHOOSE and not await service.sender_can_send(db, order)
     return PatientOrderOut(
+        notice=service.PAUSED_NOTICE if paused else None,
         id=order.id, status=order.status, tests=await service.tests_of(db, order.id), doctor_name=doctor_text,
         clinic_name=clinic.legal_name if clinic else None, choice_mode=order.choice_mode, chosen_by=order.chosen_by,
         suggestion=suggestion, lab=lab, total_price_rupees=total, prices=prices,
-        can_choose_lab=order.status in PATIENT_MAY_CHOOSE,
-        can_confirm_suggestion=order.status == OrderStatus.AWAITING_PATIENT_CONFIRMATION,
+        can_choose_lab=order.status in PATIENT_MAY_CHOOSE and not paused,
+        can_confirm_suggestion=order.status == OrderStatus.AWAITING_PATIENT_CONFIRMATION and not paused,
         can_decide_later=order.status in (OrderStatus.AWAITING_PATIENT_CHOICE,
                                           OrderStatus.AWAITING_PATIENT_CONFIRMATION),
         can_cancel=order.status in CANCELLABLE, code_active=order.code_digest is not None)
@@ -302,7 +312,7 @@ async def decide_later(patient: PatientDep, db: DbSession):
         try:
             async with db.begin_nested():
                 order.code_digest = patients.code_digest(code)
-                order.code_issued_at = datetime.now(timezone.utc)
+                order.code_issued_at = func.now()  # the DATABASE clock: the code's 7 days are timed from it
                 await db.flush()
             break
         except IntegrityError:

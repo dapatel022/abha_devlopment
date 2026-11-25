@@ -212,9 +212,10 @@ KIND_FIELDS: dict[MemberKind, frozenset[str]] = {
 #: Profile field codes (app.payloads.FieldCode) whose change after approval needs the operator again
 #: (ruling P-10 as amended in review round 1, V-C1: the member keeps its approval for EXISTING work and
 #: only new business waits). ``location`` and ``pincode`` decide list order (§5, V-I1).
-IDENTITY_FIELDS = frozenset({"legal_name", "address_line1", "address_line2", "city", "district", "state", "pincode",
-                             "hfr_id", "ce_registration_number", "ce_registration_state", "nabl_number",
-                             "app_kind", "location"})
+IDENTITY_FIELDS = frozenset({"legal_name", "address_line1", "city", "district", "state", "pincode",
+                             "ce_registration_number", "ce_registration_state", "app_kind", "location"})
+#: Plan 04A round 1 (I1): hfr_id, nabl_number and address_line2 are no longer identity — they are HELD for the operator
+#: (``members.pending_changes``) without blocking business; see ``members.service._hold_reviewed_fields``.
 #: Where order and result data goes. A change to an APPROVED app is HELD as pending; the approved value
 #: keeps being used until the operator approves the new one (V-C1; replaces ruling P-14).
 HELD_FOR_APPROVAL = ("webhook_url", "abdm_client_id")
@@ -338,6 +339,8 @@ class MemberProfileOut(BaseModel):
     pending_webhook_url: str | None = None
     abdm_client_id: str | None = None
     pending_abdm_client_id: str | None = None
+    #: Held for the operator (round 1, I1): field name → the value waiting to be applied.
+    pending_changes: dict | None = None
     missing_fields: list[str]
     created_at: datetime
 
@@ -368,6 +371,7 @@ class MemberProfileOut(BaseModel):
             pending_webhook_url=m.pending_webhook_url,
             abdm_client_id=m.abdm_client_id if app else None,
             pending_abdm_client_id=m.pending_abdm_client_id if app else None,
+            pending_changes=m.pending_changes,
             missing_fields=missing_fields(m, active_doctors), created_at=m.created_at,
         )
 

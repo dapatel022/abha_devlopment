@@ -21,9 +21,12 @@ from app.orders.states import (
     Door,
     EventKind,
     EventReason,
+    OrderKind,
     OrderStatus,
+    Pregnancy,
     SendEnd,
     Sex,
+    TriState,
     Urgency,
 )
 
@@ -95,6 +98,8 @@ class LabChoiceIn(_In):
 
 
 class OrderCreate(_In):
+    #: What is ordered (round 1, I4). Release 1: "LAB" only.
+    order_kind: Literal["LAB"] = "LAB"
     #: An EHR/EMR app names the clinic that authorised it; a clinic may omit it (or name itself).
     clinic_id: uuid.UUID | None = None
     #: The ordering doctor. A DOCTOR session may omit it (its own record); staff, keys and apps must name it.
@@ -103,7 +108,19 @@ class OrderCreate(_In):
     tests: list[TestCode] = Field(min_length=1, max_length=20)
     urgency: Urgency = Urgency.ROUTINE
     clinical_note: Note | None = None
+    #: Structured details for the lab (round 1, O-14); shown to the lab and the sender, never sent in a webhook.
+    fasting: TriState | None = None
+    pregnancy: Pregnancy | None = None
+    lmp_date: date | None = None
     lab_choice: LabChoiceIn
+
+    @model_validator(mode="after")
+    def _lmp_is_plausible(self) -> OrderCreate:
+        if self.lmp_date is not None:
+            today = datetime.now(timezone.utc).date()
+            if self.lmp_date > today or (today - self.lmp_date).days > 366:
+                raise ValueError("lmp_date is not plausible")
+        return self
 
     @model_validator(mode="after")
     def _distinct_tests(self) -> OrderCreate:
@@ -123,6 +140,7 @@ class OrderCreated(BaseModel):
     """What order creation answers (and what an Idempotency-Key replay returns): ids and states only — no patient data
     is ever stored in the idempotency table (ruling O-6)."""
     id: uuid.UUID
+    order_kind: OrderKind
     status: OrderStatus
     choice_mode: ChoiceMode
     chosen_by: ChosenBy | None
@@ -196,6 +214,7 @@ class DoctorRef(BaseModel):
 
 class OrderSummary(BaseModel):
     id: uuid.UUID
+    order_kind: OrderKind
     status: OrderStatus
     status_changed_at: datetime
     created_at: datetime
@@ -220,6 +239,9 @@ class OrderOut(OrderSummary):
     chosen_at: datetime | None
     cancel_reason: CancelReason | None
     event_seq: int
+    fasting: TriState | None
+    pregnancy: Pregnancy | None
+    lmp_date: date | None
     sends: list[SendOut]
     events: list[EventOut]
 

@@ -297,8 +297,8 @@ async def test_new_data_destination_waits_for_operator_approval(client, make_mem
     r = await client.patch("/api/v1/members/me", json=patch, headers=H(app))
     assert r.status_code == 200 and r.json()["verification_status"] == "APPROVED"
     assert r.json()[column] == old and r.json()[f"pending_{column}"] == patch[column]
-    # Review round 2 (R2-I5): a held change also sets the marker, so the operator sees it and new business waits.
-    assert r.json()["reverification_required"] is True and r.json()["reverification_fields"] == [column]
+    # Plan 04A round 1 (I1, supersedes R2-I5): the held value is the operator's signal; business is not paused.
+    assert r.json()["reverification_required"] is False
     stored = (await owner_conn.execute(text(f"SELECT {column}, pending_{column} FROM members WHERE id = :id"),
                                        {"id": app.member_id})).one()
     assert tuple(stored) == (old, patch[column])

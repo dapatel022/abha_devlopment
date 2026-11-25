@@ -255,6 +255,9 @@ async def update_profile(db: AsyncSession, caller: Any, member_id: uuid.UUID, up
                 setattr(member, f"pending_{field}", wanted)
                 held.append(field)
         update = ProfileUpdate.model_validate(update.model_dump(exclude_unset=True, exclude=set(HELD_FOR_APPROVAL)))
+        update, more_held, more_released = _hold_reviewed_fields(member, update)
+        held += more_held
+        released += more_released
     nabl_before = member.nabl_number
     changed = apply_update(member, update)
     if member.nabl_number != nabl_before:
@@ -262,17 +265,14 @@ async def update_profile(db: AsyncSession, caller: Any, member_id: uuid.UUID, up
     if not changed and not held and not released:
         return member
     member.profile_version += 1
-    if released:
-        remaining = [f for f in (member.reverification_fields or []) if f not in released]
-        member.reverification_fields = remaining or None
-        if not remaining:
-            member.reverification_required_at = None
+    # Plan 04A round 1 (I1): held values (webhook, ABDM client id, HFR id, NABL number, address line 2) wait for the
+    # operator WITHOUT the re-verification marker: the approved values stay in force and business continues.
     await db.flush()
     await record_for(db, caller, action="member.profile_updated", subject_type="member", subject_id=member.id,
                      member_id=member.id, detail={"changed_fields": changed + held + released})
     # A held webhook/ABDM change is shown to the operator through the marker and applied only by an explicit
     # approval that shows old → new (review round 2, R2-I5).
-    identity_changed = [code for code in changed if code in IDENTITY_FIELDS] + held
+    identity_changed = [code for code in changed if code in IDENTITY_FIELDS]
     if identity_changed and approved:
         await require_reverification(db, caller, member, identity_changed)
     return member
@@ -286,8 +286,48 @@ async def require_reverification(db: AsyncSession, caller: Any, member: Member, 
     await db.flush()
     await record_for(db, caller, action="member.reverification_required", subject_type="member",
                      subject_id=member.id, member_id=member.id, detail={"changed_fields": fields})
-    from app.orders.lab import announce_unavailable
-    await announce_unavailable(db, member)  # plan 04A ruling O-8: its not-yet-accepted orders go back to patients
+    # Plan 04A round 1 (I1, supersedes O-8 for re-verification): new sends wait; orders already sent stay where they are.
+
+
+#: Plan 04A round 1 (I1): changes the operator reviews WITHOUT pausing business — held in ``pending_changes``.
+REVIEWED_FIELDS = ("hfr_id", "nabl_number", "address_line2")
+
+
+def _hold_reviewed_fields(member: Member, update: ProfileUpdate) -> tuple[ProfileUpdate, list[str], list[str]]:
+    """Take HFR id, NABL number and address line 2 out of an approved member's update: a new value waits in
+    ``pending_changes``; sending the approved value again withdraws the held one. Returns the rest of the update and
+    the field codes held / released."""
+    sent = update.model_fields_set
+    wanted: dict[str, str | None] = {}
+    if "hfr_id" in sent:
+        wanted["hfr_id"] = update.hfr_id
+    if "nabl_number" in sent:
+        wanted["nabl_number"] = update.nabl_number
+    if "address" in sent and update.address is not None:
+        wanted["address_line2"] = update.address.line2
+    pending = dict(member.pending_changes or {})
+    held, released = [], []
+    for field, value in wanted.items():
+        if value == getattr(member, field):
+            if pending.pop(field, None) is not None:
+                released.append(field)
+        elif pending.get(field) != value:
+            pending[field] = value
+            held.append(field)
+    member.pending_changes = pending or None
+    data = update.model_dump(exclude_unset=True, exclude={"hfr_id", "nabl_number"})
+    if "address" in data and data["address"] is not None:
+        data["address"]["line2"] = member.address_line2  # the approved line 2 stays until the operator applies it
+    return ProfileUpdate.model_validate(data), held, released
+
+
+def apply_pending_changes(member: Member) -> None:
+    """The operator's APPROVE applies held values (round 1, I1)."""
+    for field, value in (member.pending_changes or {}).items():
+        if field == "nabl_number" and value != member.nabl_number:
+            member.nabl_verified_at = None  # the operator checked a different number
+        setattr(member, field, value)
+    member.pending_changes = None
 
 
 def _require_kind(member: Member, kind: MemberKind) -> None:
@@ -413,6 +453,7 @@ async def decide_member(db: AsyncSession, caller: Caller, member_id: uuid.UUID, 
             member.webhook_url, member.pending_webhook_url = member.pending_webhook_url, None
         if member.pending_abdm_client_id is not None:
             member.abdm_client_id, member.pending_abdm_client_id = member.pending_abdm_client_id, None
+        apply_pending_changes(member)
     else:
         member.verification_status = VerificationStatus.REJECTED
     member.verified_at = datetime.now(timezone.utc)

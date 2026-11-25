@@ -306,17 +306,19 @@ async def test_reverting_a_held_webhook_clears_it(client, operator_key):
     _, key = await app_key(client, operator_key, "9000020901")
     h = {"X-API-Key": key}
     r = await client.patch("/api/v1/members/me", json={"webhook_url": "https://evil.test/x"}, headers=h)
-    assert r.json()["pending_webhook_url"] == "https://evil.test/x" and r.json()["reverification_required"] is True
+    # Plan 04A round 1 (I1): held, visible to the operator by its own pending value — no re-verification marker.
+    assert r.json()["pending_webhook_url"] == "https://evil.test/x" and r.json()["reverification_required"] is False
     r = await client.patch("/api/v1/members/me", json={"webhook_url": "https://ehr.test/h"}, headers=h)
     assert r.json()["pending_webhook_url"] is None and r.json()["reverification_required"] is False
 
 
-async def test_a_held_webhook_change_stops_new_business_until_approved(client, operator_key):
+async def test_a_held_webhook_change_waits_for_the_operator_without_stopping_business(client, operator_key):
+    """Plan 04A round 1 (I1, supersedes R2-I5's marker): the old URL keeps working; business continues."""
     member_id, key = await app_key(client, operator_key, "9000021001")
     h = {"X-API-Key": key}
     await client.patch("/api/v1/members/me", json={"webhook_url": "https://ehr.test/new"}, headers=h)
     r = await client.get("/api/v1/members/me/sendability", headers=h)
-    assert "REVERIFICATION_REQUIRED" in r.json()["reasons"]
+    assert "REVERIFICATION_REQUIRED" not in r.json()["reasons"]
     view = (await client.get(f"/api/v1/admin/members/{member_id}", headers=OP(operator_key))).json()
     assert (view["profile"]["webhook_url"], view["profile"]["pending_webhook_url"]) == (
         "https://ehr.test/h", "https://ehr.test/new")
@@ -407,8 +409,10 @@ async def test_suspended_or_reverifying_apps_are_not_in_the_directory_or_grantab
                                                                                     make_member_key, owner_conn):
     clinic = await approved(make_member_key, owner_conn, "CLINIC", "Clinic – TEST ONLY")
     app_id, key = await app_key(client, operator_key, "9000021401")
-    await client.patch("/api/v1/members/me", json={"webhook_url": "https://ehr.test/moved"},
-                       headers={"X-API-Key": key})
+    # An identity change (the legal name) still sets the re-verification marker (plan 04A round 1, I1).
+    r = await client.patch("/api/v1/members/me", json={"legal_name": "Renamed EHR – TEST ONLY"},
+                           headers={"X-API-Key": key})
+    assert r.json()["reverification_required"] is True
     assert (await client.get("/api/v1/directory/apps", headers=H(clinic))).json()["items"] == []
     r = await client.post("/api/v1/members/me/app-authorisations", json={"app_member_id": app_id}, headers=H(clinic))
     assert r.status_code == 404

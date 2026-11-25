@@ -184,6 +184,9 @@ class Member(Base):
     #: operator approves the new one (review round 1, V-C1).
     pending_webhook_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
     pending_abdm_client_id: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    #: Plan 04A round 1 (I1): HFR id, NABL number and address line 2 changed after approval wait here for the operator
+    #: WITHOUT blocking business; the approved values stay in force until the operator applies these.
+    pending_changes: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
 
     #: The member that nominated this one, if any. Creates no preference of any kind (design §5).
     nominated_by_member_id: Mapped[uuid.UUID | None] = mapped_column(

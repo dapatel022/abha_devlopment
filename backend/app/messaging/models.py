@@ -38,6 +38,8 @@ class MessageTemplate(enum.StrEnum):
     ORDER_CODE = "ORDER_CODE"                  # your "decide later" code
     ORDER_CANCELLED = "ORDER_CANCELLED"        # the clinic cancelled the order (no link)
     ORDER_EXPIRED = "ORDER_EXPIRED"            # no lab was chosen in time (no link)
+    ORDER_RECOLLECTION = "ORDER_RECOLLECTION"  # the lab must take the sample again (round 1, I3b)
+    ORDER_STALLED = "ORDER_STALLED"            # accepted, nothing happened yet (round 1, I3c)
 
 
 class MessageStatus(enum.StrEnum):

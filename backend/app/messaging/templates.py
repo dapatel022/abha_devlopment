@@ -68,10 +68,24 @@ def order_reminder(url: str) -> str:
     return f"Your lab tests are still waiting for you to choose a lab. Open this link: {url}"
 
 
-def order_choose_again(lab: str, url: str, *, not_accepted: bool = False) -> str:
-    if not_accepted:
+def order_choose_again(lab: str, url: str, *, why: str = "declined") -> str:
+    """``why``: declined | not_accepted | released | did_not_respond | unavailable (plain words for each)."""
+    if why == "not_accepted":
         return f"{lab} has not accepted your lab order yet. You can wait, or choose another lab: {url}"
+    if why == "released":
+        return f"{lab} can no longer do your tests. Please choose another lab: {url}"
+    if why == "did_not_respond":
+        return f"{lab} did not respond to your lab order. Please choose another lab: {url}"
     return f"{lab} cannot take your lab order. Please choose another lab: {url}"
+
+
+def order_recollection(lab: str) -> str:
+    return f"{lab} needs to take your sample again for your lab tests. Please visit or contact {lab} soon."
+
+
+def order_stalled(lab: str) -> str:
+    return (f"{lab} accepted your lab order. If you have not given your sample yet, please visit {lab} "
+            "or contact your clinic.")
 
 
 def order_code(code: str, hours: int) -> str:

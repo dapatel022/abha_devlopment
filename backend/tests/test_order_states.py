@@ -50,8 +50,9 @@ async def _bare_order(owner_conn, status="AWAITING_PATIENT_CHOICE"):
     order = (await owner_conn.execute(text(
         "INSERT INTO orders (sender_member_id, sender_kind, clinic_member_id, doctor_id, patient_id, door, "
         "entered_by_actor_type, entered_by, urgency, phone_digest, phone_encrypted, phone_mask, hmac_key_fp, "
-        "enc_key_fp, status, choice_mode) VALUES (:m, 'CLINIC', :m, :d, :p, 'API', 'API_KEY', 'x', 'ROUTINE', "
-        "'d', 'e', '******0000', 'kf', 'kf', :s, 'ASK_PATIENT') RETURNING id"),
+        "enc_key_fp, status, choice_mode, patient_name, patient_sex, patient_age_years) VALUES (:m, 'CLINIC', :m, :d, "
+        ":p, 'API', 'API_KEY', 'x', 'ROUTINE', 'd', 'e', '******0000', 'kf', 'kf', :s, 'ASK_PATIENT', 'Test Patient', "
+        "'FEMALE', 40) RETURNING id"),
         {"m": clinic, "d": doctor, "p": patient, "s": status})).scalar_one()
     return order, clinic, doctor
 
@@ -64,9 +65,14 @@ async def test_transition_table_matches_the_database_trigger(owner_conn):
     lab = (await owner_conn.execute(text(
         "INSERT INTO members (kind, legal_name) VALUES ('LAB', 'Lab – TEST ONLY') RETURNING id"))).scalar_one()
     # Statuses at a lab need a lab, a chooser and a send (CHECK ck_orders_sent_has_lab): satisfy it once for all.
+    send = (await owner_conn.execute(text(
+        "INSERT INTO order_sends (order_id, seq_no, lab_member_id, choice_mode, chosen_by, evidence, "
+        "evidence_actor_type, evidence_actor, total_price_paise) VALUES (:o, 1, :l, 'PATIENT_CHOSE_IN_CLINIC', "
+        "'PATIENT', 'CLINIC_RECORDED_PATIENT_CHOICE', 'API_KEY', 'x', 100) RETURNING id"),
+        {"o": order, "l": lab})).scalar_one()
     await owner_conn.execute(text(
-        "UPDATE orders SET lab_member_id = :l, chosen_by = 'PATIENT', current_send_id = gen_random_uuid() "
-        "WHERE id = :o"), {"l": lab, "o": order})
+        "UPDATE orders SET lab_member_id = :l, chosen_by = 'PATIENT', current_send_id = :s WHERE id = :o"),
+        {"l": lab, "o": order, "s": send})
     for before, after in itertools.product(OrderStatus, OrderStatus):
         if before == after:
             continue
@@ -93,14 +99,14 @@ async def test_order_events_are_append_only(owner_conn, db_session):
         {"o": order})).scalar_one()
     # Even the owner cannot change or delete a history row (trigger); the service role has no grant at all.
     for statement in ("UPDATE order_events SET seq = 2 WHERE id = :e", "DELETE FROM order_events WHERE id = :e"):
-        with pytest.raises(Exception):  # noqa: B017 — the trigger's insufficient_privilege
+        with pytest.raises(Exception, match="append-only"):
             await owner_conn.execute(text(statement), {"e": event})
     privileges = (await owner_conn.execute(text(
         "SELECT string_agg(privilege_type, ',' ORDER BY privilege_type) FROM information_schema.role_table_grants "
         "WHERE grantee = 'network_app' AND table_name = 'order_events'"))).scalar_one()
     assert privileges == "INSERT,SELECT"
     # seq is unique per order.
-    with pytest.raises(Exception):  # noqa: B017 — unique violation
+    with pytest.raises(Exception, match="uq_order_events_seq"):
         await owner_conn.execute(text(
             "INSERT INTO order_events (order_id, seq, kind, to_status, actor_type, door) "
             "VALUES (:o, 1, 'STATUS_CHANGED', 'SENT', 'SYSTEM', 'SYSTEM')"), {"o": order})
@@ -120,7 +126,7 @@ async def test_doctor_required_for_clinic_orders_and_family_shape_allowed(owner_
     """CHECK by sender kind: a CLINIC order always names its own clinic and a doctor; an APP order names both a clinic
     and a doctor (EHR) or neither (a family app, plan 05); a pre-selection always has a doctor."""
     order, clinic, _doctor = await _bare_order(owner_conn)
-    with pytest.raises(Exception):  # noqa: B017
+    with pytest.raises(Exception, match="ck_orders_clinic_has_doctor"):
         await owner_conn.execute(text("UPDATE orders SET doctor_id = NULL WHERE id = :o"), {"o": order})
     app = (await owner_conn.execute(text(
         "INSERT INTO members (kind, legal_name, app_kind) VALUES ('APP', 'App – TEST ONLY', 'PHR') RETURNING id"))
@@ -130,11 +136,13 @@ async def test_doctor_required_for_clinic_orders_and_family_shape_allowed(owner_
         "RETURNING id"), {"m": app})).scalar_one()
     insert = ("INSERT INTO orders (sender_member_id, sender_kind, clinic_member_id, doctor_id, patient_id, door, "
               "entered_by_actor_type, entered_by, urgency, phone_digest, phone_encrypted, phone_mask, hmac_key_fp, "
-              "enc_key_fp, status, choice_mode) VALUES (:a, 'APP', :c, NULL, :p, 'API', 'API_KEY', 'x', 'ROUTINE', "
-              "'d', 'e', '******0000', 'kf', 'kf', 'AWAITING_PATIENT_CHOICE', :mode)")
+              "enc_key_fp, status, choice_mode, patient_name, patient_sex, patient_age_years) VALUES (:a, 'APP', :c, "
+              "NULL, :p, 'API', 'API_KEY', 'x', 'ROUTINE', 'd', 'e', '******0000', 'kf', 'kf', "
+              "'AWAITING_PATIENT_CHOICE', :mode, 'Family Member', 'MALE', 9)")
     await owner_conn.execute(text(insert), {"a": app, "c": None, "p": patient, "mode": "ASK_PATIENT"})  # family shape
-    for clinic_id, mode in ((clinic, "ASK_PATIENT"), (None, "DOCTOR_PRESELECTED")):
-        with pytest.raises(Exception):  # noqa: B017 — clinic without doctor; pre-selection without doctor
+    for clinic_id, mode, check in ((clinic, "ASK_PATIENT", "ck_orders_app_clinic_and_doctor"),
+                                   (None, "DOCTOR_PRESELECTED", "ck_orders_preselection")):
+        with pytest.raises(Exception, match=check):
             await owner_conn.execute(text(insert), {"a": app, "c": clinic_id, "p": patient, "mode": mode})
 
 
@@ -167,6 +175,6 @@ async def test_a_pre_selection_never_sends_without_agreement_evidence(owner_conn
                                                 "ref": ref})
     for mode, by, evidence, ref in bad:
         n += 1
-        with pytest.raises(Exception):  # noqa: B017 — ck_order_sends_choice
+        with pytest.raises(Exception, match="ck_order_sends_choice"):
             await owner_conn.execute(text(insert), {"o": order, "n": n, "l": lab, "mode": mode, "by": by,
                                                     "ev": evidence, "ref": ref})

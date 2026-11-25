@@ -12,14 +12,14 @@ from tests.test_shortlist import doctor_session
 async def open_order(client, phone: str, token: str | None = None) -> dict:
     """Link → code to the order's phone → patient session headers."""
     token = token or await latest_link(phone)
-    peek = await client.get(f"/api/v1/patient-links/{token}")
+    peek = await client.post("/api/v1/patient-links/peek", json={"token": token})
     assert peek.status_code == 200, peek.text
-    sent = await client.post(f"/api/v1/patient-links/{token}/otp")
+    sent = await client.post("/api/v1/patient-links/otp", json={"token": token})
     assert sent.status_code == 202, sent.text
     otp_bodies = [b for t, b in await messages_to(phone) if t == "OTP"]
     code = re.search(r"\b(\d{6})\b", otp_bodies[-1]).group(1)
-    verified = await client.post(f"/api/v1/patient-links/{token}/verify",
-                                 json={"challenge_id": sent.json()["challenge_id"], "code": code})
+    verified = await client.post("/api/v1/patient-links/verify",
+                                 json={"token": token, "challenge_id": sent.json()["challenge_id"], "code": code})
     assert verified.status_code == 200, verified.text
     return {"X-Patient-Token": verified.json()["access_token"]}
 
@@ -33,7 +33,7 @@ async def test_a_link_unlocks_one_order_only(client, make_member_key, owner_conn
     link_second = await latest_link(phone)
     assert link_first != link_second
     # Before the code: only where the code will go.
-    peek = (await client.get(f"/api/v1/patient-links/{link_first}")).json()
+    peek = (await client.post("/api/v1/patient-links/peek", json={"token": link_first})).json()
     assert peek["phone_mask"] == "******0101" and "Asha" not in str(peek)
     patient = await open_order(client, phone, link_first)
     mine = (await client.get("/api/v1/patient/order", headers=patient)).json()
@@ -46,24 +46,24 @@ async def test_a_link_unlocks_one_order_only(client, make_member_key, owner_conn
     assert statuses == {first["id"]: "SENT", second["id"]: "AWAITING_PATIENT_CHOICE"}
     # Unknown, malformed and wrong-order codes look the same; a wrong code costs an attempt that survives the 401.
     for bad in ("onp_" + "x" * 43, "nonsense", link_second[:-1] + ("A" if link_second[-1] != "A" else "B")):
-        r = await client.get(f"/api/v1/patient-links/{bad}")
+        r = await client.post("/api/v1/patient-links/peek", json={"token": bad})
         assert r.status_code == 404 and r.json()["detail"]["code"] == "LINK_NOT_FOUND"
-    sent = (await client.post(f"/api/v1/patient-links/{link_second}/otp")).json()
+    sent = (await client.post("/api/v1/patient-links/otp", json={"token": link_second})).json()
     await messages_to(phone)  # the worker issues the code
     for _ in range(5):
-        r = await client.post(f"/api/v1/patient-links/{link_second}/verify",
-                              json={"challenge_id": sent["challenge_id"], "code": "000000"})
+        r = await client.post("/api/v1/patient-links/verify",
+                              json={"token": link_second, "challenge_id": sent["challenge_id"], "code": "000000"})
         assert r.status_code == 401
     attempts = (await owner_conn.execute(text("SELECT attempts FROM otp_challenges WHERE id = :c"),
                                          {"c": sent["challenge_id"]})).scalar_one()
     assert attempts == 5
     real = re.search(r"\b(\d{6})\b", [b for t, b in await messages_to(phone) if t == "OTP"][-1]).group(1)
-    r = await client.post(f"/api/v1/patient-links/{link_second}/verify",
-                          json={"challenge_id": sent["challenge_id"], "code": real})
+    r = await client.post("/api/v1/patient-links/verify",
+                          json={"token": link_second, "challenge_id": sent["challenge_id"], "code": real})
     assert r.status_code == 401  # attempts used up
     # A challenge of one link never opens another link.
-    r = await client.post(f"/api/v1/patient-links/{link_first}/verify",
-                          json={"challenge_id": sent["challenge_id"], "code": real})
+    r = await client.post("/api/v1/patient-links/verify",
+                          json={"token": link_first, "challenge_id": sent["challenge_id"], "code": real})
     assert r.status_code == 401
     # No session, no order.
     assert (await client.get("/api/v1/patient/order")).status_code == 401
@@ -83,8 +83,8 @@ async def test_newest_link_replaces_older_ones(client, make_member_key, owner_co
         await s.commit()
     new = await latest_link("+919812300111")
     assert new != old
-    assert (await client.get(f"/api/v1/patient-links/{old}")).status_code == 404
-    assert (await client.get(f"/api/v1/patient-links/{new}")).status_code == 200
+    assert (await client.post("/api/v1/patient-links/peek", json={"token": old})).status_code == 404
+    assert (await client.post("/api/v1/patient-links/peek", json={"token": new})).status_code == 200
 
 
 async def test_patient_confirms_the_doctors_suggestion(client, make_member_key, owner_conn):

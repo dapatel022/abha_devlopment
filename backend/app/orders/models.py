@@ -48,9 +48,14 @@ from app.orders.states import (
     Door,
     EventKind,
     EventReason,
+    OrderKind,
     OrderStatus,
+    Pregnancy,
+    RecollectionReason,
+    ReleaseReason,
     SendEnd,
     Sex,
+    TriState,
     Urgency,
     choice_check_sql,
 )
@@ -85,6 +90,9 @@ class Patient(Base):
 
     id: Mapped[uuid.UUID] = _id()
     owner_member_id: Mapped[uuid.UUID] = _member_fk()
+    #: Round 1 (C1): the clinic the record belongs to — the owner itself for a clinic; for an EHR/EMR app, the clinic
+    #: it ordered for (an app's "MRN-77" at clinic A and at clinic B are two people); NULL for a family app (plan 05).
+    clinic_member_id: Mapped[uuid.UUID | None] = _member_fk(nullable=True)
     #: The sender's own patient reference (optional). Refused if it looks like a phone, ABHA or Aadhaar number.
     sender_ref: Mapped[str | None] = mapped_column(String(64), nullable=True)
     full_name: Mapped[str] = mapped_column(String(120), nullable=False)
@@ -114,8 +122,8 @@ class Patient(Base):
                         name="ck_patients_abha_complete"),
         CheckConstraint("abha_digest IS NULL OR (hmac_key_fp IS NOT NULL AND enc_key_fp IS NOT NULL)",
                         name="ck_patients_protected_fp"),
-        Index("uq_patients_owner_ref", "owner_member_id", "sender_ref", unique=True,
-              postgresql_where=text("sender_ref IS NOT NULL")),
+        Index("uq_patients_owner_clinic_ref", "owner_member_id", "clinic_member_id", "sender_ref", unique=True,
+              postgresql_where=text("sender_ref IS NOT NULL"), postgresql_nulls_not_distinct=True),
         Index("ix_patients_owner", "owner_member_id"),
         Index("ix_patients_abha_digest", "abha_digest"),
     )
@@ -125,6 +133,9 @@ class Order(Base):
     __tablename__ = "orders"
 
     id: Mapped[uuid.UUID] = _id()
+    #: What is ordered (round 1, I4): 'LAB' in release 1; the transition trigger is keyed by it.
+    order_kind: Mapped[OrderKind] = mapped_column(SAEnum(OrderKind, name="order_kind"), nullable=False,
+                                                  default=OrderKind.LAB, server_default="LAB")
     #: The member whose credential placed the order (a clinic, or an app acting for one).
     sender_member_id: Mapped[uuid.UUID] = _member_fk()
     sender_kind: Mapped[MemberKind] = _enum(MemberKind, "member_kind")
@@ -146,6 +157,21 @@ class Order(Base):
         UUID(as_uuid=True), ForeignKey("api_keys.id", ondelete="RESTRICT"), nullable=True)
     urgency: Mapped[Urgency] = _enum(Urgency, "order_urgency")
     clinical_note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # ---- structured clinical details for the lab (round 1, O-14): never in a webhook (only "present")
+    fasting: Mapped[TriState | None] = _enum(TriState, "order_tri_state", nullable=True)
+    pregnancy: Mapped[Pregnancy | None] = _enum(Pregnancy, "order_pregnancy", nullable=True)
+    lmp_date: Mapped[date | None] = mapped_column(Date, nullable=True)
+    # ---- the patient AS SENT WITH THIS ORDER (round 1, C1): a later order may update the sender's record, never this
+    patient_name: Mapped[str] = mapped_column(String(120), nullable=False)
+    patient_birth_date: Mapped[date | None] = mapped_column(Date, nullable=True)
+    patient_age_years: Mapped[int | None] = mapped_column(SmallInteger, nullable=True)
+    patient_age_recorded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    patient_sex: Mapped[Sex] = _enum(Sex, "patient_sex")
+    #: The ABHA number sent with THIS order (protected; covered by the same key fingerprints as the phone).
+    abha_digest: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    abha_encrypted: Mapped[str | None] = mapped_column(Text, nullable=True)
+    abha_mask: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    abha_checksum_valid: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     # ---- the order's phone: where the patient's link and OTPs go (protected)
     phone_digest: Mapped[str] = mapped_column(String(64), nullable=False)
     phone_encrypted: Mapped[str] = mapped_column(Text, nullable=False)
@@ -165,11 +191,17 @@ class Order(Base):
     suggested_lab_member_id: Mapped[uuid.UUID | None] = _member_fk(nullable=True)
     lab_member_id: Mapped[uuid.UUID | None] = _member_fk(nullable=True)
     #: The current (latest) send; no foreign key (order_sends points back here).
-    current_send_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    current_send_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("order_sends.id", ondelete="RESTRICT", name="fk_orders_current_send",
+                                       use_alter=True), nullable=True)
     # ---- what needs the clinic's attention, and timer stamps (reset when the status changes)
     attention: Mapped[Attention | None] = _enum(Attention, "order_attention", nullable=True)
     reminded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     not_accepted_alerted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    #: ACCEPTED with no progress: alerted once per wait (round 1, I3c).
+    stall_alerted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    #: Timer handling that failed for this order; skipped after TIMER_MAX_FAILURES (round 1, I7).
+    timer_failures: Mapped[int] = mapped_column(SmallInteger, nullable=False, default=0, server_default=text("0"))
     # ---- "decide later" code: only its SHA-256 is stored; live only while AWAITING_PATIENT_CHOICE
     code_digest: Mapped[str | None] = mapped_column(String(64), nullable=True)
     code_issued_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -192,6 +224,11 @@ class Order(Base):
         CheckConstraint("code_digest IS NULL OR status = 'AWAITING_PATIENT_CHOICE'", name="ck_orders_code_live"),
         CheckConstraint(f"char_length(clinical_note) <= {NOTE_MAX}", name="ck_orders_note_length"),
         CheckConstraint("event_seq >= 0", name="ck_orders_event_seq"),
+        CheckConstraint("(patient_birth_date IS NULL) <> (patient_age_years IS NULL)", name="ck_orders_patient_age"),
+        CheckConstraint("(abha_digest IS NULL) = (abha_encrypted IS NULL) AND (abha_digest IS NULL) = "
+                        "(abha_mask IS NULL) AND (abha_digest IS NULL) = (abha_checksum_valid IS NULL)",
+                        name="ck_orders_abha_complete"),
+        Index("ix_orders_lab_changed", "lab_member_id", "status_changed_at"),
         Index("uq_orders_code_digest", "code_digest", unique=True, postgresql_where=text("code_digest IS NOT NULL")),
         Index("ix_orders_clinic_created", "clinic_member_id", "created_at"),
         Index("ix_orders_sender_created", "sender_member_id", "created_at"),
@@ -238,14 +275,20 @@ class OrderSend(Base):
     ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     end_reason: Mapped[SendEnd | None] = _enum(SendEnd, "order_send_end", nullable=True)
     decline_reason: Mapped[DeclineReason | None] = _enum(DeclineReason, "order_decline_reason", nullable=True)
-    #: The lab's own words when declining (shown to the clinic; never logged, never in a payload).
+    #: The lab's own words when declining or releasing (shown to the clinic; never logged, never in a payload).
     decline_note: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    #: Round 1 (I3): why an accepted order was given back; why the sample must be taken again (the latest time).
+    release_reason: Mapped[ReleaseReason | None] = _enum(ReleaseReason, "order_release_reason", nullable=True)
+    recollection_reason: Mapped[RecollectionReason | None] = _enum(RecollectionReason, "order_recollection_reason",
+                                                                   nullable=True)
+    recollection_note: Mapped[str | None] = mapped_column(String(500), nullable=True)
 
     __table_args__ = (
         UniqueConstraint("order_id", "seq_no", name="uq_order_sends_seq"),
         CheckConstraint("total_price_paise > 0", name="ck_order_sends_total"),
         CheckConstraint("(ended_at IS NULL) = (end_reason IS NULL)", name="ck_order_sends_end"),
         CheckConstraint("decline_reason IS NULL OR end_reason = 'DECLINED'", name="ck_order_sends_decline"),
+        CheckConstraint("release_reason IS NULL OR end_reason::text = 'RELEASED'", name="ck_order_sends_release"),
         #: "No silent auto-send" in the database: only the combinations in states.ALLOWED_CHOICES.
         CheckConstraint(choice_check_sql(), name="ck_order_sends_choice"),
         Index("ix_order_sends_lab", "lab_member_id", "sent_at"),
@@ -278,7 +321,9 @@ class OrderEvent(Base):
     from_status: Mapped[OrderStatus | None] = _enum(OrderStatus, "order_status", nullable=True)
     to_status: Mapped[OrderStatus] = _enum(OrderStatus, "order_status")
     reason: Mapped[EventReason | None] = _enum(EventReason, "order_event_reason", nullable=True)
-    send_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    send_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("order_sends.id", ondelete="RESTRICT", name="fk_order_events_send"),
+        nullable=True)
     #: The lab this event concerns (the lab of ``send_id``), for scoping and webhooks.
     lab_member_id: Mapped[uuid.UUID | None] = _member_fk(nullable=True)
     actor_type: Mapped[str] = mapped_column(String(16), nullable=False)
@@ -335,7 +380,7 @@ class PatientSession(Base):
 
 class OrderCodeAttempt(Base):
     """Every "decide later" code a lab typed, found or not — the per-lab rate limit counts these (a lab cannot probe
-    codes faster than ``ORDER_CODE_REQUESTS_PER_LAB_PER_HOUR``)."""
+    codes faster than ``ORDER_CODE_LOOKUPS_PER_LAB_PER_HOUR``)."""
     __tablename__ = "order_code_attempts"
 
     id: Mapped[uuid.UUID] = _id()

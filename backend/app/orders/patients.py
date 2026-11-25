@@ -41,7 +41,9 @@ async def issue_link(db: AsyncSession, order: Order) -> str:
     db.add(PatientLink(order_id=order.id, token_hash=hash_token(raw),
                        expires_at=datetime.now(timezone.utc) + timedelta(hours=settings.PATIENT_LINK_TTL_HOURS)))
     await db.flush()
-    return f"{settings.PUBLIC_WEB_BASE_URL}/o/{raw}"
+    # The token rides in the URL FRAGMENT: browsers never send it to a server, so no proxy or access log sees it
+    # (round 1); the web page posts it to /api/v1/patient-links/* in the body.
+    return f"{settings.PUBLIC_WEB_BASE_URL}/o#{raw}"
 
 
 # =========================================================================== link → OTP → session
@@ -69,13 +71,17 @@ def _session_invalid() -> ApiError:
                     "X-Patient-Token")
 
 
+#: Orders a link no longer opens (round 1): nothing left for the patient to do. Plan 04B adds a RESULT link purpose.
+CLOSED = (OrderStatus.CANCELLED, OrderStatus.EXPIRED, OrderStatus.COMPLETED)
+
+
 async def live_link(db: AsyncSession, raw: str) -> tuple[PatientLink, Order]:
     if not (raw.startswith(LINK_PREFIX) and len(raw) == _LINK_LENGTH):
         raise _link_not_found()
     row = (await db.execute(
         select(PatientLink, Order).join(Order, Order.id == PatientLink.order_id)
         .where(PatientLink.token_hash == hash_token(raw), PatientLink.revoked_at.is_(None),
-               PatientLink.expires_at > func.now()))).first()
+               PatientLink.expires_at > func.now(), Order.status.not_in(CLOSED)))).first()
     if row is None:
         raise _link_not_found()
     return row[0], row[1]
@@ -118,9 +124,13 @@ class PatientCaller:
 async def patient_caller(db: AsyncSession, raw: str | None) -> PatientCaller:
     if not raw or not (raw.startswith(SESSION_PREFIX) and len(raw) == _SESSION_LENGTH):
         raise _session_invalid()
-    session = (await db.execute(select(PatientSession).where(
-        PatientSession.token_hash == hash_token(raw), PatientSession.revoked_at.is_(None),
-        PatientSession.expires_at > func.now()))).scalar_one_or_none()
+    # Round 1: the session lives only while its link does (a newer message replaces the link) and the order is open.
+    session = (await db.execute(
+        select(PatientSession).join(PatientLink, PatientLink.id == PatientSession.link_id)
+        .join(Order, Order.id == PatientSession.order_id)
+        .where(PatientSession.token_hash == hash_token(raw), PatientSession.revoked_at.is_(None),
+               PatientSession.expires_at > func.now(), PatientLink.revoked_at.is_(None),
+               PatientLink.expires_at > func.now(), Order.status.not_in(CLOSED)))).scalar_one_or_none()
     if session is None:
         raise _session_invalid()
     return PatientCaller(session.id, session.link_id, session.order_id)
@@ -138,7 +148,8 @@ async def order_code_text(db: AsyncSession, challenge) -> Callable[[str], str] |
     minutes = get_settings().OTP_TTL_SECONDS // 60
     if challenge.purpose == OtpPurpose.ORDER_ACCESS:
         link = await db.get(PatientLink, challenge.patient_link_id)
-        if link is None or link.revoked_at is not None or link.expires_at <= datetime.now(timezone.utc):
+        if (link is None or link.revoked_at is not None or link.expires_at <= datetime.now(timezone.utc)
+                or order.status in CLOSED):
             return None
         return lambda code: templates.order_access_otp(code, minutes)
     # ORDER_CODE_AT_LAB: only while the patient is still deciding and the code is live.
@@ -153,7 +164,7 @@ async def order_code_text(db: AsyncSession, challenge) -> Callable[[str], str] |
 
 #: Crockford base32 without I, L, O, U: read aloud and typed at a lab counter without confusion.
 CODE_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
-CODE_LENGTH = 8  # 40 bits; a lab may look up at most ORDER_CODE_REQUESTS_PER_LAB_PER_HOUR codes, found or not
+CODE_LENGTH = 8  # 40 bits; a lab may look up at most ORDER_CODE_LOOKUPS_PER_LAB_PER_HOUR codes, found or not
 
 
 def new_code() -> str:
@@ -169,7 +180,15 @@ def normalise_code(typed: str) -> str | None:
 
 
 def code_digest(normalised: str) -> str:
-    return hash_token("order-code:" + normalised)
+    """KEYED (round 1): a database copy alone cannot test 2^40 codes offline. Writes use the current key."""
+    from app.security import crypto
+    return crypto.lookup_digest(normalised, purpose="order_code")
+
+
+def code_digests(normalised: str) -> list[str]:
+    """Every digest a live code may be stored under during a PII_HMAC_KEY rotation (current key first)."""
+    from app.security import crypto
+    return crypto.lookup_digests(normalised, purpose="order_code")
 
 
 def display_code(normalised: str) -> str:

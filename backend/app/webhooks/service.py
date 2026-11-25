@@ -42,6 +42,7 @@ EVENT_TYPES = {
     EventKind.REMINDER_SENT: "order.reminder_sent",
     EventKind.NOT_ACCEPTED_ALERT: "order.not_accepted_alert",
     EventKind.CODE_ISSUED: "order.code_issued",
+    EventKind.STALL_ALERT: "order.stall_alert",
 }
 
 
@@ -84,7 +85,9 @@ async def may_receive(db: AsyncSession, member: Member, clinic_id: uuid.UUID | N
 def payload_for(order, event) -> dict:
     """Validated against the allow-list; absent values are sent as explicit nulls (a stable shape for receivers)."""
     return {name: None for name in _NULLABLE} | validate_event_payload("webhook.order", {
-        "id": event.id, "type": EVENT_TYPES[event.kind], "order_id": order.id, "seq": event.seq,
+        "id": event.id, "type": EVENT_TYPES[event.kind], "order_kind": order.order_kind.value, "order_id": order.id,
+        "seq": event.seq, "clinical_details_present": any(
+            v is not None for v in (order.fasting, order.pregnancy, order.lmp_date)),
         "status": event.to_status.value, "previous_status": event.from_status.value if event.from_status else None,
         "reason": event.reason.value if event.reason else None, "lab_id": event.lab_member_id,
         "clinic_id": order.clinic_member_id, "doctor_id": order.doctor_id, "occurred_at": event.created_at})

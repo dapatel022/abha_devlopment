@@ -92,7 +92,7 @@ async def test_every_redemption_counts_and_all_failures_look_the_same(client, ma
     attempts = (await owner_conn.execute(text("SELECT count(*) FROM order_code_attempts WHERE lab_member_id = :l"),
                                          {"l": w.far.member_id})).scalar_one()
     assert attempts == 5
-    monkeypatch.setattr(get_settings(), "ORDER_CODE_REQUESTS_PER_LAB_PER_HOUR", 5)
+    monkeypatch.setattr(get_settings(), "ORDER_CODE_REDEEMS_PER_LAB_PER_HOUR", 4)
     r = await client.post("/api/v1/lab/order-codes/redeem", json={"code": code, "challenge_id": challenge,
                                                                     "otp": otp}, headers=H(w.far))
     assert r.status_code == 429
@@ -101,7 +101,7 @@ async def test_every_redemption_counts_and_all_failures_look_the_same(client, ma
 async def test_a_lookup_that_errors_still_counts(client, make_member_key, owner_conn, monkeypatch):
     """Found-but-ineligible raises after counting: the count must survive the rolled-back request (fail closed)."""
     from app.config import get_settings
-    monkeypatch.setattr(get_settings(), "ORDER_CODE_REQUESTS_PER_LAB_PER_HOUR", 2)
+    monkeypatch.setattr(get_settings(), "ORDER_CODE_LOOKUPS_PER_LAB_PER_HOUR", 2)
     w, code, _patient = await _code(client, make_member_key, owner_conn, "+919812300421")
     await client.post("/api/v1/members/me/tests/LIPID/withdraw", headers=H(w.far))
     for _ in range(2):

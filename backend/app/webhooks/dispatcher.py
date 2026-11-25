@@ -13,6 +13,12 @@
   name. Redirects are never followed. Plain http only to 127.0.0.1/localhost and only in local/test (the live check's
   receiver), exactly as plan 02's URL rule.
 ★ LOGS: delivery id, member id, attempt, status code or error CLASS, duration. Never the URL, never a body.
+★ ROUND 1 (C2, a receiver that trickles its answer): ONE deadline covers DNS + connect + the whole exchange and is
+  always shorter than the lease, so a lease can never lapse while its attempt still runs; this process never claims a
+  delivery or a member it already has in flight (whatever the lease says); after a failed attempt the member's other
+  deliveries pause too (per-destination backoff), so a bad endpoint costs one slot per pause, not a stream of slots;
+  on stop, deliveries in flight get ``WEBHOOK_STOP_GRACE_SECONDS`` and are then cancelled (their lease expires and
+  they are retried).
 """
 
 from __future__ import annotations
@@ -95,8 +101,15 @@ async def resolve_target(url: str) -> tuple[str, str, str | None]:
     return urlunsplit(("https", netloc, parts.path or "/", parts.query, "")), parts.netloc, host
 
 
-async def claim(limit: int) -> list[tuple[uuid.UUID, int]]:
-    """Lease up to ``limit`` due deliveries, at most ONE per member and none for a member with one in flight."""
+def deadline_seconds() -> float:
+    """The whole attempt's budget: the configured timeout, always below the lease (round 1, C2)."""
+    return max(0.1, min(get_settings().WEBHOOK_TIMEOUT_SECONDS, LEASE_SECONDS * 0.8))
+
+
+async def claim(limit: int, busy_ids: frozenset = frozenset(),
+                busy_members: frozenset = frozenset()) -> list[tuple[uuid.UUID, uuid.UUID, int]]:
+    """Lease up to ``limit`` due deliveries, at most ONE per member, none for a member with one in flight (by lease in
+    any process, or in ``busy_members`` here), never one of ``busy_ids``. Returns ``(id, member_id, attempts)``."""
     if limit <= 0:
         return []
     settings = get_settings()
@@ -107,7 +120,9 @@ async def claim(limit: int) -> list[tuple[uuid.UUID, int]]:
         rows = (await session.execute(
             select(WebhookDelivery.id, WebhookDelivery.member_id, WebhookDelivery.attempts)
             .where(text("status = 'PENDING'"), WebhookDelivery.available_at <= func.now(),
-                   WebhookDelivery.member_id.not_in(busy))
+                   WebhookDelivery.member_id.not_in(busy),
+                   *([WebhookDelivery.id.not_in(busy_ids)] if busy_ids else []),
+                   *([WebhookDelivery.member_id.not_in(busy_members)] if busy_members else []))
             .order_by(WebhookDelivery.available_at, WebhookDelivery.created_at, WebhookDelivery.seq)
             .limit(200).with_for_update(skip_locked=True))).all()
         picked, members = [], set()
@@ -124,20 +139,23 @@ async def claim(limit: int) -> list[tuple[uuid.UUID, int]]:
                 .values(attempts=WebhookDelivery.attempts + 1, last_attempt_at=func.now(),
                         leased_until=func.now() + text(f"interval '{LEASE_SECONDS} seconds'"))
                 .returning(WebhookDelivery.attempts))).scalar_one()
-            picked.append((row.id, token))
+            picked.append((row.id, row.member_id, token))
             if len(picked) >= limit:
                 break
         return picked
 
 
 async def _post(url: str, raw: bytes, headers: dict) -> int:
-    target, host_header, sni = await resolve_target(url)
-    extensions = {"sni_hostname": sni} if sni else {}
-    timeout = get_settings().WEBHOOK_TIMEOUT_SECONDS
-    async with httpx.AsyncClient(timeout=timeout, follow_redirects=False, trust_env=False) as client, \
-            client.stream("POST", target, content=raw, headers={**headers, "Host": host_header},
-                          extensions=extensions) as response:
-        return response.status_code  # the body is never read
+    """DNS, connect, send and the response head under ONE deadline (round 1, C2: httpx's own timeout is per read,
+    so a receiver dripping a byte at a time could hold the attempt for ever)."""
+    budget = deadline_seconds()
+    async with asyncio.timeout(budget):
+        target, host_header, sni = await resolve_target(url)
+        extensions = {"sni_hostname": sni} if sni else {}
+        async with httpx.AsyncClient(timeout=budget, follow_redirects=False, trust_env=False) as client, \
+                client.stream("POST", target, content=raw, headers={**headers, "Host": host_header},
+                              extensions=extensions) as response:
+            return response.status_code  # the body is never read
 
 
 async def deliver(delivery_id: uuid.UUID, token: int) -> None:
@@ -167,17 +185,17 @@ async def deliver(delivery_id: uuid.UUID, token: int) -> None:
             status_code = await _post(url, raw, headers)            # CALL
         except Refused as refused:
             error = refused.code
-        except httpx.TimeoutException:
+        except (TimeoutError, httpx.TimeoutException):
             error = "TIMEOUT"
         except httpx.HTTPError as exc:
             error = type(exc).__name__[:40]
     ok = status_code is not None and 200 <= status_code < 300
-    await _record(delivery_id, token, ok=ok, status_code=status_code, error=error)  # WRITE
+    await _record(delivery_id, token, member_id, ok=ok, status_code=status_code, error=error)  # WRITE
     logger.info("webhook delivery %s member %s attempt %d → %s in %.0fms", delivery_id, member_id, token,
                 status_code if status_code is not None else error, (time.perf_counter() - started) * 1000)
 
 
-async def _record(delivery_id: uuid.UUID, token: int, *, ok: bool, status_code: int | None,
+async def _record(delivery_id: uuid.UUID, token: int, member_id: uuid.UUID, *, ok: bool, status_code: int | None,
                   error: str | None) -> None:
     settings = get_settings()
     values: dict = {"last_status_code": status_code, "last_error": error, "leased_until": None}
@@ -191,6 +209,13 @@ async def _record(delivery_id: uuid.UUID, token: int, *, ok: bool, status_code: 
         await session.execute(update(WebhookDelivery).where(
             WebhookDelivery.id == delivery_id, WebhookDelivery.attempts == token,
             WebhookDelivery.status == DeliveryStatus.PENDING).values(**values))
+        if not ok and error not in ("NO_ENDPOINT", "NOT_AUTHORISED"):
+            # Per-destination backoff (round 1, C2): the member's other deliveries pause too.
+            pause = int(min(retry_delay(token), 300))
+            await session.execute(update(WebhookDelivery).where(
+                WebhookDelivery.member_id == member_id, WebhookDelivery.id != delivery_id,
+                text("status = 'PENDING'")).values(available_at=func.greatest(
+                    WebhookDelivery.available_at, func.now() + text(f"interval '{pause} seconds'"))))
 
 
 async def _safe_deliver(delivery_id: uuid.UUID, token: int) -> None:
@@ -201,18 +226,21 @@ async def _safe_deliver(delivery_id: uuid.UUID, token: int) -> None:
 
 
 async def run(stop: asyncio.Event, *, idle: float = 1.0) -> None:
-    """Keep up to WEBHOOK_CONCURRENCY deliveries in flight until ``stop``; then let the running ones finish."""
-    inflight: set[asyncio.Task] = set()
+    """Keep up to WEBHOOK_CONCURRENCY deliveries in flight until ``stop``; then give the running ones
+    WEBHOOK_STOP_GRACE_SECONDS and cancel the rest (round 1, C2)."""
+    inflight: dict[asyncio.Task, tuple[uuid.UUID, uuid.UUID]] = {}
     while not stop.is_set():
         claimed: list = []
         try:
-            claimed = await claim(get_settings().WEBHOOK_CONCURRENCY - len(inflight))
+            claimed = await claim(get_settings().WEBHOOK_CONCURRENCY - len(inflight),
+                                  busy_ids=frozenset(d for d, _m in inflight.values()),
+                                  busy_members=frozenset(m for _d, m in inflight.values()))
         except Exception as exc:
             logger.error("webhook claim failed: %s", describe_exception(exc))
-        for delivery_id, token in claimed:
+        for delivery_id, member_id, token in claimed:
             task = asyncio.create_task(_safe_deliver(delivery_id, token))
-            inflight.add(task)
-            task.add_done_callback(inflight.discard)
+            inflight[task] = (delivery_id, member_id)
+            task.add_done_callback(lambda t: inflight.pop(t, None))
         if not claimed:
             waiter = asyncio.create_task(stop.wait())
             await asyncio.wait({waiter, *inflight}, timeout=idle, return_when=asyncio.FIRST_COMPLETED)
@@ -220,4 +248,7 @@ async def run(stop: asyncio.Event, *, idle: float = 1.0) -> None:
             with contextlib.suppress(asyncio.CancelledError):
                 await waiter
     if inflight:
-        await asyncio.gather(*inflight, return_exceptions=True)
+        _done, pending = await asyncio.wait(set(inflight), timeout=get_settings().WEBHOOK_STOP_GRACE_SECONDS)
+        for task in pending:
+            task.cancel()
+        await asyncio.gather(*pending, return_exceptions=True)

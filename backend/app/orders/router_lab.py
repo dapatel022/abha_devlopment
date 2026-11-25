@@ -13,7 +13,19 @@ from app.auth.deps import MemberCaller, write_roles
 from app.db import DbSession
 from app.orders import lab
 from app.orders.schemas import Note, PriceOut, TestRef
-from app.orders.states import ChoiceMode, ChosenBy, DeclineReason, OrderStatus, Sex, Urgency
+from app.orders.states import (
+    ChoiceMode,
+    ChosenBy,
+    DeclineReason,
+    OrderKind,
+    OrderStatus,
+    Pregnancy,
+    RecollectionReason,
+    ReleaseReason,
+    Sex,
+    TriState,
+    Urgency,
+)
 
 router = APIRouter(prefix="/api/v1/lab", tags=["lab orders"])
 
@@ -25,6 +37,16 @@ class _In(BaseModel):
 class DeclineIn(_In):
     reason: DeclineReason
     #: Shown to the clinic; never logged, never in an event or webhook.
+    note: Annotated[Note, StringConstraints(max_length=500)] | None = None
+
+
+class ReleaseIn(_In):
+    reason: ReleaseReason
+    note: Annotated[Note, StringConstraints(max_length=500)] | None = None
+
+
+class RecollectionIn(_In):
+    reason: RecollectionReason
     note: Annotated[Note, StringConstraints(max_length=500)] | None = None
 
 
@@ -49,6 +71,8 @@ class LabPatient(BaseModel):
     age_years: int | None
     sex: Sex
     phone_mask: str
+    #: The full number once the lab has ACCEPTED (to arrange collection, round 1 O-14); null before.
+    phone: str | None
 
 
 class LabDoctor(BaseModel):
@@ -64,11 +88,15 @@ class LabClinic(BaseModel):
 
 class LabOrderOut(BaseModel):
     id: uuid.UUID
+    order_kind: OrderKind
     status: OrderStatus
     status_changed_at: datetime
     urgency: Urgency
     tests: list[TestRef]
     clinical_note: str | None
+    fasting: TriState | None
+    pregnancy: Pregnancy | None
+    lmp_date: date | None
     patient: LabPatient
     doctor: LabDoctor | None
     clinic: LabClinic | None
@@ -81,6 +109,7 @@ class LabOrderOut(BaseModel):
 
 class LabOrderSummary(BaseModel):
     id: uuid.UUID
+    order_kind: OrderKind
     status: OrderStatus
     status_changed_at: datetime
     urgency: Urgency
@@ -96,7 +125,11 @@ class LabOrderPage(BaseModel):
     offset: int
 
 
-async def _out(db, order) -> LabOrderOut:
+async def _out(db, order, caller=None) -> LabOrderOut:
+    """Every answer that carries the patient's details is a read: audited (round 1), ids only."""
+    if caller is not None:
+        from app.orders.service import record_view
+        await record_view(db, caller, order)
     return LabOrderOut(**await lab.lab_view(db, order))
 
 
@@ -105,6 +138,8 @@ async def incoming(caller: MemberCaller, db: DbSession, status: list[OrderStatus
                    limit: int = Query(default=50, ge=1, le=100), offset: int = Query(default=0, ge=0, le=10_000)):
     lab.require_lab(caller)
     rows, total = await lab.lab_orders(db, caller.member_id, statuses=status, limit=limit, offset=offset)
+    from app.orders.service import record_list
+    await record_list(db, caller, [o.id for o in rows])
     return LabOrderPage(items=await lab.lab_summaries(db, rows), total=total, limit=limit, offset=offset)
 
 
@@ -122,23 +157,20 @@ async def code_otp(body: CodeIn, caller: MemberCaller, db: DbSession):
 async def code_redeem(body: RedeemIn, caller: MemberCaller, db: DbSession):
     """The patient read the code back: the order is SENT to this lab (PATIENT_CODE_AT_LAB)."""
     lab.require_lab(caller)
-    return await _out(db, await lab.redeem_code(db, caller, body.code, body.challenge_id, body.otp))
+    return await _out(db, await lab.redeem_code(db, caller, body.code, body.challenge_id, body.otp), caller)
 
 
 @router.get("/orders/{order_id}", response_model=LabOrderOut)
 async def one(order_id: uuid.UUID, caller: MemberCaller, db: DbSession):
-    from app.orders.service import record_view
     lab.require_lab(caller)
-    order = await lab.lab_order(db, caller.member_id, order_id)
-    await record_view(db, caller, order)
-    return await _out(db, order)
+    return await _out(db, await lab.lab_order(db, caller.member_id, order_id), caller)
 
 
 @router.post("/orders/{order_id}/accept", response_model=LabOrderOut)
 @write_roles("LAB_STAFF")
 async def accept(order_id: uuid.UUID, caller: MemberCaller, db: DbSession):
     lab.require_lab(caller)
-    return await _out(db, await lab.accept(db, caller, order_id))
+    return await _out(db, await lab.accept(db, caller, order_id), caller)
 
 
 @router.post("/orders/{order_id}/decline", response_model=LabOrderOut)
@@ -146,18 +178,34 @@ async def accept(order_id: uuid.UUID, caller: MemberCaller, db: DbSession):
 async def decline(order_id: uuid.UUID, body: DeclineIn, caller: MemberCaller, db: DbSession):
     lab.require_lab(caller)
     order = await lab.decline(db, caller, order_id, body.reason, body.note)
-    return LabOrderOut(**{**await lab.lab_view(db, order), "status": order.status})
+    return await _out(db, order, caller)
+
+
+@router.post("/orders/{order_id}/release", response_model=LabOrderOut)
+@write_roles("LAB_STAFF")
+async def release(order_id: uuid.UUID, body: ReleaseIn, caller: MemberCaller, db: DbSession):
+    """Give back an ACCEPTED order before the sample (a reason is required): it returns to the patient's choice."""
+    lab.require_lab(caller)
+    return await _out(db, await lab.release(db, caller, order_id, body.reason, body.note), caller)
+
+
+@router.post("/orders/{order_id}/recollection-needed", response_model=LabOrderOut)
+@write_roles("LAB_STAFF")
+async def recollection_needed(order_id: uuid.UUID, body: RecollectionIn, caller: MemberCaller, db: DbSession):
+    """The sample must be taken again: back to ACCEPTED; the patient and the clinic are told."""
+    lab.require_lab(caller)
+    return await _out(db, await lab.recollection(db, caller, order_id, body.reason, body.note), caller)
 
 
 @router.post("/orders/{order_id}/sample-collected", response_model=LabOrderOut)
 @write_roles("LAB_STAFF")
 async def sample_collected(order_id: uuid.UUID, caller: MemberCaller, db: DbSession):
     lab.require_lab(caller)
-    return await _out(db, await lab.progress(db, caller, order_id, OrderStatus.SAMPLE_COLLECTED))
+    return await _out(db, await lab.progress(db, caller, order_id, OrderStatus.SAMPLE_COLLECTED), caller)
 
 
 @router.post("/orders/{order_id}/in-testing", response_model=LabOrderOut)
 @write_roles("LAB_STAFF")
 async def in_testing(order_id: uuid.UUID, caller: MemberCaller, db: DbSession):
     lab.require_lab(caller)
-    return await _out(db, await lab.progress(db, caller, order_id, OrderStatus.IN_TESTING))
+    return await _out(db, await lab.progress(db, caller, order_id, OrderStatus.IN_TESTING), caller)

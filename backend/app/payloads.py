@@ -403,6 +403,15 @@ register_audit("order.created", OrderCreatedDetail)
 register_audit("order.viewed", OrderRefDetail)
 
 
+class OrdersListedDetail(Payload):
+    """Round 1: a list shows patients' names, so it is a read too — the ids on the page (at most 100) and how many."""
+    order_ids: list[uuid.UUID] = Field(max_length=100)
+    count: Count
+
+
+register_audit("orders.listed", OrdersListedDetail)
+
+
 class LabUnavailableEvent(Payload):
     member_id: uuid.UUID
 
@@ -415,13 +424,16 @@ register_event("lab.unavailable", LabUnavailableEvent)
 OrderStatusCode = Literal["AWAITING_PATIENT_CHOICE", "AWAITING_PATIENT_CONFIRMATION", "SENT", "ACCEPTED", "DECLINED",
                           "SAMPLE_COLLECTED", "IN_TESTING", "REPORT_READY", "COMPLETED", "CANCELLED", "EXPIRED"]
 OrderReasonCode = Literal["LAB_DECLINED", "PATIENT_CHANGED_LAB", "LAB_UNAVAILABLE", "DECIDED_LATER",
-                          "CANCELLED_BY_SENDER", "CANCELLED_BY_PATIENT", "NO_CHOICE_IN_TIME", "NOT_ACCEPTED_IN_TIME"]
+                          "CANCELLED_BY_SENDER", "CANCELLED_BY_PATIENT", "NO_CHOICE_IN_TIME", "NOT_ACCEPTED_IN_TIME",
+                          "LAB_RELEASED", "RECOLLECTION_NEEDED", "LAB_DID_NOT_RESPOND"]
 
 
 class WebhookOrderEvent(Payload):
     """The body of every order webhook: ids, statuses, reason codes, times. Receivers fetch details with their key."""
     id: uuid.UUID
-    type: Literal["order.status_changed", "order.reminder_sent", "order.not_accepted_alert", "order.code_issued"]
+    type: Literal["order.status_changed", "order.reminder_sent", "order.not_accepted_alert", "order.code_issued",
+                  "order.stall_alert"]
+    order_kind: Literal["LAB"]
     order_id: uuid.UUID
     seq: Count
     status: OrderStatusCode
@@ -430,6 +442,8 @@ class WebhookOrderEvent(Payload):
     lab_id: uuid.UUID | None = None
     clinic_id: uuid.UUID | None = None
     doctor_id: uuid.UUID | None = None
+    #: Only WHETHER structured clinical details (fasting, pregnancy, LMP) exist — never their values (round 1, O-14).
+    clinical_details_present: bool
     occurred_at: datetime
 
 

@@ -113,6 +113,8 @@ join_lab() {
   call PUT /api/v1/members/me/accepting-orders "bearer:$LAB_TOKEN" '{"accepting":true}'; expect 200
 }
 # This run's labs in the order the list gave them (earlier runs leave approved test labs nearby: NB-005).
+# Earlier runs leave their test labs at the same pincode: ask for the largest page so this run's labs are on it.
+LIST_LIMIT=50   # the list's maximum (MAX_LIMIT)
 ids() { jq -r --arg a "${LAB_A:-}" --arg b "${LAB_B:-}" '[.items[].lab_id | select(. == $a or . == $b)]|join(",")' <<<"$BODY"; }
 mine() { jq -c --arg a "${LAB_A:-}" --arg b "${LAB_B:-}" '[.items[] | select(.lab_id == $a or .lab_id == $b)]' <<<"$BODY"; }
 
@@ -175,39 +177,39 @@ call POST "/api/v1/admin/members/$CLINIC_ID/verification" op "{\"decision\":\"AP
 expect 200
 
 step "the clinic asks which labs can do CBC + HbA1c + lipid profile near $PIN: nearest first"
-call GET "/api/v1/lab-list?tests=$TESTS&pincode=$PIN" "bearer:$CLINIC_TOKEN"; expect 200
+call GET "/api/v1/lab-list?limit=$LIST_LIMIT&tests=$TESTS&pincode=$PIN" "bearer:$CLINIC_TOKEN"; expect 200
 [[ "$(ids)" == "$LAB_A,$LAB_B" ]] || fail "distance order is $(ids)"
 [[ "$(jq -r 'map(.total_price_paise)|join(",")' <<<"$(mine)")" == "140000,120000" ]] || fail "totals wrong"
 echo "→ this run's labs: distances (km) $(jq -r 'map(.distance_km)|join(", ")' <<<"$(mine)"); totals (₹) $(jq -r 'map(.total_price_rupees)|join(", ")' <<<"$(mine)"); $(field .total) labs listed in all"
 
 step "the same list by price: cheapest first"
-call GET "/api/v1/lab-list?tests=$TESTS&pincode=$PIN&sort=price" "bearer:$CLINIC_TOKEN"; expect 200
+call GET "/api/v1/lab-list?limit=$LIST_LIMIT&tests=$TESTS&pincode=$PIN&sort=price" "bearer:$CLINIC_TOKEN"; expect 200
 [[ "$(ids)" == "$LAB_B,$LAB_A" ]] || fail "price order is $(ids)"
 
 step "staff find the lab the patient named, by part of its name (filters only)"
-call GET "/api/v1/lab-list?tests=$TESTS&pincode=$PIN&name=koramangala%20live" "bearer:$CLINIC_TOKEN"; expect 200
+call GET "/api/v1/lab-list?limit=$LIST_LIMIT&tests=$TESTS&pincode=$PIN&name=koramangala%20live" "bearer:$CLINIC_TOKEN"; expect 200
 [[ "$(ids)" == "$LAB_A" ]] || fail "name search returned $(ids)"
 
 step "the doctor shortlists lab A (the dearer one): marked, order unchanged"
 call POST /api/v1/lab-shortlist "bearer:$CLINIC_TOKEN" "{\"lab_id\":\"$LAB_A\"}"; expect 201
-call GET "/api/v1/lab-list?tests=$TESTS&pincode=$PIN&sort=price" "bearer:$CLINIC_TOKEN"; expect 200
+call GET "/api/v1/lab-list?limit=$LIST_LIMIT&tests=$TESTS&pincode=$PIN&sort=price" "bearer:$CLINIC_TOKEN"; expect 200
 [[ "$(ids)|$(jq -r 'map(.doctor_shortlisted)|join(",")' <<<"$(mine)")" == "$LAB_B,$LAB_A|false,true" ]] || fail "the shortlist moved a lab"
 
 step "lab A switches 'accepting orders' off: it leaves the list at once; back on: it returns"
 call PUT /api/v1/members/me/accepting-orders "bearer:$LAB_A_TOKEN" '{"accepting":false}'; expect 200
-call GET "/api/v1/lab-list?tests=$TESTS&pincode=$PIN" "bearer:$CLINIC_TOKEN"; expect 200
+call GET "/api/v1/lab-list?limit=$LIST_LIMIT&tests=$TESTS&pincode=$PIN" "bearer:$CLINIC_TOKEN"; expect 200
 [[ "$(ids)" == "$LAB_B" ]] || fail "a lab not accepting orders is listed"
 call PUT /api/v1/members/me/accepting-orders "bearer:$LAB_A_TOKEN" '{"accepting":true}'; expect 200
 
 step "lab B withdraws the lipid profile: absent for the 3-test order, present for CBC + HbA1c"
 call POST /api/v1/members/me/tests/LIPID/withdraw "key:$LAB_B_KEY"; expect 200
-call GET "/api/v1/lab-list?tests=$TESTS&pincode=$PIN" "bearer:$CLINIC_TOKEN"; expect 200
+call GET "/api/v1/lab-list?limit=$LIST_LIMIT&tests=$TESTS&pincode=$PIN" "bearer:$CLINIC_TOKEN"; expect 200
 [[ "$(ids)" == "$LAB_A" ]] || fail "a lab missing one test is listed"
-call GET "/api/v1/lab-list?tests=CBC,HBA1C&pincode=$PIN" "bearer:$CLINIC_TOKEN"; expect 200
+call GET "/api/v1/lab-list?limit=$LIST_LIMIT&tests=CBC,HBA1C&pincode=$PIN" "bearer:$CLINIC_TOKEN"; expect 200
 [[ "$(ids)" == "$LAB_A,$LAB_B" ]] || fail "smaller order: $(ids)"
 
 step "a lab cannot query the list"
-call GET "/api/v1/lab-list?tests=$TESTS&pincode=$PIN" "key:$LAB_B_KEY"; expect 403
+call GET "/api/v1/lab-list?limit=$LIST_LIMIT&tests=$TESTS&pincode=$PIN" "key:$LAB_B_KEY"; expect 403
 [[ "$(field .detail.code)" == "KIND_NOT_ALLOWED" ]] || fail "wrong refusal"
 
 # --------------------------------------------------------------------------------------------- stored values

@@ -110,9 +110,14 @@ Design: `docs/superpowers/specs/2026-11-23-lab-order-network-design.md`.
   app for a clinic that authorised it (`clinic_id` + `doctor_id`). Family (PHR) orders: plan 05 (403
   `FAMILY_ORDERS_NOT_YET`). Sendability is checked at creation AND at every send. Tests go through the lab list's own
   checks (`TEST_UNKNOWN`, `TEST_RETIRED`, `COMPONENT_IN_PANEL`, `PANELS_OVERLAP`); urgency; a clinical note (line
-  breaks allowed, 2,000 characters). The patient record belongs to the sender (`patient.ref` = its own number; never
-  matched by phone or name); the ABHA number is stored protected with a checksum flag; the order's phone is protected.
-  `GET /orders`, `GET /orders/{id}` (audited `order.viewed`), `POST /orders/{id}/cancel` (before the sample).
+  breaks allowed, 2,000 characters; phone and Aadhaar-shaped numbers refused with `IDENTIFIER_IN_TEXT`), optional
+  `fasting` (YES/NO/UNKNOWN), `pregnancy` (YES/NO/UNKNOWN/NOT_APPLICABLE), `lmp_date`; `order_kind` ("LAB", the only kind
+  in release 1). The patient record belongs to the sender and, for an EHR app, to the clinic it ordered for
+  (`patient.ref` = its own number; never matched by phone or name); a different ABHA for a known reference → 409
+  `ABHA_MISMATCH`. **Each order keeps its own snapshot** of the patient (name, birth date/age, sex, ABHA) — a later order
+  never rewrites an earlier one. The ABHA number and the order's phone are stored protected.
+  `GET /orders` (audited `orders.listed`), `GET /orders/{id}` (audited `order.viewed`), `POST /orders/{id}/cancel`
+  (before the sample). An Idempotency-Key replay answers only the same declared actor (`X-Actor-Id`).
   A doctor sees orders in their name; staff and the clinic's key the clinic's; an app only those it placed AND only
   while the clinic still authorises it; the operator none.
 - **Three ways to choose the lab** (`lab_choice.mode`): `PATIENT_CHOSE_IN_CLINIC` → SENT at once;
@@ -120,17 +125,25 @@ Design: `docs/superpowers/specs/2026-11-23-lab-order-network-design.md`.
   messaged "Dr X suggests <lab>"; `ASK_PATIENT` → the patient chooses. Every send records `choice_mode`, `chosen_by`,
   the evidence and the lab's prices at that moment (`order_sends`, `order_send_prices`). The database refuses any other
   combination (no silent auto-send).
-- **The patient's door** (public, needs the proxy's rate limits): `GET /patient-links/{token}` (only the phone mask),
-  `POST …/otp` (code to the ORDER'S phone), `POST …/verify` → `X-Patient-Token` for that ONE order, 30 minutes.
+- **The patient's door** (public, needs the proxy's rate limits). The SMS link is `<web>/o#<token>` (the token in the
+  URL fragment never reaches a server); the page posts it in the BODY: `POST /patient-links/peek {token}` (only the
+  phone mask), `POST /patient-links/otp {token}` (code to the ORDER'S phone; its own allowance, which a lab cannot use
+  up), `POST /patient-links/verify {token, challenge_id, code}` → `X-Patient-Token` for that ONE order, 30 minutes, and
+  only while the link is the current one and the order is open (not cancelled, expired or completed). If the clinic is
+  suspended the page carries `notice` ("This order can't be sent right now. Please contact your clinic.").
   `GET /patient/order`, `GET /patient/order/labs` (the same list as clinics, no doctor marks), `POST /patient/order/
   choose|confirm|decide-later|cancel`. "Decide later" gives an 8-character code (stored as a hash only).
-- **Labs** `GET /lab/orders`, `GET /lab/orders/{id}`, `POST /lab/orders/{id}/accept|decline|sample-collected|in-testing`
-  (LAB_STAFF and LAB_ADMIN sessions, the lab's key); a decline returns the order to the patient at once.
+- **Labs** `GET /lab/orders`, `GET /lab/orders/{id}`, `POST /lab/orders/{id}/accept|decline|sample-collected|in-testing`,
+  `POST /lab/orders/{id}/release {reason, note?}` (an accepted order before the sample → back to the patient) and
+  `POST /lab/orders/{id}/recollection-needed {reason, note?}` (the sample must be taken again → ACCEPTED; patient and
+  clinic told) (LAB_STAFF and LAB_ADMIN sessions, the lab's key); a decline returns the order to the patient at once.
+  The lab sees the patient's full phone once it has accepted; every answer carrying patient details is audited.
   `POST /lab/order-codes/otp {code}` + `POST /lab/order-codes/redeem {code, challenge_id, otp}`: the patient's code at
-  the counter, confirmed by an OTP to the patient naming the lab. Per hour: 30 attempts per lab; per code 5 OTP
-  messages, 5 redemptions per lab, 3 different labs (labs already trying continue); a fresh code from the patient's link
-  starts again. One 401 for every failed redemption. A suspended or re-verification lab's not-yet-accepted orders return to the patients (worker,
-  `lab.unavailable`); accepted work continues (R-01).
+  the counter, confirmed by an OTP to the patient naming the lab. Per hour: 120 lookups and 120 redemptions per lab;
+  per code 5 OTP messages, 5 redemptions per lab, 3 different labs (labs already trying continue); a fresh code from
+  the patient's link starts again. Codes are stored as keyed digests. One 401 for every failed redemption. A
+  SUSPENDED lab's not-yet-accepted orders return to the patients (worker, `lab.unavailable`); a lab waiting for
+  re-verification receives no new sends but keeps the orders it has; accepted work continues (R-01).
 - **States** (design §4.3) in one table (`app/orders/states.py`) enforced again by a database trigger; every change is
   an append-only `order_events` row with a per-order sequence number, who, and the door.
 - **Webhooks**: `webhook_url` for any member kind (held for the operator when changed after approval);
@@ -138,9 +151,16 @@ Design: `docs/superpowers/specs/2026-11-23-lab-order-network-design.md`.
   `X-Network-Signature: t=<unix>,v1=hex(HMAC-SHA256(secret, "<t>." + body))` — reject `t` older than 5 minutes;
   de-duplicate on `X-Network-Event-Id`; order events by `seq`. Payloads carry ids and statuses only. The worker delivers
   at most one per member at a time, 8 in parallel, checks the RESOLVED address (no private/loopback/metadata targets),
-  never follows redirects, retries with backoff.
-- **Timers** (worker, database clock, configuration): reminder after `ORDER_REMINDER_AFTER_HOURS` (24), EXPIRED after
-  `ORDER_EXPIRE_AFTER_HOURS` (168), SENT-not-accepted alert after `ORDER_ACCEPT_ALERT_AFTER_HOURS` (24). Orders needing
+  never follows redirects, retries with backoff. One deadline (`WEBHOOK_TIMEOUT_SECONDS`, always under the lease)
+  covers DNS, connect and the answer, so a receiver that trickles bytes holds one slot only; after a failure that
+  member's other deliveries pause too. The delivery log is for admins (or the member's key).
+- **Timers** (worker, database clock, configuration, one order per transaction; an order failing
+  `TIMER_MAX_FAILURES` (5) times is skipped and visible by `orders.timer_failures`): reminder after
+  `ORDER_REMINDER_AFTER_HOURS` (24, not while a "decide later" code is live or the sender is suspended), EXPIRED after
+  `ORDER_EXPIRE_AFTER_HOURS` (168; with a code, 168 h from the code) and in any case `ORDER_MAX_LIFETIME_HOURS` (720) after
+  creation; SENT-not-accepted alert after `ORDER_ACCEPT_ALERT_AFTER_HOURS` (24) and back to the patient after
+  `ORDER_SENT_RETURN_AFTER_HOURS` (72); ACCEPTED with no progress → clinic flag + patient message after
+  `ORDER_ACCEPTED_STALL_AFTER_HOURS` (72), never a cancel. Orders needing
   the clinic's attention: `GET /orders?attention=true`. Captured message bodies with a live link/code/OTP are redacted
   after 24 h (and at once by any real provider).
 
@@ -153,7 +173,7 @@ These routes have no authentication and **must** be rate-limited by the reverse 
 the proxy itself sees it (never `X-Forwarded-For` supplied by the client), with a body-size limit:
 `POST /api/v1/public/sign-up`, `GET|POST /api/v1/public/invites/{token}`,
 `GET|POST /api/v1/public/api-key-claims/{token}`, `POST /api/v1/auth/otp/request`, `POST /api/v1/auth/otp/verify`,
-and since plan 04A `GET /api/v1/patient-links/{token}`, `POST /api/v1/patient-links/{token}/otp|verify` (the
+and since plan 04A `POST /api/v1/patient-links/peek|otp|verify` (the
 `/api/v1/patient/*` routes need a patient token). Keep `/ready` off the public proxy. The app's own limits are database-backed
 and keyed on the protected destination (3 OTP requests per number per 15 minutes, 10 per day; 3 sign-ups per
 destination per day; 100 public sign-ups per hour overall). No proxy exists yet (no hosting).

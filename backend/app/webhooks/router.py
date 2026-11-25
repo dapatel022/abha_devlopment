@@ -10,7 +10,7 @@ from fastapi import APIRouter, Query
 from pydantic import BaseModel
 from sqlalchemy import select
 
-from app.auth.deps import MemberCaller
+from app.auth.deps import AdminRole, MemberCaller
 from app.db import DbSession
 from app.webhooks import service
 from app.webhooks.models import DeliveryStatus, WebhookDelivery
@@ -22,7 +22,9 @@ class SecretOut(BaseModel):
     secret: str
     created_at: datetime
     signature_header: str = service.SIGNATURE_HEADER
-    scheme: str = "t=<unix seconds>,v1=<hex HMAC-SHA256(secret, '<t>.' + raw body)>; reject t older than 300 s"
+    scheme: str = ("t=<unix seconds>,v1=<hex HMAC-SHA256(secret, '<t>.' + raw body)>; compare the signature in "
+                   "constant time (hmac.compare_digest or equivalent); reject t older than 300 s; de-duplicate on "
+                   "X-Network-Event-Id")
 
 
 class DeliveryOut(BaseModel):
@@ -52,9 +54,9 @@ async def create_secret(caller: MemberCaller, db: DbSession):
 
 
 @router.get("/webhook-deliveries", response_model=DeliveryPage)
-async def deliveries(caller: MemberCaller, db: DbSession, status: DeliveryStatus | None = None,
+async def deliveries(caller: MemberCaller, _: AdminRole, db: DbSession, status: DeliveryStatus | None = None,
                      limit: int = Query(default=50, ge=1, le=200)):
-    """The delivery log: status codes and error classes; never bodies."""
+    """The delivery log: status codes and error classes; never bodies. Admins (or the member's key) only (round 1)."""
     query = select(WebhookDelivery).where(WebhookDelivery.member_id == caller.member_id)
     if status is not None:
         query = query.where(WebhookDelivery.status == status)

@@ -1,21 +1,25 @@
-"""The lab's side of an order (design §4.1 step 3, §4.3): incoming orders, accept / decline / sample collected / in
-testing, "decide later" codes redeemed at the counter, and what happens when a lab becomes unavailable.
+"""The lab's side of an order (design §4.1 step 3, §4.3): incoming orders, accept / decline / release / sample
+collected / in testing / recollection needed, "decide later" codes redeemed at the counter, and what happens when a lab
+is suspended.
 
 ★ A lab sees ONLY orders currently at it (SENT onwards, or cancelled while at it). An order the patient moved, the lab
-  declined, or that left because the lab became unavailable disappears from its list; its own send row stays.
-★ R-01: accepting a SENT order or redeeming a code is NEW business (a suspended lab, or one waiting for re-verification,
-  cannot); work on orders it already accepted continues (sample, testing — and plan 04B's results).
-★ Ruling O-8 (carry-forward): when a lab is suspended or flagged for re-verification, its SENT-but-not-accepted orders
-  go back to the patient's choice (reason LAB_UNAVAILABLE) — through the outbox (``lab.unavailable``), so the
-  suspension's own transaction never locks order rows (one lock order). The patient is told to choose another lab;
-  the clinic sees the order flagged ``LAB_UNAVAILABLE``.
-★ Codes: a lab types the code the patient shows; the patient's phone gets an OTP naming the lab; the lab types it
-  back. Every lookup counts toward ``ORDER_CODE_REQUESTS_PER_LAB_PER_HOUR`` — found or not — and that count is
-  committed even when the answer is 404 (DONT-DO #18).
+  declined or released, or that left because the lab was suspended disappears from its list; its own send row stays.
+★ R-01 and round 1 (I1, I6): SUSPENSION stops new business — accepting a SENT order or redeeming a code — and is checked
+  on the LOCKED lab row (a suspension that commits while the request waits is seen). Re-verification blocks only new
+  SENDS (the lab list and every send re-check it); an accepted or sent order continues.
+★ Ruling O-8 as amended in round 1 (I1): ONLY suspension returns SENT-but-not-accepted orders to the patient's choice
+  (reason LAB_UNAVAILABLE), through the outbox (``lab.unavailable``). Re-verification never moves an order.
+★ A lab's ways out (round 1, I3): decline before accepting; RELEASE an accepted order before the sample (a reason is
+  required) → back to the patient, told plainly; "recollection needed" after the sample → back to ACCEPTED (patient and
+  clinic told). Never a silent cancel.
+★ Codes: a lab types the code the patient shows; the patient's phone gets an OTP naming the lab; the lab types it back.
+  Every lookup and every redemption is counted and COMMITTED before any branch (DONT-DO #18/#38): per lab (lookups
+  and redemptions separately), per code (OTP messages sent, redemptions by this lab, distinct labs).
 """
 
 from __future__ import annotations
 
+import hmac
 import uuid
 from typing import Any
 
@@ -28,7 +32,7 @@ from app.errors import ApiError
 from app.members.models import Channel, Doctor, Member, MemberKind
 from app.messaging.models import MessageTemplate
 from app.orders import patients, service
-from app.orders.models import Order, OrderCodeAttempt, OrderItem, OrderSend, Patient
+from app.orders.models import Order, OrderCodeAttempt, OrderItem, OrderSend
 from app.orders.states import (
     AT_LAB,
     Attention,
@@ -38,9 +42,15 @@ from app.orders.states import (
     DeclineReason,
     EventReason,
     OrderStatus,
+    RecollectionReason,
+    ReleaseReason,
     SendEnd,
 )
 from app.security import crypto
+
+#: From these the lab knows the patient will come (or came): it sees the full phone to arrange collection (O-14).
+_PHONE_VISIBLE = frozenset({OrderStatus.ACCEPTED, OrderStatus.SAMPLE_COLLECTED, OrderStatus.IN_TESTING,
+                            OrderStatus.REPORT_READY, OrderStatus.COMPLETED})
 
 
 def require_lab(caller: Any) -> None:
@@ -70,33 +80,37 @@ async def lab_order(db: AsyncSession, lab_id: uuid.UUID, order_id: uuid.UUID) ->
     return order
 
 
-async def _locked(db: AsyncSession, caller: Any, order_id: uuid.UUID) -> Order:
+async def _locked(db: AsyncSession, caller: Any, order_id: uuid.UUID) -> tuple[Order, Member]:
+    """Member rows (sender, clinic, THIS lab) and the doctor FOR SHARE, then the order FOR UPDATE. Returns the order and
+    the freshly read lab row."""
     order = await lab_order(db, caller.member_id, order_id)
-    await service.lock_parties(db, order, caller.member_id)
+    lab = await service.lock_parties(db, order, caller.member_id)
     order = await service.lock_order(db, order.id)
     if order.lab_member_id != caller.member_id:  # moved away while we waited
         raise ApiError(404, "ORDER_NOT_FOUND", "No order with this id at your lab", "order_id")
-    return order
+    return order, lab
 
 
-def _new_business(caller: Any) -> None:
-    if caller.suspended:
+def _not_suspended(lab: Member) -> None:
+    """Checked on the LOCKED row (round 1, I6), never on the flag read at authentication."""
+    if lab.suspended_at is not None:
         raise ApiError(403, "MEMBER_SUSPENDED", "This member is suspended and cannot start new business", None)
-    if caller.reverification_required:
-        raise ApiError(403, "MEMBER_REVERIFICATION_REQUIRED",
-                       "Changed details are waiting for the network operator's check", None)
 
 
 async def accept(db: AsyncSession, caller: Any, order_id: uuid.UUID) -> Order:
-    _new_business(caller)
-    order = await _locked(db, caller, order_id)
+    order, lab = await _locked(db, caller, order_id)
+    # Only a SENT order is accepted: going back to ACCEPTED after the sample is "recollection needed", with a reason
+    # (round 1, I3b) — the table allows the move, this door does not.
+    if order.status != OrderStatus.SENT:
+        raise ApiError(409, "ORDER_STATE_CONFLICT", "Only an order not yet accepted can be accepted", None)
+    _not_suspended(lab)
     await service.transition(db, order, OrderStatus.ACCEPTED, actor=service.member_actor(caller))
     return order
 
 
 async def progress(db: AsyncSession, caller: Any, order_id: uuid.UUID, target: OrderStatus) -> Order:
     """SAMPLE_COLLECTED / IN_TESTING: existing work — allowed to a suspended lab (R-01)."""
-    order = await _locked(db, caller, order_id)
+    order, _lab = await _locked(db, caller, order_id)
     await service.transition(db, order, target, actor=service.member_actor(caller))
     return order
 
@@ -105,10 +119,10 @@ async def decline(db: AsyncSession, caller: Any, order_id: uuid.UUID, reason: De
                   note: str | None) -> Order:
     """SENT → DECLINED (reason recorded) → immediately AWAITING_PATIENT_CHOICE; the patient is told to choose another
     lab and the clinic sees the order flagged."""
-    order = await _locked(db, caller, order_id)
+    service.refuse_identifiers_in_text(note, "note")
+    order, lab = await _locked(db, caller, order_id)
     if order.status != OrderStatus.SENT:
         raise ApiError(409, "ORDER_STATE_CONFLICT", "Only an order not yet accepted can be declined", None)
-    lab = await db.get(Member, caller.member_id)
     send = await service.end_current_send(db, order, SendEnd.DECLINED)
     send.decline_reason = reason
     send.decline_note = note
@@ -122,18 +136,55 @@ async def decline(db: AsyncSession, caller: Any, order_id: uuid.UUID, reason: De
     return order
 
 
+async def release(db: AsyncSession, caller: Any, order_id: uuid.UUID, reason: ReleaseReason,
+                  note: str | None) -> Order:
+    """ACCEPTED (no sample yet) → AWAITING_PATIENT_CHOICE (round 1, I3a): the lab cannot do it after all. A reason is
+    required; the patient is told plainly and chooses again; the clinic sees the flag."""
+    service.refuse_identifiers_in_text(note, "note")
+    order, lab = await _locked(db, caller, order_id)
+    if order.status != OrderStatus.ACCEPTED:
+        raise ApiError(409, "ORDER_STATE_CONFLICT", "Only an accepted order without a sample can be released", None)
+    send = await service.end_current_send(db, order, SendEnd.RELEASED)
+    send.release_reason = reason
+    send.decline_note = note
+    await service.leave_lab(db, order, actor=service.member_actor(caller), reason=EventReason.LAB_RELEASED,
+                            end=SendEnd.RELEASED)
+    order.attention = Attention.LAB_RELEASED
+    await db.flush()
+    await service.message_patient(db, order, MessageTemplate.ORDER_CHOOSE_AGAIN, lab=lab, why="released")
+    return order
+
+
+async def recollection(db: AsyncSession, caller: Any, order_id: uuid.UUID, reason: RecollectionReason,
+                       note: str | None) -> Order:
+    """SAMPLE_COLLECTED / IN_TESTING → ACCEPTED (round 1, I3b): the sample must be taken again. Patient and clinic told."""
+    service.refuse_identifiers_in_text(note, "note")
+    order, lab = await _locked(db, caller, order_id)
+    if order.status not in (OrderStatus.SAMPLE_COLLECTED, OrderStatus.IN_TESTING):
+        raise ApiError(409, "ORDER_STATE_CONFLICT", "Only an order with a sample can need a new sample", None)
+    send = await service.current_send(db, order)
+    send.recollection_reason = reason
+    send.recollection_note = note
+    await service.transition(db, order, OrderStatus.ACCEPTED, actor=service.member_actor(caller),
+                             reason=EventReason.RECOLLECTION_NEEDED, lab_id=lab.id)
+    order.attention = Attention.RECOLLECTION_NEEDED
+    await db.flush()
+    await service.message_patient(db, order, MessageTemplate.ORDER_RECOLLECTION, lab=lab)
+    return order
+
+
 async def make_unavailable(db: AsyncSession, lab_id: uuid.UUID) -> int:
-    """Outbox handler body (``lab.unavailable``). Idempotent: only orders still SENT to this lab move, and only while
-    the lab is still suspended or waiting for re-verification. Returns how many moved."""
-    lab = await service.share_member(db, lab_id)
-    if lab is None or (lab.suspended_at is None and lab.reverification_required_at is None):
-        return 0
+    """Outbox handler body (``lab.unavailable``), enqueued by a SUSPENSION only (round 1, I1). Idempotent: only orders
+    still SENT to this lab move, and only while the lab is still suspended. Lock order as everywhere: the order's
+    member rows (sender, clinic, this lab) and doctor FOR SHARE, then the order (round 1 minor). Returns how many."""
     moved = 0
     candidates = (await db.execute(select(Order.id).where(Order.lab_member_id == lab_id,
                                                           Order.status == OrderStatus.SENT))).scalars().all()
     for order_id in candidates:
         order = await db.get(Order, order_id)
-        await service.lock_parties(db, order)
+        lab = await service.lock_parties(db, order, lab_id)
+        if lab is None or lab.suspended_at is None:
+            return moved
         order = await service.lock_order(db, order_id)
         if order.status != OrderStatus.SENT or order.lab_member_id != lab_id:
             continue
@@ -147,7 +198,7 @@ async def make_unavailable(db: AsyncSession, lab_id: uuid.UUID) -> int:
 
 
 async def announce_unavailable(db: AsyncSession, member: Member) -> None:
-    """Called in the suspension / re-verification transaction of a LAB: hand the moving of its orders to the worker."""
+    """Called in a LAB's suspension transaction: hand the moving of its SENT orders to the worker."""
     if member.kind == MemberKind.LAB:
         from app.outbox.service import enqueue
         await enqueue(db, event_type="lab.unavailable", payload={"member_id": member.id}, member_id=member.id)
@@ -157,41 +208,43 @@ async def announce_unavailable(db: AsyncSession, member: Member) -> None:
 
 
 async def _count_attempt(db: AsyncSession, lab_id: uuid.UUID, digest: str | None, kind: str,
-                         found: bool | None = None) -> uuid.UUID:
-    """Count this attempt, then COMMIT at once (security review): nothing afterwards — a 404, a 409, a wrong OTP, a
-    crash — can roll it back. Called BEFORE any branch on whether the code exists. Returns the attempt's id.
+                         found: bool | None = None, send_otp: bool = False) -> uuid.UUID:
+    """Count this attempt and COMMIT at once: nothing afterwards — a 404, a 409, a wrong OTP, a crash — can roll it
+    back. Called BEFORE any branch on whether the code exists. ``send_otp`` RESERVES one OTP message for this code in
+    the same locked transaction (round 1, I5: the per-code cap holds under concurrency).
 
-    Windows (one hour, database clock): the LAB's own allowance (all its lookups and redemptions: anti-enumeration);
-    and per CODE — OTP messages sent (anti-spray), redemptions by THIS lab (so one lab's failures never block another
-    lab), and how many DIFFERENT labs may try it (a lab already trying continues). A fresh code from the patient has a
-    new digest, so its windows start empty. Lock order: the lab's counter, then the code's."""
-    settings = get_settings()
-    hour_ago = func.now() - text("interval '1 hour'")
-    recent = OrderCodeAttempt.created_at > hour_ago
+    Windows (one hour, database clock): the lab's own lookups and, separately, its redemptions (anti-enumeration,
+    round 1 O-13); per CODE — OTP messages sent (anti-spray), redemptions by THIS lab (one lab's failures never block
+    another), DISTINCT labs (a lab already trying continues). A fresh code from the patient has a new digest: fresh
+    windows. Lock order: the lab's counter, then the code's."""
+    s = get_settings()
+    recent = OrderCodeAttempt.created_at > func.now() - text("interval '1 hour'")
     await db.execute(text("SELECT pg_advisory_xact_lock(hashtext(:k))"), {"k": f"order-code-lab:{lab_id}"})
-    by_lab = (await db.execute(select(func.count()).select_from(OrderCodeAttempt).where(
-        OrderCodeAttempt.lab_member_id == lab_id, recent))).scalar_one()
-    refused = by_lab >= settings.ORDER_CODE_REQUESTS_PER_LAB_PER_HOUR
+    mine = (await db.execute(select(func.count()).select_from(OrderCodeAttempt).where(
+        OrderCodeAttempt.lab_member_id == lab_id, OrderCodeAttempt.kind == kind, recent))).scalar_one()
+    refused = mine >= (s.ORDER_CODE_LOOKUPS_PER_LAB_PER_HOUR if kind == "LOOKUP"
+                       else s.ORDER_CODE_REDEEMS_PER_LAB_PER_HOUR)
     if digest is not None and not refused:
         await db.execute(text("SELECT pg_advisory_xact_lock(hashtext(:k))"), {"k": f"order-code:{digest}"})
         on_code = [OrderCodeAttempt.code_digest == digest, recent]
         labs = set((await db.execute(select(OrderCodeAttempt.lab_member_id).where(*on_code).distinct())).scalars())
-        if lab_id not in labs and len(labs) >= settings.ORDER_CODE_LABS_PER_CODE_PER_HOUR:
+        if lab_id not in labs and len(labs) >= s.ORDER_CODE_LABS_PER_CODE_PER_HOUR:
             refused = True
-        elif kind == "LOOKUP":
+        elif kind == "LOOKUP" and send_otp:
             sent = (await db.execute(select(func.count()).select_from(OrderCodeAttempt).where(
                 *on_code, OrderCodeAttempt.otp_sent.is_(True)))).scalar_one()
-            refused = sent >= settings.ORDER_CODE_OTP_SENDS_PER_CODE_PER_HOUR
-        else:
-            mine = (await db.execute(select(func.count()).select_from(OrderCodeAttempt).where(
+            refused = sent >= s.ORDER_CODE_OTP_SENDS_PER_CODE_PER_HOUR
+        elif kind == "REDEEM":
+            by_me = (await db.execute(select(func.count()).select_from(OrderCodeAttempt).where(
                 *on_code, OrderCodeAttempt.kind == "REDEEM", OrderCodeAttempt.lab_member_id == lab_id))).scalar_one()
-            refused = mine >= settings.ORDER_CODE_REDEEMS_PER_LAB_PER_CODE_PER_HOUR
+            refused = by_me >= s.ORDER_CODE_REDEEMS_PER_LAB_PER_CODE_PER_HOUR
     if refused:
+        await db.rollback()
         raise ApiError(429, "TOO_MANY_CODE_ATTEMPTS", "Too many order code attempts. Try again later.", None)
-    attempt = OrderCodeAttempt(lab_member_id=lab_id, kind=kind, code_digest=digest, found=found)
+    attempt = OrderCodeAttempt(lab_member_id=lab_id, kind=kind, code_digest=digest, found=found, otp_sent=send_otp)
     db.add(attempt)
     await db.flush()
-    await db.commit()  # ★ counted for good before anything else can fail
+    await db.commit()  # ★ counted (and the OTP slot reserved) for good before anything else can fail
     return attempt.id
 
 
@@ -207,61 +260,74 @@ def _not_redeemed() -> ApiError:
                                               "Check both with the patient and try again.", None)
 
 
-def _typed_digest(typed: str) -> str | None:
+def _typed(typed: str) -> tuple[str | None, list[str]]:
+    """``(digest to record, every digest the code may be stored under)``."""
     normal = patients.normalise_code(typed)
-    return patients.code_digest(normal) if normal else None
+    return (patients.code_digest(normal), patients.code_digests(normal)) if normal else (None, [])
 
 
 async def request_code_otp(db: AsyncSession, caller: Any, typed: str) -> tuple[uuid.UUID, int, str]:
     from app.people.models import OtpPurpose
     from app.people.service import _new_challenge
-    _new_business(caller)
-    digest = _typed_digest(typed)
+    digest, digests = _typed(typed)
     order = None
-    if digest is not None:
-        order = (await db.execute(select(Order).where(Order.code_digest == digest,
+    if digests:
+        order = (await db.execute(select(Order).where(Order.code_digest.in_(digests),
                                                       Order.status == OrderStatus.AWAITING_PATIENT_CHOICE))
                  ).scalar_one_or_none()
-    attempt_id = await _count_attempt(db, caller.member_id, digest, "LOOKUP", found=order is not None)
-    if order is None:
-        raise _code_not_found()
-    order = await db.get(Order, order.id)
+    # Decide (read-only) BEFORE counting whether an OTP will be sent, so the count and the reservation are one step.
+    refusal: ApiError | None = None
     lab = await db.get(Member, caller.member_id)
-    await service.lab_prices(db, lab, await service.order_test_ids(db, order.id))  # can it take it? ask before SMS
+    if order is not None:
+        try:
+            _not_suspended(lab)
+            await service.lab_prices(db, lab, await service.order_test_ids(db, order.id))
+        except ApiError as refused:
+            refusal = refused
+    order_id = order.id if order is not None else None
+    # The OTP slot is reserved here; if sending fails below it stays counted (fail closed).
+    await _count_attempt(db, caller.member_id, digest, "LOOKUP", found=order is not None,
+                         send_otp=order is not None and refusal is None)
+    if order_id is None:
+        raise _code_not_found()
+    if refusal is not None:
+        raise refusal
+    order = await db.get(Order, order_id)
+    if order.status != OrderStatus.AWAITING_PATIENT_CHOICE:
+        raise _code_not_found()
     challenge_id, expires_in = await _new_challenge(
         db, destination=crypto.decrypt(order.phone_encrypted), channel=Channel.SMS,
         purpose=OtpPurpose.ORDER_CODE_AT_LAB, order_id=order.id, requested_by_member_id=caller.member_id)
-    from sqlalchemy import update
-    await db.execute(update(OrderCodeAttempt).where(OrderCodeAttempt.id == attempt_id).values(otp_sent=True))
     return challenge_id, expires_in, order.phone_mask
 
 
 async def redeem_code(db: AsyncSession, caller: Any, typed: str, challenge_id: uuid.UUID, otp: str) -> Order:
     """Counted first; the order comes from the OTP challenge THIS lab asked for (not from the typed code); the typed
     code must match it; then the OTP. Every failure is the same 401."""
-    import hmac
-
     from app.people.models import OtpChallenge, OtpPurpose
     from app.people.service import _use_code
-    _new_business(caller)
-    digest = _typed_digest(typed)
+    digest, digests = _typed(typed)
     await _count_attempt(db, caller.member_id, digest, "REDEEM")
     try:
         order_id = (await db.execute(select(OtpChallenge.order_id).where(
             OtpChallenge.id == challenge_id, OtpChallenge.purpose == OtpPurpose.ORDER_CODE_AT_LAB,
             OtpChallenge.requested_by_member_id == caller.member_id))).scalar_one_or_none()
         order = await db.get(Order, order_id) if order_id else None
-        if (order is None or digest is None or order.code_digest is None
-                or not hmac.compare_digest(order.code_digest, digest)
+        if (order is None or not digests or order.code_digest is None
+                or not any(hmac.compare_digest(order.code_digest, d) for d in digests)
                 or order.status != OrderStatus.AWAITING_PATIENT_CHOICE):
+            raise _not_redeemed()
+        # Lock the order BEFORE consuming the OTP (round 1, found by the two-labs race): consuming updates the
+        # challenge row a second time in this transaction, which makes Postgres re-check its order_id foreign key
+        # (FOR KEY SHARE on the order); two labs each holding that share then both waiting for FOR UPDATE deadlock.
+        lab = await service.lock_parties(db, order, caller.member_id)
+        _not_suspended(lab)
+        order = await service.lock_order(db, order.id)
+        if order.status != OrderStatus.AWAITING_PATIENT_CHOICE or order.code_digest not in digests:
             raise _not_redeemed()
         await _use_code(db, challenge_id, otp, OtpPurpose.ORDER_CODE_AT_LAB,
                         bound=(OtpChallenge.order_id == order.id,
                                OtpChallenge.requested_by_member_id == caller.member_id))
-        lab = await service.lock_parties(db, order, caller.member_id)
-        order = await service.lock_order(db, order.id)
-        if order.status != OrderStatus.AWAITING_PATIENT_CHOICE or order.code_digest != digest:
-            raise _not_redeemed()
         await service.send_to_lab(db, order, lab, service.Choice(
             mode=ChoiceMode.PATIENT_CODE_AT_LAB, chosen_by=ChosenBy.PATIENT_AT_LAB_WITH_CODE,
             evidence=ChoiceEvidence.LAB_CODE_OTP, evidence_actor_type=caller.actor_type,
@@ -277,16 +343,19 @@ async def redeem_code(db: AsyncSession, caller: Any, typed: str, challenge_id: u
 
 
 async def lab_view(db: AsyncSession, order: Order) -> dict:
-    patient = await db.get(Patient, order.patient_id)
+    """The order's own patient snapshot (round 1, C1). The full phone once the lab has accepted (O-14)."""
     doctor = await db.get(Doctor, order.doctor_id) if order.doctor_id else None
     clinic = await db.get(Member, order.clinic_member_id) if order.clinic_member_id else None
-    sends = await service.sends_of(db, order.id, lab_id=order.lab_member_id)
+    sends = await service.sends_of(db, order.id, lab_id=order.lab_member_id) if order.lab_member_id else []
     send = sends[-1] if sends else None
     return {
-        "id": order.id, "status": order.status, "status_changed_at": order.status_changed_at,
-        "urgency": order.urgency, "tests": await service.tests_of(db, order.id), "clinical_note": order.clinical_note,
-        "patient": {"full_name": patient.full_name, "birth_date": patient.birth_date, "age_years": patient.age_years,
-                    "sex": patient.sex, "phone_mask": order.phone_mask},
+        "id": order.id, "order_kind": order.order_kind, "status": order.status,
+        "status_changed_at": order.status_changed_at, "urgency": order.urgency,
+        "tests": await service.tests_of(db, order.id), "clinical_note": order.clinical_note,
+        "fasting": order.fasting, "pregnancy": order.pregnancy, "lmp_date": order.lmp_date,
+        "patient": {"full_name": order.patient_name, "birth_date": order.patient_birth_date,
+                    "age_years": order.patient_age_years, "sex": order.patient_sex, "phone_mask": order.phone_mask,
+                    "phone": crypto.decrypt(order.phone_encrypted) if order.status in _PHONE_VISIBLE else None},
         "doctor": {"full_name": doctor.full_name, "council": doctor.council,
                    "registration_number": doctor.registration_number} if doctor else None,
         "clinic": {"id": clinic.id, "name": clinic.legal_name} if clinic else None,
@@ -300,8 +369,6 @@ async def lab_view(db: AsyncSession, order: Order) -> dict:
 async def lab_summaries(db: AsyncSession, orders: list[Order]) -> list[dict]:
     if not orders:
         return []
-    names = dict((await db.execute(select(Patient.id, Patient.full_name).where(
-        Patient.id.in_({o.patient_id for o in orders})))).all())
     from app.catalogue.models import CatalogueTest
     codes: dict = {o.id: [] for o in orders}
     for order_id, code in (await db.execute(
@@ -310,6 +377,7 @@ async def lab_summaries(db: AsyncSession, orders: list[Order]) -> list[dict]:
         codes[order_id].append(code)
     sent = dict((await db.execute(select(OrderSend.id, OrderSend.sent_at).where(
         OrderSend.id.in_({o.current_send_id for o in orders if o.current_send_id})))).all())
-    return [{"id": o.id, "status": o.status, "status_changed_at": o.status_changed_at, "urgency": o.urgency,
-             "patient_name": names.get(o.patient_id, ""), "tests": codes[o.id],
+    return [{"id": o.id, "order_kind": o.order_kind, "status": o.status, "status_changed_at": o.status_changed_at,
+             "urgency": o.urgency, "patient_name": o.patient_name, "tests": codes[o.id],
              "sent_at": sent.get(o.current_send_id)} for o in orders]
+

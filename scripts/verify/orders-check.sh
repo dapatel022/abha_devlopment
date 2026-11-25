@@ -47,9 +47,9 @@ remember() { printf '%s\n' "$1" >> "$SECRETS"; }
 rnd() { printf '%04d' $(( (RANDOM * 32768 + RANDOM) % 10000 )); }
 phone() { printf '+91%s%s%s' "$1" "$(rnd)" "$(rnd | cut -c1-3)"; }
 LAB_A_PHONE=$(phone 971); LAB_B_PHONE=$(phone 972); CLINIC_PHONE=$(phone 973); STAFF_PHONE=$(phone 974)
-APP_PHONE=$(phone 975)
+APP_PHONE=$(phone 975); DOCTOR2_PHONE=$(phone 976)
 P1=$(phone 961); P2=$(phone 962); P3=$(phone 963); P4=$(phone 964); P5=$(phone 965)
-for p in "$LAB_A_PHONE" "$LAB_B_PHONE" "$CLINIC_PHONE" "$STAFF_PHONE" "$APP_PHONE" "$P1" "$P2" "$P3" "$P4" "$P5"; do
+for p in "$LAB_A_PHONE" "$LAB_B_PHONE" "$CLINIC_PHONE" "$STAFF_PHONE" "$APP_PHONE" "$DOCTOR2_PHONE" "$P1" "$P2" "$P3" "$P4" "$P5"; do
   remember "${p#+91}"
 done
 PATIENT_NAMES=("Kavya Livecheck" "Arjun Livecheck" "Meera Livecheck" "Rohan Livecheck" "Isha Livecheck")
@@ -112,11 +112,12 @@ approve() {  # approve MEMBER_ID AUTH_FOR_EVIDENCE KIND
 open_order() {
   local text link; text=$(latest_message_text "$1" "$2"); link=$(grep -oE 'onp_[A-Za-z0-9_-]+' <<<"$text" | head -1)
   [[ -n "$link" ]] || fail "no link in the $2 message"; remember "$link"
-  call GET "/api/v1/patient-links/$link" none; expect 200
+  grep -qE "/o#$link" <<<"$text" || fail "the link token is not in the URL fragment"
+  call POST /api/v1/patient-links/peek none "{\"token\":\"$link\"}"; expect 200
   local before=""; before=$(cli messages-list --to "$1" --limit 10 | awk -F'\t' '$3 == "OTP" {print $1; exit}')
-  call POST "/api/v1/patient-links/$link/otp" none; expect 202; local challenge; challenge=$(field .challenge_id)
+  call POST /api/v1/patient-links/otp none "{\"token\":\"$link\"}"; expect 202; local challenge; challenge=$(field .challenge_id)
   local code; code=$(latest_message_text "$1" OTP "$before" | grep -oE '\b[0-9]{6}\b' | head -1); remember "$code"
-  call POST "/api/v1/patient-links/$link/verify" none "{\"challenge_id\":\"$challenge\",\"code\":\"$code\"}"; expect 200
+  call POST /api/v1/patient-links/verify none "{\"token\":\"$link\",\"challenge_id\":\"$challenge\",\"code\":\"$code\"}"; expect 200
   PATIENT=$(field .access_token); remember "$PATIENT"
 }
 order_body() {  # order_body PHONE NAME MODE [LAB] [AGREED] [EXTRA_JSON_FIELDS]
@@ -194,6 +195,20 @@ STAFF_LINK=$(latest_message_text "$STAFF_PHONE" STAFF_INVITE | grep -oE 'oni_[A-
 call POST "/api/v1/public/invites/$STAFF_LINK" none '{"accept":true}'; expect 200
 sign_in "$STAFF_PHONE"; STAFF_TOKEN="$SESSION"; STAFF_USER=$(jq -r .user.id <<<"$SIGNED")
 
+step "a second doctor of the clinic is verified by the operator and gets a DOCTOR login (orders in their name)"
+call POST /api/v1/members/me/doctors "bearer:$CLINIC_TOKEN" "{\"full_name\":\"Dr. Second Check\",\"council\":\"SMC-KA\",\"registration_number\":\"KA/ORD2/$(rnd)\"}"
+expect 201; DOCTOR2_ID=$(field .id)
+call POST "/api/v1/admin/members/$CLINIC_ID/evidence" op "{\"kind\":\"HPR_LOOKUP\",\"doctor_id\":\"$DOCTOR2_ID\",\"document_name\":\"council-lookup-2.pdf\",\"content_type\":\"application/pdf\",\"size_bytes\":100}"
+expect 201; LOOKUP2=$(field .id)
+call POST "/api/v1/admin/members/$CLINIC_ID/doctors/$DOCTOR2_ID/verification" op "{\"decision\":\"APPROVE\",\"note\":\"Council register checked\",\"evidence_ids\":[\"$LOOKUP2\"],\"profile_version\":$(version_of "$CLINIC_ID")}"
+expect 200
+call POST /api/v1/members/me/staff-invites "bearer:$CLINIC_TOKEN" "{\"role\":\"DOCTOR\",\"full_name\":\"Dr. Second Check\",\"phone\":\"$DOCTOR2_PHONE\",\"doctor_id\":\"$DOCTOR2_ID\"}"
+expect 201
+DOC_LINK=$(latest_message_text "$DOCTOR2_PHONE" STAFF_INVITE | grep -oE 'oni_[A-Za-z0-9_-]+' | head -1); remember "$DOC_LINK"
+call POST "/api/v1/public/invites/$DOC_LINK" none '{"accept":true}'; expect 200
+sign_in "$DOCTOR2_PHONE"; DOCTOR2_TOKEN="$SESSION"
+[[ "$(jq -r '.memberships[0].role' <<<"$SIGNED")" == "DOCTOR" ]] || fail "not a DOCTOR session"
+
 step "an EHR app joins with a webhook to the receiver, collects its key and secret; the clinic authorises it"
 call POST /api/v1/admin/invites op "{\"kind\":\"APP\",\"legal_name\":\"Orders Check EHR – TEST ONLY\",\"channel\":\"SMS\",\"destination\":\"$APP_PHONE\"}"
 expect 201; APP_ID=$(field .member_id)
@@ -220,17 +235,17 @@ expect 201; O1=$(field .id)
 latest_message_text "$P1" ORDER_SENT | grep -q "were sent to Orders Check Lab A - TEST ONLY" || fail "patient not told where"
 
 step "②a staff tick 'patient agreed' to the doctor's suggestion (lab B): SENT, staff user recorded"
-call POST /api/v1/orders "bearer:$STAFF_TOKEN" "$(order_body "$P2" "${PATIENT_NAMES[1]}" DOCTOR_PRESELECTED "$LAB_B" true "\"doctor_id\":\"$DOCTOR_ID\"")" "Idempotency-Key: oc-$RUN_ID-2"
+call POST /api/v1/orders "bearer:$STAFF_TOKEN" "$(order_body "$P2" "${PATIENT_NAMES[1]}" DOCTOR_PRESELECTED "$LAB_B" true "\"doctor_id\":\"$DOCTOR2_ID\"")" "Idempotency-Key: oc-$RUN_ID-2"
 expect 201; O2=$(field .id)
 [[ "$(field .status)|$(field .chosen_by)" == "SENT|DOCTOR_WITH_PATIENT_AGREEMENT" ]] || fail "mode ②a"
 
 step "②b the suggestion without a tick waits for the patient; the link says 'Dr X suggests <lab>'; OTP; confirm"
-call POST /api/v1/orders "bearer:$STAFF_TOKEN" "$(order_body "$P3" "${PATIENT_NAMES[2]}" DOCTOR_PRESELECTED "$LAB_A" "" "\"doctor_id\":\"$DOCTOR_ID\"")" "Idempotency-Key: oc-$RUN_ID-3"
+call POST /api/v1/orders "bearer:$STAFF_TOKEN" "$(order_body "$P3" "${PATIENT_NAMES[2]}" DOCTOR_PRESELECTED "$LAB_A" "" "\"doctor_id\":\"$DOCTOR2_ID\"")" "Idempotency-Key: oc-$RUN_ID-3"
 expect 201; O3=$(field .id); [[ "$(field .status)" == "AWAITING_PATIENT_CONFIRMATION" ]] || fail "②b sent without the patient"
-latest_message_text "$P3" ORDER_LINK | grep -q "Dr. Orders Check suggests Orders Check Lab A - TEST ONLY" || fail "suggestion not said plainly"
+latest_message_text "$P3" ORDER_LINK | grep -q "Dr. Second Check suggests Orders Check Lab A - TEST ONLY" || fail "suggestion not said plainly"
 open_order "$P3" ORDER_LINK
 call GET /api/v1/patient/order "patient:$PATIENT"; expect 200
-[[ "$(field .id)|$(field .suggestion.text)" == "$O3|Dr. Orders Check suggests Orders Check Lab A - TEST ONLY" ]] || fail "patient view"
+[[ "$(field .id)|$(field .suggestion.text)" == "$O3|Dr. Second Check suggests Orders Check Lab A - TEST ONLY" ]] || fail "patient view"
 call POST /api/v1/patient/order/confirm "patient:$PATIENT"; expect 200
 [[ "$(field .status)|$(field .chosen_by)|$(field .lab.id)" == "SENT|DOCTOR_WITH_PATIENT_AGREEMENT|$LAB_A" ]] || fail "②b confirm"
 
@@ -266,9 +281,12 @@ expect 200; [[ "$(field .status)|$(field .choice_mode)|$(field .chosen_by)" == "
 
 # --------------------------------------------------------------------------------------------- lab work, cancel
 step "lab A (staff session) accepts order ①, collects the sample, starts testing"
+call GET "/api/v1/lab/orders/$O1" "bearer:$LAB_A_TOKEN"; expect 200
+[[ "$(field .patient.phone)" == "null" && "$(field .order_kind)" == "LAB" ]] || fail "the lab saw the full phone before accepting"
 for s in accept:ACCEPTED sample-collected:SAMPLE_COLLECTED in-testing:IN_TESTING; do
   call POST "/api/v1/lab/orders/$O1/${s%%:*}" "bearer:$LAB_A_TOKEN"; expect 200
   [[ "$(field .status)" == "${s#*:}" ]] || fail "lab step ${s%%:*}"
+  [[ "$(field .patient.phone)" == "$P1" ]] || fail "the lab does not see the phone after accepting"
 done
 call POST "/api/v1/orders/$O1/cancel" "bearer:$STAFF_TOKEN" '{}'; expect 409
 
@@ -284,9 +302,11 @@ step "the EHR cancels its order (at lab B, not collected) — lab B and the EHR 
 call POST "/api/v1/orders/$O4/cancel" "keyactor:$APP_KEY" '{"reason":"ORDERED_IN_ERROR"}'; expect 200
 [[ "$(field .status)" == "CANCELLED" ]] || fail "cancel"
 
-step "who sees what: the doctor sees all in their name; the EHR only its own; lab A only its own"
+step "who sees what: a DOCTOR sees only orders in their name; the clinic admin all; the EHR its own; lab A its own"
+call GET /api/v1/orders "bearer:$DOCTOR2_TOKEN"; expect 200
+[[ "$(field '[.items[].id]|sort|join(",")')" == "$(printf '%s\n' "$O2" "$O3" | sort | paste -sd, -)" ]] || fail "the DOCTOR sees other doctors' orders"
 call GET /api/v1/orders "bearer:$CLINIC_TOKEN"; expect 200
-[[ "$(field .total)" == "5" ]] || fail "the doctor sees $(field .total) orders"
+[[ "$(field .total)" == "5" ]] || fail "the admin sees $(field .total) orders"
 call GET /api/v1/orders "key:$APP_KEY"; expect 200
 [[ "$(field '[.items[].id]|join(",")')" == "$O4" ]] || fail "the EHR sees other orders"
 call GET /api/v1/lab/orders "bearer:$LAB_A_TOKEN"; expect 200
@@ -358,7 +378,7 @@ step "check keys revoked; sessions signed out"
 call POST "/api/v1/admin/api-keys/$LAB_B_KEY_ID/revoke" op; expect 200
 call POST "/api/v1/admin/api-keys/$APP_KEY_ID/revoke" op; expect 200
 call GET /api/v1/orders "key:$APP_KEY"; expect 401
-for t in "$LAB_A_TOKEN" "$LAB_B_TOKEN" "$CLINIC_TOKEN" "$STAFF_TOKEN"; do call POST /api/v1/auth/sign-out "bearer:$t" >/dev/null; done
+for t in "$LAB_A_TOKEN" "$LAB_B_TOKEN" "$CLINIC_TOKEN" "$STAFF_TOKEN" "$DOCTOR2_TOKEN"; do call POST /api/v1/auth/sign-out "bearer:$t" >/dev/null; done
 
 # --------------------------------------------------------------------------------------------- logs
 step "the API and worker logs from this run contain no phone, name, OTP, link, code, key or secret"
@@ -372,7 +392,8 @@ while IFS= read -r secret; do
 done < "$SECRETS"
 grep -qE '(oni|ons|onk|onp|onps|whsec)_[A-Za-z0-9_-]{8,}' "$RUN_LOGS" && { echo "  leak: a token-shaped string"; LEAKS=$((LEAKS + 1)); }
 grep -q "127.0.0.1:$HOOK_PORT" "$RUN_LOGS" && { echo "  leak: a webhook URL is in the logs"; LEAKS=$((LEAKS + 1)); }
-grep -q "app.access POST /api/v1/patient-links/{token}/verify 200" "$RUN_LOGS" || fail "access log does not use route templates"
+grep -q "app.access POST /api/v1/patient-links/verify 200" "$RUN_LOGS" || fail "no patient-link verify access line"
+grep -q "app.access GET /api/v1/lab/orders/{order_id} 200" "$RUN_LOGS" || fail "access log does not use route templates"
 grep -q "webhook delivery" "$RUN_LOGS" || fail "no webhook delivery log line"
 echo "→ $LINES log lines checked: $LEAKS leaks"
 [[ "$LEAKS" == "0" ]] || fail "secrets in the logs"

@@ -80,8 +80,11 @@ class Idempotency:
             return None
         route = f"{self.request.method} {getattr(self.request.scope.get('route'), 'path', '-')}"
         content = body.model_dump(mode="json") if isinstance(body, BaseModel) else (body or {})
+        # The declared actor (X-Actor-Id) is part of the request (plan 04A round 1): one key reused by another person
+        # behind the same API key is a different request, never a replay of someone else's answer.
         request_hash = hashlib.sha256(json.dumps(
-            {"route": route, "path": self.request.path_params, "body": content}, sort_keys=True, default=str,
+            {"route": route, "path": self.request.path_params, "body": content,
+             "actor": getattr(caller, "actor_user_id", None)}, sort_keys=True, default=str,
         ).encode()).hexdigest()
         scope = _scope(caller)
         inserted = (await self.db.execute(

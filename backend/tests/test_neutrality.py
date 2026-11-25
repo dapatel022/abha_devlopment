@@ -61,6 +61,9 @@ MUTATIONS = {
     # Plan 04A: labs may hold a webhook URL (their own software); where events go never moves a lab.
     "webhook_url": ("webhook_url = :v", lambda rng: f"https://lis{rng.randrange(10**6)}.example.org/hook"),
     "pending_webhook_url": ("pending_webhook_url = :v", lambda rng: f"https://new{rng.randrange(10**6)}.example.org/h"),
+    # Plan 04A round 1 (I1): held HFR id / NABL number / address line 2 waiting for the operator never move a lab.
+    "pending_changes": ("pending_changes = CAST(:v AS jsonb)", lambda rng: json.dumps(
+        {"nabl_number": f"MC-{rng.randrange(10**5)}", "hfr_id": f"IN{rng.randrange(10**9, 10**10)}"})),
     "ce_registration_number": ("ce_registration_number = :v", lambda rng: f"CE/{rng.randrange(10**6)}"),
     "ce_registration_state": ("ce_registration_state = :v", lambda rng: rng.choice(["KA", "MH", "UP"])),
     "opening_hours": ("opening_hours = CAST(:v AS jsonb)", lambda rng: json.dumps(
@@ -221,22 +224,25 @@ async def test_neutrality_property_related_rows(owner_conn):
         "RETURNING id"), {"m": clinic})).scalar_one()
     for lab_id in chosen[:3]:
         for n in range(rng.randrange(20, 40)):
-            send_id = uuid.uuid4()
             order_id = (await owner_conn.execute(text(
                 "INSERT INTO orders (sender_member_id, sender_kind, clinic_member_id, doctor_id, patient_id, door, "
                 "entered_by_actor_type, entered_by, urgency, phone_digest, phone_encrypted, phone_mask, hmac_key_fp, "
-                "enc_key_fp, status, choice_mode, chosen_by, lab_member_id, current_send_id) VALUES (:c, 'CLINIC', :c, "
-                ":d, :p, 'API', 'API_KEY', 'x', 'ROUTINE', 'd', 'e', '******0000', 'kf', 'kf', :s, "
-                "'PATIENT_CHOSE_IN_CLINIC', 'PATIENT', :l, :send) RETURNING id"),
-                {"c": clinic, "d": doctor, "p": patient, "l": lab_id, "send": send_id,
-                 "s": rng.choice(["SENT", "ACCEPTED", "COMPLETED", "IN_TESTING"])})).scalar_one()
-            await owner_conn.execute(text(
-                "INSERT INTO order_sends (id, order_id, seq_no, lab_member_id, choice_mode, chosen_by, evidence, "
-                "evidence_actor_type, evidence_actor, total_price_paise, ended_at, end_reason) VALUES (:id, :o, 1, :l, "
+                "enc_key_fp, status, choice_mode, patient_name, patient_sex, patient_age_years) VALUES (:c, 'CLINIC', "
+                ":c, :d, :p, 'API', 'API_KEY', 'x', 'ROUTINE', 'd', 'e', '******0000', 'kf', 'kf', "
+                "'AWAITING_PATIENT_CHOICE', 'PATIENT_CHOSE_IN_CLINIC', 'Test Patient', 'FEMALE', 40) RETURNING id"),
+                {"c": clinic, "d": doctor, "p": patient})).scalar_one()
+            send_id = (await owner_conn.execute(text(
+                "INSERT INTO order_sends (order_id, seq_no, lab_member_id, choice_mode, chosen_by, evidence, "
+                "evidence_actor_type, evidence_actor, total_price_paise, ended_at, end_reason) VALUES (:o, 1, :l, "
                 "'PATIENT_CHOSE_IN_CLINIC', 'PATIENT', 'CLINIC_RECORDED_PATIENT_CHOICE', 'API_KEY', 'x', :t, "
-                ":ended, :why)"), {"id": send_id, "o": order_id, "l": lab_id, "t": rng.randrange(100, 10**6),
-                                   "ended": None if n % 5 else datetime.now(timezone.utc),
-                                   "why": None if n % 5 else "DECLINED"})
+                ":ended, :why) RETURNING id"), {"o": order_id, "l": lab_id, "t": rng.randrange(100, 10**6),
+                                                "ended": None if n % 5 else datetime.now(timezone.utc),
+                                                "why": None if n % 5 else "DECLINED"})).scalar_one()
+            await owner_conn.execute(text(
+                "UPDATE orders SET status = 'SENT', chosen_by = 'PATIENT', lab_member_id = :l, current_send_id = :s "
+                "WHERE id = :o"), {"l": lab_id, "s": send_id, "o": order_id})
+            if n % 2:  # and some of them further along
+                await owner_conn.execute(text("UPDATE orders SET status = 'ACCEPTED' WHERE id = :o"), {"o": order_id})
     # "order count" stand-in until plan 04 adds orders: heavy audit and outbox activity for a few labs.
     async with SessionLocal() as s:
         for lab_id in chosen[:3]:

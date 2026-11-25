@@ -61,18 +61,22 @@ Each run of `catalogue-check.sh` leaves two approved, priced test labs near Kora
 an approved clinic with a doctor and a shortlist entry (all "… – TEST ONLY"). Five runs on 2026-11-25 (three failed part
 way while the script was being fixed; their lab B keys were revoked by hand). They appear in later lab lists for
 560034; the check filters to its own labs. Reset the dev volume before real data (as NB-003/NB-005).
+**2026-11-26:** the leftovers (23 labs at 560034 by then) pushed this run's lab B onto the list's second page and the
+check failed at step 7; the check now asks for the list's largest page (50). Past ~50 leftover labs it will need the
+dev volume reset (or a pincode per run).
 
 
-## NB-012 — Dev database leftovers from plan 04A's live check (2026-11-26)
+## NB-012 — Dev database leftovers from plan 04A's live check (2026-11-25)
 Each run of `orders-check.sh` leaves two approved, priced labs (lab B with a revoked key and a webhook URL to a port on
 127.0.0.1 that is no longer listening), an approved clinic with its doctor, a staff member, an EHR app (revoked key,
 webhook URL), five orders with fictional patients ("… Livecheck"), their sends, events and webhook deliveries (all
-"… – TEST ONLY"). Four runs on 2026-11-26: the first stopped at step 6 (doctor not yet approved — script fixed; its two
+"… – TEST ONLY"). Four runs on 2026-11-25: the first stopped at step 6 (doctor not yet approved — script fixed; its two
 member keys were revoked by hand through the API afterwards), the second at step 21 (the httpx log leak, since fixed),
-the third and fourth passed. Reset the dev
+the third and fourth passed. 2026-11-26 (review round 1): one more passing run, which also leaves a second doctor
+with a DOCTOR login. Migration 0033 back-filled these orders' patient snapshots from their patient records. Reset the dev
 volume before real data (as NB-003/NB-005/NB-011).
 
-## NB-013 — Webhook signing secrets rotate without overlap (2026-11-26, plan 04A ruling W-4)
+## NB-013 — Webhook signing secrets rotate without overlap (2026-11-25, plan 04A ruling W-4)
 A new secret replaces the old one at once; events signed in between fail the receiver's check until it stores the new
 secret (they are retried, so nothing is lost, but they arrive late). A grace period with two valid signatures is a later
 improvement.

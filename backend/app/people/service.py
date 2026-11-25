@@ -198,6 +198,19 @@ async def revoke_membership(db: AsyncSession, caller: Any, member_id: uuid.UUID,
 # =========================================================================== OTP sign-in
 
 
+def _allowance(purpose: OtpPurpose) -> tuple[tuple[OtpPurpose, ...], int, int]:
+    """Which purposes share one per-destination allowance, and its limits (plan 04A round 1, I5): staff sign-in and
+    email confirmation; a patient opening their own order link; a lab asking for a code at the counter. A lab can never
+    use up the codes a patient needs, nor a person's sign-in codes."""
+    s = get_settings()
+    if purpose == OtpPurpose.ORDER_ACCESS:
+        return (OtpPurpose.ORDER_ACCESS,), s.PATIENT_OTP_MAX_PER_DESTINATION_15MIN, s.PATIENT_OTP_MAX_PER_DESTINATION_DAY
+    if purpose == OtpPurpose.ORDER_CODE_AT_LAB:
+        return ((OtpPurpose.ORDER_CODE_AT_LAB,), s.CODE_AT_LAB_OTP_MAX_PER_DESTINATION_15MIN,
+                s.CODE_AT_LAB_OTP_MAX_PER_DESTINATION_DAY)
+    return (OtpPurpose.SIGN_IN, OtpPurpose.EMAIL_CONFIRM), s.OTP_MAX_PER_DESTINATION_15MIN, s.OTP_MAX_PER_DESTINATION_DAY
+
+
 async def _new_challenge(db: AsyncSession, *, destination: str, channel: Channel, purpose: OtpPurpose,
                          user_id: uuid.UUID | None = None, order_id: uuid.UUID | None = None,
                          patient_link_id: uuid.UUID | None = None,
@@ -210,11 +223,12 @@ async def _new_challenge(db: AsyncSession, *, destination: str, channel: Channel
     # Serialise requests for one destination so the limit below cannot be raced past.
     await db.execute(text("SELECT pg_advisory_xact_lock(hashtext(:d))"), {"d": protected.digest})
     now = _now()
+    group, per_15min, per_day = _allowance(purpose)
     recent = (await db.execute(select(
         func.count().filter(OtpChallenge.created_at > now - timedelta(minutes=15)),
         func.count().filter(OtpChallenge.created_at > now - timedelta(days=1)),
-    ).where(OtpChallenge.destination_digest.in_(digests)))).one()
-    if recent[0] >= settings.OTP_MAX_PER_DESTINATION_15MIN or recent[1] >= settings.OTP_MAX_PER_DESTINATION_DAY:
+    ).where(OtpChallenge.destination_digest.in_(digests), OtpChallenge.purpose.in_(group)))).one()
+    if recent[0] >= per_15min or recent[1] >= per_day:
         raise ApiError(429, "TOO_MANY_OTP_REQUESTS", "Too many codes requested. Try again later.", None)
     hmac_fp, enc_fp = contacts.current_fingerprints()
     challenge = OtpChallenge(destination_digest=protected.digest, destination_encrypted=protected.encrypted,

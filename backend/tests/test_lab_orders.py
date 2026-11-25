@@ -30,7 +30,7 @@ async def test_lab_accepts_and_moves_the_order_on(client, make_member_key, owner
         r = await client.post(f"/api/v1/lab/orders/{o['id']}/{step}", headers=B(staff))  # LAB_STAFF may do the work
         assert r.status_code == 200 and r.json()["status"] == status, r.text
     r = await client.post(f"/api/v1/lab/orders/{o['id']}/accept", headers=B(staff))
-    assert r.status_code == 409
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "ORDER_STATE_CONFLICT"  # back only with a reason
     # The sender can no longer cancel after the sample was taken.
     r = await client.post(f"/api/v1/orders/{o['id']}/cancel", json={}, headers=key_headers(w.clinic))
     assert r.status_code == 409
@@ -125,7 +125,7 @@ async def test_code_lookups_are_limited_per_lab_and_counted_when_not_found(clien
                                                                            monkeypatch):
     from app.config import get_settings
     w = await world(client, make_member_key, owner_conn)
-    monkeypatch.setattr(get_settings(), "ORDER_CODE_REQUESTS_PER_LAB_PER_HOUR", 3)
+    monkeypatch.setattr(get_settings(), "ORDER_CODE_LOOKUPS_PER_LAB_PER_HOUR", 3)
     for _ in range(3):
         r = await client.post("/api/v1/lab/order-codes/otp", json={"code": "ABCD-EFGH"}, headers=H(w.far))
         assert r.status_code == 404
