@@ -13,6 +13,11 @@ Harmless test data; reset the dev volume before any real data goes in.
 answers) and used/expired `member_invites` grow without bound; the service role cannot delete them (by design).
 Needs an owner-run retention job (with the outbox DONE-row job, plan-01 carry-forward) before real traffic.
 
-## NB-005 — Dev database leftovers from plan 02's live check (2026-11-24)
-Each run of `members-join-check.sh` leaves one approved test lab ("Sahyadri Live Check Diagnostics – TEST ONLY"),
-its users and a revoked operator key. Harmless test data; reset the dev volume before real data (as NB-003).
+## NB-005 — Dev database leftovers from plan 02's live check (2026-11-24, updated 2026-11-25)
+Each run of `members-join-check.sh` leaves an approved test lab, a test clinic with one doctor, a test EHR app with
+its claimed key and authorisation, their users, and a revoked operator key (all "… – TEST ONLY"). Three runs so far.
+Harmless test data; reset the dev volume before real data (as NB-003).
+
+## NB-006 — Shared host overload stalls the database (2026-11-24)
+With other projects' containers running, host load reached 336–500 and even `SELECT 1` hung for over 30 minutes.
+Not a code fault, but suite and live-check timings from this machine are not performance evidence.
