@@ -28,6 +28,9 @@ from app.catalogue.models import DoctorLabShortlist
 from app.errors import ApiError
 from app.members.models import AppKind, Doctor, Member, MemberKind, VerificationStatus
 
+#: A shortlist is a short list of trusted labs, not a copy of the network (review round 1).
+MAX_ACTIVE_ENTRIES = 50
+
 
 @dataclass(frozen=True)
 class DoctorRef:
@@ -61,6 +64,10 @@ async def resolve_doctor(db: AsyncSession, caller: Any, *, doctor_id: uuid.UUID 
             raise ApiError(403, "NOT_YOUR_CLINIC", "A clinic acts only for itself", "clinic_id")
         if caller.user_id is not None:
             own = await doctor_for_caller(db, caller)
+            if caller.user_role == "DOCTOR" and own is None:
+                # Ruling S-3 (review round 1): a DOCTOR session is limited to its OWN active record — if that record
+                # is deactivated it may not fall back to the staff rule and read a colleague's list.
+                raise ApiError(403, "NOT_A_DOCTOR", "Your doctor record is not active in this clinic", None)
             if own is not None:
                 if doctor_id is not None and doctor_id != own.id:
                     raise ApiError(403, "NOT_YOUR_DOCTOR_RECORD", "You can use only your own shortlist", "doctor_id")
@@ -92,13 +99,17 @@ async def active_entries(db: AsyncSession, ref: DoctorRef) -> list[DoctorLabShor
 
 async def add(db: AsyncSession, caller: Any, ref: DoctorRef, lab_id: uuid.UUID) -> DoctorLabShortlist:
     lab = await db.get(Member, lab_id)
-    if lab is None or lab.kind != MemberKind.LAB:
-        raise ApiError(422, "NOT_A_LAB", "Only a lab can be shortlisted", "lab_id")
-    if lab.verification_status != VerificationStatus.APPROVED:
-        raise ApiError(422, "LAB_NOT_APPROVED", "Only a lab the network verified can be shortlisted", "lab_id")
-    existing = [e for e in await active_entries(db, ref) if e.lab_member_id == lab_id]
+    if lab is None or lab.kind != MemberKind.LAB or lab.verification_status != VerificationStatus.APPROVED:
+        # One answer for "not a lab", "no such member" and "a lab not (yet) verified": the shortlist is not an oracle
+        # for other members' verification status (review round 1).
+        raise ApiError(422, "LAB_NOT_AVAILABLE", "Only a lab the network verified can be shortlisted", "lab_id")
+    entries = await active_entries(db, ref)
+    existing = [e for e in entries if e.lab_member_id == lab_id]
     if existing:
         return existing[0]
+    if len(entries) >= MAX_ACTIVE_ENTRIES:
+        raise ApiError(409, "SHORTLIST_FULL", f"A shortlist holds at most {MAX_ACTIVE_ENTRIES} labs; remove one first",
+                       "lab_id")
     entry = DoctorLabShortlist(clinic_member_id=ref.clinic_id, doctor_id=ref.doctor_id, lab_member_id=lab_id,
                                added_by_actor_type=caller.actor_type, added_by=actor_handle(caller))
     try:
@@ -122,3 +133,14 @@ async def remove(db: AsyncSession, caller: Any, ref: DoctorRef, lab_id: uuid.UUI
         await record_for(db, caller, action="shortlist.removed", subject_type="doctor", subject_id=ref.doctor_id,
                          member_id=ref.clinic_id, detail={"entry_id": entry.id, "doctor_id": ref.doctor_id})
     return bool(entries)
+
+
+async def entries_with_labs(db: AsyncSession, ref: DoctorRef) -> list[tuple]:
+    """``(entry, lab name, can receive now)`` in ONE query (review round 1: no query per entry)."""
+    from app.members.eligibility import lab_can_receive_clause
+    return [tuple(row) for row in (await db.execute(
+        select(DoctorLabShortlist, Member.legal_name, lab_can_receive_clause().label("can_receive"))
+        .join(Member, Member.id == DoctorLabShortlist.lab_member_id)
+        .where(DoctorLabShortlist.doctor_id == ref.doctor_id, DoctorLabShortlist.clinic_member_id == ref.clinic_id,
+               DoctorLabShortlist.removed_at.is_(None))
+        .order_by(DoctorLabShortlist.added_at, DoctorLabShortlist.id))).all()]

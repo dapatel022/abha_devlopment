@@ -141,9 +141,9 @@ async def test_only_approved_labs_can_be_shortlisted(client, make_member_key, ow
     _doctor_id, session = await doctor_session(client, owner_conn, clinic.member_id, "9000050341")
     pending_lab = await make_member_key("LAB", "Pending Lab – TEST ONLY")
     r = await client.post("/api/v1/lab-shortlist", json={"lab_id": str(pending_lab.member_id)}, headers=B(session))
-    assert r.status_code == 422 and r.json()["detail"]["code"] == "LAB_NOT_APPROVED"
+    assert r.status_code == 422 and r.json()["detail"]["code"] == "LAB_NOT_AVAILABLE"
     r = await client.post("/api/v1/lab-shortlist", json={"lab_id": str(clinic.member_id)}, headers=B(session))
-    assert r.status_code == 422 and r.json()["detail"]["code"] == "NOT_A_LAB"
+    assert r.status_code == 422 and r.json()["detail"]["code"] == "LAB_NOT_AVAILABLE"
 
 
 async def test_remove_and_per_doctor_scope(client, make_member_key, owner_conn):

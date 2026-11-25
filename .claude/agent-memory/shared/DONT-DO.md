@@ -197,3 +197,9 @@ describe a different system; copy one here only when it has actually applied to 
   read-only one was written as a convenience.
 - **Instead:** one function decides access to a resource; every route that reveals any part of it (marks, counts,
   flags) calls that function. Look for "derived" views (marks, badges, counts) of protected data.
+
+## 33. An untyped `str` path parameter that reaches a query (2026-11-25, plan 03 review round 1)
+- **What:** `/catalogue/tests/{code}` took `code: str`; `%00` reached PostgreSQL, which refuses NUL in text →
+  CharacterNotInRepertoireError → 500. 5,000 characters also went straight to the database.
+- **Instead:** every path parameter has a type with a pattern and a length (`PathCode`, UUIDs); values that are only
+  hashed (link tokens) are safe but still get a test. Grep for `: str` path params when adding routes.

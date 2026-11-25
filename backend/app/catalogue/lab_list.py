@@ -51,6 +51,9 @@ class ListQuery:
     radius_km: float
     limit: int
     offset: int
+    #: Finding the lab the patient named (mode ①): a case-insensitive substring of the name. It only FILTERS; it is
+    #: deliberately NOT part of the fingerprint, so filtering can never reorder labs that tie (review round 1, I-2).
+    name: str | None = None
 
     @property
     def fingerprint(self) -> str:
@@ -73,13 +76,55 @@ def parse_codes(raw: str) -> list[str]:
 
 
 async def resolve_codes(db: AsyncSession, codes: list[str]) -> list[CatalogueTest]:
+    from app.catalogue.service import components_by_panel
     rows = {t.code: t for t in (await db.execute(select(CatalogueTest).where(CatalogueTest.code.in_(codes)))).scalars()}
     for code in codes:
         if code not in rows:
             raise ApiError(422, "TEST_UNKNOWN", "A code is not in the network catalogue", "tests")
         if rows[code].retired_at is not None:
             raise ApiError(422, "TEST_RETIRED", "A test has been retired from the catalogue", "tests")
+    panels = [t.id for t in rows.values() if t.is_panel]
+    if panels:
+        inside = {c for components in (await components_by_panel(db, panels)).values() for c in components}
+        if inside & set(codes):
+            # e.g. CBC + HB: the panel already contains it; the total would count it twice (review round 1).
+            raise ApiError(422, "COMPONENT_IN_PANEL", "A requested test is already part of a requested panel",
+                           "tests")
     return [rows[c] for c in codes]
+
+
+NAME_MIN, NAME_MAX = 2, 100
+
+
+async def build_query(db: AsyncSession, *, tests: str, pincode: str | None, lat: float | None, lon: float | None,
+                      sort: Sort, radius_km: float, limit: int, offset: int, name: str | None = None) -> ListQuery:
+    """THE one place the list's inputs are checked (codes, page depth, location, name) — the API route and plan 04's
+    patient link page both build their query here (review round 1, I-2)."""
+    from app.catalogue.geo import pincode_point
+    codes = parse_codes(tests)
+    check_page(limit, offset)
+    if name is not None:
+        name = name.strip()
+        if not NAME_MIN <= len(name) <= NAME_MAX:
+            raise ApiError(422, "NAME_TOO_SHORT", f"Search by at least {NAME_MIN} characters of the lab's name", "name")
+    if pincode is not None and (lat is not None or lon is not None):
+        raise ApiError(422, "ONE_LOCATION_ONLY", "Send a pincode or coordinates, not both", "pincode")
+    if pincode is not None:
+        point = await pincode_point(db, pincode)
+        if point is None:
+            raise ApiError(422, "PINCODE_UNKNOWN", "This pincode has no location yet; share a location instead",
+                           "pincode")
+    elif lat is not None and lon is not None:
+        point = (lat, lon)
+    else:
+        raise ApiError(422, "LOCATION_REQUIRED", "Send the patient's pincode, or lat and lon", "pincode")
+    resolved = await resolve_codes(db, codes)
+    return ListQuery(test_ids=tuple(t.id for t in resolved), codes=tuple(codes), latitude=point[0],
+                     longitude=point[1], sort=sort, radius_km=radius_km, limit=limit, offset=offset, name=name)
+
+
+def _like_literal(value: str) -> str:
+    return "%" + value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
 
 
 def check_page(limit: int, offset: int) -> None:
@@ -98,18 +143,21 @@ def _statement(q: ListQuery):
               .subquery("offers"))
     distance = haversine_sql(Member.latitude, Member.longitude, q.latitude, q.longitude)
     tiebreak = func.md5(cast(Member.id, String) + literal(":" + q.fingerprint, String))
+    #: Shown AND compared as the same SQL value (review round 1: the shown value was rounded again in Python).
+    shown = func.round(cast(distance, Numeric), 1)
     base = (select(Member.id, Member.legal_name, Member.address_line1, Member.address_line2, Member.city,
                    Member.pincode, Member.opening_hours, Member.nabl_verified_at,
-                   offers.c.total_paise, distance.label("distance_km"))
+                   offers.c.total_paise, shown.label("distance_km"))
             .join(offers, offers.c.lab_id == Member.id)
             .where(lab_can_receive_clause(), Member.latitude.is_not(None), Member.longitude.is_not(None),
                    distance <= q.radius_km))
-    return base, distance, offers.c.total_paise, tiebreak
+    if q.name:
+        base = base.where(Member.legal_name.ilike(_like_literal(q.name), escape="\\"))
+    return base, shown, offers.c.total_paise, tiebreak
 
 
-def order_by(q: ListQuery, distance, total, tiebreak) -> list:
+def order_by(q: ListQuery, shown_distance, total, tiebreak) -> list:
     """★ THE ONLY ORDER. Distance is compared as shown (0.1 km); then price; then the neutral tie-break."""
-    shown_distance = func.round(cast(distance, Numeric), 1)
     if q.sort == "price":
         return [total.asc(), shown_distance.asc(), tiebreak.asc()]
     return [shown_distance.asc(), total.asc(), tiebreak.asc()]
@@ -139,7 +187,7 @@ async def run(db: AsyncSession, q: ListQuery, *, shortlisted: set[uuid.UUID] | N
         items.append({
             "lab_id": r.id, "name": r.legal_name,
             "address": {"line1": r.address_line1, "line2": r.address_line2, "city": r.city, "pincode": r.pincode},
-            "distance_km": round(float(r.distance_km), 1), "total_price_paise": int(r.total_paise),
+            "distance_km": float(r.distance_km), "total_price_paise": int(r.total_paise),
             "total_price_rupees": rupees(int(r.total_paise)), "prices": prices[r.id],
             # "Accredited" only from the operator's check, never from the number the lab typed (carry-forward).
             "accredited": r.nabl_verified_at is not None,

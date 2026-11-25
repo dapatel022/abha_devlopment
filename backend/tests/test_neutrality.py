@@ -99,8 +99,9 @@ async def _generate(owner_conn, rng: random.Random, n: int) -> list[uuid.UUID]:
     for i in range(n):
         lat = PATIENT[0] + rng.uniform(-0.15, 0.15)
         lon = PATIENT[1] + rng.uniform(-0.15, 0.15)
-        # Some labs share a location and a price exactly, so the tie-break is exercised too.
-        if i % 7 == 3 and ids:
+        # A tie group: labs sharing a location and a price exactly, so the tie-break decides (review round 1: every
+        # round mutates EVERY lab of this group).
+        if i % 5 == 3:
             lat, lon = PATIENT[0] + 0.01, PATIENT[1] + 0.01
         lab_id = (await owner_conn.execute(text(
             "INSERT INTO members (kind, legal_name, verification_status, channel_confirmed_at, accepting_orders, "
@@ -110,21 +111,25 @@ async def _generate(owner_conn, rng: random.Random, n: int) -> list[uuid.UUID]:
             {"name": f"Generated {i} – TEST ONLY", "lat": round(lat, 6), "lon": round(lon, 6),
              "hours": json.dumps([{"day": "MON", "opens": "08:00", "closes": "20:00"}])})).scalar_one()
         ids.append(lab_id)
-        offered = list(CODES) if rng.random() < 0.85 else rng.sample(CODES, 2)  # some lack a test → absent
+        offered = list(CODES) if (i % 5 == 3 or rng.random() < 0.85) else rng.sample(CODES, 2)  # some lack a test
         for code in offered:
-            paise = 50_000 if i % 7 == 3 else rng.randrange(10_000, 200_000, 500)
+            paise = 50_000 if i % 5 == 3 else rng.randrange(10_000, 200_000, 500)
             await owner_conn.execute(text("INSERT INTO lab_test_offers (lab_member_id, test_id, price_paise) "
                                           "VALUES (:l, :t, :p)"), {"l": lab_id, "t": tests[code], "p": paise})
     return ids
 
 
-async def _order(sort: str) -> list[uuid.UUID]:
+def _tie_group(labs: list[uuid.UUID]) -> list[uuid.UUID]:
+    return [lab for i, lab in enumerate(labs) if i % 5 == 3]
+
+
+async def _order(sort: str, name: str | None = None) -> list[uuid.UUID]:
     from app.catalogue import lab_list as ll
     from app.db import SessionLocal
     async with SessionLocal() as s:
         tests = await ll.resolve_codes(s, list(CODES))
         query = ll.ListQuery(test_ids=tuple(t.id for t in tests), codes=CODES, latitude=PATIENT[0],
-                             longitude=PATIENT[1], sort=sort, radius_km=25.0, limit=50, offset=0)
+                             longitude=PATIENT[1], sort=sort, radius_km=25.0, limit=50, offset=0, name=name)
         items, total = await ll.run(s, query)
         assert total == len(items)
         return [i["lab_id"] for i in items]
@@ -139,10 +144,12 @@ async def test_neutrality_property_members_columns(owner_conn, seed):
     await load_seed()
     rng = random.Random(seed)
     labs = await _generate(owner_conn, rng, 40)
+    ties = _tie_group(labs)
     baseline = await _orders()
     assert len(baseline["distance"]) >= 25 and sorted(baseline["distance"]) == sorted(baseline["price"])
+    assert set(ties) <= set(baseline["distance"]) and len(ties) == 8
     for column, (assignment, value) in MUTATIONS.items():
-        for lab_id in rng.sample(labs, 12):
+        for lab_id in {*ties, *rng.sample(labs, 12)}:  # the whole tie group, every round
             await owner_conn.execute(text(f"UPDATE members SET {assignment} WHERE id = :id"),
                                      {"v": value(rng), "id": lab_id})
         assert await _orders() == baseline, f"changing {column} moved a lab"
@@ -213,12 +220,40 @@ async def test_neutrality_property_related_rows(owner_conn):
                                              action="member.unsuspended", subject_type="member",
                                              subject_id=str(lab_id), member_id=lab_id, detail={})
         await s.commit()
+    await owner_conn.execute(text("UPDATE lab_test_offers SET id = gen_random_uuid() WHERE lab_member_id = ANY(:ids)"),
+                             {"ids": chosen})
     # lab codes and timestamps on the REQUESTED offers
     await owner_conn.execute(text(
         "UPDATE lab_test_offers SET lab_code = 'L' || substr(md5(random()::text), 1, 8), "
         "created_at = now() - interval '5 years', updated_at = now() WHERE lab_member_id = ANY(:ids)"),
         {"ids": chosen})
     assert await _orders() == baseline
+
+
+#: lab_test_offers: what may move a lab (review round 1, I-3). Everything else is varied in the related-rows test.
+OFFER_POSITION_INPUTS = {"lab_member_id", "test_id", "price_paise", "withdrawn_at"}
+OFFER_VARIED = {"id", "lab_code", "created_at", "updated_at"}
+
+
+async def test_offer_columns_are_all_classified(owner_conn):
+    columns = set((await owner_conn.execute(text(
+        "SELECT column_name FROM information_schema.columns WHERE table_schema = 'public' "
+        "AND table_name = 'lab_test_offers'"))).scalars())
+    assert columns == OFFER_POSITION_INPUTS | OFFER_VARIED
+
+
+async def test_the_name_filter_keeps_the_relative_order(owner_conn):
+    await load_seed()
+    rng = random.Random(41)
+    labs = await _generate(owner_conn, rng, 40)
+    for i, lab_id in enumerate(labs):  # half the labs get a searchable word in their name
+        if i % 2:
+            await owner_conn.execute(text("UPDATE members SET legal_name = :n WHERE id = :id"),
+                                     {"n": f"Sahyadri {i} – TEST ONLY", "id": lab_id})
+    for sort in ("distance", "price"):
+        full = await _order(sort)
+        named = await _order(sort, name="sAhYaDrI")
+        assert named == [lab for lab in full if labs.index(lab) % 2] and len(named) >= 10
 
 
 async def test_order_by_uses_only_location_price_and_tiebreak():

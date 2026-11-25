@@ -5,12 +5,15 @@ from __future__ import annotations
 import uuid
 from typing import Annotated
 
+from fastapi import Path
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 from app.catalogue.models import CODE_PATTERN, LOINC_PATTERN, Specimen
 from app.members.profile import PersonName
 
 TestCode = Annotated[str, StringConstraints(pattern=CODE_PATTERN)]
+#: A catalogue code in a URL path: checked BEFORE it reaches the database (a NUL byte gave a 500 — review round 1).
+PathCode = Annotated[str, Path(pattern=CODE_PATTERN, max_length=20)]
 LoincCode = Annotated[str, StringConstraints(pattern=LOINC_PATTERN)]
 #: The test's plain name, typed by the operator (display-safe, like a person's name).
 TestName = PersonName

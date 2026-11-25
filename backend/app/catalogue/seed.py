@@ -13,13 +13,15 @@ import json
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.audit.service import AuditService
 from app.catalogue.models import CataloguePanelItem, CatalogueSource, CatalogueTest, Specimen
 
-SEED_FILE = Path(__file__).resolve().parent / "data" / "catalogue_v1.json"
+SEED_DIR = Path(__file__).resolve().parent / "data"
+#: The current seed. Older files stay in the repository as history; loading one over a newer database is refused.
+SEED_FILE = SEED_DIR / "catalogue_v2.json"
 
 
 class SeedError(Exception):
@@ -44,6 +46,9 @@ async def load_catalogue(db: AsyncSession, actor: Any, path: Path = SEED_FILE) -
     """``actor`` is an ``audit.service.Actor`` (CLI) or an authenticated caller."""
     doc = read_seed(path)
     version = int(doc["seed_version"])
+    stored = (await db.execute(select(func.max(CatalogueTest.seed_version)))).scalar_one()
+    if stored is not None and version < stored:
+        raise SeedError(f"seed v{version} is older than the loaded v{stored}; refusing to go back")
     existing = {t.code: t for t in (await db.execute(select(CatalogueTest).with_for_update())).scalars()}
     created = updated = unchanged = 0
     by_code: dict[str, CatalogueTest] = {}

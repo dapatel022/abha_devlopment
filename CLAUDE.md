@@ -45,7 +45,9 @@ doctor and the patient, and — if the patient agrees — into the patient's ABH
 - **2026-11-25: Plan 03 (catalogue and lab list) built, awaiting review** — `docs/superpowers/plans/2026-11-25-plan-03-catalogue-and-lab-list.md`.
   **Tested:** 708 automated tests against real PostgreSQL (run twice), ruff clean; live checks
   `catalogue-check.sh` (15 steps), `members-join-check.sh` (26) and `foundation-check.sh` (14) passed against the
-  running API + worker; neutrality tests shown to FAIL when the order is sabotaged (name, join date). 63 LOINC codes
+  running API + worker; neutrality tests shown to FAIL when the order is sabotaged (name, join date) — before review round 1 the join-date
+  sabotage was missed by 1 of 3 seeds (only the static ORDER BY check caught it); after strengthening, both are caught
+  by all 3 seeds and the static check. 63 LOINC codes
   verified (LOINC 2.83 via the HL7 terminology server + NLM table; loinc.org itself refused automated access), 3 null.
   Plan-02 follow-up fixed (doctor re-link to another phone needs the operator).
   **NOT tested:** the web app (not built); orders (plan 04 — the neutrality test has no real order count yet); the full

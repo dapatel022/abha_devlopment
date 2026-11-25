@@ -9,7 +9,7 @@ from tests.test_people import B, make_user, sign_in
 
 OP = lambda k: {"X-API-Key": k.raw, "X-Actor-Id": "ops:test"}  # noqa: E731
 H = lambda k: {"X-API-Key": k.raw}  # noqa: E731
-SEED = Path(__file__).resolve().parents[1] / "app" / "catalogue" / "data" / "catalogue_v1.json"
+SEED = Path(__file__).resolve().parents[1] / "app" / "catalogue" / "data" / "catalogue_v2.json"
 
 #: The verified set (LOINC 2.83 via tx.fhir.org, cross-checked on the NLM LOINC table, 2026-11-25 — plan 03 ledger).
 #: Changing a code here without re-verifying it is exactly the mistake this test exists to stop.
@@ -27,6 +27,9 @@ VERIFIED_LOINC = {
     "PSA": "2857-1", "BHCG": "21198-7", "HBSAG": "5196-1", "HCV_AB": "13955-0", "HIV_SCREEN": "31201-7",
     "DENGUE_NS1": "91064-6", "URINE_RE": "24356-8", "URINE_CS": "630-4", "URINE_ACR": "14959-1",
     "URINE_PREG": "2106-3",
+    # seed v2 (plan 03 review round 1)
+    "AMYLASE": "1798-8", "LIPASE": "3040-3", "DENGUE_IGM": "25338-5", "WIDAL": None, "STOOL_RE": None,
+    "PERIPHERAL_SMEAR": None,
 }
 
 
@@ -46,20 +49,20 @@ def test_seed_file_loinc_codes_are_the_verified_set():
     for t in doc["tests"]:
         # Provenance: every code carries the long common name it was verified against.
         assert (t["loinc_code"] is None) == (t["loinc_long_name"] is None), t["code"]
-    assert "tx.fhir.org" in doc["loinc_source"] and doc["seed_version"] == 1
+    assert "tx.fhir.org" in doc["loinc_source"] and doc["seed_version"] == 2
 
 
 async def test_seed_loads_and_is_idempotent(owner_conn):
     first = await load_seed()
-    assert first == {"created": 66, "updated": 0, "unchanged": 0, "seed_version": 1}
+    assert first == {"created": 72, "updated": 0, "unchanged": 0, "seed_version": 2}
     second = await load_seed()
-    assert second == {"created": 0, "updated": 0, "unchanged": 66, "seed_version": 1}
+    assert second == {"created": 0, "updated": 0, "unchanged": 72, "seed_version": 2}
     rows = (await owner_conn.execute(text("SELECT count(*), count(loinc_code), count(*) FILTER (WHERE is_panel) "
                                           "FROM catalogue_tests"))).one()
-    assert tuple(rows) == (66, 63, 8)
+    assert tuple(rows) == (72, 66, 8)
     audits = (await owner_conn.execute(text(
         "SELECT detail FROM audit_events WHERE action = 'catalogue.seed_loaded' ORDER BY occurred_at"))).scalars().all()
-    assert [a["created"] for a in audits] == [66, 0]
+    assert [a["created"] for a in audits] == [72, 0]
 
 
 async def test_seed_corrects_a_changed_seed_entry_but_not_operator_entries(owner_conn):
@@ -93,7 +96,7 @@ async def test_pending_member_can_read_catalogue(client, make_member_key):
     await load_seed()
     pending_lab = await make_member_key("LAB", "Pending Lab – TEST ONLY")  # PENDING by default (R-02)
     r = await client.get("/api/v1/catalogue/tests", headers=H(pending_lab))
-    assert r.status_code == 200 and r.json()["total"] == 66
+    assert r.status_code == 200 and r.json()["total"] == 72
     codes = [t["code"] for t in r.json()["items"]]
     assert codes == sorted(codes)  # stable order by code
     assert (await client.get("/api/v1/catalogue/tests")).status_code == 401
@@ -101,19 +104,19 @@ async def test_pending_member_can_read_catalogue(client, make_member_key):
 
 async def test_operator_adds_and_retires(client, operator_key, make_member_key, owner_conn):
     await load_seed()
-    body = {"code": "LIPASE", "name": "Lipase", "specimen": "SERUM", "loinc_code": None}
+    body = {"code": "TRYPSIN", "name": "Trypsin", "specimen": "SERUM", "loinc_code": None}
     r = await client.post("/api/v1/admin/catalogue/tests", json=body,
-                          headers={**OP(operator_key), "Idempotency-Key": "add-lipase-0001"})
+                          headers={**OP(operator_key), "Idempotency-Key": "add-trypsin-001"})
     assert r.status_code == 201, r.text
     replay = await client.post("/api/v1/admin/catalogue/tests", json=body,
-                               headers={**OP(operator_key), "Idempotency-Key": "add-lipase-0001"})
+                               headers={**OP(operator_key), "Idempotency-Key": "add-trypsin-001"})
     assert replay.status_code == 201 and replay.json()["id"] == r.json()["id"]
     dup = await client.post("/api/v1/admin/catalogue/tests", json=body, headers=OP(operator_key))
     assert dup.status_code == 409 and dup.json()["detail"]["code"] == "CODE_TAKEN"
     panel = await client.post("/api/v1/admin/catalogue/tests", json={
-        "code": "PANCREAS", "name": "Pancreas panel", "specimen": "SERUM", "components": ["LIPASE", "GLU_R"]},
+        "code": "PANCREAS", "name": "Pancreas panel", "specimen": "SERUM", "components": ["TRYPSIN", "GLU_R"]},
         headers=OP(operator_key))
-    assert panel.status_code == 201 and panel.json()["components"] == ["GLU_R", "LIPASE"]
+    assert panel.status_code == 201 and panel.json()["components"] == ["GLU_R", "TRYPSIN"]
     nested = await client.post("/api/v1/admin/catalogue/tests", json={
         "code": "NESTED", "name": "Nested", "specimen": "SERUM", "components": ["LIPID", "HB"]},
         headers=OP(operator_key))
@@ -121,13 +124,13 @@ async def test_operator_adds_and_retires(client, operator_key, make_member_key, 
     bad_loinc = await client.post("/api/v1/admin/catalogue/tests", json={**body, "code": "X1", "loinc_code": "12345"},
                                   headers=OP(operator_key))
     assert bad_loinc.status_code == 422
-    retired = await client.post("/api/v1/admin/catalogue/tests/LIPASE/retire", headers=OP(operator_key))
+    retired = await client.post("/api/v1/admin/catalogue/tests/TRYPSIN/retire", headers=OP(operator_key))
     assert retired.status_code == 200 and retired.json()["retired"] is True
     lab = await make_member_key("LAB", "Lab – TEST ONLY")
     listed = (await client.get("/api/v1/catalogue/tests", headers=H(lab))).json()
-    assert "LIPASE" not in [t["code"] for t in listed["items"]]
+    assert "TRYPSIN" not in [t["code"] for t in listed["items"]]
     with_retired = (await client.get("/api/v1/catalogue/tests?include_retired=true", headers=H(lab))).json()
-    assert "LIPASE" in [t["code"] for t in with_retired["items"]]
+    assert "TRYPSIN" in [t["code"] for t in with_retired["items"]]
     actions = (await owner_conn.execute(text(
         "SELECT action FROM audit_events WHERE action LIKE 'catalogue.test_%' ORDER BY occurred_at"))).scalars().all()
     assert actions == ["catalogue.test_added", "catalogue.test_added", "catalogue.test_retired"]
@@ -160,5 +163,5 @@ async def test_cli_loads_the_catalogue(owner_conn):
     r = subprocess.run([sys.executable, "-m", "app.cli", "load-catalogue", "--actor", "ops:test"], cwd=str(backend),
                        capture_output=True, text=True, env={**__import__("os").environ})
     assert r.returncode == 0, r.stderr
-    assert "created 66" in r.stdout
-    assert (await owner_conn.execute(text("SELECT count(*) FROM catalogue_tests"))).scalar_one() == 66
+    assert "created 72" in r.stdout
+    assert (await owner_conn.execute(text("SELECT count(*) FROM catalogue_tests"))).scalar_one() == 72

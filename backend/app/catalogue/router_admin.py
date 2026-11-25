@@ -6,7 +6,7 @@ from fastapi import APIRouter
 
 from app.auth.deps import OperatorCaller
 from app.catalogue import service
-from app.catalogue.schemas import CatalogueTestCreate, CatalogueTestOut
+from app.catalogue.schemas import CatalogueTestCreate, CatalogueTestOut, PathCode
 from app.db import DbSession
 from app.idempotency import IdempotencyDep
 
@@ -22,5 +22,5 @@ async def add_test(body: CatalogueTestCreate, caller: OperatorCaller, db: DbSess
 
 
 @router.post("/tests/{code}/retire", response_model=CatalogueTestOut)
-async def retire_test(code: str, caller: OperatorCaller, db: DbSession):
+async def retire_test(code: PathCode, caller: OperatorCaller, db: DbSession):
     return await service.test_out(db, await service.retire_test(db, caller, code))

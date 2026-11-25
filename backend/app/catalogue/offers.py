@@ -46,7 +46,8 @@ async def list_offers(db: AsyncSession, member_id, lab_code: str | None = None) 
     query = (select(LabTestOffer, CatalogueTest).join(CatalogueTest, CatalogueTest.id == LabTestOffer.test_id)
              .where(LabTestOffer.lab_member_id == member_id).order_by(CatalogueTest.code))
     if lab_code is not None:
-        query = query.where(LabTestOffer.lab_code == lab_code)
+        # A lab code is unique among ACTIVE offers only; a withdrawn offer may still carry an old code (round 1).
+        query = query.where(LabTestOffer.lab_code == lab_code, LabTestOffer.withdrawn_at.is_(None))
     return [offer_out(o, t) for o, t in (await db.execute(query)).all()]
 
 

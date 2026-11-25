@@ -47,7 +47,9 @@ database stamps `available_at` (server default only); test `test_outbox_due_time
 Separate from NB-006 (overload timeouts), which also struck the same evening (load 198).
 
 ## NB-010 — Pincode centroids cover only the seed area (2026-11-25, plan 03)
-`pincode_centroids` holds 19 pincodes from the committed seed (real Department of Posts rows). Any other pincode answers
+`pincode_centroids` holds 19 pincodes from the committed seed (real Department of Posts rows). Since review round 1
+each office is judged against its own pincode (not the district), and reloading withdraws pincodes missing from the
+file. Any other pincode answers
 422 `PINCODE_UNKNOWN` until the full directory CSV is loaded with `load-pincodes --csv`. The data.gov.in sample API key
 allows 10 rows per call and rate-limits; the full file needs a registered data.gov.in key or a manual download.
 

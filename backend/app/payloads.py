@@ -361,6 +361,8 @@ class PincodesLoadedDetail(Payload):
     created: Count
     updated: Count
     unchanged: Count
+    reinstated: Count = 0
+    withdrawn: Count = 0
 
 
 register_audit("pincodes.loaded", PincodesLoadedDetail)

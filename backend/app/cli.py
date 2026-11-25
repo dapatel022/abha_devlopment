@@ -161,7 +161,8 @@ def main(argv: list[str] | None = None) -> int:
     catalogue.add_argument("--actor", required=True, help="opaque id of the person loading it, e.g. ops:asha")
     pins = sub.add_parser("load-pincodes", help="pincode centroids from the India Post directory (idempotent)")
     pins.add_argument("--actor", required=True, help="opaque id of the person loading it, e.g. ops:asha")
-    pins.add_argument("--csv", default=None, help="the data.gov.in 'All India Pincode Directory' CSV (default: seed)")
+    pins.add_argument("--csv", default=None, help="the data.gov.in 'All India Pincode Directory' CSV (default: seed). "
+                      "The file is the WHOLE set: pincodes missing from it are withdrawn (never deleted)")
     args = parser.parse_args(argv)
 
     if args.command == "create-operator-key":
@@ -232,7 +233,8 @@ def main(argv: list[str] | None = None) -> int:
         if not _ACTOR.match(args.actor):
             parser.error("--actor must be 1-128 characters of A-Z a-z 0-9 . _ : / -")
         result = asyncio.run(_run(_load_pincodes(args.actor, args.csv)))
-        print("pincode centroids: created {created}, updated {updated}, unchanged {unchanged}".format(**result))
+        print("pincode centroids: created {created}, updated {updated}, unchanged {unchanged}, reinstated {reinstated}, "
+              "withdrawn {withdrawn}".format(**result))
         return 0
     if args.command == "outbox-status":
         for status, count in asyncio.run(_run(_outbox_status())).items():

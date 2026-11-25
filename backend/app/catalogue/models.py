@@ -154,6 +154,8 @@ class PincodeCentroid(Base):
     #: DOP = the Department of Posts directory (data.gov.in). Nothing else is accepted.
     source: Mapped[str] = mapped_column(String(8), nullable=False)
     loaded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=text("now()"))
+    #: Not in the most recently loaded file: no longer used to locate a patient (kept, never deleted).
+    withdrawn_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     __table_args__ = (
         CheckConstraint("pincode ~ '^[1-9][0-9]{5}$'", name="ck_pincode_centroids_pincode"),

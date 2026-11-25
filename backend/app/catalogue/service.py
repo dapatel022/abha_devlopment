@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.audit.service import actor_handle, record_for
@@ -80,8 +81,13 @@ async def add_test(db: AsyncSession, caller: Any, body: CatalogueTestCreate) -> 
         raise ApiError(422, "PANEL_TOO_SMALL", "A panel has at least two different tests", "components")
     test = CatalogueTest(code=body.code, name=body.name, specimen=body.specimen, loinc_code=body.loinc_code,
                          is_panel=bool(components), source=CatalogueSource.OPERATOR, created_by=actor_handle(caller))
-    db.add(test)
-    await db.flush()
+    try:
+        async with db.begin_nested():  # a concurrent add of the same code loses on the unique index → 409 (DONT-DO #27)
+            db.add(test)
+            await db.flush()
+    except IntegrityError:
+        raise ApiError(409, "CODE_TAKEN", "A catalogue entry with this code exists (codes are never reused)",
+                       "code") from None
     for component in components:
         db.add(CataloguePanelItem(panel_id=test.id, test_id=component.id))
     await db.flush()

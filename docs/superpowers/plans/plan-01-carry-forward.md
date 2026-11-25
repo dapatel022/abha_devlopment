@@ -158,3 +158,17 @@ it moves to "Deployment" below.
   look wrong (560002's offices sit ~6 km from where a local would expect; the directory is the authority).
 - Road distance vs straight-line distance (ruling D-1) — decide after real patient feedback.
 - Review the 3 null LOINC panels with ABDM's profile guidance (send components only?).
+
+### Added by plan 03 review round 1 (2026-11-25)
+- **Plan 04:** decide whether the doctor's shortlist marks show on the patient's link page in mode ③ (ASK_PATIENT).
+  Recommendation: **NOT shown** (it steers the patient); only mode ② says "Dr X suggests <lab>".
+- **Plan 04:** order creation refuses a panel together with one of its own components (422 `COMPONENT_IN_PANEL`, as the
+  list does) and builds its lab list through `app.catalogue.lab_list.build_query` + `run` (one code path).
+- **Plan 07:** the lab plan and usage-ledger rows must be added to
+  `tests/test_neutrality.py::test_neutrality_property_related_rows` (and any new `members` or `lab_test_offers` column
+  must be classified — the guards fail until it is).
+- **Release 1b (lab-to-lab referral):** reopens ruling L-1 (labs may not query the list) — a referring lab needs a list.
+- **Owner note:** an approved PHR app can harvest every lab's prices by grid queries. Allowed under §5 (prices are
+  public to orderers); a per-key rate limit is a hosting-phase proxy item.
+- **Before real patients:** a loaded directory file is the WHOLE set (`load-pincodes --csv` withdraws pincodes missing
+  from it).

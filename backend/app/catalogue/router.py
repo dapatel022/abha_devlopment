@@ -22,6 +22,7 @@ from app.catalogue.schemas import (
     LabTestOut,
     LabTestPage,
     LabTestSet,
+    PathCode,
     ShortlistAdd,
     ShortlistEntryOut,
     ShortlistItem,
@@ -46,7 +47,7 @@ async def list_catalogue(_: AnyCaller, db: DbSession, include_retired: bool = Fa
 
 
 @router.get("/catalogue/tests/{code}", response_model=CatalogueTestOut)
-async def get_catalogue_test(code: str, _: AnyCaller, db: DbSession):
+async def get_catalogue_test(code: PathCode, _: AnyCaller, db: DbSession):
     return await service.test_out(db, await service.get_test(db, code))
 
 
@@ -82,7 +83,7 @@ async def bulk_set_my_tests(body: LabTestBulk, caller: MemberOnboardingCaller, d
 
 
 @router.put("/members/me/tests/{code}", response_model=LabTestOut)
-async def set_my_test(code: str, body: LabTestSet, caller: MemberOnboardingCaller, db: DbSession):
+async def set_my_test(code: PathCode, body: LabTestSet, caller: MemberOnboardingCaller, db: DbSession):
     """Offer a test at this price (or change it, or offer it again after withdrawing). PUT: idempotent."""
     offers.require_lab(caller)
     test = (await offers.resolve_tests(db, [code], unknown_status=404))[code]
@@ -91,7 +92,7 @@ async def set_my_test(code: str, body: LabTestSet, caller: MemberOnboardingCalle
 
 
 @router.post("/members/me/tests/{code}/withdraw", response_model=LabTestOut)
-async def withdraw_my_test(code: str, caller: MemberOnboardingCaller, db: DbSession):
+async def withdraw_my_test(code: PathCode, caller: MemberOnboardingCaller, db: DbSession):
     offers.require_lab(caller)
     from app.catalogue.models import LabTestOffer
     from app.errors import ApiError
@@ -117,29 +118,16 @@ async def lab_list(caller: AnyCaller, db: DbSession,
                    radius_km: float = Query(default=ll.DEFAULT_RADIUS_KM, gt=0, le=ll.MAX_RADIUS_KM),
                    limit: int = Query(default=20, ge=1, le=ll.MAX_LIMIT),
                    offset: int = Query(default=0, ge=0),
+                   name: str | None = Query(default=None, max_length=100,
+                                            description="Part of the lab's name (filters only; never reorders)"),
                    clinic_id: uuid.UUID | None = None, doctor_id: uuid.UUID | None = None):
     """Labs that can receive an order RIGHT NOW and offer EVERY requested test, near the patient. Ordered by distance
     (default) or total price — nothing else moves a lab (design §5)."""
     from app.catalogue.access import list_context
-    from app.catalogue.geo import pincode_point
-    from app.errors import ApiError
     context = await list_context(db, caller, clinic_id)
-    codes = ll.parse_codes(tests)
-    ll.check_page(limit, offset)
-    if pincode is not None and (lat is not None or lon is not None):
-        raise ApiError(422, "ONE_LOCATION_ONLY", "Send a pincode or coordinates, not both", "pincode")
-    if pincode is not None:
-        point = await pincode_point(db, pincode)
-        if point is None:
-            raise ApiError(422, "PINCODE_UNKNOWN", "This pincode has no location yet; share a location instead",
-                           "pincode")
-    elif lat is not None and lon is not None:
-        point = (lat, lon)
-    else:
-        raise ApiError(422, "LOCATION_REQUIRED", "Send the patient's pincode, or lat and lon", "pincode")
-    resolved = await ll.resolve_codes(db, codes)
-    query = ll.ListQuery(test_ids=tuple(t.id for t in resolved), codes=tuple(codes), latitude=point[0],
-                         longitude=point[1], sort=sort, radius_km=radius_km, limit=limit, offset=offset)
+    query = await ll.build_query(db, tests=tests, pincode=pincode, lat=lat, lon=lon, sort=sort, radius_km=radius_km,
+                                 limit=limit, offset=offset, name=name)
+    codes = list(query.codes)
     shortlisted = await shortlist_marks(db, caller, context, doctor_id)
     items, total = await ll.run(db, query, shortlisted=shortlisted)
     return LabListOut(items=items, total=total, limit=limit, offset=offset, sort=sort, radius_km=radius_km,
@@ -180,16 +168,11 @@ async def shortlist_marks(db, caller, context, doctor_id: uuid.UUID | None) -> s
 async def my_shortlist(caller: AnyCaller, db: DbSession, doctor_id: uuid.UUID | None = None,
                        clinic_id: uuid.UUID | None = None):
     from app.catalogue import shortlist
-    from app.members.eligibility import lab_can_receive, priced_test_count
-    from app.members.models import Member
     ref = await shortlist.resolve_doctor(db, caller, doctor_id=doctor_id, clinic_id=clinic_id, for_write=False)
-    items = []
-    for entry in await shortlist.active_entries(db, ref):
-        lab = await db.get(Member, entry.lab_member_id)
-        ok = lab_can_receive(lab, priced_tests=await priced_test_count(db, lab.id)).ok
-        items.append(ShortlistItem(id=entry.id, lab_id=lab.id, doctor_id=entry.doctor_id,
-                                   clinic_id=entry.clinic_member_id, added_at=entry.added_at, name=lab.legal_name,
-                                   can_receive_orders=ok))
+    items = [ShortlistItem(id=entry.id, lab_id=entry.lab_member_id, doctor_id=entry.doctor_id,
+                           clinic_id=entry.clinic_member_id, added_at=entry.added_at, name=name,
+                           can_receive_orders=bool(can_receive))
+             for entry, name, can_receive in await shortlist.entries_with_labs(db, ref)]
     return ShortlistPage(items=items)
 
 
