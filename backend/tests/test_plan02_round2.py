@@ -219,7 +219,8 @@ async def test_one_person_one_doctor_per_clinic(client, make_member_key, owner_c
     assert r.status_code == 409 and r.json()["detail"]["code"] == "ALREADY_LINKED"
     from sqlalchemy.exc import IntegrityError
     with pytest.raises(IntegrityError):
-        await owner_conn.execute(text("UPDATE doctors SET user_id = :u WHERE id = :d"), {"u": user_id, "d": d2["id"]})
+        await owner_conn.execute(text("UPDATE doctors SET user_id = :u, first_login_linked_at = now() WHERE id = :d"),
+                                 {"u": user_id, "d": d2["id"]})
 
 
 async def test_doctor_link_can_be_removed_by_admin_and_operator(client, operator_key, make_member_key, owner_conn):
@@ -230,8 +231,13 @@ async def test_doctor_link_can_be_removed_by_admin_and_operator(client, operator
     await client.post(f"/api/v1/members/me/doctors/{doctor['id']}/link-me", headers=B(admin))
     r = await client.post(f"/api/v1/members/me/doctors/{doctor['id']}/unlink", headers=B(admin))
     assert r.status_code == 200 and r.json()["has_login"] is False
-    await client.post(f"/api/v1/members/me/doctors/{doctor['id']}/link-me", headers=B(admin))
-    r = await client.post(f"/api/v1/admin/members/{clinic.member_id}/doctors/{doctor['id']}/unlink",
+    # Review round 3 (R3-3): a doctor that had a login cannot be self-linked again; use a fresh doctor record.
+    again = await client.post(f"/api/v1/members/me/doctors/{doctor['id']}/link-me", headers=B(admin))
+    assert again.status_code == 409 and again.json()["detail"]["code"] == "DOCTOR_PREVIOUSLY_LINKED"
+    fresh = (await client.post("/api/v1/members/me/doctors", json={**DOCTOR, "registration_number": "F/1"},
+                               headers=H(clinic))).json()
+    assert (await client.post(f"/api/v1/members/me/doctors/{fresh['id']}/link-me", headers=B(admin))).status_code == 200
+    r = await client.post(f"/api/v1/admin/members/{clinic.member_id}/doctors/{fresh['id']}/unlink",
                           headers=OP(operator_key))
     assert r.status_code == 200 and r.json()["has_login"] is False
     assert (await owner_conn.execute(text(
@@ -248,8 +254,8 @@ async def test_doctor_for_caller_only_for_doctors_and_linked_admins(make_member_
     clinic = await approved(make_member_key, owner_conn, "CLINIC", "Clinic – TEST ONLY")
     user_id, mid = await make_user(clinic.member_id, role=role, phone="+919000020601")
     await owner_conn.execute(text(
-        "INSERT INTO doctors (member_id, full_name, council, registration_number, user_id) "
-        "VALUES (:m, 'Dr. Test Rao', 'SMC-MH', 'R/1', :u)"), {"m": clinic.member_id, "u": user_id})
+        "INSERT INTO doctors (member_id, full_name, council, registration_number, user_id, first_login_linked_at) "
+        "VALUES (:m, 'Dr. Test Rao', 'SMC-MH', 'R/1', :u, now())"), {"m": clinic.member_id, "u": user_id})
     caller = Caller(key_id=None, role=KeyRole.MEMBER, member_id=clinic.member_id, member_kind=MemberKind.CLINIC,
                     verification_status=None, actor_user_id=None, user_id=user_id, membership_id=mid, user_role=role)
     async with SessionLocal() as s:
@@ -270,8 +276,8 @@ async def test_pending_membership_does_not_count_as_still_a_member(client, make_
                                      "DOCTOR", active=False)
         await s.commit()
     await owner_conn.execute(text(
-        "INSERT INTO doctors (member_id, full_name, council, registration_number, user_id) "
-        "VALUES (:m, 'Dr. Test Rao', 'SMC-MH', 'R/1', :u)"), {"m": clinic.member_id, "u": user_id})
+        "INSERT INTO doctors (member_id, full_name, council, registration_number, user_id, first_login_linked_at) "
+        "VALUES (:m, 'Dr. Test Rao', 'SMC-MH', 'R/1', :u, now())"), {"m": clinic.member_id, "u": user_id})
     r = await client.post(f"/api/v1/members/me/memberships/{staff_mid}/revoke", headers=H(clinic))
     assert r.status_code == 200, r.text
     assert (await owner_conn.execute(text("SELECT user_id FROM doctors"))).scalar_one() is None

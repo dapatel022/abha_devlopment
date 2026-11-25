@@ -237,7 +237,18 @@ register_audit("member.reverification_required", ChangedFieldsDetail)
 register_audit("member.nabl_verified", EvidenceCountDetail)
 register_audit("doctor.deactivated", DoctorDetail)
 register_audit("doctor.reactivated", DoctorDetail)
-register_audit("doctor.login_linked", DoctorDetail)
+class DoctorLinkDetail(Payload):
+    doctor_id: uuid.UUID
+    via: Literal["JOIN", "ACCEPT", "STAFF_INVITE", "SELF", "ADMIN", "OPERATOR", "MEMBERSHIP_REVOKED"]
+
+
+class DoctorLinkSkippedDetail(Payload):
+    doctor_id: uuid.UUID
+    reason: Literal["ALREADY_LINKED", "DOCTOR_HAS_LOGIN", "DOCTOR_INACTIVE", "DOCTOR_PREVIOUSLY_LINKED"]
+
+
+register_audit("doctor.login_linked", DoctorLinkDetail)
+register_audit("doctor.login_link_skipped", DoctorLinkSkippedDetail)
 register_audit("member.verification_decided", VerificationDecidedDetail)
 register_audit("doctor.verification_decided", DoctorVerificationDecidedDetail)
 register_audit("member.suspended", SuspendedDetail)
@@ -252,7 +263,7 @@ class ContactChangeRequestedDetail(InviteChannelDetail):
 
 register_audit("api_key_claim.issued", InviteChannelDetail)
 register_audit("member.contact_change_requested", ContactChangeRequestedDetail)
-register_audit("doctor.login_unlinked", DoctorDetail)
+register_audit("doctor.login_unlinked", DoctorLinkDetail)
 register_audit("member.contact_changed", InviteChannelDetail)
 register_audit("member.invited", MemberInvitedDetail)
 register_audit("member.signed_up", SignedUpDetail)

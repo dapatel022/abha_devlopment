@@ -313,16 +313,15 @@ async def join_unfinished(db: AsyncSession, member: Member) -> bool:
     """A confirmed contact (e.g. after a contact change) does not mean the join was completed: the profile may
     be incomplete or nobody may be able to sign in for a clinic or lab (review round 2, R2-I4)."""
     from app.members.profile import missing_fields
-    if missing_fields(member, await members.active_doctor_count(db, member.id)):
-        return True
     if member.kind in _ADMIN_ROLE:
-        # An admin still being asked (not yet accepted, not declined) counts: they may simply not have signed in
-        # yet, and a fresh join link would let a second person take the member over (ruling R2-I4).
+        # ★ Any admin (active, or still being asked) means the join is DONE, even if details are missing now: that
+        #   admin fills gaps through the profile and doctor routes. A fresh join link would let a second person
+        #   become admin (rulings R2-I4, R3-5).
         admins = (await db.execute(select(func.count()).select_from(Membership).where(
             Membership.member_id == member.id, Membership.role == _ADMIN_ROLE[member.kind],
             Membership.revoked_at.is_(None)))).scalar_one()
         return admins == 0
-    return False
+    return bool(missing_fields(member, await members.active_doctor_count(db, member.id)))
 
 
 # =========================================================================== staff
@@ -405,9 +404,18 @@ def _set_contact(member: Member, channel: Channel, destination: str) -> None:
 
 
 async def _complete_contact_change(db: AsyncSession, invite: Invite, member: Member) -> None:
+    old_channel, old_destination = member.contact_channel, _current_destination(member)
     _set_contact(member, invite.channel, crypto.decrypt(invite.destination_encrypted))
     # ★ The ONLY other place a channel is confirmed: the NEW destination completed its own link.
     member.channel_confirmed_at = _now()
+    member.contact_changed_at = member.channel_confirmed_at  # starts the key cooling-off (R3-2)
+    if old_destination is not None:
+        hours = get_settings().KEY_CLAIM_COOLDOWN_AFTER_CONTACT_CHANGE_HOURS
+        await queue_message(db, template=MessageTemplate.CONTACT_CHANGE, channel=old_channel,
+                            destination=old_destination,
+                            body="The contact for your organisation on the health order network was changed. "
+                                 f"No new API key can be issued for {hours} hours. If this was not you, call the "
+                                 "network operator now.")
     await cancel_contact_links(db, member.id)  # every link to the old contact dies (R2-C1)
     await db.flush()
     await record_for(db, LINK, action="member.contact_changed", subject_type="member", subject_id=member.id,
@@ -444,8 +452,7 @@ async def _complete_join(db: AsyncSession, invite: Invite, member: Member, submi
                 raise ApiError(409, "DOCTOR_HAS_LOGIN", "This doctor is already linked to someone else",
                                "admin.doctor_index")
             if membership.activated_at is not None:
-                await members.refuse_second_doctor_link(db, member.id, user.id, doctor.id)
-                doctor.user_id = user.id
+                await members.link_login(db, LINK, doctor, user.id, via="JOIN", self_link=True)
             else:
                 # Not proven: linked only if and when the person ACCEPTS (review round 2, R2-I3).
                 membership.pending_doctor_id = doctor.id
@@ -478,10 +485,8 @@ async def _complete_staff(db: AsyncSession, invite: Invite, member: Member) -> N
     await people.add_membership(db, LINK, user, member, invite.role, active=True)  # the link proved this phone
     if invite.doctor_id is not None:
         doctor = (await db.execute(select(Doctor).where(Doctor.id == invite.doctor_id).with_for_update())).scalar_one()
-        if doctor.user_id not in (None, user.id):
-            raise ApiError(409, "DOCTOR_HAS_LOGIN", "This doctor already has a login", None)
-        await members.refuse_second_doctor_link(db, member.id, user.id, doctor.id)
-        doctor.user_id = user.id
+        # The doctor proved their own phone through this link: the sanctioned way to (re-)link (R3-3).
+        await members.link_login(db, LINK, doctor, user.id, via="STAFF_INVITE", self_link=False)
     await db.flush()
     await record_for(db, LINK, action="invite.accepted", subject_type="invite", subject_id=invite.id,
                      member_id=member.id, detail={"invite_id": invite.id})
@@ -528,14 +533,16 @@ def _may_hold_new_key(member: Member) -> bool:
     not suspended, no re-verification pending."""
     return (member.verification_status == VerificationStatus.APPROVED and member.channel_confirmed_at is not None
             and member.contact_channel is not None and member.suspended_at is None
-            and member.reverification_required_at is None)
+            and member.reverification_required_at is None and not members.contact_cooldown_active(member))
 
 
 async def issue_key_claim(db: AsyncSession, caller: Any, member_id: uuid.UUID, key_name: str) -> Invite:
     """The operator authorises a key for a member; the raw key is shown only to whoever opens the one-time
-    link sent to the member's CONFIRMED contact — never to the operator (P-05; review round 2, R2-I1)."""
+    link sent to the member's CONFIRMED contact — never to the operator (review round 1 V-I3, round 2 R2-I1).
+    Not within the cooling-off after a contact change (review round 3, R3-2)."""
     member = await members.get_member(db, member_id, for_update=True)
     members.refuse_identifier(key_name, "name")
+    members.refuse_during_contact_cooldown(member)  # R3-2: named separately so the operator knows why
     if not _may_hold_new_key(member):
         raise ApiError(409, "CLAIM_NOT_POSSIBLE", "Key links go only to an approved member with a confirmed "
                        "contact, not suspended and not awaiting re-verification", "member_id")

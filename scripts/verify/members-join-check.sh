@@ -50,7 +50,8 @@ ADMIN_PHONE="+91991$(rnd)$(rnd | cut -c1-3)"
 STAFF_PHONE="+91992$(rnd)$(rnd | cut -c1-3)"
 CLINIC_PHONE="+91993$(rnd)$(rnd | cut -c1-3)"
 APP_PHONE="+91994$(rnd)$(rnd | cut -c1-3)"
-for p in "$LAB_PHONE" "$ADMIN_PHONE" "$STAFF_PHONE" "$CLINIC_PHONE" "$APP_PHONE"; do remember "${p#+91}"; done
+APP2_PHONE="+91996$(rnd)$(rnd | cut -c1-3)"
+for p in "$LAB_PHONE" "$ADMIN_PHONE" "$STAFF_PHONE" "$CLINIC_PHONE" "$APP_PHONE" "$APP2_PHONE"; do remember "${p#+91}"; done
 version_of() { call GET "/api/v1/admin/members/$1" op >/dev/null; jq -r .profile_version <<<"$BODY"; }
 # sign_in PHONE → sets SESSION (the session token) and SIGNED (the verify response); codes read from the inbox
 sign_in() {
@@ -283,6 +284,20 @@ done
 remember "$SPARE"; [[ "$SPARE" != "$CLAIM" ]] || fail "no new claim link was sent"
 call POST "/api/v1/admin/members/$APP_ID/channel/revoke" op; expect 200
 call POST "/api/v1/public/api-key-claims/$SPARE" none '{"claim":true}'; expect 404
+
+step "a contact change warns the old contact and holds new keys for the cooling-off (round 3, R3-2)"
+call POST "/api/v1/admin/members/$APP_ID/contact-change" op "{\"channel\":\"SMS\",\"destination\":\"$APP2_PHONE\"}"; expect 201
+MOVE=$(latest_message_text "$APP2_PHONE" CONTACT_CHANGE | grep -oE 'oni_[A-Za-z0-9_-]+' | head -1); remember "$MOVE"
+call POST "/api/v1/public/invites/$MOVE" none '{"confirm":true}'; expect 200
+call POST "/api/v1/admin/members/$APP_ID/api-keys" op '{"name":"after move"}'; expect 409
+[[ "$(field .detail.code)" == "CONTACT_RECENTLY_CHANGED" ]] || fail "a key was possible right after a contact change"
+NOTICE=""
+for _ in $(seq 1 20); do
+  NOTICE=$(latest_message_text "$APP_PHONE" CONTACT_CHANGE); grep -q "was changed" <<<"$NOTICE" && break; sleep 0.5
+done
+grep -q "was changed" <<<"$NOTICE" || fail "the old contact was not told the change happened"
+grep -qE 'oni_' <<<"$NOTICE" && fail "the old-contact notice carries a link"
+echo "→ old contact notified (fixed text, no link)"
 call POST /api/v1/auth/sign-out "bearer:$CLINIC_ADMIN_TOKEN"; expect 200
 
 # --------------------------------------------------------------------------------------------- stored values

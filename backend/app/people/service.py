@@ -183,8 +183,12 @@ async def revoke_membership(db: AsyncSession, caller: Any, member_id: uuid.UUID,
             Membership.user_id == membership.user_id, Membership.member_id == member_id,
             Membership.revoked_at.is_(None), Membership.activated_at.is_not(None)))).scalar_one()
         if not still_member:
-            await db.execute(update(Doctor).where(Doctor.member_id == member_id,
-                                                  Doctor.user_id == membership.user_id).values(user_id=None))
+            from app.members.service import clear_login
+            linked = (await db.execute(select(Doctor).where(Doctor.member_id == member_id,
+                                                            Doctor.user_id == membership.user_id)
+                                       .with_for_update())).scalars()
+            for doctor in list(linked):  # audited like every other unlink (review round 3)
+                await clear_login(db, caller, doctor, via="MEMBERSHIP_REVOKED")
         await record_for(db, caller, action="membership.revoked", subject_type="membership",
                          subject_id=membership.id, member_id=member_id,
                          detail={"membership_id": membership.id, "role": membership.role.value})
@@ -348,23 +352,41 @@ async def decide_pending_membership(db: AsyncSession, user: User, membership_id:
         raise ApiError(404, "MEMBERSHIP_NOT_FOUND", "No membership awaiting your acceptance with this id",
                        "membership_id")
     held_doctor, membership.pending_doctor_id = membership.pending_doctor_id, None
+    person = Actor("DASHBOARD_USER", str(user.id))
     if accept:
         membership.activated_at = _now()
         if held_doctor is not None:  # "I am this doctor" from the join form, now that the person agreed (R2-I3)
-            from app.members.models import Doctor
-            from app.members.service import refuse_second_doctor_link
-            doctor = (await db.execute(select(Doctor).where(Doctor.id == held_doctor).with_for_update())).scalar_one()
-            if doctor.user_id is None:
-                await refuse_second_doctor_link(db, membership.member_id, user.id, doctor.id)
-                doctor.user_id = user.id
+            await _link_held_doctor(db, person, held_doctor, user.id)
     else:
         membership.revoked_at = _now()
     await db.flush()
-    await record_for(db, Actor("DASHBOARD_USER", str(user.id)),
+    await record_for(db, person,
                      action="membership.accepted" if accept else "membership.declined",
                      subject_type="membership", subject_id=membership.id, member_id=membership.member_id,
                      detail={"membership_id": membership.id})
     return membership
+
+
+async def _link_held_doctor(db: AsyncSession, person: Actor, doctor_id: uuid.UUID, user_id: uuid.UUID) -> None:
+    """Accepting never fails because of the held doctor (review round 3): if the link is no longer possible
+    (linked to someone, deactivated, had a login before, the person already is another doctor here) the
+    membership is still activated, the link is skipped, and why is audited."""
+    from app.errors import ApiError
+    from app.members.models import Doctor
+    from app.members.service import link_login
+    doctor = (await db.execute(select(Doctor).where(Doctor.id == doctor_id).with_for_update())).scalar_one()
+    member_id = doctor.member_id
+    reason = None
+    if not doctor.is_active:
+        reason = "DOCTOR_INACTIVE"
+    else:
+        try:
+            await link_login(db, person, doctor, user_id, via="ACCEPT", self_link=True)
+        except ApiError as refused:
+            reason = refused.code
+    if reason is not None:
+        await record_for(db, person, action="doctor.login_link_skipped", subject_type="doctor", subject_id=doctor_id,
+                         member_id=member_id, detail={"doctor_id": doctor_id, "reason": reason})
 
 
 # =========================================================================== confirming an email

@@ -65,27 +65,55 @@ HprId = Annotated[str, BeforeValidator(_hpr_digits), StringConstraints(pattern=r
 
 
 _NUMERIC_HOST = re.compile(r"[0-9a-fx.]+", re.IGNORECASE)
+#: IPv6 ranges that carry an IPv4 address inside (NAT64, IPv4-compatible, IPv4-mapped, 6to4, local NAT64) or are
+#: otherwise not a real destination; Python's ``is_global`` calls some of them global (review round 3, R3-4).
+_EMBEDDING_V6 = tuple(ipaddress.ip_network(n) for n in (
+    "64:ff9b::/96", "64:ff9b:1::/48", "::/96", "::ffff:0:0/96", "2002::/16", "2001::/32"))
+
+
+#: Names reserved for private networks: they never resolve on the public internet (RFC 6761/6762/8375, ICANN .internal).
+_RESERVED_INTERNAL_SUFFIXES = (".localhost", ".local", ".internal", ".home.arpa", ".lan", ".intranet", ".corp")
+
+
+def _normalised_host(host: str) -> str | None:
+    """The host as a resolver/HTTP client will see it: brackets and a trailing dot removed, lower case, and
+    Unicode turned into ASCII by IDNA (``127。0。0。1`` → ``127.0.0.1``, fullwidth digits → digits). None if it
+    cannot be encoded (an invalid name): refused."""
+    host = host.strip("[]").rstrip(".").lower()
+    try:
+        ipaddress.ip_address(host)
+        return host
+    except ValueError:
+        pass
+    try:
+        return host.encode("idna").decode("ascii").rstrip(".").lower()
+    except UnicodeError:
+        return None
 
 
 def _internal_host(host: str) -> bool:
     """IP literals in any spelling a resolver accepts (decimal ``2130706433``, hex ``0x7f.0.0.1``, octal
-    ``0177.0.0.1``, short ``127.1``, ``0``), a trailing dot, and anything not globally routable (private,
-    loopback, link-local, CGNAT 100.64/10, multicast, reserved). DNS names that RESOLVE to such addresses are
-    plan 04's delivery-time check."""
-    host = host.rstrip(".").strip("[]").lower()
-    if host == "localhost" or host.endswith(".localhost"):
+    ``0177.0.0.1``, short ``127.1``, ``0``, Unicode dots and digits), a trailing dot, IPv6 forms that embed an IPv4
+    address, and anything not globally routable (private, loopback, link-local, CGNAT 100.64/10, multicast,
+    reserved). DNS names that RESOLVE to such addresses are plan 04's delivery-time check."""
+    normal = _normalised_host(host)
+    if normal is None:
+        return True
+    if normal == "localhost" or normal.endswith(_RESERVED_INTERNAL_SUFFIXES):
         return True
     ip = None
     try:
-        ip = ipaddress.ip_address(host)
+        ip = ipaddress.ip_address(normal)
     except ValueError:
-        if _NUMERIC_HOST.fullmatch(host) and any(ch.isdigit() for ch in host):
+        if _NUMERIC_HOST.fullmatch(normal) and any(ch.isdigit() for ch in normal):
             try:
-                ip = ipaddress.ip_address(socket.inet_aton(host))
+                ip = ipaddress.ip_address(socket.inet_aton(normal))
             except OSError:
                 return False  # not an IP literal in any form (e.g. "face1.be"): a DNS name
     if ip is None:
         return False
+    if ip.version == 6 and any(ip in net for net in _EMBEDDING_V6):
+        return True
     return not ip.is_global or ip.is_multicast
 
 

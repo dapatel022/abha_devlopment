@@ -134,6 +134,8 @@ class Member(Base):
     #: Review round 1 (V-C1): an APPROVED member changed an identity-bearing field. It stays APPROVED for
     #: existing work (R-01) but cannot receive, send or start new business until the operator re-approves.
     reverification_required_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    #: When a contact change last completed: no new API key for a cooling-off period after it (review round 3).
+    contact_changed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     reverification_fields: Mapped[list | None] = mapped_column(JSONB, nullable=True)
     #: Incremented on every change the operator's decision rests on (profile, doctors, evidence). A decision
     #: names the version it saw; a mismatch is refused (review round 1, D-I4).
@@ -231,11 +233,14 @@ class Doctor(Base):
     #: The doctor's own dashboard login, if any (plan 02 task 6: staff invite with role DOCTOR).
     user_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default=text("true"))
+    #: Set the first time any login is linked; after that a clinic admin cannot link THEMSELVES (review round 3).
+    first_login_linked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_now,
                                                  server_default=text("now()"))
 
     __table_args__ = (
         UniqueConstraint("member_id", "council", "registration_number", name="uq_doctors_registration"),
+        CheckConstraint("user_id IS NULL OR first_login_linked_at IS NOT NULL", name="ck_doctors_login_has_first_link"),
         Index("ix_doctors_member", "member_id"),
         #: One person is at most one doctor per clinic (review round 2, R2-I3).
         Index("uq_doctors_member_user", "member_id", "user_id", unique=True,

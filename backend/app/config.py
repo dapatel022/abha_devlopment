@@ -103,6 +103,8 @@ class Settings(BaseSettings):
     MEMBER_INVITES_PER_DAY: int = 50
     #: Active API keys one member may hold (review round 2).
     MAX_ACTIVE_KEYS_PER_MEMBER: int = 10
+    #: No new API key (claim link or self-service) this long after a contact change completes (review round 3).
+    KEY_CLAIM_COOLDOWN_AFTER_CONTACT_CHANGE_HOURS: int = 72
 
     DB_POOL_SIZE: int = 5
     DB_MAX_OVERFLOW: int = 5

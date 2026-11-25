@@ -18,7 +18,25 @@ branch_labels = None
 depends_on = None
 
 
+def duplicate_doctor_links(bind, table: str = "doctors") -> int:
+    """How many (clinic, person) pairs hold more than one doctor record (the new unique index would fail)."""
+    return bind.execute(sa.text(
+        f"SELECT count(*) FROM (SELECT 1 FROM {table} WHERE user_id IS NOT NULL "
+        "GROUP BY member_id, user_id HAVING count(*) > 1) d")).scalar_one()
+
+
+def refuse_duplicate_doctor_links(bind, table: str = "doctors") -> None:
+    """Review round 3: fail with the fix named, instead of a bare unique-violation, if data already breaks the rule."""
+    found = duplicate_doctor_links(bind, table)
+    if found:
+        raise RuntimeError(
+            f"{found} person(s) are linked to more than one doctor in the same clinic. Before this migration, "
+            "unlink the extra records (UPDATE doctors SET user_id = NULL WHERE id = <the wrong record>) so each "
+            "person keeps one doctor per clinic, then run the migration again.")
+
+
 def upgrade() -> None:
+    refuse_duplicate_doctor_links(op.get_bind())
     op.add_column("memberships", sa.Column("pending_doctor_id", postgresql.UUID(as_uuid=True),
                                            sa.ForeignKey("doctors.id", ondelete="RESTRICT"), nullable=True))
     op.create_index("uq_doctors_member_user", "doctors", ["member_id", "user_id"], unique=True,

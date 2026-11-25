@@ -5,7 +5,7 @@ from __future__ import annotations
 import base64
 import binascii
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from sqlalchemy import and_, func, or_, select
@@ -148,9 +148,31 @@ async def member_keys(db: AsyncSession, member_id: uuid.UUID, limit: int = 100) 
 async def issue_own_key(db: AsyncSession, caller: Caller, name: str) -> tuple[ApiKey, str]:
     """Self-service: the same standing a key-claim link needs (review round 2, R2-C1)."""
     member = await get_member(db, caller.member_id, for_update=True)
+    # Re-checked on the LOCKED row: the caller's standing was read before this transaction (review round 3).
+    if member.suspended_at is not None:
+        raise ApiError(403, "MEMBER_SUSPENDED", "This member is suspended and cannot start new business", None)
+    if member.reverification_required_at is not None:
+        raise ApiError(403, "MEMBER_REVERIFICATION_REQUIRED", "A changed detail awaits the operator's re-check", None)
     if member.channel_confirmed_at is None:
         raise ApiError(409, "CHANNEL_NOT_CONFIRMED", "Confirm the member's contact first", None)
+    refuse_during_contact_cooldown(member)
     return await issue_key(db, caller, member.id, name)
+
+
+def contact_cooldown_active(member: Member) -> bool:
+    """True within KEY_CLAIM_COOLDOWN_AFTER_CONTACT_CHANGE_HOURS of a completed contact change (review round 3,
+    R3-2): the real member, warned at its old contact, has time to object before anyone can collect a new key."""
+    if member.contact_changed_at is None:
+        return False
+    hours = get_settings().KEY_CLAIM_COOLDOWN_AFTER_CONTACT_CHANGE_HOURS
+    return datetime.now(timezone.utc) - member.contact_changed_at < timedelta(hours=hours)
+
+
+def refuse_during_contact_cooldown(member: Member) -> None:
+    if contact_cooldown_active(member):
+        raise ApiError(409, "CONTACT_RECENTLY_CHANGED", "The member's contact changed recently; new API keys can be "
+                       f"issued {get_settings().KEY_CLAIM_COOLDOWN_AFTER_CONTACT_CHANGE_HOURS} hours after the change",
+                       "member_id")
 
 
 async def revoke_own_key(db: AsyncSession, caller: Caller, member_id: uuid.UUID, key_id: uuid.UUID) -> ApiKey:
@@ -450,6 +472,8 @@ async def verify_nabl(db: AsyncSession, caller: Caller, member_id: uuid.UUID, bo
 async def set_doctor_active(db: AsyncSession, caller: Any, member_id: uuid.UUID, doctor_id: uuid.UUID,
                             active: bool) -> Doctor:
     """An inactive doctor cannot be named on new orders (review round 1, V-I5)."""
+    if not active:
+        await withdraw_held_links(db, doctor_id)
     await get_member(db, member_id, for_update=True)
     doctor = await get_doctor(db, member_id, doctor_id, for_update=True)
     if doctor.is_active != active:
@@ -463,19 +487,45 @@ async def set_doctor_active(db: AsyncSession, caller: Any, member_id: uuid.UUID,
 
 
 async def link_doctor_to_caller(db: AsyncSession, caller: Any, doctor_id: uuid.UUID) -> Doctor:
-    """A signed-in person says "this doctor record is me" (the solo doctor-admin, review round 1, V-I6)."""
+    """A signed-in person says "this doctor record is me" (the solo doctor-admin, review round 1, V-I6). Only on a
+    doctor record that has NEVER had a login (review round 3, R3-3): otherwise an admin could unlink the real doctor
+    and take over their identity."""
     if caller.user_id is None:
         raise ApiError(403, "SESSION_REQUIRED", "Only a signed-in person can link themselves to a doctor", None)
     doctor = await get_doctor(db, caller.member_id, doctor_id, for_update=True)
-    if doctor.user_id not in (None, caller.user_id):
-        raise ApiError(409, "DOCTOR_HAS_LOGIN", "This doctor is already linked to someone else", "doctor_id")
-    await refuse_second_doctor_link(db, caller.member_id, caller.user_id, doctor.id)
-    if doctor.user_id is None:
-        doctor.user_id = caller.user_id
-        await db.flush()
-        await record_for(db, caller, action="doctor.login_linked", subject_type="doctor", subject_id=doctor.id,
-                         member_id=caller.member_id, detail={"doctor_id": doctor.id})
+    await link_login(db, caller, doctor, caller.user_id, via="SELF", self_link=True)
     return doctor
+
+
+async def link_login(db: AsyncSession, actor: Any, doctor: Doctor, user_id: uuid.UUID, *, via: str,
+                     self_link: bool) -> None:
+    """★ The ONE place a doctor record gets a login (review round 3). The caller holds the doctor row lock.
+
+    - already this person's: nothing to do;
+    - someone else's: 409 DOCTOR_HAS_LOGIN;
+    - ``self_link`` (link-me, the join form, accepting a held link) only on a record that never had a login:
+      409 DOCTOR_PREVIOUSLY_LINKED — re-linking needs a DOCTOR staff invite to the doctor's own phone;
+    - one doctor per person per clinic: 409 ALREADY_LINKED, also when a concurrent link wins the unique index
+      (the write runs in a savepoint, so the violation becomes a 409, never a 500 — R3-1)."""
+    if doctor.user_id == user_id:
+        return
+    if doctor.user_id is not None:
+        raise ApiError(409, "DOCTOR_HAS_LOGIN", "This doctor is already linked to someone else", "doctor_id")
+    if self_link and doctor.first_login_linked_at is not None:
+        raise ApiError(409, "DOCTOR_PREVIOUSLY_LINKED", "This doctor has had a login before; send a DOCTOR invite "
+                       "to the doctor's own phone to link it again", "doctor_id")
+    await refuse_second_doctor_link(db, doctor.member_id, user_id, doctor.id)
+    doctor_id, member_id = doctor.id, doctor.member_id
+    try:
+        async with db.begin_nested():
+            doctor.user_id = user_id
+            doctor.first_login_linked_at = doctor.first_login_linked_at or datetime.now(timezone.utc)
+            await db.flush()
+    except IntegrityError:
+        raise ApiError(409, "ALREADY_LINKED", "This person is already linked to another doctor in this clinic",
+                       "doctor_id") from None
+    await record_for(db, actor, action="doctor.login_linked", subject_type="doctor", subject_id=doctor_id,
+                     member_id=member_id, detail={"doctor_id": doctor_id, "via": via})
 
 
 async def refuse_second_doctor_link(db: AsyncSession, member_id: uuid.UUID, user_id: uuid.UUID,
@@ -488,14 +538,29 @@ async def refuse_second_doctor_link(db: AsyncSession, member_id: uuid.UUID, user
                        "doctor_id")
 
 
+async def withdraw_held_links(db: AsyncSession, doctor_id: uuid.UUID) -> None:
+    """A join form's "I am this doctor", still waiting for acceptance, is withdrawn (review round 3). Runs BEFORE
+    the doctor row is locked: lock order is membership → doctor everywhere (accepting locks the same way)."""
+    from app.people.models import Membership
+    await db.execute(sa_update(Membership).where(Membership.pending_doctor_id == doctor_id)
+                     .values(pending_doctor_id=None))
+
+
 async def unlink_doctor(db: AsyncSession, caller: Any, member_id: uuid.UUID, doctor_id: uuid.UUID) -> Doctor:
+    await get_doctor(db, member_id, doctor_id)  # 404 for another member's doctor before touching anything
+    await withdraw_held_links(db, doctor_id)
     doctor = await get_doctor(db, member_id, doctor_id, for_update=True)
+    via = "OPERATOR" if getattr(caller, "role", None) == KeyRole.OPERATOR else "ADMIN"
+    await clear_login(db, caller, doctor, via=via)
+    return doctor
+
+
+async def clear_login(db: AsyncSession, actor: Any, doctor: Doctor, *, via: str) -> None:
     if doctor.user_id is not None:
         doctor.user_id = None
         await db.flush()
-        await record_for(db, caller, action="doctor.login_unlinked", subject_type="doctor", subject_id=doctor.id,
-                         member_id=member_id, detail={"doctor_id": doctor.id})
-    return doctor
+        await record_for(db, actor, action="doctor.login_unlinked", subject_type="doctor", subject_id=doctor.id,
+                         member_id=doctor.member_id, detail={"doctor_id": doctor.id, "via": via})
 
 
 #: Who can be "the doctor" of a session (ruling R2-I3): a DOCTOR membership, or an admin who EXPLICITLY linked

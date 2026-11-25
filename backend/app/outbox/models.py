@@ -43,7 +43,9 @@ class OutboxEvent(Base):
         server_default="PENDING",
     )
     attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default=text("0"))
-    available_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_now,
+    #: Stamped by the DATABASE clock (no Python default): the worker compares it with the database's now(), and a
+    #: host-clock stamp looks "in the future" whenever the database VM's clock trails the host (review round 3).
+    available_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False,
                                                    server_default=text("now()"))
     last_error: Mapped[str | None] = mapped_column(String(500), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_now,

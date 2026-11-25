@@ -104,6 +104,7 @@ class Membership(Base):
         Index("uq_memberships_active_operator", "user_id", unique=True,
               postgresql_where=text("revoked_at IS NULL AND role = 'OPERATOR'")),
         Index("ix_memberships_member", "member_id"),
+        Index("ix_memberships_pending_doctor", "pending_doctor_id"),
     )
 
 
