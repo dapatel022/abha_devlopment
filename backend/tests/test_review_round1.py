@@ -242,6 +242,14 @@ APP_ROLE_ALLOWLIST = {
     "order_code_attempts": {"SELECT", "INSERT"},
     "member_webhook_secrets": {"SELECT", "INSERT", "UPDATE"},  # revoked, never deleted
     "webhook_deliveries": {"SELECT", "INSERT", "UPDATE"},      # the delivery log: kept (retention: NB-004)
+    # Plan 04B: results. Values and ABHA agreements are never rewritten (trigger as well); nothing is deleted.
+    "report_files": {"SELECT", "INSERT", "UPDATE"},            # UPDATE: key rotation re-wraps the data key
+    "order_reports": {"SELECT", "INSERT", "UPDATE"},           # UPDATE: superseded by a correction
+    "order_report_tests": {"SELECT", "INSERT", "UPDATE"},      # UPDATE: no longer current
+    "result_values": {"SELECT", "INSERT"},
+    "critical_alerts": {"SELECT", "INSERT", "UPDATE"},         # acknowledged / escalated
+    "abha_agreements": {"SELECT", "INSERT"},
+    "file_links": {"SELECT", "INSERT", "UPDATE"},              # uses counted
 }
 
 

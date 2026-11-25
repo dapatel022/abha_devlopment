@@ -1,0 +1,314 @@
+"""Results (plan 04B): report files, reports and their versions, structured values, critical alerts, the patient's ABHA
+agreement, and short-lived download links.
+
+★ REPORTS ARE ADDITIVE (ruling R4B-5). Each report covers some of the order's tests; the tests of CURRENT reports never
+  overlap (``uq_order_report_tests_current``), so a result that was sent can change only through a CORRECTION — a new
+  report for the same tests, with a reason — and the earlier one stays, marked superseded.
+★ FILES (R4B-2): the object in storage is ciphertext; its data key is wrapped with the PII encryption key
+  (``data_key_encrypted`` + key fingerprints → ``rotate-pii-keys`` re-wraps it). No client filename is stored.
+★ VALUES are FHIR Observation-shaped (LOINC, decimal + comparator or text, unit, reference range, the lab's flag): they
+  render to an R4 DiagnosticReport/Observation bundle later (design §8.1, §10) without translation. Never logged, never
+  in an audit detail, an outbox payload or a webhook.
+★ Nothing is deleted by the service (no DELETE grant). ``result_values`` and ``abha_agreements`` are never rewritten.
+"""
+
+from __future__ import annotations
+
+import enum
+import uuid
+from datetime import datetime
+from decimal import Decimal
+
+from sqlalchemy import (
+    Boolean,
+    CheckConstraint,
+    DateTime,
+    ForeignKey,
+    ForeignKeyConstraint,
+    Index,
+    Integer,
+    Numeric,
+    PrimaryKeyConstraint,
+    SmallInteger,
+    String,
+    Text,
+    UniqueConstraint,
+    text,
+)
+from sqlalchemy import Enum as SAEnum
+from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy.orm import Mapped, mapped_column
+
+from app.db import Base
+from app.orders.states import Door
+
+
+class ReportKind(enum.StrEnum):
+    ORIGINAL = "ORIGINAL"        # tests reported for the first time (a partial report, the rest, or everything)
+    CORRECTION = "CORRECTION"    # replaces one current report, same tests, with a reason (design §4.2b)
+
+
+class CorrectionReason(enum.StrEnum):
+    VALUE_ERROR = "VALUE_ERROR"
+    TRANSCRIPTION_ERROR = "TRANSCRIPTION_ERROR"
+    WRONG_REFERENCE_RANGE = "WRONG_REFERENCE_RANGE"
+    RETESTED = "RETESTED"
+    ADDED_INFORMATION = "ADDED_INFORMATION"
+    OTHER = "OTHER"
+
+
+class ResultFlag(enum.StrEnum):
+    """The LAB's own flag (design §4.2a: the network keeps no thresholds). FHIR v3 ObservationInterpretation codes."""
+    NORMAL = "NORMAL"
+    LOW = "LOW"
+    HIGH = "HIGH"
+    ABNORMAL = "ABNORMAL"
+    CRITICAL = "CRITICAL"
+    CRITICAL_LOW = "CRITICAL_LOW"
+    CRITICAL_HIGH = "CRITICAL_HIGH"
+
+
+#: FHIR R4 Observation.interpretation (v3-ObservationInterpretation) for each flag.
+FHIR_INTERPRETATION = {ResultFlag.NORMAL: "N", ResultFlag.LOW: "L", ResultFlag.HIGH: "H", ResultFlag.ABNORMAL: "A",
+                       ResultFlag.CRITICAL: "AA", ResultFlag.CRITICAL_LOW: "LL", ResultFlag.CRITICAL_HIGH: "HH"}
+CRITICAL_FLAGS = frozenset({ResultFlag.CRITICAL, ResultFlag.CRITICAL_LOW, ResultFlag.CRITICAL_HIGH})
+
+
+class AbhaDecision(enum.StrEnum):
+    AGREED = "AGREED"
+    DECLINED = "DECLINED"
+
+
+class AgreementChannel(enum.StrEnum):
+    PATIENT_LINK = "PATIENT_LINK"   # the patient's result link (+ OTP)
+    FAMILY_APP = "FAMILY_APP"       # plan 05: the family app records it for its user
+
+
+class PublishStatus(enum.StrEnum):
+    WAITING_FOR_ABDM = "WAITING_FOR_ABDM"   # agreed; ABDM is switched off (R-03) — plan 06 publishes these
+    NOT_REQUESTED = "NOT_REQUESTED"         # declined
+
+
+def _id() -> Mapped[uuid.UUID]:
+    return mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4,
+                         server_default=text("gen_random_uuid()"))
+
+
+def _fk(table: str, nullable: bool = False, name: str | None = None) -> Mapped:
+    return mapped_column(UUID(as_uuid=True), ForeignKey(f"{table}.id", ondelete="RESTRICT", name=name),
+                         nullable=nullable)
+
+
+def _db_now() -> Mapped[datetime]:
+    return mapped_column(DateTime(timezone=True), nullable=False, server_default=text("now()"))
+
+
+class ReportFile(Base):
+    """One uploaded PDF (encrypted in storage). Attachable once, by the lab that uploaded it, to the same order."""
+    __tablename__ = "report_files"
+
+    id: Mapped[uuid.UUID] = _id()
+    order_id: Mapped[uuid.UUID] = _fk("orders")
+    lab_member_id: Mapped[uuid.UUID] = _fk("members")
+    object_key: Mapped[str] = mapped_column(String(80), nullable=False, unique=True)
+    size_bytes: Mapped[int] = mapped_column(Integer, nullable=False)
+    #: SHA-256 of the PDF itself (integrity; the plaintext never reaches storage).
+    sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    data_key_encrypted: Mapped[str] = mapped_column(Text, nullable=False)
+    hmac_key_fp: Mapped[str] = mapped_column(String(16), nullable=False)
+    enc_key_fp: Mapped[str] = mapped_column(String(16), nullable=False)
+    uploaded_by_actor_type: Mapped[str] = mapped_column(String(16), nullable=False)
+    uploaded_by: Mapped[str] = mapped_column(String(128), nullable=False)
+    created_at: Mapped[datetime] = _db_now()
+
+    __table_args__ = (CheckConstraint("size_bytes > 0", name="ck_report_files_size"),
+                      Index("ix_report_files_order", "order_id"))
+
+
+class OrderReport(Base):
+    """One report of an order (a version, numbered per order). CURRENT until a correction supersedes it."""
+    __tablename__ = "order_reports"
+
+    id: Mapped[uuid.UUID] = _id()
+    order_id: Mapped[uuid.UUID] = _fk("orders")
+    #: The send (the lab's turn with the order) that produced it — results stay with the send (O-9).
+    send_id: Mapped[uuid.UUID] = _fk("order_sends")
+    lab_member_id: Mapped[uuid.UUID] = _fk("members")
+    version: Mapped[int] = mapped_column(SmallInteger, nullable=False)
+    file_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("report_files.id", ondelete="RESTRICT"),
+                                               nullable=False, unique=True)
+    kind: Mapped[ReportKind] = mapped_column(SAEnum(ReportKind, name="report_kind"), nullable=False)
+    corrects_report_id: Mapped[uuid.UUID | None] = _fk("order_reports", nullable=True)
+    correction_reason: Mapped[CorrectionReason | None] = mapped_column(
+        SAEnum(CorrectionReason, name="report_correction_reason"), nullable=True)
+    #: The lab's own words for the correction (shown to the doctor and the patient; never logged or in a payload).
+    correction_note: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    #: The lab ticked "critical" (design §4.2a) …
+    critical_ticked: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False,
+                                                  server_default=text("false"))
+    #: … or a value is flagged critical by the lab: either way the report is critical.
+    critical: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=text("false"))
+    #: After this report every test on the order was reported (it completed the order, or would have).
+    completes_order: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False,
+                                                  server_default=text("false"))
+    comment: Mapped[str | None] = mapped_column(String(1000), nullable=True)
+    superseded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    superseded_by_report_id: Mapped[uuid.UUID | None] = _fk("order_reports", nullable=True)
+    created_by_actor_type: Mapped[str] = mapped_column(String(16), nullable=False)
+    created_by: Mapped[str] = mapped_column(String(128), nullable=False)
+    door: Mapped[Door] = mapped_column(SAEnum(Door, name="order_door"), nullable=False)
+    created_at: Mapped[datetime] = _db_now()
+
+    __table_args__ = (
+        UniqueConstraint("order_id", "version", name="uq_order_reports_version"),
+        CheckConstraint("version > 0", name="ck_order_reports_version"),
+        CheckConstraint("(kind = 'CORRECTION') = (corrects_report_id IS NOT NULL) AND "
+                        "(kind = 'CORRECTION') = (correction_reason IS NOT NULL) AND "
+                        "(correction_note IS NULL OR kind = 'CORRECTION')", name="ck_order_reports_correction"),
+        CheckConstraint("(superseded_at IS NULL) = (superseded_by_report_id IS NULL)",
+                        name="ck_order_reports_superseded"),
+        CheckConstraint("critical OR NOT critical_ticked", name="ck_order_reports_critical"),
+        Index("uq_order_reports_corrects", "corrects_report_id", unique=True,
+              postgresql_where=text("corrects_report_id IS NOT NULL")),
+        Index("ix_order_reports_order", "order_id", "version"),
+    )
+
+
+class OrderReportTest(Base):
+    """Which of the order's tests a report covers. ``current`` falls to false when the report is superseded."""
+    __tablename__ = "order_report_tests"
+
+    report_id: Mapped[uuid.UUID] = _fk("order_reports")
+    order_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    test_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    current: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default=text("true"))
+
+    __table_args__ = (
+        PrimaryKeyConstraint("report_id", "test_id", name="pk_order_report_tests"),
+        #: Only a test that is ON the order can be reported.
+        ForeignKeyConstraint(["order_id", "test_id"], ["order_items.order_id", "order_items.test_id"],
+                             name="fk_order_report_tests_item", ondelete="RESTRICT"),
+        #: One CURRENT report per test: a reported result changes only by a correction (R4B-5).
+        Index("uq_order_report_tests_current", "order_id", "test_id", unique=True,
+              postgresql_where=text("current")),
+    )
+
+
+class ResultValue(Base):
+    """One structured value of a report (FHIR Observation-shaped). Never rewritten."""
+    __tablename__ = "result_values"
+
+    id: Mapped[uuid.UUID] = _id()
+    report_id: Mapped[uuid.UUID] = _fk("order_reports")
+    #: The ordered test (or panel) this value belongs to — one of the report's covered tests.
+    covered_test_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    #: The catalogue entry reported: the covered test itself or a component of the covered panel.
+    test_id: Mapped[uuid.UUID] = _fk("catalogue_tests")
+    position: Mapped[int] = mapped_column(SmallInteger, nullable=False)
+    #: A component the catalogue does not list separately (e.g. "Neutrophils" in a CBC).
+    analyte: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    #: The lab's LOINC for an analyte, else the catalogue's (verified) code; NULL when neither exists.
+    loinc_code: Mapped[str | None] = mapped_column(String(10), nullable=True)
+    value_quantity: Mapped[Decimal | None] = mapped_column(Numeric, nullable=True)
+    comparator: Mapped[str | None] = mapped_column(String(2), nullable=True)
+    value_text: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    unit: Mapped[str | None] = mapped_column(String(30), nullable=True)
+    reference_low: Mapped[Decimal | None] = mapped_column(Numeric, nullable=True)
+    reference_high: Mapped[Decimal | None] = mapped_column(Numeric, nullable=True)
+    reference_text: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    flag: Mapped[ResultFlag | None] = mapped_column(SAEnum(ResultFlag, name="result_flag"), nullable=True)
+    comment: Mapped[str | None] = mapped_column(String(500), nullable=True)
+
+    __table_args__ = (
+        ForeignKeyConstraint(["report_id", "covered_test_id"], ["order_report_tests.report_id",
+                                                                 "order_report_tests.test_id"],
+                             name="fk_result_values_covered", ondelete="RESTRICT"),
+        UniqueConstraint("report_id", "position", name="uq_result_values_position"),
+        CheckConstraint("(value_quantity IS NULL) <> (value_text IS NULL)", name="ck_result_values_one_value"),
+        CheckConstraint("comparator IS NULL OR (value_quantity IS NOT NULL AND comparator IN ('<', '<=', '>', '>='))",
+                        name="ck_result_values_comparator"),
+        CheckConstraint("reference_low IS NULL OR reference_high IS NULL OR reference_low <= reference_high",
+                        name="ck_result_values_range"),
+        CheckConstraint("loinc_code IS NULL OR loinc_code ~ '^[0-9]{1,7}-[0-9]$'", name="ck_result_values_loinc"),
+    )
+
+
+class CriticalAlert(Base):
+    """A critical report of a doctor's order (design §4.2a): who was paged, when it is due to escalate, who
+    acknowledged. Family orders (no doctor) have none (R4B-15)."""
+    __tablename__ = "critical_alerts"
+
+    id: Mapped[uuid.UUID] = _id()
+    order_id: Mapped[uuid.UUID] = _fk("orders")
+    report_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("order_reports.id",
+                                                                                ondelete="RESTRICT"),
+                                                 nullable=False, unique=True)
+    doctor_id: Mapped[uuid.UUID | None] = _fk("doctors", nullable=True)
+    raised_at: Mapped[datetime] = _db_now()
+    #: DATABASE clock: raise + CRITICAL_ESCALATE_AFTER_MINUTES, or the raise itself when nothing reached the doctor.
+    escalate_due_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    #: Whether a text went to the doctor's own phone (a login with a phone).
+    doctor_texted: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=text("false"))
+    escalated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    admins_texted: Mapped[int] = mapped_column(SmallInteger, nullable=False, default=0, server_default=text("0"))
+    acknowledged_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    acknowledged_by_actor_type: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    acknowledged_by: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    #: DOCTOR (the ordering doctor), CLINIC_ADMIN, or API_KEY (the clinic's key or its EHR, with X-Actor-Id).
+    acknowledged_role: Mapped[str | None] = mapped_column(String(16), nullable=True)
+
+    __table_args__ = (
+        CheckConstraint("(acknowledged_at IS NULL) = (acknowledged_by IS NULL) AND "
+                        "(acknowledged_at IS NULL) = (acknowledged_role IS NULL)", name="ck_critical_alerts_ack"),
+        CheckConstraint("acknowledged_role IS NULL OR acknowledged_role IN ('DOCTOR', 'CLINIC_ADMIN', 'API_KEY')",
+                        name="ck_critical_alerts_role"),
+        Index("ix_critical_alerts_order", "order_id"),
+        Index("ix_critical_alerts_due", "escalate_due_at",
+              postgresql_where=text("acknowledged_at IS NULL AND escalated_at IS NULL")),
+    )
+
+
+class AbhaAgreement(Base):
+    """The patient's answer to "Add this report to your ABHA record?" for one order (design §8.2). Append-only: a
+    change of mind is a new row; the latest wins."""
+    __tablename__ = "abha_agreements"
+
+    id: Mapped[uuid.UUID] = _id()
+    order_id: Mapped[uuid.UUID] = _fk("orders")
+    decision: Mapped[AbhaDecision] = mapped_column(SAEnum(AbhaDecision, name="abha_decision"), nullable=False)
+    channel: Mapped[AgreementChannel] = mapped_column(SAEnum(AgreementChannel, name="abha_agreement_channel"),
+                                                      nullable=False)
+    patient_link_id: Mapped[uuid.UUID | None] = _fk("patient_links", nullable=True)
+    patient_session_id: Mapped[uuid.UUID | None] = _fk("patient_sessions", nullable=True)
+    publish_status: Mapped[PublishStatus] = mapped_column(SAEnum(PublishStatus, name="abha_publish_status"),
+                                                          nullable=False)
+    recorded_at: Mapped[datetime] = _db_now()
+
+    __table_args__ = (
+        CheckConstraint("(decision = 'AGREED') = (publish_status = 'WAITING_FOR_ABDM')",
+                        name="ck_abha_agreements_status"),
+        Index("ix_abha_agreements_order", "order_id", "recorded_at"),
+    )
+
+
+class FileLink(Base):
+    """A short-lived download link (ruling R4B-3): issued after authorisation to one credential for one file."""
+    __tablename__ = "file_links"
+
+    id: Mapped[uuid.UUID] = _id()
+    file_id: Mapped[uuid.UUID] = _fk("report_files")
+    report_id: Mapped[uuid.UUID] = _fk("order_reports")
+    order_id: Mapped[uuid.UUID] = _fk("orders")
+    token_hash: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
+    #: DATABASE clock (now() + REPORT_LINK_TTL_SECONDS).
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    issued_to_actor_type: Mapped[str] = mapped_column(String(16), nullable=False)
+    issued_to: Mapped[str] = mapped_column(String(128), nullable=False)
+    issued_key_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    issued_member_id: Mapped[uuid.UUID | None] = _fk("members", nullable=True)
+    patient_session_id: Mapped[uuid.UUID | None] = _fk("patient_sessions", nullable=True)
+    uses: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default=text("0"))
+    last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = _db_now()
+
+    __table_args__ = (Index("ix_file_links_file", "file_id"),)

@@ -41,6 +41,13 @@ class MessageTemplate(enum.StrEnum):
     ORDER_RECOLLECTION = "ORDER_RECOLLECTION"  # the lab must take the sample again (round 1, I3b)
     ORDER_STALLED = "ORDER_STALLED"            # accepted, nothing happened yet (round 1, I3c)
     ORDER_PAUSED = "ORDER_PAUSED"              # the sender cannot send now: "contact your clinic" (round 2, O-3)
+    # ---- plan 04B: results
+    RESULT_READY = "RESULT_READY"              # your results (or some of them) are ready (RESULT link)
+    RESULT_CORRECTED = "RESULT_CORRECTED"      # the lab corrected your report (RESULT link)
+    RESULT_OVERDUE = "RESULT_OVERDUE"          # taking longer than expected (no link)
+    CRITICAL_RESULT_DOCTOR = "CRITICAL_RESULT_DOCTOR"          # to the ordering doctor's own phone (no patient data)
+    CRITICAL_RESULT_ESCALATION = "CRITICAL_RESULT_ESCALATION"  # to the clinic's admins after the window
+    CRITICAL_RESULT_PATIENT = "CRITICAL_RESULT_PATIENT"        # family orders: "contact a doctor today" + lab phone
 
 
 class MessageStatus(enum.StrEnum):

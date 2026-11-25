@@ -7,7 +7,8 @@
   the same transaction: two events, one request.
 ★ A patient who moves an order away from a lab that has not accepted it yet (or a lab that became unavailable) goes
   SENT → AWAITING_PATIENT_CHOICE → SENT: the old lab is told it lost the order, the new one receives it.
-★ Plan 04B drives SAMPLE_COLLECTED/IN_TESTING → REPORT_READY → COMPLETED through ``service.transition`` (the hook).
+★ Plan 04B drives SAMPLE_COLLECTED/IN_TESTING → REPORT_READY → COMPLETED through ``service.transition`` (the hook):
+  a partial report → REPORT_READY, every test reported → COMPLETED (``app/results/service.py``).
 """
 
 from __future__ import annotations
@@ -68,6 +69,10 @@ CANCELLABLE = frozenset(s for s, targets in TRANSITIONS.items() if S.CANCELLED i
 TERMINAL = frozenset(s for s, targets in TRANSITIONS.items() if not targets)
 #: Waiting for the patient (reminder and expiry timers apply).
 AWAITING = frozenset({S.AWAITING_PATIENT_CHOICE, S.AWAITING_PATIENT_CONFIRMATION})
+#: Plan 04B: the lab may report (or correct) results in these states.
+REPORTABLE = frozenset({S.SAMPLE_COLLECTED, S.IN_TESTING, S.REPORT_READY})
+#: Results exist (a RESULT link opens only these).
+WITH_RESULTS = frozenset({S.REPORT_READY, S.COMPLETED})
 #: The order is at a lab (it has a current lab, a chooser and a send).
 AT_LAB = frozenset({S.SENT, S.ACCEPTED, S.SAMPLE_COLLECTED, S.IN_TESTING, S.REPORT_READY, S.COMPLETED})
 #: The patient may still choose or change the lab (a lab that has not accepted can be left).
@@ -155,7 +160,15 @@ class EventKind(enum.StrEnum):
     REMINDER_SENT = "REMINDER_SENT"
     NOT_ACCEPTED_ALERT = "NOT_ACCEPTED_ALERT"
     CODE_ISSUED = "CODE_ISSUED"
-    STALL_ALERT = "STALL_ALERT"  # round 1, I3(c): accepted, no progress
+    STALL_ALERT = "STALL_ALERT"  # round 1, I3(c): accepted, no progress; plan 04B: sample taken, no full report
+    # ---- plan 04B: results (status unchanged by these; a report that changes the status ALSO writes STATUS_CHANGED)
+    REPORT_ADDED = "REPORT_ADDED"
+    REPORT_CORRECTED = "REPORT_CORRECTED"
+    CRITICAL_RESULT = "CRITICAL_RESULT"
+    CRITICAL_ACKNOWLEDGED = "CRITICAL_ACKNOWLEDGED"
+    CRITICAL_ESCALATED = "CRITICAL_ESCALATED"
+    #: A new sample for the PENDING tests after a partial report (ruling R4B-7): REPORT_READY stays.
+    RECOLLECTION_REQUESTED = "RECOLLECTION_REQUESTED"
 
 
 class EventReason(enum.StrEnum):
@@ -170,6 +183,7 @@ class EventReason(enum.StrEnum):
     LAB_RELEASED = "LAB_RELEASED"                # round 1, I3(a)
     RECOLLECTION_NEEDED = "RECOLLECTION_NEEDED"  # round 1, I3(b)
     LAB_DID_NOT_RESPOND = "LAB_DID_NOT_RESPOND"  # round 1: SENT and ignored past ORDER_SENT_RETURN_AFTER_HOURS
+    NO_REPORT_IN_TIME = "NO_REPORT_IN_TIME"      # plan 04B: sample taken, no complete report in time (R4B-12)
 
 
 class SendEnd(enum.StrEnum):
@@ -208,6 +222,10 @@ class Attention(enum.StrEnum):
     LAB_DID_NOT_RESPOND = "LAB_DID_NOT_RESPOND"
     #: Round 2: the worker failed to handle this order's timer TIMER_MAX_FAILURES times; retried on a backoff.
     TIMER_FAILED = "TIMER_FAILED"
+    # ---- plan 04B
+    CRITICAL_RESULT = "CRITICAL_RESULT"    # a critical result not yet acknowledged (the alert row is the truth)
+    REPORT_OVERDUE = "REPORT_OVERDUE"      # sample taken, no complete report in time
+    REPORT_CORRECTED = "REPORT_CORRECTED"  # the lab corrected a report: look at the new version
 
 
 class ReleaseReason(enum.StrEnum):

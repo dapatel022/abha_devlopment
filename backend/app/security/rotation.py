@@ -68,6 +68,8 @@ PROTECTED_TABLES: tuple[ProtectedTable, ...] = (
     ProtectedTable("patients", (ProtectedValue("abha", "abha"),)),
     # Plan 04A: webhook signing secrets (encrypted only: we sign with them).
     ProtectedTable("member_webhook_secrets", (), encrypted_only=("secret_encrypted",)),
+    # Plan 04B: each report file's data key (wrapped with the PII encryption key; re-wrapping never touches the object).
+    ProtectedTable("report_files", (), encrypted_only=("data_key_encrypted",)),
 )
 
 

@@ -14,6 +14,7 @@ append-only order history, and the patient's link and short session.
 
 from __future__ import annotations
 
+import enum
 import uuid
 from datetime import date, datetime, timezone
 
@@ -341,6 +342,10 @@ class OrderEvent(Base):
         nullable=True)
     #: The lab this event concerns (the lab of ``send_id``), for scoping and webhooks.
     lab_member_id: Mapped[uuid.UUID | None] = _member_fk(nullable=True)
+    #: Plan 04B: the report a result event is about (added, corrected, critical; and the status change it caused).
+    report_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("order_reports.id", ondelete="RESTRICT", name="fk_order_events_report",
+                                       use_alter=True), nullable=True)
     actor_type: Mapped[str] = mapped_column(String(16), nullable=False)
     actor: Mapped[str | None] = mapped_column(String(128), nullable=True)
     actor_member_id: Mapped[uuid.UUID | None] = _member_fk(nullable=True)
@@ -356,6 +361,12 @@ class OrderEvent(Base):
     )
 
 
+class LinkPurpose(enum.StrEnum):
+    """Plan 04B (ruling R4B-10): what a patient link is for. One live link per order, whatever its purpose."""
+    CHOICE = "CHOICE"    # choose / confirm / see or cancel the order (plan 04A)
+    RESULT = "RESULT"    # see and download the results, answer the ABHA question (plan 04B)
+
+
 class PatientLink(Base):
     """A link sent to the order's phone. It opens ONE order, and only after an OTP to that phone (design §7.4–7.5).
     Only the SHA-256 of the token is stored; the newest link of an order revokes the older ones."""
@@ -364,6 +375,8 @@ class PatientLink(Base):
     id: Mapped[uuid.UUID] = _id()
     order_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("orders.id", ondelete="RESTRICT"),
                                                 nullable=False)
+    purpose: Mapped[LinkPurpose] = mapped_column(SAEnum(LinkPurpose, name="patient_link_purpose"), nullable=False,
+                                                 default=LinkPurpose.CHOICE, server_default="CHOICE")
     token_hash: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
