@@ -364,3 +364,18 @@ class PincodesLoadedDetail(Payload):
 
 
 register_audit("pincodes.loaded", PincodesLoadedDetail)
+
+
+class ShortlistAddedDetail(Payload):
+    entry_id: uuid.UUID
+    doctor_id: uuid.UUID
+    lab_member_id: uuid.UUID
+
+
+class ShortlistRemovedDetail(Payload):
+    entry_id: uuid.UUID
+    doctor_id: uuid.UUID
+
+
+register_audit("shortlist.added", ShortlistAddedDetail)
+register_audit("shortlist.removed", ShortlistRemovedDetail)

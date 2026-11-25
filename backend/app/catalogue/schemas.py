@@ -147,3 +147,35 @@ class LabListOut(BaseModel):
     sort: str
     radius_km: float
     tests: list[str]
+
+
+# ---------------------------------------------------------------- the doctor's shortlist
+
+class ShortlistAdd(_In):
+    lab_id: uuid.UUID
+    #: For API keys: the clinic's key names its doctor; an EHR/EMR app names the clinic and the doctor.
+    doctor_id: uuid.UUID | None = None
+    clinic_id: uuid.UUID | None = None
+
+
+class ShortlistEntryOut(BaseModel):
+    id: uuid.UUID
+    lab_id: uuid.UUID
+    doctor_id: uuid.UUID
+    clinic_id: uuid.UUID
+    added_at: datetime
+
+
+class ShortlistItem(ShortlistEntryOut):
+    name: str
+    #: Computed now (design §7.3 + priced tests). A shortlisted lab that cannot receive is simply not in the list.
+    can_receive_orders: bool
+
+
+class ShortlistPage(BaseModel):
+    items: list[ShortlistItem]
+
+
+class ShortlistRemoved(BaseModel):
+    lab_id: uuid.UUID
+    removed: bool

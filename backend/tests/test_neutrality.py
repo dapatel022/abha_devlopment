@@ -1,0 +1,274 @@
+"""Plan 03 task 6: NEUTRALITY (design §5, anti-goal 1). "A test asserts that changing a lab's plan, order count or any
+member attribute other than location, price and tests offered never changes its position."
+
+How: property-style. For several random seeds, generate many receivable labs around a patient, take the list order
+(both sorts), then change EVERY other attribute of the labs — every column of ``members``, related rows (nominations,
+keys, staff, evidence, audit/outbox volume as a stand-in for order count until plan 04 adds orders, shortlists, offers
+for other tests) — and assert the order never moves. A guard fails when ``members`` gains a column nobody classified
+(plan 07's lab plan, for example), and the ORDER BY is checked statically.
+"""
+
+from __future__ import annotations
+
+import json
+import random
+import uuid
+from datetime import datetime, timedelta, timezone
+
+import pytest
+from sqlalchemy import text
+
+from tests.catalogue_helpers import load_seed
+
+PATIENT = (12.927111, 77.626605)  # Koramangala seed centroid
+CODES = ("CBC", "HBA1C", "LIPID")
+
+#: The ONLY members columns allowed to influence position (design §5: location).
+POSITION_INPUTS = {"latitude", "longitude"}
+#: Decide presence (design §7.3), never position — tested by test_ineligible_labs_are_absent.
+PRESENCE_INPUTS = {"kind", "verification_status", "channel_confirmed_at", "accepting_orders", "suspended_at",
+                   "suspension_reason", "reverification_required_at"}
+#: The tie-break input: a random UUID given at creation, which nobody chooses or buys.
+TIEBREAK = {"id"}
+#: Must be NULL on a lab (database check ck_members_app_fields): cannot vary for a lab at all.
+APP_ONLY = {"app_kind", "webhook_url", "abdm_client_id", "pending_webhook_url", "pending_abdm_client_id"}
+#: Everything else: varied below and proven NOT to move a lab.
+CONTACT = {"contact_channel", "contact_phone_digest", "contact_phone_encrypted", "contact_phone_mask",
+           "contact_email_digest", "contact_email_encrypted", "contact_email_mask", "hmac_key_fp", "enc_key_fp"}
+
+
+def _ts(rng):
+    return datetime(2020, 1, 1, tzinfo=timezone.utc) + timedelta(seconds=rng.randrange(0, 200_000_000))
+
+
+#: column → SQL fragment and a value generator. Each must produce a different, valid value.
+MUTATIONS = {
+    "legal_name": ("legal_name = :v", lambda rng: f"{rng.choice(['AAA', 'Zzz', '0 First', 'Ω'])} Lab {rng.random()}"),
+    "verified_at": ("verified_at = :v", _ts),
+    "verified_by": ("verified_by = :v", lambda rng: f"ops:{rng.randrange(10**6)}"),
+    "verification_note": ("verification_note = :v", lambda rng: f"note {rng.random()}"),
+    "contact_changed_at": ("contact_changed_at = :v", _ts),
+    "reverification_fields": ("reverification_fields = CAST(:v AS jsonb)",
+                              lambda rng: json.dumps(rng.sample(["legal_name", "pincode", "nabl_number"], 2))),
+    "profile_version": ("profile_version = :v", lambda rng: rng.randrange(1, 10_000)),
+    "address_line1": ("address_line1 = :v", lambda rng: f"{rng.randrange(1, 999)} Some Road"),
+    "address_line2": ("address_line2 = :v", lambda rng: f"Block {rng.randrange(1, 99)}"),
+    "city": ("city = :v", lambda rng: rng.choice(["Mumbai", "Agra", "Zirakpur"])),
+    "district": ("district = :v", lambda rng: rng.choice(["North", "South", "Zeta"])),
+    "state": ("state = :v", lambda rng: rng.choice(["MH", "DL", "TN"])),
+    "pincode": ("pincode = :v", lambda rng: str(rng.randrange(110001, 855117))),
+    "hfr_id": ("hfr_id = :v", lambda rng: f"IN{rng.randrange(10**9, 10**10)}"),
+    "ce_registration_number": ("ce_registration_number = :v", lambda rng: f"CE/{rng.randrange(10**6)}"),
+    "ce_registration_state": ("ce_registration_state = :v", lambda rng: rng.choice(["KA", "MH", "UP"])),
+    "opening_hours": ("opening_hours = CAST(:v AS jsonb)", lambda rng: json.dumps(
+        [{"day": rng.choice(["MON", "SUN"]), "opens": "00:00", "closes": "23:59"}])),
+    "nabl_number": ("nabl_number = :v", lambda rng: f"MC-{rng.randrange(10**5)}"),
+    # "Accredited" is SHOWN (only from the operator's check) but must never move a lab.
+    "nabl_verified_at": ("nabl_verified_at = :v", _ts),
+    "accepting_orders_changed_at": ("accepting_orders_changed_at = :v", _ts),
+    "created_at": ("created_at = :v", _ts),  # joining first (or last) buys nothing
+    "updated_at": ("updated_at = :v", _ts),
+}
+
+
+def _contact(rng):
+    return {"digest": uuid.UUID(int=rng.getrandbits(128)).hex * 2, "mask": f"XXXXXX{rng.randrange(1000, 9999)}"}
+
+
+async def _members_columns(owner_conn) -> set[str]:
+    return set((await owner_conn.execute(text(
+        "SELECT column_name FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'members'"
+    ))).scalars())
+
+
+async def test_members_columns_are_all_classified(owner_conn):
+    """A new members column (e.g. plan 07's plan) fails here until someone decides — and proves — it cannot move a
+    lab in the list."""
+    classified = (POSITION_INPUTS | PRESENCE_INPUTS | TIEBREAK | APP_ONLY | CONTACT | set(MUTATIONS)
+                  | {"nominated_by_member_id"})
+    assert await _members_columns(owner_conn) == classified
+
+
+# ---------------------------------------------------------------- generated labs
+
+
+async def _generate(owner_conn, rng: random.Random, n: int) -> list[uuid.UUID]:
+    tests = dict((await owner_conn.execute(text(
+        "SELECT code, id FROM catalogue_tests WHERE code IN ('CBC','HBA1C','LIPID','TSH','VITD')"))).all())
+    ids = []
+    for i in range(n):
+        lat = PATIENT[0] + rng.uniform(-0.15, 0.15)
+        lon = PATIENT[1] + rng.uniform(-0.15, 0.15)
+        # Some labs share a location and a price exactly, so the tie-break is exercised too.
+        if i % 7 == 3 and ids:
+            lat, lon = PATIENT[0] + 0.01, PATIENT[1] + 0.01
+        lab_id = (await owner_conn.execute(text(
+            "INSERT INTO members (kind, legal_name, verification_status, channel_confirmed_at, accepting_orders, "
+            "latitude, longitude, address_line1, city, state, pincode, ce_registration_number, ce_registration_state, "
+            "opening_hours) VALUES ('LAB', :name, 'APPROVED', now(), true, :lat, :lon, '1 Road', 'Bengaluru', 'KA', "
+            "'560034', 'CE/1', 'KA', CAST(:hours AS jsonb)) RETURNING id"),
+            {"name": f"Generated {i} – TEST ONLY", "lat": round(lat, 6), "lon": round(lon, 6),
+             "hours": json.dumps([{"day": "MON", "opens": "08:00", "closes": "20:00"}])})).scalar_one()
+        ids.append(lab_id)
+        offered = list(CODES) if rng.random() < 0.85 else rng.sample(CODES, 2)  # some lack a test → absent
+        for code in offered:
+            paise = 50_000 if i % 7 == 3 else rng.randrange(10_000, 200_000, 500)
+            await owner_conn.execute(text("INSERT INTO lab_test_offers (lab_member_id, test_id, price_paise) "
+                                          "VALUES (:l, :t, :p)"), {"l": lab_id, "t": tests[code], "p": paise})
+    return ids
+
+
+async def _order(sort: str) -> list[uuid.UUID]:
+    from app.catalogue import lab_list as ll
+    from app.db import SessionLocal
+    async with SessionLocal() as s:
+        tests = await ll.resolve_codes(s, list(CODES))
+        query = ll.ListQuery(test_ids=tuple(t.id for t in tests), codes=CODES, latitude=PATIENT[0],
+                             longitude=PATIENT[1], sort=sort, radius_km=25.0, limit=50, offset=0)
+        items, total = await ll.run(s, query)
+        assert total == len(items)
+        return [i["lab_id"] for i in items]
+
+
+async def _orders() -> dict[str, list[uuid.UUID]]:
+    return {"distance": await _order("distance"), "price": await _order("price")}
+
+
+@pytest.mark.parametrize("seed", [11, 23, 37])
+async def test_neutrality_property_members_columns(owner_conn, seed):
+    await load_seed()
+    rng = random.Random(seed)
+    labs = await _generate(owner_conn, rng, 40)
+    baseline = await _orders()
+    assert len(baseline["distance"]) >= 25 and sorted(baseline["distance"]) == sorted(baseline["price"])
+    for column, (assignment, value) in MUTATIONS.items():
+        for lab_id in rng.sample(labs, 12):
+            await owner_conn.execute(text(f"UPDATE members SET {assignment} WHERE id = :id"),
+                                     {"v": value(rng), "id": lab_id})
+        assert await _orders() == baseline, f"changing {column} moved a lab"
+    for lab_id in rng.sample(labs, 12):
+        c = _contact(rng)
+        await owner_conn.execute(text(
+            "UPDATE members SET contact_channel = 'SMS', contact_phone_digest = :d, contact_phone_encrypted = 'x', "
+            "contact_phone_mask = :m, hmac_key_fp = 'fp1', enc_key_fp = 'fp2' WHERE id = :id"),
+            {"d": c["digest"], "m": c["mask"], "id": lab_id})
+    assert await _orders() == baseline, "changing the contact moved a lab"
+    # Who nominated a lab (members.nominated_by_member_id): another lab, or a clinic.
+    clinic = (await owner_conn.execute(text(
+        "INSERT INTO members (kind, legal_name) VALUES ('CLINIC', 'Nominating Clinic – TEST ONLY') RETURNING id"
+    ))).scalar_one()
+    for lab_id in rng.sample(labs, 15):
+        await owner_conn.execute(text("UPDATE members SET nominated_by_member_id = :n WHERE id = :id"),
+                                 {"n": rng.choice([clinic, labs[0]]), "id": lab_id})
+    assert await _orders() == baseline, "who nominated a lab moved it"
+
+
+async def test_neutrality_property_related_rows(owner_conn):
+    from app.audit.service import AuditService
+    from app.auth.models import generate_api_key
+    from app.db import SessionLocal
+    await load_seed()
+    rng = random.Random(5)
+    labs = await _generate(owner_conn, rng, 30)
+    baseline = await _orders()
+    chosen = rng.sample(labs, 10)
+    clinic = (await owner_conn.execute(text(
+        "INSERT INTO members (kind, legal_name, verification_status) VALUES ('CLINIC', 'Clinic – TEST ONLY', "
+        "'APPROVED') RETURNING id"))).scalar_one()
+    doctor = (await owner_conn.execute(text(
+        "INSERT INTO doctors (member_id, full_name, council, registration_number, verification_status) "
+        "VALUES (:m, 'Dr. Test Rao', 'NMC', 'R/1', 'APPROVED') RETURNING id"), {"m": clinic})).scalar_one()
+    for lab_id in chosen:
+        # nominations recorded on invites (member_invites.nominated_by_member_id)
+        await owner_conn.execute(text(
+            "INSERT INTO member_invites (purpose, member_id, token_hash, channel, destination_digest, "
+            "destination_encrypted, destination_mask, hmac_key_fp, enc_key_fp, invited_by_actor_type, expires_at, "
+            "nominated_by_member_id) VALUES ('MEMBER_JOIN', :l, :h, 'SMS', :h, 'x', 'XXXXXX0000', 'fp', 'fp', "
+            "'API_KEY', now() + interval '1 day', :n)"), {"l": lab_id, "h": uuid.uuid4().hex * 2, "n": clinic})
+        # many API keys, staff, evidence
+        for _ in range(rng.randrange(1, 6)):
+            _raw, prefix, digest = generate_api_key()
+            await owner_conn.execute(text("INSERT INTO api_keys (role, member_id, name, key_prefix, key_hash) "
+                                          "VALUES ('MEMBER', :m, 'k', :p, :h)"), {"m": lab_id, "p": prefix, "h": digest})
+        await owner_conn.execute(text(
+            "INSERT INTO member_evidence (member_id, kind, document_name, content_type, size_bytes, source, "
+            "added_by_actor_type, added_by) VALUES (:m, 'NABL_CERTIFICATE', 'cert.pdf', 'application/pdf', 1, "
+            "'MEMBER', 'API_KEY', 'x')"), {"m": lab_id})
+        # offers for tests NOT asked for, at extreme prices, with lab codes and old timestamps
+        for code in ("TSH", "VITD"):
+            await owner_conn.execute(text(
+                "INSERT INTO lab_test_offers (lab_member_id, test_id, price_paise, lab_code, created_at, updated_at) "
+                "SELECT :l, id, :p, :c, now() - interval '900 days', now() - interval '900 days' "
+                "FROM catalogue_tests WHERE code = :code"),
+                {"l": lab_id, "p": rng.choice([1, 10_000_000]), "c": f"X{rng.randrange(10**6)}", "code": code})
+        # the doctor's shortlist (marks only)
+        await owner_conn.execute(text(
+            "INSERT INTO doctor_lab_shortlist (clinic_member_id, doctor_id, lab_member_id, added_by_actor_type, "
+            "added_by) VALUES (:c, :d, :l, 'API_KEY', 'x')"), {"c": clinic, "d": doctor, "l": lab_id})
+    # "order count" stand-in until plan 04 adds orders: heavy audit and outbox activity for a few labs.
+    async with SessionLocal() as s:
+        for lab_id in chosen[:3]:
+            for _ in range(40):
+                await AuditService(s).record(actor_key_id=None, actor_type="CLI", actor_user_id="ops:test",
+                                             action="member.unsuspended", subject_type="member",
+                                             subject_id=str(lab_id), member_id=lab_id, detail={})
+        await s.commit()
+    # lab codes and timestamps on the REQUESTED offers
+    await owner_conn.execute(text(
+        "UPDATE lab_test_offers SET lab_code = 'L' || substr(md5(random()::text), 1, 8), "
+        "created_at = now() - interval '5 years', updated_at = now() WHERE lab_member_id = ANY(:ids)"),
+        {"ids": chosen})
+    assert await _orders() == baseline
+
+
+async def test_order_by_uses_only_location_price_and_tiebreak():
+    """Static check: every column the ORDER BY reads is a lab's location, its id (tie-break hash) or the price sum."""
+    from sqlalchemy.sql import visitors
+
+    from app.catalogue import lab_list as ll
+    for sort in ("distance", "price"):
+        q = ll.ListQuery(test_ids=(uuid.uuid4(),), codes=("CBC",), latitude=12.9, longitude=77.6, sort=sort,
+                         radius_km=25.0, limit=20, offset=0)
+        statement = ll.ordered_statement(q)
+        columns = set()
+        for clause in statement._order_by_clauses:
+            for element in visitors.iterate(clause):
+                table = getattr(element, "table", None)
+                if table is not None and hasattr(element, "name"):
+                    columns.add(f"{getattr(table, 'name', '?')}.{element.name}")
+        assert columns == {"members.latitude", "members.longitude", "members.id", "offers.total_paise"}, columns
+
+
+# ---------------------------------------------------------------- presence
+
+
+async def test_ineligible_labs_are_absent(client, make_member_key, owner_conn, operator_key):
+    from tests.catalogue_helpers import price, receivable_lab
+    await load_seed()
+    good = await receivable_lab(make_member_key, owner_conn, name="Good – TEST ONLY")
+    defects = {
+        "suspended": "UPDATE members SET suspended_at = now(), suspension_reason = 'COMPLAINT' WHERE id = :i",
+        "not_accepting": "UPDATE members SET accepting_orders = false WHERE id = :i",
+        "reverification": "UPDATE members SET reverification_required_at = now() WHERE id = :i",
+        "unconfirmed_channel": "UPDATE members SET channel_confirmed_at = NULL WHERE id = :i",
+        "pending": "UPDATE members SET verification_status = 'PENDING' WHERE id = :i",
+        "rejected": "UPDATE members SET verification_status = 'REJECTED' WHERE id = :i",
+        "no_location": "UPDATE members SET latitude = NULL, longitude = NULL WHERE id = :i",
+        "outside_radius": "UPDATE members SET latitude = 18.94, longitude = 72.84 WHERE id = :i",
+        "all_offers_withdrawn": "UPDATE lab_test_offers SET withdrawn_at = now() WHERE lab_member_id = :i",
+        "one_offer_withdrawn": "UPDATE lab_test_offers SET withdrawn_at = now() WHERE lab_member_id = :i AND "
+                               "test_id = (SELECT id FROM catalogue_tests WHERE code = 'LIPID')",
+        "missing_one_test": "UPDATE lab_test_offers SET test_id = (SELECT id FROM catalogue_tests WHERE code = 'TSH') "
+                            "WHERE lab_member_id = :i AND test_id = (SELECT id FROM catalogue_tests WHERE code = "
+                            "'LIPID')",
+    }
+    labs = {}
+    for name in ["good", *defects]:
+        lab = good if name == "good" else await receivable_lab(make_member_key, owner_conn, name=f"{name} – TEST ONLY")
+        for code in CODES:
+            await price(client, lab, code, 10_000)
+        labs[name] = lab
+    for name, sql in defects.items():
+        await owner_conn.execute(text(sql), {"i": labs[name].member_id})
+    present = set(await _order("distance")) | set(await _order("price"))
+    assert present == {labs["good"].member_id}

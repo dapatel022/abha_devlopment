@@ -162,3 +162,31 @@ class PincodeCentroid(Base):
         CheckConstraint("office_count >= 1", name="ck_pincode_centroids_offices"),
         CheckConstraint("source IN ('DOP')", name="ck_pincode_centroids_source"),
     )
+
+
+class DoctorLabShortlist(Base):
+    """A doctor's personal list of labs they trust (design §5). MARKS entries in the lab list; never orders them."""
+    __tablename__ = "doctor_lab_shortlist"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4,
+                                          server_default=text("gen_random_uuid()"))
+    clinic_member_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("members.id", ondelete="RESTRICT"), nullable=False)
+    doctor_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("doctors.id", ondelete="RESTRICT"),
+                                                 nullable=False)
+    lab_member_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("members.id", ondelete="RESTRICT"), nullable=False)
+    added_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_now,
+                                               server_default=text("now()"))
+    added_by_actor_type: Mapped[str] = mapped_column(String(16), nullable=False)
+    added_by: Mapped[str] = mapped_column(String(128), nullable=False)
+    removed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    removed_by: Mapped[str | None] = mapped_column(String(128), nullable=True)
+
+    __table_args__ = (
+        CheckConstraint("clinic_member_id <> lab_member_id", name="ck_doctor_lab_shortlist_distinct"),
+        CheckConstraint("(removed_at IS NULL) = (removed_by IS NULL)", name="ck_doctor_lab_shortlist_removed_by"),
+        Index("uq_doctor_lab_shortlist_active", "doctor_id", "lab_member_id", unique=True,
+              postgresql_where=text("removed_at IS NULL")),
+        Index("ix_doctor_lab_shortlist_clinic", "clinic_member_id"),
+    )

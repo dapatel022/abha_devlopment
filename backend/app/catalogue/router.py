@@ -9,7 +9,7 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy import select
 
-from app.auth.deps import Caller, MemberOnboardingCaller, require_caller
+from app.auth.deps import Caller, MemberOnboardingCaller, require_caller, write_roles
 from app.catalogue import lab_list as ll
 from app.catalogue import offers, service
 from app.catalogue.schemas import (
@@ -22,6 +22,11 @@ from app.catalogue.schemas import (
     LabTestOut,
     LabTestPage,
     LabTestSet,
+    ShortlistAdd,
+    ShortlistEntryOut,
+    ShortlistItem,
+    ShortlistPage,
+    ShortlistRemoved,
 )
 from app.db import DbSession
 from app.idempotency import IdempotencyDep
@@ -141,6 +146,64 @@ async def lab_list(caller: AnyCaller, db: DbSession,
                       tests=codes)
 
 
-async def shortlist_marks(db, caller, context, doctor_id):
-    """Task 5 fills this in: the lab ids on the asking doctor's shortlist, or None when no doctor is named."""
-    return None
+async def shortlist_marks(db, caller, context, doctor_id: uuid.UUID | None) -> set[uuid.UUID] | None:
+    """The lab ids on the asking doctor's shortlist, or None when no doctor is involved. A doctor's own session marks
+    their own; anyone allowed to list for a clinic may name one of that clinic's doctors (staff place orders in the
+    doctor's name). Applied AFTER ordering: a mark never moves an entry."""
+    from app.catalogue import shortlist
+    from app.errors import ApiError
+    from app.members.service import doctor_for_caller
+    if caller.user_id is not None and context.clinic_id is not None:
+        own = await doctor_for_caller(db, caller)
+        if own is not None and doctor_id in (None, own.id):
+            doctor_id = own.id
+    if doctor_id is None:
+        return None
+    if context.clinic_id is None:
+        raise ApiError(422, "DOCTOR_NEEDS_CLINIC", "Name the clinic the doctor belongs to", "clinic_id")
+    ref = shortlist.DoctorRef(context.clinic_id, (await shortlist._clinic_doctor(db, context.clinic_id, doctor_id)).id)
+    return {e.lab_member_id for e in await shortlist.active_entries(db, ref)}
+
+
+# ---------------------------------------------------------------- the doctor's shortlist (task 5)
+# Writes are the doctor's: DOCTOR sessions are opened explicitly; a CLINIC_ADMIN passes the app-wide guard but must be
+# a self-linked doctor (shortlist.resolve_doctor); CLINIC_STAFF is refused by the guard.
+
+
+@router.get("/lab-shortlist", response_model=ShortlistPage)
+async def my_shortlist(caller: AnyCaller, db: DbSession, doctor_id: uuid.UUID | None = None,
+                       clinic_id: uuid.UUID | None = None):
+    from app.catalogue import shortlist
+    from app.members.eligibility import lab_can_receive, priced_test_count
+    from app.members.models import Member
+    ref = await shortlist.resolve_doctor(db, caller, doctor_id=doctor_id, clinic_id=clinic_id, for_write=False)
+    items = []
+    for entry in await shortlist.active_entries(db, ref):
+        lab = await db.get(Member, entry.lab_member_id)
+        ok = lab_can_receive(lab, priced_tests=await priced_test_count(db, lab.id)).ok
+        items.append(ShortlistItem(id=entry.id, lab_id=lab.id, doctor_id=entry.doctor_id,
+                                   clinic_id=entry.clinic_member_id, added_at=entry.added_at, name=lab.legal_name,
+                                   can_receive_orders=ok))
+    return ShortlistPage(items=items)
+
+
+@router.post("/lab-shortlist", status_code=201, response_model=ShortlistEntryOut)
+@write_roles("DOCTOR")
+async def add_to_shortlist(body: ShortlistAdd, caller: AnyCaller, db: DbSession, idem: IdempotencyDep):
+    from app.catalogue import shortlist
+    ref = await shortlist.resolve_doctor(db, caller, doctor_id=body.doctor_id, clinic_id=body.clinic_id,
+                                         for_write=True)
+    if (replay := await idem.begin(caller, body)) is not None:
+        return replay
+    entry = await shortlist.add(db, caller, ref, body.lab_id)
+    return await idem.finish(201, ShortlistEntryOut(id=entry.id, lab_id=entry.lab_member_id, doctor_id=entry.doctor_id,
+                                                    clinic_id=entry.clinic_member_id, added_at=entry.added_at))
+
+
+@router.post("/lab-shortlist/{lab_id}/remove", response_model=ShortlistRemoved)
+@write_roles("DOCTOR")
+async def remove_from_shortlist(lab_id: uuid.UUID, caller: AnyCaller, db: DbSession,
+                                doctor_id: uuid.UUID | None = None, clinic_id: uuid.UUID | None = None):
+    from app.catalogue import shortlist
+    ref = await shortlist.resolve_doctor(db, caller, doctor_id=doctor_id, clinic_id=clinic_id, for_write=True)
+    return ShortlistRemoved(lab_id=lab_id, removed=await shortlist.remove(db, caller, ref, lab_id))

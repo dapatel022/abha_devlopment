@@ -229,6 +229,7 @@ APP_ROLE_ALLOWLIST = {
     "catalogue_panel_items": {"SELECT", "INSERT"},  # a panel's meaning never changes (new code instead)
     "lab_test_offers": {"SELECT", "INSERT", "UPDATE"},
     "pincode_centroids": {"SELECT", "INSERT", "UPDATE"},  # reference data, reloaded by the CLI
+    "doctor_lab_shortlist": {"SELECT", "INSERT", "UPDATE"},
 }
 
 
