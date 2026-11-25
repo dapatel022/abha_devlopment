@@ -202,9 +202,10 @@ class ProfileUpdate(_In):
 
 #: Which request fields each kind of member may set.
 KIND_FIELDS: dict[MemberKind, frozenset[str]] = {
-    MemberKind.CLINIC: frozenset({"legal_name", "address", "hfr_id"}),
+    # Plan 04A: clinics and labs with their own software receive order webhooks too.
+    MemberKind.CLINIC: frozenset({"legal_name", "address", "hfr_id", "webhook_url"}),
     MemberKind.LAB: frozenset({"legal_name", "address", "hfr_id", "ce_registration", "location", "opening_hours",
-                               "nabl_number"}),
+                               "nabl_number", "webhook_url"}),
     MemberKind.APP: frozenset({"legal_name", "address", "app_kind", "webhook_url", "abdm_client_id"}),
 }
 
@@ -363,8 +364,8 @@ class MemberProfileOut(BaseModel):
             nabl_number=m.nabl_number if lab else None,
             nabl_verified=(m.nabl_verified_at is not None) if lab else None,
             accepting_orders=m.accepting_orders if lab else None,
-            app_kind=m.app_kind if app else None, webhook_url=m.webhook_url if app else None,
-            pending_webhook_url=m.pending_webhook_url if app else None,
+            app_kind=m.app_kind if app else None, webhook_url=m.webhook_url,
+            pending_webhook_url=m.pending_webhook_url,
             abdm_client_id=m.abdm_client_id if app else None,
             pending_abdm_client_id=m.pending_abdm_client_id if app else None,
             missing_fields=missing_fields(m, active_doctors), created_at=m.created_at,

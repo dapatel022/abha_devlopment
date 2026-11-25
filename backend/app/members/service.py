@@ -241,7 +241,7 @@ async def update_profile(db: AsyncSession, caller: Any, member_id: uuid.UUID, up
     approved = member.verification_status == VerificationStatus.APPROVED
     held: list[str] = []
     released: list[str] = []
-    if approved and member.kind == MemberKind.APP:
+    if approved:  # plan 04A: any kind may hold a webhook URL now; the same rule for where events go
         for field in HELD_FOR_APPROVAL:
             if field not in update.model_fields_set:
                 continue
@@ -286,6 +286,8 @@ async def require_reverification(db: AsyncSession, caller: Any, member: Member, 
     await db.flush()
     await record_for(db, caller, action="member.reverification_required", subject_type="member",
                      subject_id=member.id, member_id=member.id, detail={"changed_fields": fields})
+    from app.orders.lab import announce_unavailable
+    await announce_unavailable(db, member)  # plan 04A ruling O-8: its not-yet-accepted orders go back to patients
 
 
 def _require_kind(member: Member, kind: MemberKind) -> None:
@@ -596,6 +598,8 @@ async def suspend(db: AsyncSession, caller: Caller, member_id: uuid.UUID, reason
         await db.flush()
         await record_for(db, caller, action="member.suspended", subject_type="member", subject_id=member.id,
                          member_id=member.id, detail={"reason": reason})
+        from app.orders.lab import announce_unavailable
+        await announce_unavailable(db, member)  # plan 04A ruling O-8
     return member
 
 

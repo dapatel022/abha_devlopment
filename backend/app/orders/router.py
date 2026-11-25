@@ -1,0 +1,66 @@
+"""Order routes for senders: clinics (doctor, staff, admin sessions; the clinic's key) and EHR/EMR apps.
+
+★ Writes are opened to DOCTOR and CLINIC_STAFF sessions explicitly (the app-wide guard allows only admins otherwise):
+  staff place and cancel orders in a doctor's name (design §2 goal 6).
+★ Placing an order is new business (``NewBusinessCaller``: approved, not suspended, no re-verification pending — R-01);
+  reading and cancelling existing orders is not (``MemberCaller``: a suspended clinic still reads and cancels).
+★ Literal routes before ``/{order_id}``.
+"""
+
+from __future__ import annotations
+
+import uuid
+
+from fastapi import APIRouter, Query
+
+from app.auth.deps import MemberCaller, NewBusinessCaller, write_roles
+from app.db import DbSession
+from app.errors import ApiError
+from app.idempotency import IdempotencyDep
+from app.orders import service
+from app.orders.schemas import CancelIn, OrderCreate, OrderCreated, OrderOut, OrderPage
+from app.orders.states import Attention, OrderStatus  # noqa: F401 — documented in OpenAPI
+
+router = APIRouter(prefix="/api/v1", tags=["orders"])
+
+
+@router.post("/orders", status_code=201, response_model=OrderCreated)
+@write_roles("DOCTOR", "CLINIC_STAFF")
+async def place_order(body: OrderCreate, caller: NewBusinessCaller, db: DbSession, idem: IdempotencyDep):
+    """Place a lab order in a doctor's name. ``Idempotency-Key`` is REQUIRED: a retried request returns the same order
+    (design §10). The answer holds ids and states only; read the order for its details."""
+    if idem.key is None:
+        raise ApiError(422, "IDEMPOTENCY_KEY_REQUIRED", "Send an Idempotency-Key header with every new order",
+                       "Idempotency-Key")
+    if (replay := await idem.begin(caller, body)) is not None:
+        return replay
+    order = await service.create_order(db, caller, body)
+    return await idem.finish(201, service.created_out(order))
+
+
+@router.get("/orders", response_model=OrderPage)
+async def list_orders(caller: MemberCaller, db: DbSession,
+                      status: list[OrderStatus] | None = Query(default=None),
+                      attention: bool | None = Query(default=None, description="Only orders needing attention"),
+                      limit: int = Query(default=50, ge=1, le=100), offset: int = Query(default=0, ge=0, le=10_000)):
+    items, total = await service.list_orders(db, caller, statuses=status, attention=attention, limit=limit,
+                                             offset=offset)
+    return OrderPage(items=items, total=total, limit=limit, offset=offset)
+
+
+@router.get("/orders/{order_id}", response_model=OrderOut)
+async def get_order(order_id: uuid.UUID, caller: MemberCaller, db: DbSession):
+    order = await service.visible_order(db, caller, order_id)
+    await service.record_view(db, caller, order)
+    return await service.order_out(db, order)
+
+
+@router.post("/orders/{order_id}/cancel", response_model=OrderOut)
+@write_roles("DOCTOR", "CLINIC_STAFF")
+async def cancel_order(order_id: uuid.UUID, body: CancelIn, caller: MemberCaller, db: DbSession):
+    """Cancel before the sample is collected. The patient is told; the lab (if any) receives the event."""
+    order = await service.visible_order(db, caller, order_id)
+    await service.lock_parties(db, order)
+    order = await service.lock_order(db, order.id)
+    await service.cancel(db, order, actor=service.member_actor(caller), reason=body.reason, by_patient=False)
+    return await service.order_out(db, order)

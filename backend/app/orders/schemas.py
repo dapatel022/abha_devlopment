@@ -1,0 +1,231 @@
+"""Order API request and response models (plan 04A)."""
+
+from __future__ import annotations
+
+import re
+import uuid
+from datetime import date, datetime, timezone
+from typing import Annotated, Literal
+
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StringConstraints, model_validator
+
+from app.catalogue.schemas import TestCode
+from app.orders.models import NOTE_MAX
+from app.orders.states import (
+    Attention,
+    CancelReason,
+    ChoiceEvidence,
+    ChoiceMode,
+    ChosenBy,
+    DeclineReason,
+    Door,
+    EventKind,
+    EventReason,
+    OrderStatus,
+    SendEnd,
+    Sex,
+    Urgency,
+)
+
+_CONTROL = re.compile(r"[\x00-\x1f\x7f]")
+_CONTROL_EXCEPT_LINES = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+
+
+def _no_control(value: str) -> str:
+    if _CONTROL.search(value):
+        raise ValueError("must not contain control characters")
+    return value
+
+
+def _note(value: str) -> str:
+    if _CONTROL_EXCEPT_LINES.search(value):
+        raise ValueError("may contain line breaks but no other control characters")
+    return value
+
+
+PersonName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120),
+                       AfterValidator(_no_control)]
+#: The sender's own reference. The service refuses one that looks like a phone, ABHA or Aadhaar number (DONT-DO #6).
+PatientRef = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9._:/-]{1,64}$")]
+Note = Annotated[str, StringConstraints(max_length=NOTE_MAX), AfterValidator(_note)]
+PhoneIn = Annotated[str, StringConstraints(max_length=20)]
+
+
+class _In(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class PatientIn(_In):
+    ref: PatientRef | None = None
+    full_name: PersonName
+    #: The phone that receives the link and the OTPs (design §7.4–7.5); an Indian mobile.
+    phone: PhoneIn
+    birth_date: date | None = None
+    age_years: int | None = Field(default=None, ge=0, le=130)
+    sex: Sex
+    #: 14 digits, separators allowed. Stored protected; verification through ABDM is plan 06.
+    abha_number: Annotated[str, StringConstraints(max_length=20)] | None = None
+
+    @model_validator(mode="after")
+    def _birth_date_or_age(self) -> PatientIn:
+        if (self.birth_date is None) == (self.age_years is None):
+            raise ValueError("send birth_date or age_years (exactly one)")
+        if self.birth_date is not None:
+            today = datetime.now(timezone.utc).date()
+            if self.birth_date > today or self.birth_date.year < today.year - 130:
+                raise ValueError("birth_date is not plausible")
+        return self
+
+
+class LabChoiceIn(_In):
+    mode: Literal["PATIENT_CHOSE_IN_CLINIC", "DOCTOR_PRESELECTED", "ASK_PATIENT"]
+    lab_id: uuid.UUID | None = None
+    #: ②a: staff ticked "the patient agreed in the clinic". Only with DOCTOR_PRESELECTED.
+    patient_agreed: bool = False
+
+    @model_validator(mode="after")
+    def _shape(self) -> LabChoiceIn:
+        if self.mode == "ASK_PATIENT" and self.lab_id is not None:
+            raise ValueError("ASK_PATIENT names no lab: the patient chooses")
+        if self.mode != "ASK_PATIENT" and self.lab_id is None:
+            raise ValueError("this mode needs lab_id")
+        if self.patient_agreed and self.mode != "DOCTOR_PRESELECTED":
+            raise ValueError("patient_agreed is only for DOCTOR_PRESELECTED")
+        return self
+
+
+class OrderCreate(_In):
+    #: An EHR/EMR app names the clinic that authorised it; a clinic may omit it (or name itself).
+    clinic_id: uuid.UUID | None = None
+    #: The ordering doctor. A DOCTOR session may omit it (its own record); staff, keys and apps must name it.
+    doctor_id: uuid.UUID | None = None
+    patient: PatientIn
+    tests: list[TestCode] = Field(min_length=1, max_length=20)
+    urgency: Urgency = Urgency.ROUTINE
+    clinical_note: Note | None = None
+    lab_choice: LabChoiceIn
+
+    @model_validator(mode="after")
+    def _distinct_tests(self) -> OrderCreate:
+        if len(set(self.tests)) != len(self.tests):
+            raise ValueError("each test may appear once")
+        return self
+
+
+class CancelIn(_In):
+    reason: CancelReason = CancelReason.OTHER
+
+
+# =========================================================================== responses
+
+
+class OrderCreated(BaseModel):
+    """What order creation answers (and what an Idempotency-Key replay returns): ids and states only — no patient data
+    is ever stored in the idempotency table (ruling O-6)."""
+    id: uuid.UUID
+    status: OrderStatus
+    choice_mode: ChoiceMode
+    chosen_by: ChosenBy | None
+    lab_id: uuid.UUID | None
+    suggested_lab_id: uuid.UUID | None
+    created_at: datetime
+
+
+class LabRef(BaseModel):
+    id: uuid.UUID
+    name: str
+
+
+class TestRef(BaseModel):
+    code: str
+    name: str
+
+
+class PriceOut(BaseModel):
+    code: str
+    price_paise: int
+    price_rupees: str
+
+
+class SendOut(BaseModel):
+    seq_no: int
+    lab: LabRef
+    choice_mode: ChoiceMode
+    chosen_by: ChosenBy
+    evidence: ChoiceEvidence
+    evidence_actor_type: str
+    evidence_actor: str
+    sent_at: datetime
+    ended_at: datetime | None
+    end_reason: SendEnd | None
+    decline_reason: DeclineReason | None
+    decline_note: str | None
+    total_price_paise: int
+    total_price_rupees: str
+    prices: list[PriceOut]
+
+
+class EventOut(BaseModel):
+    seq: int
+    kind: EventKind
+    from_status: OrderStatus | None
+    to_status: OrderStatus
+    reason: EventReason | None
+    lab_id: uuid.UUID | None
+    door: Door
+    actor_type: str
+    at: datetime
+
+
+class PatientOut(BaseModel):
+    ref: str | None
+    full_name: str
+    birth_date: date | None
+    age_years: int | None
+    sex: Sex
+    phone_mask: str
+    abha_mask: str | None
+    abha_checksum_valid: bool | None
+    abha_verified: bool
+
+
+class DoctorRef(BaseModel):
+    id: uuid.UUID
+    full_name: str
+
+
+class OrderSummary(BaseModel):
+    id: uuid.UUID
+    status: OrderStatus
+    status_changed_at: datetime
+    created_at: datetime
+    urgency: Urgency
+    choice_mode: ChoiceMode
+    chosen_by: ChosenBy | None
+    clinic_id: uuid.UUID | None
+    doctor: DoctorRef | None
+    patient_name: str
+    lab: LabRef | None
+    attention: Attention | None
+
+
+class OrderOut(OrderSummary):
+    sender_id: uuid.UUID
+    door: Door
+    entered_by_actor_type: str
+    tests: list[TestRef]
+    clinical_note: str | None
+    patient: PatientOut
+    suggested_lab: LabRef | None
+    chosen_at: datetime | None
+    cancel_reason: CancelReason | None
+    event_seq: int
+    sends: list[SendOut]
+    events: list[EventOut]
+
+
+class OrderPage(BaseModel):
+    items: list[OrderSummary]
+    total: int
+    limit: int
+    offset: int

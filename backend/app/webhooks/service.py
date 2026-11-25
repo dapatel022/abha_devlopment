@@ -1,0 +1,112 @@
+"""Signed webhooks for order events (design §10): who receives what, the per-member secret, and the signature.
+
+★ RECIPIENTS of one order event: the sender (the clinic's key/EHR, or the app), the clinic the order is from (if it is
+  not the sender), and the lab the event concerns (a lab hears only about its own sends: arrival, cancellation, the
+  order leaving it, and the work it did). A member receives nothing unless it has an APPROVED ``webhook_url`` (never the
+  pending one) and an active secret.
+★ PAYLOAD: ids, statuses, reason codes and times — no names, phones, tests or notes. Receivers fetch details with their
+  key. Schema: ``app/payloads.py`` "webhook.order" (the allow-list for everything that leaves the network).
+★ SIGNATURE: ``X-Network-Signature: t=<unix seconds>,v1=<hex HMAC-SHA256(secret, "<t>." + raw body)>``. Receivers check
+  it, refuse a ``t`` older than 5 minutes (replay window), and de-duplicate on ``X-Network-Event-Id`` (delivery is
+  at-least-once; a retry carries the same id). ``seq`` orders one order's events (deliveries may arrive out of order).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+import json
+import secrets
+import time
+import uuid
+from typing import Any
+
+from sqlalchemy import select, update
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.audit.service import actor_handle, record_for
+from app.members.models import Member
+from app.orders.states import EventKind
+from app.payloads import validate_event_payload
+from app.security import contacts, crypto
+from app.webhooks.models import WebhookDelivery, WebhookSecret
+
+SECRET_PREFIX = "whsec_"
+SIGNATURE_HEADER = "X-Network-Signature"
+EVENT_ID_HEADER = "X-Network-Event-Id"
+EVENT_TYPE_HEADER = "X-Network-Event-Type"
+
+EVENT_TYPES = {
+    EventKind.STATUS_CHANGED: "order.status_changed",
+    EventKind.REMINDER_SENT: "order.reminder_sent",
+    EventKind.NOT_ACCEPTED_ALERT: "order.not_accepted_alert",
+    EventKind.CODE_ISSUED: "order.code_issued",
+}
+
+
+async def active_secret(db: AsyncSession, member_id: uuid.UUID) -> WebhookSecret | None:
+    return (await db.execute(select(WebhookSecret).where(WebhookSecret.member_id == member_id,
+                                                         WebhookSecret.revoked_at.is_(None)))).scalar_one_or_none()
+
+
+async def new_secret(db: AsyncSession, caller: Any) -> tuple[WebhookSecret, str]:
+    """A new signing secret for the caller's member; the previous one stops at once. The raw value is returned ONCE."""
+    member = (await db.execute(select(Member).where(Member.id == caller.member_id).with_for_update())).scalar_one()
+    from sqlalchemy import func
+    await db.execute(update(WebhookSecret).where(WebhookSecret.member_id == member.id,
+                                                 WebhookSecret.revoked_at.is_(None)).values(revoked_at=func.now()))
+    raw = SECRET_PREFIX + secrets.token_urlsafe(32)
+    hf, ef = contacts.current_fingerprints()
+    row = WebhookSecret(member_id=member.id, secret_encrypted=crypto.encrypt(raw), hmac_key_fp=hf, enc_key_fp=ef,
+                        created_by_actor_type=caller.actor_type, created_by=actor_handle(caller))
+    db.add(row)
+    await db.flush()
+    await db.refresh(row, attribute_names=["created_at"])
+    await record_for(db, caller, action="webhook_secret.created", subject_type="member", subject_id=member.id,
+                     member_id=member.id, detail={"secret_id": row.id})
+    return row, raw
+
+
+_NULLABLE = ("previous_status", "reason", "lab_id", "clinic_id", "doctor_id")
+
+
+def payload_for(order, event) -> dict:
+    """Validated against the allow-list; absent values are sent as explicit nulls (a stable shape for receivers)."""
+    return {name: None for name in _NULLABLE} | validate_event_payload("webhook.order", {
+        "id": event.id, "type": EVENT_TYPES[event.kind], "order_id": order.id, "seq": event.seq,
+        "status": event.to_status.value, "previous_status": event.from_status.value if event.from_status else None,
+        "reason": event.reason.value if event.reason else None, "lab_id": event.lab_member_id,
+        "clinic_id": order.clinic_member_id, "doctor_id": order.doctor_id, "occurred_at": event.created_at})
+
+
+async def enqueue_order_event(db: AsyncSession, order, event) -> int:
+    """One delivery row per receiving member, in the order's transaction. Returns how many."""
+    await db.refresh(event, attribute_names=["created_at"])  # the database stamped it
+    recipients = [order.sender_member_id, order.clinic_member_id, event.lab_member_id]
+    seen: set = set()
+    queued = 0
+    payload = None
+    for member_id in recipients:
+        if member_id is None or member_id in seen:
+            continue
+        seen.add(member_id)
+        member = await db.get(Member, member_id)
+        if member is None or not member.webhook_url or await active_secret(db, member_id) is None:
+            continue
+        payload = payload or payload_for(order, event)
+        await db.execute(insert(WebhookDelivery).values(
+            member_id=member_id, event_id=event.id, order_id=order.id, event_type=payload["type"], seq=event.seq,
+            payload=payload).on_conflict_do_nothing(constraint="uq_webhook_deliveries_member_event"))
+        queued += 1
+    return queued
+
+
+def body_bytes(payload: dict) -> bytes:
+    return json.dumps(payload, separators=(",", ":"), sort_keys=True).encode("utf-8")
+
+
+def sign(secret: str, raw: bytes, timestamp: int | None = None) -> str:
+    t = int(time.time()) if timestamp is None else timestamp
+    digest = hmac.new(secret.encode("utf-8"), f"{t}.".encode() + raw, hashlib.sha256).hexdigest()
+    return f"t={t},v1={digest}"

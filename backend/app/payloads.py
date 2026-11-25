@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import uuid
+from datetime import datetime
 from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
@@ -381,3 +382,62 @@ class ShortlistRemovedDetail(Payload):
 
 register_audit("shortlist.added", ShortlistAddedDetail)
 register_audit("shortlist.removed", ShortlistRemovedDetail)
+
+
+# =========================================================================== plan 04A: orders
+
+
+class OrderCreatedDetail(Payload):
+    order_id: uuid.UUID
+    choice_mode: Literal["PATIENT_CHOSE_IN_CLINIC", "DOCTOR_PRESELECTED", "ASK_PATIENT"]
+    test_count: Count
+    urgency: Literal["ROUTINE", "URGENT"]
+    door: Literal["API", "DASHBOARD"]
+
+
+class OrderRefDetail(Payload):
+    order_id: uuid.UUID
+
+
+register_audit("order.created", OrderCreatedDetail)
+register_audit("order.viewed", OrderRefDetail)
+
+
+class LabUnavailableEvent(Payload):
+    member_id: uuid.UUID
+
+
+register_event("lab.unavailable", LabUnavailableEvent)
+
+
+# =========================================================================== plan 04A: webhooks (what LEAVES the network)
+
+OrderStatusCode = Literal["AWAITING_PATIENT_CHOICE", "AWAITING_PATIENT_CONFIRMATION", "SENT", "ACCEPTED", "DECLINED",
+                          "SAMPLE_COLLECTED", "IN_TESTING", "REPORT_READY", "COMPLETED", "CANCELLED", "EXPIRED"]
+OrderReasonCode = Literal["LAB_DECLINED", "PATIENT_CHANGED_LAB", "LAB_UNAVAILABLE", "DECIDED_LATER",
+                          "CANCELLED_BY_SENDER", "CANCELLED_BY_PATIENT", "NO_CHOICE_IN_TIME", "NOT_ACCEPTED_IN_TIME"]
+
+
+class WebhookOrderEvent(Payload):
+    """The body of every order webhook: ids, statuses, reason codes, times. Receivers fetch details with their key."""
+    id: uuid.UUID
+    type: Literal["order.status_changed", "order.reminder_sent", "order.not_accepted_alert", "order.code_issued"]
+    order_id: uuid.UUID
+    seq: Count
+    status: OrderStatusCode
+    previous_status: OrderStatusCode | None = None
+    reason: OrderReasonCode | None = None
+    lab_id: uuid.UUID | None = None
+    clinic_id: uuid.UUID | None = None
+    doctor_id: uuid.UUID | None = None
+    occurred_at: datetime
+
+
+register_event("webhook.order", WebhookOrderEvent)
+
+
+class WebhookSecretCreatedDetail(Payload):
+    secret_id: uuid.UUID
+
+
+register_audit("webhook_secret.created", WebhookSecretCreatedDetail)

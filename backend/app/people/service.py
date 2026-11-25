@@ -199,7 +199,9 @@ async def revoke_membership(db: AsyncSession, caller: Any, member_id: uuid.UUID,
 
 
 async def _new_challenge(db: AsyncSession, *, destination: str, channel: Channel, purpose: OtpPurpose,
-                         user_id: uuid.UUID | None = None) -> tuple[uuid.UUID, int]:
+                         user_id: uuid.UUID | None = None, order_id: uuid.UUID | None = None,
+                         patient_link_id: uuid.UUID | None = None,
+                         requested_by_member_id: uuid.UUID | None = None) -> tuple[uuid.UUID, int]:
     """Limit, record and hand to the worker. The same work for every destination."""
     settings = get_settings()
     phone = channel == Channel.SMS
@@ -217,7 +219,9 @@ async def _new_challenge(db: AsyncSession, *, destination: str, channel: Channel
     hmac_fp, enc_fp = contacts.current_fingerprints()
     challenge = OtpChallenge(destination_digest=protected.digest, destination_encrypted=protected.encrypted,
                              hmac_key_fp=hmac_fp, enc_key_fp=enc_fp, channel=channel, purpose=purpose,
-                             user_id=user_id, expires_at=now + timedelta(seconds=settings.OTP_TTL_SECONDS))
+                             user_id=user_id, expires_at=now + timedelta(seconds=settings.OTP_TTL_SECONDS),
+                             order_id=order_id, patient_link_id=patient_link_id,
+                             requested_by_member_id=requested_by_member_id)
     db.add(challenge)
     await db.flush()
     await enqueue(db, event_type="otp.requested", payload={"challenge_id": challenge.id})
@@ -262,6 +266,18 @@ async def issue_code(db: AsyncSession, challenge_id: uuid.UUID) -> None:
             or challenge.expires_at <= _now()):
         return
     destination = crypto.decrypt(challenge.destination_encrypted)
+    if challenge.purpose in (OtpPurpose.ORDER_ACCESS, OtpPurpose.ORDER_CODE_AT_LAB):
+        # Plan 04A: a patient's code for ONE order; the order module decides whether it may be issued.
+        from app.orders.patients import order_code_text
+        wording = await order_code_text(db, challenge)
+        if wording is None:
+            return
+        code = f"{secrets.randbelow(1_000_000):06d}"
+        challenge.code_hash = otp_code_hash(challenge.id, code)
+        challenge.expires_at = _now() + timedelta(seconds=get_settings().OTP_TTL_SECONDS)
+        await queue_message(db, template=MessageTemplate.OTP, channel=challenge.channel, destination=destination,
+                            body=wording(code))
+        return
     if challenge.purpose == OtpPurpose.EMAIL_CONFIRM:
         user = await _confirming_user(db, challenge, destination)
         wording = "Your email confirmation code is"
@@ -285,18 +301,19 @@ def _otp_invalid() -> ApiError:
 
 
 async def _use_code(db: AsyncSession, challenge_id: uuid.UUID, code: str, purpose: OtpPurpose,
-                    user_id: uuid.UUID | None = None):
-    """Count the attempt, check the code, consume it. The attempt is COMMITTED before any 401."""
+                    user_id: uuid.UUID | None = None, bound: tuple = ()):
+    """Count the attempt, check the code, consume it. The attempt is COMMITTED before any 401.
+    ``bound``: extra conditions tying the challenge to what it was issued for (plan 04A: the link, the lab)."""
     settings = get_settings()
     conditions = [OtpChallenge.id == challenge_id, OtpChallenge.consumed_at.is_(None),
                   OtpChallenge.expires_at > func.now(), OtpChallenge.attempts < settings.OTP_MAX_ATTEMPTS,
-                  OtpChallenge.purpose == purpose]
+                  OtpChallenge.purpose == purpose, *bound]
     if user_id is not None:
         conditions.append(OtpChallenge.user_id == user_id)
     row = (await db.execute(
         update(OtpChallenge).where(*conditions).values(attempts=OtpChallenge.attempts + 1)
         .returning(OtpChallenge.user_id, OtpChallenge.code_hash, OtpChallenge.channel,
-                   OtpChallenge.destination_digest)
+                   OtpChallenge.destination_digest, OtpChallenge.order_id)
     )).one_or_none()
     matches = (row is not None and row.code_hash is not None
                and hmac.compare_digest(row.code_hash, otp_code_hash(challenge_id, code)))

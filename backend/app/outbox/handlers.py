@@ -28,3 +28,11 @@ async def _otp_requested(session: AsyncSession, event: OutboxEvent) -> None:
     from app.people.service import issue_code
 
     await issue_code(session, uuid.UUID(event.payload["challenge_id"]))
+
+
+@register("lab.unavailable")
+async def _lab_unavailable(session: AsyncSession, event: OutboxEvent) -> None:
+    """Plan 04A ruling O-8: a suspended / re-verification lab's SENT orders go back to the patients' choice."""
+    from app.orders.lab import make_unavailable
+
+    await make_unavailable(session, uuid.UUID(event.payload["member_id"]))

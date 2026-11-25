@@ -240,6 +240,8 @@ APP_ROLE_ALLOWLIST = {
     "patient_links": {"SELECT", "INSERT", "UPDATE"},
     "patient_sessions": {"SELECT", "INSERT", "UPDATE"},
     "order_code_attempts": {"SELECT", "INSERT"},
+    "member_webhook_secrets": {"SELECT", "INSERT", "UPDATE"},  # revoked, never deleted
+    "webhook_deliveries": {"SELECT", "INSERT", "UPDATE"},      # the delivery log: kept (retention: NB-004)
 }
 
 

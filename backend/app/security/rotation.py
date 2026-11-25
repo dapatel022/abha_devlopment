@@ -66,6 +66,8 @@ PROTECTED_TABLES: tuple[ProtectedTable, ...] = (
     # Plan 04A: the order's phone (links and OTPs go there) and the patient's ABHA number.
     ProtectedTable("orders", (ProtectedValue("phone", "phone"),)),
     ProtectedTable("patients", (ProtectedValue("abha", "abha"),)),
+    # Plan 04A: webhook signing secrets (encrypted only: we sign with them).
+    ProtectedTable("member_webhook_secrets", (), encrypted_only=("secret_encrypted",)),
 )
 
 

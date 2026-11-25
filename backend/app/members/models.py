@@ -100,9 +100,9 @@ LAB_ONLY_CHECK = (
     "AND longitude IS NULL AND opening_hours IS NULL AND nabl_number IS NULL AND accepting_orders = false "
     "AND nabl_verified_at IS NULL)"
 )
+#: Plan 04A (migration 0030): webhook URLs are allowed for every kind (labs' and clinics' own software).
 APP_ONLY_CHECK = (
-    "kind = 'APP' OR (app_kind IS NULL AND webhook_url IS NULL AND abdm_client_id IS NULL "
-    "AND pending_webhook_url IS NULL AND pending_abdm_client_id IS NULL)"
+    "kind = 'APP' OR (app_kind IS NULL AND abdm_client_id IS NULL AND pending_abdm_client_id IS NULL)"
 )
 PROTECTED_FP_CHECK = (
     "(contact_phone_digest IS NULL AND contact_email_digest IS NULL) "
@@ -176,7 +176,7 @@ class Member(Base):
                                                    server_default=text("false"))
     accepting_orders_changed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
-    # ---- APP only
+    # ---- APP only (webhook_url / pending_webhook_url: every kind since plan 04A)
     app_kind: Mapped[AppKind | None] = mapped_column(SAEnum(AppKind, name="app_kind"), nullable=True)
     webhook_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
     abdm_client_id: Mapped[str | None] = mapped_column(String(100), nullable=True)

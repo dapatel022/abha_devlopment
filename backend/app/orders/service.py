@@ -1,0 +1,695 @@
+"""Orders: placing them, sending them to a lab, moving them through their states, cancelling, and reading them.
+
+★ ONE WAY TO A LAB. ``send_to_lab`` is the only code that puts an order at a lab. It re-checks, under locks, that the
+  sender may still send (design §7.2), that the lab can receive RIGHT NOW (§7.3, with priced tests) and still offers
+  EVERY test on the order (an offer can be withdrawn between the list and the choice), snapshots the lab's own prices,
+  and records how the lab was chosen with its evidence (§4.4). Its ``Choice`` combinations are exactly
+  ``states.ALLOWED_CHOICES`` — the database refuses any other (``ck_order_sends_choice``): a doctor's pre-selection
+  never reaches a lab without the staff tick or the patient's own confirmation ("no silent auto-send", §4.3).
+★ ONE WAY TO CHANGE A STATUS. ``transition`` checks the table (and the database trigger checks it again), writes one
+  ``order_events`` row with the next per-order sequence number, and queues the webhooks — all in the caller's
+  transaction. Plan 04B calls it for REPORT_READY and COMPLETED.
+★ LOCK ORDER (DONT-DO #20): member rows (sender, clinic, lab) FOR SHARE → doctor FOR SHARE → order FOR UPDATE → its
+  sends. A concurrent suspension, doctor deactivation or offer change (each takes its member row FOR UPDATE) waits for
+  us or we wait for it — never both.
+★ WHO SEES WHAT: a DOCTOR session sees the orders in its own name only (``doctor_for_caller``, R3-3); clinic staff,
+  admins and the clinic's key see the clinic's orders; an app sees the orders it placed; labs read theirs at
+  ``/lab/orders``; the operator sees none (no patient data in support tools yet).
+"""
+
+from __future__ import annotations
+
+import uuid
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from typing import Any
+
+from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.audit.service import AuditService, actor_handle, record_for
+from app.catalogue.models import CatalogueTest, LabTestOffer
+from app.catalogue.schemas import rupees
+from app.config import get_settings
+from app.errors import ApiError
+from app.members.models import AppKind, Channel, Doctor, Member, MemberKind
+from app.messaging import templates
+from app.messaging.models import MessageTemplate
+from app.messaging.service import queue_message
+from app.orders.models import Order, OrderEvent, OrderItem, OrderSend, OrderSendPrice, Patient
+from app.orders.schemas import (
+    DoctorRef,
+    EventOut,
+    LabRef,
+    OrderCreate,
+    OrderCreated,
+    OrderOut,
+    OrderSummary,
+    PatientIn,
+    PatientOut,
+    PriceOut,
+    SendOut,
+    TestRef,
+)
+from app.orders.states import (
+    AT_LAB,
+    AWAITING,
+    CANCELLABLE,
+    CancelReason,
+    ChoiceEvidence,
+    ChoiceMode,
+    ChosenBy,
+    Door,
+    EventKind,
+    EventReason,
+    OrderStatus,
+    SendEnd,
+    check_transition,
+)
+from app.security import contacts, crypto, verhoeff
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+# =========================================================================== who acts
+
+
+@dataclass(frozen=True)
+class OrderActor:
+    """Who changed an order, through which door — written on every order event."""
+    actor_type: str            # API_KEY / DASHBOARD_USER / PATIENT_LINK / SYSTEM
+    actor: str | None          # user id, declared actor, key:<id>, patient_link:<id>, worker
+    member_id: uuid.UUID | None
+    door: Door
+
+
+def member_actor(caller: Any) -> OrderActor:
+    return OrderActor(caller.actor_type, actor_handle(caller), caller.member_id,
+                      Door.DASHBOARD if caller.user_id is not None else Door.API)
+
+
+def patient_actor(link_id: uuid.UUID) -> OrderActor:
+    return OrderActor("PATIENT_LINK", f"patient_link:{link_id}", None, Door.PATIENT_LINK)
+
+
+SYSTEM_ACTOR = OrderActor("SYSTEM", "worker", None, Door.SYSTEM)
+
+
+@dataclass(frozen=True)
+class Choice:
+    """How the lab of one send was chosen, and the evidence (design §4.4)."""
+    mode: ChoiceMode
+    chosen_by: ChosenBy
+    evidence: ChoiceEvidence
+    evidence_actor_type: str
+    evidence_actor: str
+    evidence_ref: uuid.UUID | None = None
+
+
+# =========================================================================== locks
+
+
+async def share_member(db: AsyncSession, member_id: uuid.UUID | None) -> Member | None:
+    """FOR SHARE + fresh values (a suspension committed while we waited is seen)."""
+    if member_id is None:
+        return None
+    return (await db.execute(select(Member).where(Member.id == member_id).with_for_update(read=True)
+                             .execution_options(populate_existing=True))).scalar_one_or_none()
+
+
+async def share_doctor(db: AsyncSession, doctor_id: uuid.UUID | None) -> Doctor | None:
+    if doctor_id is None:
+        return None
+    return (await db.execute(select(Doctor).where(Doctor.id == doctor_id).with_for_update(read=True)
+                             .execution_options(populate_existing=True))).scalar_one_or_none()
+
+
+async def lock_order(db: AsyncSession, order_id: uuid.UUID) -> Order:
+    order = (await db.execute(select(Order).where(Order.id == order_id).with_for_update()
+                              .execution_options(populate_existing=True))).scalar_one_or_none()
+    if order is None:
+        raise _not_found()
+    return order
+
+
+async def lock_parties(db: AsyncSession, order: Order, lab_id: uuid.UUID | None = None) -> Member | None:
+    """Member rows (sender, clinic, lab), then the doctor, BEFORE the order row (the global lock order). Returns the
+    lab. Call with an order read WITHOUT a lock; lock the order afterwards."""
+    await share_member(db, order.sender_member_id)
+    if order.clinic_member_id not in (None, order.sender_member_id):
+        await share_member(db, order.clinic_member_id)
+    lab = await share_member(db, lab_id)
+    await share_doctor(db, order.doctor_id)
+    return lab
+
+
+# =========================================================================== errors
+
+
+def _not_found() -> ApiError:
+    return ApiError(404, "ORDER_NOT_FOUND", "No order with this id that you can see", "order_id")
+
+
+def _cannot_receive() -> ApiError:
+    # One answer for "not a lab", "no such member" and "a lab that cannot receive now": no oracle about other members.
+    return ApiError(409, "LAB_CANNOT_RECEIVE", "This lab cannot receive orders right now; choose another lab", "lab_id")
+
+
+# =========================================================================== checks
+
+
+async def require_sendable(db: AsyncSession, order_or_none: Order | None, *, sender: Member,
+                           clinic_id: uuid.UUID | None, doctor_id: uuid.UUID | None, at_send: bool) -> None:
+    """Design §7.2, checked at creation AND at every send (carry-forward)."""
+    from app.members.eligibility import sendability
+    if sender.kind == MemberKind.APP and clinic_id is None and sender.app_kind == AppKind.PHR:
+        raise ApiError(403, "FAMILY_ORDERS_NOT_YET", "Family orders arrive with plan 05", None)
+    result = await sendability(db, sender=sender, clinic_id=clinic_id if sender.kind == MemberKind.APP else None,
+                               doctor_id=doctor_id)
+    if result.ok:
+        return
+    if "APP_NOT_AUTHORISED" in result.reasons:
+        raise ApiError(403, "APP_NOT_AUTHORISED", "This clinic has not authorised your app", "clinic_id")
+    if "DOCTOR_NOT_IN_CLINIC" in result.reasons:
+        raise ApiError(422, "DOCTOR_NOT_FOUND", "No doctor with this id in this clinic", "doctor_id")
+    raise ApiError(409 if at_send else 403, "SENDER_NOT_SENDABLE",
+                   "This order cannot be sent now: " + ", ".join(result.reasons), None)
+
+
+async def lab_prices(db: AsyncSession, lab: Member | None, test_ids: list[uuid.UUID]) -> dict[uuid.UUID, int]:
+    """The lab can receive now AND offers every test: its own current price per test (paise)."""
+    from app.members.eligibility import lab_can_receive, priced_test_count
+    if lab is None or lab.kind != MemberKind.LAB:
+        raise _cannot_receive()
+    if not lab_can_receive(lab, priced_tests=await priced_test_count(db, lab.id)).ok:
+        raise _cannot_receive()
+    rows = (await db.execute(
+        select(LabTestOffer.test_id, LabTestOffer.price_paise, CatalogueTest.retired_at)
+        .join(CatalogueTest, CatalogueTest.id == LabTestOffer.test_id)
+        .where(LabTestOffer.lab_member_id == lab.id, LabTestOffer.test_id.in_(test_ids),
+               LabTestOffer.withdrawn_at.is_(None)))).all()
+    if any(r.retired_at is not None for r in rows):
+        raise ApiError(409, "TEST_RETIRED", "A test on this order has been retired from the catalogue", "tests")
+    prices = {r.test_id: r.price_paise for r in rows}
+    if set(prices) != set(test_ids):
+        raise ApiError(409, "LAB_DOES_NOT_OFFER_ALL_TESTS", "This lab does not offer every test on the order",
+                       "lab_id")
+    return prices
+
+
+async def order_test_ids(db: AsyncSession, order_id: uuid.UUID) -> list[uuid.UUID]:
+    return list((await db.execute(select(OrderItem.test_id).where(OrderItem.order_id == order_id)
+                                  .order_by(OrderItem.position))).scalars())
+
+
+# =========================================================================== events and transitions
+
+
+async def record_event(db: AsyncSession, order: Order, *, kind: EventKind, from_status: OrderStatus | None,
+                       to_status: OrderStatus, actor: OrderActor, reason: EventReason | None = None,
+                       send_id: uuid.UUID | None = None, lab_id: uuid.UUID | None = None) -> OrderEvent:
+    """One history row with the next per-order sequence number (the order row is locked by the caller), and the
+    webhooks for it — in the caller's transaction."""
+    order.event_seq += 1
+    event = OrderEvent(order_id=order.id, seq=order.event_seq, kind=kind, from_status=from_status,
+                       to_status=to_status, reason=reason, send_id=send_id, lab_member_id=lab_id,
+                       actor_type=actor.actor_type, actor=actor.actor, actor_member_id=actor.member_id,
+                       door=actor.door)
+    db.add(event)
+    await db.flush()
+    from app.webhooks.service import enqueue_order_event
+    await enqueue_order_event(db, order, event)
+    return event
+
+
+async def transition(db: AsyncSession, order: Order, target: OrderStatus, *, actor: OrderActor,
+                     reason: EventReason | None = None, send_id: uuid.UUID | None = None,
+                     lab_id: uuid.UUID | None = None) -> OrderEvent:
+    """THE status change (plan 04B's hook for REPORT_READY / COMPLETED). The order row must be locked."""
+    before = order.status
+    check_transition(before, target)
+    order.status = target
+    order.attention = None                    # a new state answers the old flag; callers flag again after this
+    order.reminded_at = None                  # timers start again in the new state
+    order.not_accepted_alerted_at = None
+    if target != OrderStatus.AWAITING_PATIENT_CHOICE:
+        order.code_digest = None              # a "decide later" code lives only while the patient decides
+    await db.flush()
+    await db.refresh(order, attribute_names=["status_changed_at", "updated_at"])
+    if lab_id is None and (target in AT_LAB or before in AT_LAB):
+        lab_id = order.lab_member_id
+    return await record_event(db, order, kind=EventKind.STATUS_CHANGED, from_status=before, to_status=target,
+                              actor=actor, reason=reason, send_id=send_id or order.current_send_id, lab_id=lab_id)
+
+
+async def current_send(db: AsyncSession, order: Order) -> OrderSend | None:
+    if order.current_send_id is None:
+        return None
+    return (await db.execute(select(OrderSend).where(OrderSend.id == order.current_send_id).with_for_update()))\
+        .scalar_one_or_none()
+
+
+async def end_current_send(db: AsyncSession, order: Order, reason: SendEnd) -> OrderSend | None:
+    send = await current_send(db, order)
+    if send is not None and send.ended_at is None:
+        send.ended_at = _now()
+        send.end_reason = reason
+        await db.flush()
+    return send
+
+
+async def leave_lab(db: AsyncSession, order: Order, *, actor: OrderActor, reason: EventReason,
+                    end: SendEnd) -> None:
+    """SENT (not accepted) → AWAITING_PATIENT_CHOICE: the patient moves the order, or the lab became unavailable. The
+    old lab receives this event (its webhook), then forgets the order."""
+    send = await end_current_send(db, order, end)
+    await transition(db, order, OrderStatus.AWAITING_PATIENT_CHOICE, actor=actor, reason=reason,
+                     send_id=send.id if send else None, lab_id=order.lab_member_id)
+    # The order is no longer at any lab: the old lab stops seeing it; its send row keeps the history.
+    order.lab_member_id = None
+    order.current_send_id = None
+    order.chosen_by = None
+    order.chosen_at = None
+    await db.flush()
+
+
+async def send_to_lab(db: AsyncSession, order: Order, lab: Member | None, choice: Choice, *, actor: OrderActor,
+                      created: bool = False) -> OrderSend:
+    """The ONLY way an order reaches a lab. Callers hold: member rows (``lock_parties``) and the order row."""
+    from app.orders.states import ALLOWED_CHOICES, PATIENT_MAY_CHOOSE
+    if (choice.mode, choice.chosen_by, choice.evidence) not in ALLOWED_CHOICES:
+        raise RuntimeError("a send needs a recorded patient choice or agreement")  # the database refuses it too
+    if not created and order.status not in PATIENT_MAY_CHOOSE:
+        raise ApiError(409, "ORDER_STATE_CONFLICT", f"An order that is {order.status.value} cannot be sent to a lab",
+                       None)
+    sender = await db.get(Member, order.sender_member_id)
+    await require_sendable(db, order, sender=sender, clinic_id=order.clinic_member_id, doctor_id=order.doctor_id,
+                           at_send=True)
+    test_ids = await order_test_ids(db, order.id)
+    prices = await lab_prices(db, lab, test_ids)
+    if order.status == OrderStatus.SENT and not created:
+        if order.lab_member_id == lab.id:
+            raise ApiError(409, "ALREADY_AT_THIS_LAB", "The order is already at this lab", "lab_id")
+        await leave_lab(db, order, actor=actor, reason=EventReason.PATIENT_CHANGED_LAB, end=SendEnd.PATIENT_CHANGED_LAB)
+    seq_no = (await db.execute(select(func.count()).select_from(OrderSend).where(OrderSend.order_id == order.id))
+              ).scalar_one() + 1
+    send = OrderSend(order_id=order.id, seq_no=seq_no, lab_member_id=lab.id, choice_mode=choice.mode,
+                     chosen_by=choice.chosen_by, evidence=choice.evidence,
+                     evidence_actor_type=choice.evidence_actor_type, evidence_actor=choice.evidence_actor,
+                     evidence_ref=choice.evidence_ref, total_price_paise=sum(prices.values()))
+    db.add(send)
+    await db.flush()
+    db.add_all([OrderSendPrice(send_id=send.id, test_id=tid, price_paise=paise) for tid, paise in prices.items()])
+    before = order.status
+    order.lab_member_id = lab.id
+    order.current_send_id = send.id
+    order.chosen_by = choice.chosen_by
+    order.chosen_at = _now()
+    order.choice_mode = choice.mode
+    order.attention = None
+    order.code_digest = None
+    order.reminded_at = None
+    order.not_accepted_alerted_at = None
+    order.status = OrderStatus.SENT
+    await db.flush()
+    await db.refresh(order, attribute_names=["status_changed_at", "updated_at"])
+    await record_event(db, order, kind=EventKind.STATUS_CHANGED, from_status=None if created else before,
+                       to_status=OrderStatus.SENT, actor=actor, send_id=send.id, lab_id=lab.id)
+    if choice.evidence in (ChoiceEvidence.CLINIC_RECORDED_PATIENT_CHOICE,
+                           ChoiceEvidence.CLINIC_RECORDED_PATIENT_AGREEMENT):
+        # The patient was not on the page: tell them where their tests went, with a link to see or cancel.
+        await message_patient(db, order, MessageTemplate.ORDER_SENT, lab=lab)
+    return send
+
+
+# =========================================================================== messages
+
+
+async def message_patient(db: AsyncSession, order: Order, template: MessageTemplate, *, lab: Member | None = None,
+                          not_accepted: bool = False) -> None:
+    """A fixed text to the order's phone; templates that carry a link get a NEW link (older links are revoked)."""
+    from app.orders.patients import issue_link
+    doctor = templates.doctor_name((await db.get(Doctor, order.doctor_id)).full_name if order.doctor_id else None)
+    lab_text = templates.lab_name(lab.legal_name if lab is not None else None)
+    url = await issue_link(db, order) if template in (MessageTemplate.ORDER_LINK, MessageTemplate.ORDER_SENT,
+                                                      MessageTemplate.ORDER_REMINDER,
+                                                      MessageTemplate.ORDER_CHOOSE_AGAIN) else None
+    settings = get_settings()
+    if template == MessageTemplate.ORDER_LINK:
+        text = (templates.order_link_suggested(doctor, lab_text, url) if lab is not None
+                else templates.order_link_choose(doctor, url))
+    elif template == MessageTemplate.ORDER_SENT:
+        text = templates.order_sent(doctor, lab_text, url)
+    elif template == MessageTemplate.ORDER_REMINDER:
+        text = templates.order_reminder(url)
+    elif template == MessageTemplate.ORDER_CHOOSE_AGAIN:
+        text = templates.order_choose_again(lab_text, url, not_accepted=not_accepted)
+    elif template == MessageTemplate.ORDER_CANCELLED:
+        text = templates.order_cancelled(doctor)
+    elif template == MessageTemplate.ORDER_EXPIRED:
+        text = templates.order_expired(int(settings.ORDER_EXPIRE_AFTER_HOURS // 24))
+    else:
+        raise ValueError(f"not an order template: {template}")
+    await queue_message(db, template=template, channel=Channel.SMS, destination=crypto.decrypt(order.phone_encrypted),
+                        body=text)
+
+
+# =========================================================================== creating an order
+
+
+@dataclass(frozen=True)
+class _Sender:
+    clinic_id: uuid.UUID | None
+    doctor_id: uuid.UUID | None
+
+
+async def _sender_context(db: AsyncSession, caller: Any, body: OrderCreate) -> _Sender:
+    """Whose order this is and in which doctor's name (R3-3)."""
+    from app.members.service import doctor_for_caller
+    if caller.member_kind == MemberKind.CLINIC:
+        if body.clinic_id is not None and body.clinic_id != caller.member_id:
+            raise ApiError(403, "NOT_YOUR_CLINIC", "A clinic orders only for itself", "clinic_id")
+        doctor_id = body.doctor_id
+        if caller.user_id is not None:
+            own = await doctor_for_caller(db, caller)
+            if caller.user_role == "DOCTOR":
+                if own is None:
+                    raise ApiError(403, "NOT_A_DOCTOR", "Your doctor record is not active in this clinic", None)
+                if doctor_id is not None and doctor_id != own.id:
+                    raise ApiError(403, "NOT_YOUR_DOCTOR_RECORD", "A doctor orders only in their own name",
+                                   "doctor_id")
+                doctor_id = own.id
+            elif doctor_id is None and own is not None:   # a self-linked admin ordering as themselves
+                doctor_id = own.id
+        if doctor_id is None:
+            raise ApiError(422, "DOCTOR_REQUIRED", "Name the doctor the order is in the name of", "doctor_id")
+        return _Sender(caller.member_id, doctor_id)
+    if caller.member_kind == MemberKind.APP:
+        app = await db.get(Member, caller.member_id)
+        if app.app_kind == AppKind.PHR:
+            raise ApiError(403, "FAMILY_ORDERS_NOT_YET", "Family orders arrive with plan 05", None)
+        if body.clinic_id is None or body.doctor_id is None:
+            raise ApiError(422, "DOCTOR_REQUIRED", "An EHR/EMR app names the clinic and the doctor", "doctor_id")
+        return _Sender(body.clinic_id, body.doctor_id)
+    raise ApiError(403, "KIND_NOT_ALLOWED", "Only clinics and their software place orders", None)
+
+
+def _protect_abha(raw: str) -> tuple[str, str, str, bool]:
+    digits, checksum_ok, structural = verhoeff.describe(raw)
+    if structural is not None:
+        raise ApiError(422, "ABHA_INVALID", "An ABHA number has 14 digits", "patient.abha_number")
+    return (crypto.lookup_digest(digits, purpose="abha"), crypto.encrypt(digits), crypto.mask_abha(digits),
+            checksum_ok)
+
+
+def _fill_patient(patient: Patient, data: PatientIn) -> None:
+    patient.full_name = data.full_name
+    patient.sex = data.sex
+    patient.birth_date = data.birth_date
+    patient.age_years = data.age_years
+    patient.age_recorded_at = _now() if data.age_years is not None else None
+    if data.abha_number:
+        hf, ef = contacts.current_fingerprints()
+        patient.abha_digest, patient.abha_encrypted, patient.abha_mask, patient.abha_checksum_valid = \
+            _protect_abha(data.abha_number)
+        patient.hmac_key_fp, patient.enc_key_fp = hf, ef
+        patient.abha_verified_at = None
+
+
+async def _patient_for(db: AsyncSession, owner_id: uuid.UUID, data: PatientIn) -> Patient:
+    """The sender's own record: found by ITS reference only (never by phone or name — design §7.5)."""
+    from app.security.identifiers import looks_like_identifier
+    if data.ref is not None and looks_like_identifier(data.ref, allow_generated=False):
+        raise ApiError(422, "PATIENT_REF_LOOKS_LIKE_IDENTIFIER",
+                       "Use your own record number, not a phone, ABHA or Aadhaar number", "patient.ref")
+    if data.abha_number:
+        _protect_abha(data.abha_number)  # validate before anything is written
+    if data.ref is not None:
+        existing = (await db.execute(select(Patient).where(Patient.owner_member_id == owner_id,
+                                                           Patient.sender_ref == data.ref).with_for_update())
+                    ).scalar_one_or_none()
+        if existing is not None:
+            _fill_patient(existing, data)
+            await db.flush()
+            return existing
+    patient = Patient(owner_member_id=owner_id, sender_ref=data.ref)
+    _fill_patient(patient, data)
+    try:
+        async with db.begin_nested():
+            db.add(patient)
+            await db.flush()
+    except IntegrityError:  # the same reference created concurrently (DONT-DO #27): use that record
+        if data.ref is None:
+            raise
+        return await _patient_for(db, owner_id, data)
+    return patient
+
+
+async def create_order(db: AsyncSession, caller: Any, body: OrderCreate) -> Order:
+    from app.catalogue.lab_list import resolve_codes
+    ctx = await _sender_context(db, caller, body)
+    choice = body.lab_choice
+    mode = ChoiceMode(choice.mode)
+    send_now = mode == ChoiceMode.PATIENT_CHOSE_IN_CLINIC or (mode == ChoiceMode.DOCTOR_PRESELECTED
+                                                              and choice.patient_agreed)
+    if send_now and caller.key_id is not None and caller.actor_user_id is None:
+        # Someone recorded the patient's choice or agreement: the record must name them (design §4.4).
+        raise ApiError(422, "ACTOR_REQUIRED", "Send X-Actor-Id naming the person who recorded the patient's choice",
+                       "X-Actor-Id")
+    try:
+        phone = contacts.normalise_phone(body.patient.phone)
+    except ValueError:
+        raise ApiError(422, "PHONE_INVALID", "An Indian mobile number of 10 digits is required",
+                       "patient.phone") from None
+    tests = await resolve_codes(db, list(body.tests))
+    # Locks: sender → clinic → lab (members) → doctor.
+    sender = await share_member(db, caller.member_id)
+    if ctx.clinic_id not in (None, sender.id):
+        await share_member(db, ctx.clinic_id)
+    lab = await share_member(db, choice.lab_id)
+    await share_doctor(db, ctx.doctor_id)
+    await require_sendable(db, None, sender=sender, clinic_id=ctx.clinic_id, doctor_id=ctx.doctor_id, at_send=False)
+    if mode != ChoiceMode.ASK_PATIENT:
+        await lab_prices(db, lab, [t.id for t in tests])  # the lab named or suggested can take this order now
+    patient = await _patient_for(db, sender.id, body.patient)
+    protected = contacts.protect_phone(phone)
+    hf, ef = contacts.current_fingerprints()
+    actor = member_actor(caller)
+    order = Order(sender_member_id=sender.id, sender_kind=sender.kind, clinic_member_id=ctx.clinic_id,
+                  doctor_id=ctx.doctor_id, patient_id=patient.id, door=actor.door,
+                  entered_by_actor_type=caller.actor_type, entered_by=actor_handle(caller),
+                  entered_by_user_id=caller.user_id, entered_by_key_id=caller.key_id, urgency=body.urgency,
+                  clinical_note=body.clinical_note, phone_digest=protected.digest,
+                  phone_encrypted=protected.encrypted, phone_mask=protected.mask, hmac_key_fp=hf, enc_key_fp=ef,
+                  status=(OrderStatus.AWAITING_PATIENT_CONFIRMATION
+                          if mode == ChoiceMode.DOCTOR_PRESELECTED and not send_now
+                          else OrderStatus.AWAITING_PATIENT_CHOICE),
+                  choice_mode=mode,
+                  suggested_lab_member_id=lab.id if mode == ChoiceMode.DOCTOR_PRESELECTED else None)
+    db.add(order)
+    await db.flush()
+    db.add_all([OrderItem(order_id=order.id, test_id=t.id, position=i) for i, t in enumerate(tests)])
+    await db.flush()
+    if send_now:
+        agreed = mode == ChoiceMode.DOCTOR_PRESELECTED
+        await send_to_lab(db, order, lab, Choice(
+            mode=mode,
+            chosen_by=ChosenBy.DOCTOR_WITH_PATIENT_AGREEMENT if agreed else ChosenBy.PATIENT,
+            evidence=(ChoiceEvidence.CLINIC_RECORDED_PATIENT_AGREEMENT if agreed
+                      else ChoiceEvidence.CLINIC_RECORDED_PATIENT_CHOICE),
+            evidence_actor_type=caller.actor_type, evidence_actor=actor_handle(caller)), actor=actor, created=True)
+    else:
+        await db.refresh(order, attribute_names=["status_changed_at", "created_at"])
+        await record_event(db, order, kind=EventKind.STATUS_CHANGED, from_status=None, to_status=order.status,
+                           actor=actor)
+        await message_patient(db, order, MessageTemplate.ORDER_LINK,
+                              lab=lab if mode == ChoiceMode.DOCTOR_PRESELECTED else None)
+    await record_for(db, caller, action="order.created", subject_type="order", subject_id=order.id,
+                     member_id=ctx.clinic_id or sender.id,
+                     detail={"order_id": order.id, "choice_mode": mode.value, "test_count": len(tests),
+                             "urgency": body.urgency.value, "door": actor.door.value})
+    return order
+
+
+def created_out(order: Order) -> OrderCreated:
+    return OrderCreated(id=order.id, status=order.status, choice_mode=order.choice_mode, chosen_by=order.chosen_by,
+                        lab_id=order.lab_member_id if order.status in AT_LAB else None,
+                        suggested_lab_id=order.suggested_lab_member_id, created_at=order.created_at)
+
+
+# =========================================================================== cancelling
+
+
+async def cancel(db: AsyncSession, order: Order, *, actor: OrderActor, reason: CancelReason,
+                 by_patient: bool) -> Order:
+    """Before SAMPLE_COLLECTED only (design §4.1). The order row must be locked."""
+    if order.status not in CANCELLABLE:
+        raise ApiError(409, "ORDER_STATE_CONFLICT", f"An order that is {order.status.value} cannot be cancelled",
+                       None)
+    at_lab = order.status in AT_LAB
+    send = await end_current_send(db, order, SendEnd.CANCELLED) if at_lab else None
+    order.cancel_reason = reason
+    await transition(db, order, OrderStatus.CANCELLED, actor=actor,
+                     reason=EventReason.CANCELLED_BY_PATIENT if by_patient else EventReason.CANCELLED_BY_SENDER,
+                     send_id=send.id if send else None, lab_id=order.lab_member_id if at_lab else None)
+    if not by_patient:
+        await message_patient(db, order, MessageTemplate.ORDER_CANCELLED)
+    return order
+
+
+# =========================================================================== reading
+
+
+async def visible_clauses(db: AsyncSession, caller: Any) -> list:
+    from app.members.service import doctor_for_caller
+    if caller.is_operator or caller.member_id is None:
+        raise ApiError(403, "FORBIDDEN", "The operator does not read patients' orders", None)
+    if caller.member_kind == MemberKind.CLINIC:
+        if caller.user_id is not None and caller.user_role == "DOCTOR":
+            own = await doctor_for_caller(db, caller)
+            if own is None:
+                raise ApiError(403, "NOT_A_DOCTOR", "Your doctor record is not active in this clinic", None)
+            return [Order.clinic_member_id == caller.member_id, Order.doctor_id == own.id]
+        return [Order.clinic_member_id == caller.member_id]
+    if caller.member_kind == MemberKind.APP:
+        return [Order.sender_member_id == caller.member_id]
+    raise ApiError(403, "KIND_NOT_ALLOWED", "Labs read the orders sent to them at /api/v1/lab/orders", None)
+
+
+async def visible_order(db: AsyncSession, caller: Any, order_id: uuid.UUID, *, lock: bool = False) -> Order:
+    clauses = await visible_clauses(db, caller)
+    order = (await db.execute(select(Order).where(Order.id == order_id, *clauses))).scalar_one_or_none()
+    if order is None:
+        raise _not_found()
+    return await lock_order(db, order.id) if lock else order
+
+
+async def record_view(db: AsyncSession, caller: Any, order: Order) -> None:
+    """"Who looked at this patient?" — every detail read of an order is an audit row (ids only)."""
+    await AuditService(db).record_read(
+        actor_key_id=caller.key_id, actor_type=caller.actor_type, actor_user_id=caller.actor_user_id,
+        action="order.viewed", subject_type="order", subject_id=str(order.id), member_id=caller.member_id,
+        detail={"order_id": order.id})
+
+
+async def _names(db: AsyncSession, ids: set) -> dict:
+    ids = {i for i in ids if i is not None}
+    if not ids:
+        return {}
+    return dict((await db.execute(select(Member.id, Member.legal_name).where(Member.id.in_(ids)))).all())
+
+
+async def _doctors(db: AsyncSession, ids: set) -> dict:
+    ids = {i for i in ids if i is not None}
+    if not ids:
+        return {}
+    return dict((await db.execute(select(Doctor.id, Doctor.full_name).where(Doctor.id.in_(ids)))).all())
+
+
+def _lab(lab_id, names) -> LabRef | None:
+    return LabRef(id=lab_id, name=names.get(lab_id, "")) if lab_id is not None else None
+
+
+async def summaries(db: AsyncSession, orders: list[Order]) -> list[OrderSummary]:
+    names = await _names(db, {o.lab_member_id for o in orders})
+    doctors = await _doctors(db, {o.doctor_id for o in orders})
+    patients = dict((await db.execute(select(Patient.id, Patient.full_name).where(
+        Patient.id.in_({o.patient_id for o in orders})))).all()) if orders else {}
+    return [OrderSummary(
+        id=o.id, status=o.status, status_changed_at=o.status_changed_at, created_at=o.created_at, urgency=o.urgency,
+        choice_mode=o.choice_mode, chosen_by=o.chosen_by, clinic_id=o.clinic_member_id,
+        doctor=DoctorRef(id=o.doctor_id, full_name=doctors.get(o.doctor_id, "")) if o.doctor_id else None,
+        patient_name=patients.get(o.patient_id, ""), lab=_lab(o.lab_member_id if o.status in AT_LAB or
+                                                               o.status == OrderStatus.CANCELLED else None, names),
+        attention=o.attention) for o in orders]
+
+
+async def list_orders(db: AsyncSession, caller: Any, *, statuses: list[OrderStatus] | None, attention: bool | None,
+                      limit: int, offset: int) -> tuple[list[OrderSummary], int]:
+    clauses = await visible_clauses(db, caller)
+    if statuses:
+        clauses.append(Order.status.in_(statuses))
+    if attention is not None:
+        clauses.append(Order.attention.is_not(None) if attention else Order.attention.is_(None))
+    total = (await db.execute(select(func.count()).select_from(Order).where(*clauses))).scalar_one()
+    rows = list((await db.execute(select(Order).where(*clauses).order_by(Order.created_at.desc(), Order.id)
+                                  .limit(limit).offset(offset))).scalars())
+    return await summaries(db, rows), total
+
+
+async def tests_of(db: AsyncSession, order_id: uuid.UUID) -> list[TestRef]:
+    return [TestRef(code=c, name=n) for c, n in (await db.execute(
+        select(CatalogueTest.code, CatalogueTest.name).join(OrderItem, OrderItem.test_id == CatalogueTest.id)
+        .where(OrderItem.order_id == order_id).order_by(OrderItem.position))).all()]
+
+
+async def sends_of(db: AsyncSession, order_id: uuid.UUID, *, lab_id: uuid.UUID | None = None) -> list[SendOut]:
+    query = select(OrderSend).where(OrderSend.order_id == order_id).order_by(OrderSend.seq_no)
+    if lab_id is not None:
+        query = query.where(OrderSend.lab_member_id == lab_id)
+    sends = list((await db.execute(query)).scalars())
+    names = await _names(db, {s.lab_member_id for s in sends})
+    prices: dict = {s.id: [] for s in sends}
+    if sends:
+        for send_id, code, paise in (await db.execute(
+                select(OrderSendPrice.send_id, CatalogueTest.code, OrderSendPrice.price_paise)
+                .join(CatalogueTest, CatalogueTest.id == OrderSendPrice.test_id)
+                .where(OrderSendPrice.send_id.in_(prices)).order_by(CatalogueTest.code))).all():
+            prices[send_id].append(PriceOut(code=code, price_paise=paise, price_rupees=rupees(paise)))
+    return [SendOut(seq_no=s.seq_no, lab=_lab(s.lab_member_id, names), choice_mode=s.choice_mode,
+                    chosen_by=s.chosen_by, evidence=s.evidence, evidence_actor_type=s.evidence_actor_type,
+                    evidence_actor=s.evidence_actor, sent_at=s.sent_at, ended_at=s.ended_at, end_reason=s.end_reason,
+                    decline_reason=s.decline_reason, decline_note=s.decline_note,
+                    total_price_paise=s.total_price_paise, total_price_rupees=rupees(s.total_price_paise),
+                    prices=prices[s.id]) for s in sends]
+
+
+async def events_of(db: AsyncSession, order_id: uuid.UUID) -> list[EventOut]:
+    return [EventOut(seq=e.seq, kind=e.kind, from_status=e.from_status, to_status=e.to_status, reason=e.reason,
+                     lab_id=e.lab_member_id, door=e.door, actor_type=e.actor_type, at=e.created_at)
+            for e in (await db.execute(select(OrderEvent).where(OrderEvent.order_id == order_id)
+                                       .order_by(OrderEvent.seq))).scalars()]
+
+
+def patient_out(patient: Patient, order: Order) -> PatientOut:
+    return PatientOut(ref=patient.sender_ref, full_name=patient.full_name, birth_date=patient.birth_date,
+                      age_years=patient.age_years, sex=patient.sex, phone_mask=order.phone_mask,
+                      abha_mask=patient.abha_mask, abha_checksum_valid=patient.abha_checksum_valid,
+                      abha_verified=patient.abha_verified_at is not None)
+
+
+async def order_out(db: AsyncSession, order: Order) -> OrderOut:
+    [summary] = await summaries(db, [order])
+    names = await _names(db, {order.suggested_lab_member_id})
+    patient = await db.get(Patient, order.patient_id)
+    return OrderOut(**summary.model_dump(), sender_id=order.sender_member_id, door=order.door,
+                    entered_by_actor_type=order.entered_by_actor_type, tests=await tests_of(db, order.id),
+                    clinical_note=order.clinical_note, patient=patient_out(patient, order),
+                    suggested_lab=_lab(order.suggested_lab_member_id, names), chosen_at=order.chosen_at,
+                    cancel_reason=order.cancel_reason, event_seq=order.event_seq,
+                    sends=await sends_of(db, order.id), events=await events_of(db, order.id))
+
+
+__all__ = [
+    "AWAITING",
+    "SYSTEM_ACTOR",
+    "Choice",
+    "OrderActor",
+    "cancel",
+    "create_order",
+    "lab_prices",
+    "leave_lab",
+    "lock_order",
+    "lock_parties",
+    "member_actor",
+    "message_patient",
+    "order_out",
+    "patient_actor",
+    "record_event",
+    "send_to_lab",
+    "transition",
+    "visible_order",
+]

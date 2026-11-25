@@ -31,7 +31,7 @@ PRESENCE_INPUTS = {"kind", "verification_status", "channel_confirmed_at", "accep
 #: The tie-break input: a random UUID given at creation, which nobody chooses or buys.
 TIEBREAK = {"id"}
 #: Must be NULL on a lab (database check ck_members_app_fields): cannot vary for a lab at all.
-APP_ONLY = {"app_kind", "webhook_url", "abdm_client_id", "pending_webhook_url", "pending_abdm_client_id"}
+APP_ONLY = {"app_kind", "abdm_client_id", "pending_abdm_client_id"}
 #: Everything else: varied below and proven NOT to move a lab.
 CONTACT = {"contact_channel", "contact_phone_digest", "contact_phone_encrypted", "contact_phone_mask",
            "contact_email_digest", "contact_email_encrypted", "contact_email_mask", "hmac_key_fp", "enc_key_fp"}
@@ -58,6 +58,9 @@ MUTATIONS = {
     "state": ("state = :v", lambda rng: rng.choice(["MH", "DL", "TN"])),
     "pincode": ("pincode = :v", lambda rng: str(rng.randrange(110001, 855117))),
     "hfr_id": ("hfr_id = :v", lambda rng: f"IN{rng.randrange(10**9, 10**10)}"),
+    # Plan 04A: labs may hold a webhook URL (their own software); where events go never moves a lab.
+    "webhook_url": ("webhook_url = :v", lambda rng: f"https://lis{rng.randrange(10**6)}.example.org/hook"),
+    "pending_webhook_url": ("pending_webhook_url = :v", lambda rng: f"https://new{rng.randrange(10**6)}.example.org/h"),
     "ce_registration_number": ("ce_registration_number = :v", lambda rng: f"CE/{rng.randrange(10**6)}"),
     "ce_registration_state": ("ce_registration_state = :v", lambda rng: rng.choice(["KA", "MH", "UP"])),
     "opening_hours": ("opening_hours = CAST(:v AS jsonb)", lambda rng: json.dumps(
@@ -212,6 +215,28 @@ async def test_neutrality_property_related_rows(owner_conn):
         await owner_conn.execute(text(
             "INSERT INTO doctor_lab_shortlist (clinic_member_id, doctor_id, lab_member_id, added_by_actor_type, "
             "added_by) VALUES (:c, :d, :l, 'API_KEY', 'x')"), {"c": clinic, "d": doctor, "l": lab_id})
+    # Plan 04A: real ORDERS — many for a few labs (sent, accepted, completed, declined sends), none for the rest.
+    patient = (await owner_conn.execute(text(
+        "INSERT INTO patients (owner_member_id, full_name, age_years, sex) VALUES (:m, 'Test Patient', 40, 'FEMALE') "
+        "RETURNING id"), {"m": clinic})).scalar_one()
+    for lab_id in chosen[:3]:
+        for n in range(rng.randrange(20, 40)):
+            send_id = uuid.uuid4()
+            order_id = (await owner_conn.execute(text(
+                "INSERT INTO orders (sender_member_id, sender_kind, clinic_member_id, doctor_id, patient_id, door, "
+                "entered_by_actor_type, entered_by, urgency, phone_digest, phone_encrypted, phone_mask, hmac_key_fp, "
+                "enc_key_fp, status, choice_mode, chosen_by, lab_member_id, current_send_id) VALUES (:c, 'CLINIC', :c, "
+                ":d, :p, 'API', 'API_KEY', 'x', 'ROUTINE', 'd', 'e', '******0000', 'kf', 'kf', :s, "
+                "'PATIENT_CHOSE_IN_CLINIC', 'PATIENT', :l, :send) RETURNING id"),
+                {"c": clinic, "d": doctor, "p": patient, "l": lab_id, "send": send_id,
+                 "s": rng.choice(["SENT", "ACCEPTED", "COMPLETED", "IN_TESTING"])})).scalar_one()
+            await owner_conn.execute(text(
+                "INSERT INTO order_sends (id, order_id, seq_no, lab_member_id, choice_mode, chosen_by, evidence, "
+                "evidence_actor_type, evidence_actor, total_price_paise, ended_at, end_reason) VALUES (:id, :o, 1, :l, "
+                "'PATIENT_CHOSE_IN_CLINIC', 'PATIENT', 'CLINIC_RECORDED_PATIENT_CHOICE', 'API_KEY', 'x', :t, "
+                ":ended, :why)"), {"id": send_id, "o": order_id, "l": lab_id, "t": rng.randrange(100, 10**6),
+                                   "ended": None if n % 5 else datetime.now(timezone.utc),
+                                   "why": None if n % 5 else "DECLINED"})
     # "order count" stand-in until plan 04 adds orders: heavy audit and outbox activity for a few labs.
     async with SessionLocal() as s:
         for lab_id in chosen[:3]:

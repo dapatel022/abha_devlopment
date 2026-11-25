@@ -212,7 +212,12 @@ def main() -> None:
         for sig in (signal.SIGTERM, signal.SIGINT):
             loop.add_signal_handler(sig, stop.set)
         logger.info("outbox worker started")
-        await _run_forever(stop)
+        # Plan 04A: three loops in one process — the outbox (messages, OTPs, lab.unavailable), the webhook dispatcher
+        # (its own per-destination claims: one slow member never blocks the outbox or another member) and the order
+        # timers.
+        from app.orders import timers
+        from app.webhooks import dispatcher
+        await asyncio.gather(_run_forever(stop), dispatcher.run(stop), timers.run(stop))
         await dispose_engines()
         logger.info("outbox worker stopped")
 

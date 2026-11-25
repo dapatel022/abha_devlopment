@@ -11,4 +11,5 @@ import app.members.models
 import app.messaging.models
 import app.orders.models
 import app.outbox.models
-import app.people.models  # noqa: F401
+import app.people.models
+import app.webhooks.models  # noqa: F401

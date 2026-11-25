@@ -106,6 +106,29 @@ class Settings(BaseSettings):
     #: No new API key (claim link or self-service) this long after a contact change completes (review round 3).
     KEY_CLAIM_COOLDOWN_AFTER_CONTACT_CHANGE_HOURS: int = 72
 
+    # ---- plan 04A: orders. Timers are configuration, not code (design §4.3).
+    #: Remind the patient (and note it for the clinic) when no lab was chosen/confirmed after this long.
+    ORDER_REMINDER_AFTER_HOURS: float = 24
+    #: EXPIRED when the order has waited for the patient this long (7 days).
+    ORDER_EXPIRE_AFTER_HOURS: float = 168
+    #: A SENT order not accepted after this long alerts the clinic and the patient (who may choose another lab).
+    ORDER_ACCEPT_ALERT_AFTER_HOURS: float = 24
+    #: A patient link lives for the choice window plus a day; each opening still needs an OTP.
+    PATIENT_LINK_TTL_HOURS: int = 192
+    #: What one correct OTP on a link buys: this long on that ONE order.
+    PATIENT_SESSION_MINUTES: int = 30
+    #: "Decide later" codes a lab may look up per hour (found or not).
+    ORDER_CODE_REQUESTS_PER_LAB_PER_HOUR: int = 30
+    #: Webhooks: per-request timeout, parallel deliveries (at most one per member), attempt budget.
+    WEBHOOK_TIMEOUT_SECONDS: float = 10
+    WEBHOOK_CONCURRENCY: int = 8
+    WEBHOOK_MAX_ATTEMPTS: int = 15
+    #: How often the worker checks the order timers.
+    TIMER_SWEEP_SECONDS: int = 60
+    #: Captured message bodies that carried a live link, code or OTP are redacted after this long (capture only;
+    #: a real provider's copy is redacted right after delivery).
+    MESSAGE_SECRET_RETENTION_HOURS: int = 24
+
     DB_POOL_SIZE: int = 5
     DB_MAX_OVERFLOW: int = 5
     DB_POOL_TIMEOUT_SECONDS: int = 5

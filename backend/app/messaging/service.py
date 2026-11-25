@@ -44,3 +44,26 @@ async def deliver(db: AsyncSession, message_id) -> None:
     message.status = MessageStatus.DELIVERED
     message.provider = adapter.name
     message.delivered_at = datetime.now(timezone.utc)
+    from app.messaging.templates import REDACTED_BODY, SECRET_TEMPLATES
+    if adapter.name != "local-capture" and message.template in SECRET_TEMPLATES:
+        # Plan 04A ruling M-2: a real provider has the text now; our copy must not keep a live link, code or OTP.
+        message.body_encrypted = crypto.encrypt(REDACTED_BODY)
+        message.redacted_at = message.delivered_at
+
+
+async def redact_old_secret_bodies(db: AsyncSession, hours: int, limit: int = 500) -> int:
+    """Local capture keeps bodies readable for testing; after ``hours`` a body that carried a live secret is replaced
+    by a fixed marker (database clock). Returns how many."""
+    from sqlalchemy import func, text
+
+    from app.messaging.templates import REDACTED_BODY, SECRET_TEMPLATES
+    rows = (await db.execute(select(OutgoingMessage).where(
+        OutgoingMessage.template.in_(sorted(SECRET_TEMPLATES)), OutgoingMessage.redacted_at.is_(None),
+        OutgoingMessage.status == MessageStatus.DELIVERED,
+        OutgoingMessage.created_at <= func.now() - text(f"interval '{int(hours)} hours'"))
+        .limit(limit).with_for_update(skip_locked=True))).scalars().all()
+    for message in rows:
+        message.body_encrypted = crypto.encrypt(REDACTED_BODY)
+        message.redacted_at = func.now()
+    await db.flush()
+    return len(rows)
