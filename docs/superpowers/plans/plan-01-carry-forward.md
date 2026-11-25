@@ -73,3 +73,19 @@ it moves to "Deployment" below.
 - **Proxy:** OTP request flooding can exhaust one number's allowance (M-3); public sign-up can tie up the pool
   (one global lock) — both need per-address limits at the proxy.
 - **Keys:** rotating `PII_HMAC_KEY` invalidates OTP codes in flight (5 minutes) — note in `app/security/rotation.py`.
+
+### Added by plan 02 review round 2 (2026-11-25)
+- **Plan 03:** the neutrality test must include `member_invites.nominated_by_member_id` (who nominated a lab must
+  never affect its listing).
+- **Plan 04:** what happens to orders SENT but not yet accepted when a lab is suspended or flagged for
+  re-verification (finish, cancel, or re-route with the patient's choice) — decide in plan 04.
+- **Plan 04:** `doctor_for_caller` returns a doctor only for a DOCTOR membership or an admin who linked themselves;
+  never for CLINIC_STAFF.
+- **Plan 04:** a route for doctors without a login (SMS to the doctor) is not built.
+- **Later (messages):** status messages to members on approve / reject / suspend / re-verification, and a nudge to
+  turn "accepting orders" on after approval (DEFER from round 2).
+- **Later (rules):** whether a clinic's approval should rest on at least one approved doctor; the display name is set
+  by whoever types it first at join (owner to confirm).
+- **Keys:** email digests use `PII_HMAC_KEY`; the confirmed-email unique index must be rebuilt in the same rotation
+  run (check `rotation.py` before the first real rotation). Migration 0017's downgrade is lossy (refused by the guard).
+

@@ -15,7 +15,9 @@ Needs an owner-run retention job (with the outbox DONE-row job, plan-01 carry-fo
 
 ## NB-005 — Dev database leftovers from plan 02's live check (2026-11-24, updated 2026-11-25)
 Each run of `members-join-check.sh` leaves an approved test lab, a test clinic with one doctor, a test EHR app with
-its claimed key and authorisation, their users, and a revoked operator key (all "… – TEST ONLY"). Three runs so far.
+its claimed key and authorisation, their users, and a revoked operator key (all "… – TEST ONLY"). Four runs so far.
+Since 2026-11-25 `foundation-check.sh` also leaves an approved test app ("Foundation Check EHR – TEST ONLY") with a
+revoked key, and the live check revokes its app's contact channel (step 21).
 Harmless test data; reset the dev volume before real data (as NB-003).
 
 ## NB-006 — Shared host overload stalls the database (2026-11-24)

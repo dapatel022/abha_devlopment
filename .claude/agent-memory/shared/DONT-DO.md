@@ -133,3 +133,23 @@ describe a different system; copy one here only when it has actually applied to 
 ## 22. Treating "the machine is slow" as "the code hangs" (2026-11-24)
 - A full-suite run hung for 9 minutes; even `docker exec … psql` as superuser hung. The host load average was
   336–389 (the Docker VM at ~200% CPU, other projects). Check `uptime` and a plain `SELECT 1` before debugging.
+
+## 23. A link that outlives the contact it was sent to (2026-11-25, plan 02 review round 2)
+- **What:** a contact change or channel revoke cancelled only join links; a key-claim link already sent to the OLD
+  contact still produced a working API key, even after the member was suspended.
+- **Instead:** every link to a member's contact is cancelled together (`joining.service.cancel_contact_links`), and
+  redemption re-checks the member's standing AND that the link's destination is still the member's contact.
+  The same standing gates self-service key issue.
+
+## 24. An optimistic version that only some writes bump (2026-11-25, review round 2)
+- **What:** `profile_version` was bumped by profile changes but not by decisions, so REJECT and APPROVE made on the
+  same version both succeeded (one after the other, or concurrently).
+- **Instead:** every write that changes what the next decision rests on bumps the version — including decisions.
+
+## 25. Writing a secret into an operator's response (2026-11-25, review round 2)
+- **What:** `POST /admin/members/{id}/api-keys` returned the member's raw key to the operator.
+- **Instead:** the operator authorises; the secret goes only to the member's confirmed contact as a one-time link.
+
+## 26. A "does this look like an IP" pattern that also matches real domain names (2026-11-25)
+- **What:** `[0-9a-fx.]+` matches `face1.be`; treating a failed parse as "internal" refused real webhook domains.
+- **Instead:** let `socket.inet_aton` decide; whatever it cannot parse is a DNS name (checked at delivery, plan 04).

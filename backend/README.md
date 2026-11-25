@@ -46,9 +46,16 @@ Design: `docs/superpowers/specs/2026-11-23-lab-order-network-design.md`.
 - **Operator:** member detail view (with `profile_version`), evidence, verification with evidence (member and
   doctor), NABL check, suspend / unsuspend, channel revoke (never confirm), invite re-issue, contact change (a link
   to the NEW destination; only its holder confirms), doctor deactivate/reactivate, app authorisations, API-key
-  claim links for apps.
-- **API keys:** admins of approved members issue/list/revoke their own keys (`/members/me/api-keys`); apps
-  collect theirs through a one-time 48-hour claim link the operator never sees.
+  claim links. NON_PAYMENT suspension applies to labs only. A contact change warns the old contact
+  and, for an approved member, sets the re-verification marker.
+- **API keys:** admins of approved members in good standing (contact confirmed, not suspended, no re-verification
+  pending) issue/list/revoke their own keys (`/members/me/api-keys`, at most `MAX_ACTIVE_KEYS_PER_MEMBER` = 10
+  active). The operator NEVER sees a member key: `POST /admin/members/{id}/api-keys` (and `/api-key-claims`)
+  sends a one-time 48-hour claim link to the member's confirmed contact and returns only the claim id and expiry.
+  Claim links die when the contact changes or is revoked. Operator keys are made only by the CLI.
+- **Doctors and logins:** one person is at most one doctor per clinic; a join form's "I am this doctor" waits for
+  the person's acceptance; admins and the operator can unlink (`…/doctors/{id}/unlink`). Authorised apps list a
+  clinic's active approved doctors (`GET /members/me/authorised-clinics/{clinic_id}/doctors`, no phones).
 - **Live answers, never stored flags:** lab "can receive orders" (§7.3) and "sendable" for clinics, doctors
   and apps (§7.2), as functions and as a SQL clause for plan 03's lab list.
 - **App-acts-for-clinic** authorisations (grant, list, revoke) and a directory of verified apps.
