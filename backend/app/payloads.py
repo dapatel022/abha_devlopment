@@ -247,7 +247,14 @@ class DoctorLinkSkippedDetail(Payload):
     reason: Literal["ALREADY_LINKED", "DOCTOR_HAS_LOGIN", "DOCTOR_INACTIVE", "DOCTOR_PREVIOUSLY_LINKED"]
 
 
+class DoctorRelinkedDetail(Payload):
+    doctor_id: uuid.UUID
+    via: Literal["STAFF_INVITE", "OPERATOR"]
+    same_person: bool
+
+
 register_audit("doctor.login_linked", DoctorLinkDetail)
+register_audit("doctor.login_relinked", DoctorRelinkedDetail)
 register_audit("doctor.login_link_skipped", DoctorLinkSkippedDetail)
 register_audit("member.verification_decided", VerificationDecidedDetail)
 register_audit("doctor.verification_decided", DoctorVerificationDecidedDetail)

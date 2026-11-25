@@ -29,6 +29,7 @@ class MessageTemplate(enum.StrEnum):
     OTP = "OTP"
     KEY_CLAIM = "KEY_CLAIM"
     CONTACT_CHANGE = "CONTACT_CHANGE"
+    DOCTOR_RELINK = "DOCTOR_RELINK"
 
 
 class MessageStatus(enum.StrEnum):

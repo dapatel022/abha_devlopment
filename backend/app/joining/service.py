@@ -25,7 +25,7 @@ from sqlalchemy import func, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.audit.service import Actor, actor_handle, record_for
-from app.auth.models import ApiKey
+from app.auth.models import ApiKey, KeyRole
 from app.config import get_settings
 from app.errors import ApiError
 from app.joining.models import Invite, InvitePurpose
@@ -339,6 +339,8 @@ async def invite_staff(db: AsyncSession, caller: Any, member_id: uuid.UUID, body
         doctor = await members.get_doctor(db, member.id, body.doctor_id)
         if doctor.user_id is not None:
             raise ApiError(409, "DOCTOR_HAS_LOGIN", "This doctor already has a login", "doctor_id")
+        if doctor.first_login_linked_at is not None and not await _is_previous_login(db, doctor, phone=body.phone):
+            raise _relink_needs_operator()
     elif body.doctor_id is not None:
         raise ApiError(422, "DOCTOR_NOT_EXPECTED", "Only a DOCTOR invite names a doctor", "doctor_id")
     await invalidate_staff_invites_to(db, member.id, body.phone)
@@ -347,6 +349,43 @@ async def invite_staff(db: AsyncSession, caller: Any, member_id: uuid.UUID, body
                                    doctor_id=body.doctor_id)
     await record_for(db, caller, action="staff.invited", subject_type="invite", subject_id=invite.id,
                      member_id=member.id, detail={"invite_id": invite.id, "role": body.role.value})
+    return invite
+
+
+def _relink_needs_operator() -> ApiError:
+    return ApiError(409, "DOCTOR_RELINK_NEEDS_OPERATOR",
+                    "This doctor had a login before. The clinic can send the invite only to the same phone as that "
+                    "login; to link another phone, ask the network operator", "phone")
+
+
+async def _is_previous_login(db: AsyncSession, doctor: Doctor, *, phone: str | None = None,
+                             user_id: uuid.UUID | None = None) -> bool:
+    """Plan 02 follow-up (R3-3 as amended): is this phone / person the doctor record's previous login? A record
+    unlinked before ``previous_user_id`` existed has no answer, so the answer is no (the operator decides)."""
+    if doctor.previous_user_id is None:
+        return False
+    if user_id is not None:
+        return user_id == doctor.previous_user_id
+    previous = await db.get(User, doctor.previous_user_id)
+    return previous is not None and previous.phone_digest in contacts.phone_digests(phone)
+
+
+async def operator_doctor_login_invite(db: AsyncSession, caller: Any, member_id: uuid.UUID, doctor_id: uuid.UUID,
+                                       full_name: str, phone: str) -> Invite:
+    """The operator sends a DOCTOR login invite to a phone of the operator's choosing (after checking who the
+    doctor is, outside the system). The only way to link a doctor record that had a login to a DIFFERENT person:
+    a clinic admin cannot do it alone (plan 02 follow-up)."""
+    member = await members.get_member(db, member_id)
+    doctor = await members.get_doctor(db, member.id, doctor_id)
+    if doctor.user_id is not None:
+        raise ApiError(409, "DOCTOR_HAS_LOGIN", "This doctor already has a login; unlink it first", "doctor_id")
+    members.refuse_identifier(full_name, "full_name")
+    await invalidate_staff_invites_to(db, member.id, phone)
+    invite, _ = await issue_invite(db, caller, purpose=InvitePurpose.STAFF_JOIN, member=member, channel=Channel.SMS,
+                                   destination=phone, role=UserRole.DOCTOR, invitee_name=full_name,
+                                   doctor_id=doctor.id)
+    await record_for(db, caller, action="staff.invited", subject_type="invite", subject_id=invite.id,
+                     member_id=member.id, detail={"invite_id": invite.id, "role": UserRole.DOCTOR.value})
     return invite
 
 
@@ -463,30 +502,66 @@ async def _complete_join(db: AsyncSession, invite: Invite, member: Member, submi
                      member_id=member.id, detail={"invite_id": invite.id, "channel": invite.channel.value})
 
 
-async def inviter_still_valid(db: AsyncSession, invite: Invite) -> bool:
-    """A staff invite is only as good as the credential that issued it (security review finding 7)."""
+async def _inviter(db: AsyncSession, invite: Invite) -> str | None:
+    """Who issued a staff invite, if that credential is still valid: "MEMBER" (an active admin membership or an
+    active key of this member), "OPERATOR" (an active operator key or operator membership), or None."""
     if invite.invited_by_membership_id is not None:
         row = (await db.execute(select(Membership.role, Membership.revoked_at, Membership.member_id, User.is_active)
                                 .join(User, User.id == Membership.user_id)
                                 .where(Membership.id == invite.invited_by_membership_id))).one_or_none()
-        return (row is not None and row.revoked_at is None and row.member_id == invite.member_id
-                and row.role in ADMIN_ROLES and row.is_active)
+        if row is None or row.revoked_at is not None or not row.is_active:
+            return None
+        if row.role == UserRole.OPERATOR:
+            return "OPERATOR"
+        return "MEMBER" if row.member_id == invite.member_id and row.role in ADMIN_ROLES else None
     if invite.invited_by_key_id is not None:
         key = await db.get(ApiKey, invite.invited_by_key_id)
-        return key is not None and key.is_active and key.member_id == invite.member_id
-    return False
+        if key is None or not key.is_active:
+            return None
+        if key.role == KeyRole.OPERATOR:
+            return "OPERATOR"
+        return "MEMBER" if key.member_id == invite.member_id else None
+    return None
+
+
+async def inviter_still_valid(db: AsyncSession, invite: Invite) -> bool:
+    """A staff invite is only as good as the credential that issued it (security review finding 7)."""
+    return await _inviter(db, invite) is not None
 
 
 async def _complete_staff(db: AsyncSession, invite: Invite, member: Member) -> None:
-    if not await inviter_still_valid(db, invite):
+    inviter = await _inviter(db, invite)
+    if inviter is None:
         raise _not_found()
     phone = crypto.decrypt(invite.destination_encrypted)
     user, _ = await people.ensure_user(db, LINK, full_name=invite.invitee_name, phone=phone)
     await people.add_membership(db, LINK, user, member, invite.role, active=True)  # the link proved this phone
     if invite.doctor_id is not None:
         doctor = (await db.execute(select(Doctor).where(Doctor.id == invite.doctor_id).with_for_update())).scalar_one()
-        # The doctor proved their own phone through this link: the sanctioned way to (re-)link (R3-3).
-        await members.link_login(db, LINK, doctor, user.id, via="STAFF_INVITE", self_link=False)
+        relink = doctor.first_login_linked_at is not None and doctor.user_id is None
+        same_person = await _is_previous_login(db, doctor, user_id=user.id)
+        # ★ R3-3 as amended (plan 02 follow-up): a record that HAD a login goes back only to that same person when
+        #   the clinic invited; anyone else needs the operator's invite. Checked here, under the row lock, as well
+        #   as when the invite was issued (the record's history may have changed since). Raising rolls back the
+        #   whole acceptance: the link stays unused, no membership is created.
+        if relink and not same_person and inviter != "OPERATOR":
+            raise _relink_needs_operator()
+        via = "OPERATOR" if inviter == "OPERATOR" else "STAFF_INVITE"
+        previous_user_id = doctor.previous_user_id
+        await members.link_login(db, LINK, doctor, user.id, via=via, self_link=False)
+        if relink:
+            await record_for(db, LINK, action="doctor.login_relinked", subject_type="doctor", subject_id=doctor.id,
+                             member_id=member.id,
+                             detail={"doctor_id": doctor.id, "via": via, "same_person": same_person})
+            if not same_person and previous_user_id is not None:
+                previous = await db.get(User, previous_user_id)
+                if previous is not None:
+                    await queue_message(
+                        db, template=MessageTemplate.DOCTOR_RELINK, channel=Channel.SMS,
+                        destination=crypto.decrypt(previous.phone_encrypted),
+                        body="A doctor record you used to sign in to on the health order network has been linked "
+                             "to another phone by the network operator. If you did not expect this, call the "
+                             "network operator now.")
     await db.flush()
     await record_for(db, LINK, action="invite.accepted", subject_type="invite", subject_id=invite.id,
                      member_id=member.id, detail={"invite_id": invite.id})

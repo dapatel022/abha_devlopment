@@ -120,7 +120,12 @@ it moves to "Deployment" below.
 - **Doctor identity (R3-3):** an order "in the doctor's name" records the doctor id. "The doctor sees all orders in
   their name" and acknowledging a critical alert **as the doctor** must come from a DOCTOR membership, or from an
   admin self-link that passed the never-linked rule (`members.service.doctor_for_caller`). Re-linking a doctor that
-  had a login only through a DOCTOR staff invite to the doctor's own phone.
+  had a login: **amended 2026-11-25 (plan 02 follow-up)** — the clinic's own admin or key may send a DOCTOR staff
+  invite only to the SAME phone as the record's previous login (`doctors.previous_user_id`, set at every unlink;
+  checked when the invite is issued AND, under the doctor row lock, when it is accepted). Any other phone needs the
+  operator's invite (`POST /admin/members/{id}/doctors/{doctor_id}/login-invites`); the previous login's phone is
+  then told (fixed text, no link) and the re-link is audited (`doctor.login_relinked`, `same_person`). Records
+  unlinked before migration 0021 have no previous login recorded and need the operator.
 - Decide what a suspended clinic or app may still see (doctor list, existing orders).
 - Decide what happens to orders SENT but not yet accepted when a lab is suspended or flagged for re-verification.
 

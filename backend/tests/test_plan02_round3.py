@@ -136,10 +136,12 @@ async def test_a_previously_linked_doctor_is_relinked_by_a_doctor_invite(client,
                                                                          owner_conn):
     clinic, doctor_id, admin = await _clinic_with_real_doctor_login(client, operator_key, make_member_key, owner_conn)
     await client.post(f"/api/v1/admin/members/{clinic.member_id}/doctors/{doctor_id}/unlink", headers=OP(operator_key))
+    # Plan02-followup (2026-11-25): only to the SAME phone as the doctor's previous login; another phone needs
+    # the operator (tests/test_plan02_followup_relink.py).
     r = await client.post("/api/v1/members/me/staff-invites", json={
-        "role": "DOCTOR", "full_name": "Dr. Test Rao", "phone": "9000041303", "doctor_id": doctor_id}, headers=B(admin))
+        "role": "DOCTOR", "full_name": "Dr. Test Rao", "phone": "9000041301", "doctor_id": doctor_id}, headers=B(admin))
     assert r.status_code == 201
-    assert (await client.post(f"/api/v1/public/invites/{await latest_token('+919000041303')}",
+    assert (await client.post(f"/api/v1/public/invites/{await latest_token('+919000041301')}",
                               json={"accept": True})).status_code == 200
     assert (await owner_conn.execute(text("SELECT user_id IS NOT NULL FROM doctors WHERE id = :d"),
                                      {"d": doctor_id})).scalar_one() is True

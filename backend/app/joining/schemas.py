@@ -176,6 +176,12 @@ class StaffInviteCreate(_In):
     doctor_id: uuid.UUID | None = None
 
 
+class DoctorLoginInviteCreate(_In):
+    """Operator only: a DOCTOR login invite for a doctor record, to a phone the operator checked (plan 02 follow-up)."""
+    full_name: PersonName
+    phone: Phone
+
+
 class StaffInviteIssued(BaseModel):
     invite_id: uuid.UUID
     role: str

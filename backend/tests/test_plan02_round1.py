@@ -427,8 +427,11 @@ async def test_revoking_a_doctors_login_allows_a_new_invite(client, make_member_
     admin = (await sign_in(client, "9000007602", "+919000007602"))["session_token"]
     await client.post(f"/api/v1/members/me/memberships/{membership}/revoke", headers=B(admin))
     assert (await owner_conn.execute(text("SELECT user_id FROM doctors"))).scalar_one() is None
-    again = await client.post("/api/v1/members/me/staff-invites", json={**invite, "phone": "9000007603"},
+    # Plan02-followup: the clinic may re-invite only the previous login's phone; another phone needs the operator.
+    other = await client.post("/api/v1/members/me/staff-invites", json={**invite, "phone": "9000007603"},
                               headers=H(clinic))
+    assert other.status_code == 409 and other.json()["detail"]["code"] == "DOCTOR_RELINK_NEEDS_OPERATOR"
+    again = await client.post("/api/v1/members/me/staff-invites", json=invite, headers=H(clinic))
     assert again.status_code == 201
 
 

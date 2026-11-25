@@ -29,6 +29,7 @@ from app.joining import service
 from app.joining.models import InvitePurpose
 from app.joining.schemas import (
     ContactChangeCreate,
+    DoctorLoginInviteCreate,
     InviteCompleted,
     InviteIssued,
     InvitePeek,
@@ -86,6 +87,20 @@ async def invite_staff(body: StaffInviteCreate, caller: MemberCaller, _: AdminRo
     if (replay := await idem.begin(caller, body)) is not None:
         return replay
     invite = await service.invite_staff(db, caller, caller.member_id, body)
+    return await idem.finish(201, StaffInviteIssued(invite_id=invite.id, role=invite.role.value,
+                                                    expires_at=invite.expires_at,
+                                                    destination_mask=invite.destination_mask))
+
+
+@router.post("/admin/members/{member_id}/doctors/{doctor_id}/login-invites", **admin, status_code=201,
+             response_model=StaffInviteIssued)
+async def operator_doctor_login_invite(member_id: uuid.UUID, doctor_id: uuid.UUID, body: DoctorLoginInviteCreate,
+                                       caller: OperatorCaller, db: DbSession, idem: IdempotencyDep):
+    """The only way to link a doctor record that had a login to a DIFFERENT person (plan 02 follow-up): the clinic's
+    own admin can re-invite only the previous login's phone. The previous login's phone is told when it happens."""
+    if (replay := await idem.begin(caller, body)) is not None:
+        return replay
+    invite = await service.operator_doctor_login_invite(db, caller, member_id, doctor_id, body.full_name, body.phone)
     return await idem.finish(201, StaffInviteIssued(invite_id=invite.id, role=invite.role.value,
                                                     expires_at=invite.expires_at,
                                                     destination_mask=invite.destination_mask))

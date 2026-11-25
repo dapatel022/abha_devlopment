@@ -178,3 +178,13 @@ describe a different system; copy one here only when it has actually applied to 
 - **Instead:** a value compared with `func.now()` is written with `func.now()` (or a server default). Expiries far in
   the future (OTP 5 min, sessions, invites) tolerate sub-second skew; "due now" comparisons do not.
 
+
+## 31. "Prove your own phone" when the inviter chooses which phone (2026-11-25, plan 02 follow-up)
+- **What:** R3-3 said a doctor record that had a login is re-linked "through a DOCTOR staff invite to the doctor's own
+  phone". The clinic admin typed that phone. An admin could unlink the real doctor, invite their own second SIM,
+  accept, and sign in as the doctor.
+- **Why it broke:** a link proves that the person holds the phone it was SENT to, not that the phone belongs to the
+  identity in question. Whoever picks the destination picks the identity.
+- **Instead:** when an identity was already bound to a person, re-binding it compares with that person
+  (`doctors.previous_user_id`, digest/user-id match) or needs a party other than the requester (the operator), and
+  tells the previous holder. Check at issue AND at redemption (under the row lock).

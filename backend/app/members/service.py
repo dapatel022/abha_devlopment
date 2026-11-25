@@ -557,6 +557,8 @@ async def unlink_doctor(db: AsyncSession, caller: Any, member_id: uuid.UUID, doc
 
 async def clear_login(db: AsyncSession, actor: Any, doctor: Doctor, *, via: str) -> None:
     if doctor.user_id is not None:
+        # Remembered so that a clinic can re-link only the SAME person (plan 02 follow-up, R3-3 as amended).
+        doctor.previous_user_id = doctor.user_id
         doctor.user_id = None
         await db.flush()
         await record_for(db, actor, action="doctor.login_unlinked", subject_type="doctor", subject_id=doctor.id,
