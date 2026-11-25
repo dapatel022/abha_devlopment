@@ -15,6 +15,11 @@ plan 04A `patient_links`, `patient_sessions`, `order_code_attempts` and DELIVERE
 `file_links` (expired download links) and `report_files` never attached to a report (with their encrypted objects in
 MinIO) grow without bound; the service role cannot delete them (by design). Report files themselves are records under
 the legal hold of design §14.6: never delete one whose report exists.
+Plan 04B round 1 adds: **storage objects with no row** — the upload stores the encrypted object, then writes its
+`report_files` row in a fresh transaction; if that commit fails (database down at that moment) the object stays in
+MinIO with no row pointing at it. Harmless (encrypted, its data key was never stored, so nobody can open it), but the
+retention job must also list objects under `report-files/` with no row older than a day and remove them (as the owner
+role, since the service user cannot delete).
 Needs an owner-run retention job (with the outbox DONE-row job, plan-01 carry-forward) before real traffic.
 
 ## NB-005 — Dev database leftovers from plan 02's live check (2026-11-24, updated 2026-11-25)
@@ -96,4 +101,7 @@ encrypted objects in the `order-network-reports` bucket (plus one `storage-check
 2026-11-26: the first stopped at step 2 (two helper functions missing from the script — nothing created), the second at
 step 16 (a false "leak": the marker value `20711` occurred inside an event's microsecond timestamp; the markers are now
 values that cannot occur in a timestamp or UUID — its EHR key was revoked through the API afterwards), the third passed.
+Plan 04B review round 1: the three reviewers' own live runs against the dev stack left more of the same kind (labs,
+clinics, EHR apps, orders for fictional patients, reports, encrypted objects, and a test object written twice by the
+overwrite probe), plus the round-1 re-run of `results-check.sh`. None holds real data.
 Reset the dev volume and the MinIO volume before real data (as NB-003/NB-005/NB-011/NB-012).

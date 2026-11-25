@@ -104,3 +104,7 @@ tmp/handoff-*.md
 !tmp/HANDOFF-TEMPLATE.md
 # Plan execution scratch (ledgers, review packages)
 .superpowers/
+
+# uv's project lock: this project pins with backend/requirements.lock and installs with `uv pip install`; a
+# `uv run` creates uv.lock as a side effect (plan 04B review round 1).
+backend/uv.lock

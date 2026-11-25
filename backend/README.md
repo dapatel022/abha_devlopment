@@ -197,33 +197,49 @@ Design: `docs/superpowers/specs/2026-11-23-lab-order-network-design.md`.
   network keeps no thresholds. After a PARTIAL report the lab may still ask for a new sample for the pending tests
   (`recollection-needed`; the status stays REPORT_READY). The lab's order view shows `tests_reported`,
   `tests_pending`, its reports, the critical alert (raised / acknowledged / escalated) and `overdue`.
+  Review round 1: a cumulative final report may repeat tests already reported **with identical values** (`repeated_tests`
+  in the answer; a different value → 409 `VALUE_DIFFERS` naming the test: send a correction); a pending test the lab
+  cannot do is marked `POST /lab/orders/{id}/tests/{code}/not-performed {reason, note?}` (reasons SAMPLE_UNSUITABLE,
+  RECOLLECTION_NOT_POSSIBLE, PATIENT_DID_NOT_RETURN, TEST_UNAVAILABLE, OTHER; at least one test reported first) — the
+  order completes when every test is reported or not performed. `Idempotency-Key` is accepted on reports and
+  corrections. At most `REPORT_UNATTACHED_FILES_PER_ORDER_PER_DAY` (10) unattached uploads per order per day. Any
+  other content type on the upload route is refused before the body is read; stored objects are create-only.
 - **Reading results:** `GET /orders/{id}/results` (senders, with 04A's visibility; audited `order.results_viewed`),
   `GET /lab/orders/{id}/results`, `GET /patient/order/results` (a RESULT link session). Every version is listed with its
-  values; superseded ones with the correction's reason. Downloads: `POST …/results/{report_id}/download-link` (senders,
+  values; superseded ones with the correction's reason (the PATIENT sees only current versions with a "corrected on"
+  line and a plain critical notice — its own response model). Downloads: `POST …/results/{report_id}/download-link` (senders,
   labs) or `POST /patient/order/results/{report_id}/download-link` → `{url, expires_at}`; `GET /api/v1/files/onf_…`
-  streams the decrypted PDF for `REPORT_LINK_TTL_SECONDS` (300). Issuing and each download are audited (ids only).
+  streams the decrypted PDF for `REPORT_LINK_TTL_SECONDS` (300) — and at each download re-checks that whoever asked is
+  still allowed (key active, app authorised, membership live, patient link current). Issuing and each download are
+  audited (ids only). PDF answers carry `Content-Security-Policy: sandbox` and `Referrer-Policy: no-referrer`.
   `GET /orders` gains `critical_unacknowledged` and `?critical=true`; `GET /orders/{id}` gains `results` and
   `critical_alert`.
 - **The patient** gets a RESULT link by text on the first report, every further report and every correction (`/o#…`,
   the same OTP door as 04A; a link has a purpose — a CHOICE link never shows results, a RESULT link opens only orders
   with results and lives `RESULT_LINK_TTL_HOURS` = 720). The clinic's `POST /orders/{id}/resend-link` takes an optional
-  `{"purpose": "CHOICE"|"RESULT"}` (default from the state; the daily caps are shared; a suspended clinic can still
-  resend a RESULT link). `GET|POST /patient/order/abha` asks "Add this report to your ABHA record?" per order and records
-  the answer (time, channel, link + session); with ABDM off nothing is sent (`WAITING_FOR_ABDM`, an
-  `abha.publish_requested` event that does nothing until plan 06). If the lab has no HFR id or the order no ABHA number,
+  `{"purpose": "CHOICE"|"RESULT"}` (default from the state; the daily caps are shared, but automatic result texts do not
+  use them up — those have their own cap, `RESULT_TEXTS_PER_ORDER_PER_DAY` = 5; a suspended clinic can still resend a
+  RESULT link). `GET|POST /patient/order/abha` asks "Add this report to your ABHA record?" per order and records
+  the answer (time, channel, link + session; the masked ABHA number is shown). The LATEST answer wins; with ABDM off
+  nothing is sent (`publish_status` WAITING_FOR_ABDM is derived, never stored; an `abha.publish_requested` event does
+  nothing until plan 06, and nothing if the latest answer is no longer AGREED). If the lab has no HFR id or the order no ABHA number,
   the patient is told plainly that the report cannot be added.
 - **Critical results** (design §4.2a): at once — the order is flagged, the ORDERING doctor is texted if they have a
   login (no patient name, test or value in the text), the sender/clinic get `order.critical_result`, the lab sees "not
   yet acknowledged". `POST /orders/{id}/critical-alerts/acknowledge` by the ordering doctor, a clinic admin, or the
   clinic's key / an authorised EHR with `X-Actor-Id`. Not acknowledged within `CRITICAL_ESCALATE_AFTER_MINUTES` (30) —
-  or at once when nothing could reach the doctor — the worker texts every active clinic admin once
-  (`order.critical_escalated`). Orders without a doctor (plan 05) get the lab's plain "contact a doctor today" text with
+  or at once when nothing could reach the doctor — the worker texts every active clinic admin once, never the ordering
+  doctor again (`order.critical_escalated`); with no other admin, the clinic's contact phone; with nobody, the
+  escalation is NOT done: `order.critical_unreached`, the lab sees `escalation_reached_nobody`, the operator lists it
+  with `python -m app.cli critical-alert-status`, retried hourly. Acknowledging recomputes the order's flag. Orders without a doctor (plan 05) get the lab's plain "contact a doctor today" text with
   the lab's phone instead.
 - **Webhooks** gain `order.report_added`, `order.report_corrected`, `order.critical_result`,
-  `order.critical_acknowledged`, `order.critical_escalated`, `order.recollection_requested` with `report_id`,
+  `order.critical_acknowledged`, `order.critical_escalated`, `order.recollection_requested`, `order.test_not_performed`,
+  `order.critical_unreached` with `report_id`,
   `report_version`, `report_final`, `report_critical`, `corrects_report_id`, `tests_reported`, `tests_total` — never a
   value, unit, flag of a test, or name.
-- **Timers:** escalation (above); a sample with no complete report for `ORDER_RESULT_STALL_AFTER_HOURS` (168) → clinic
+- **Timers:** escalation (above; its own failure counter); a sample with no complete report for
+  `ORDER_RESULT_STALL_AFTER_HOURS` (168, restarted by a later partial report, a not-performed mark or a new sample) → clinic
   flag `REPORT_OVERDUE`, a `STALL_ALERT` event (reason `NO_REPORT_IN_TIME`, to the lab too), the patient told; never a
   cancel.
 - **Usage for plan 07:** ORDER_COMPLETED = the one STATUS_CHANGED event to COMPLETED per order

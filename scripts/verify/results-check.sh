@@ -7,14 +7,17 @@
 # orders (mode ①, with an ABHA number) at lab A; lab A accepts and collects the sample. Then:
 #   - a PARTIAL report (PDF + values) → REPORT_READY; the object in MinIO is NOT the PDF (ciphertext);
 #   - the patient opens the RESULT link with the OTP from the local capture, downloads the PDF (same SHA-256), answers
-#     the ABHA question (recorded with time and channel; WAITING_FOR_ABDM; the publish request is a no-op while ABDM
-#     is off);
+#     the ABHA question (the masked ABHA number shown; recorded with time and channel; the publish request is a
+#     no-op while ABDM is off);
 #   - the ordering doctor downloads through an authorised short-lived link; lab B and an expired link get 404;
 #   - the FINAL report with a value the lab flags critical → COMPLETED; the doctor is texted at once; the EHR gets
 #     order.critical_result; the lab sees "not yet acknowledged"; nobody acknowledges → after the SHORTENED window the
-#     clinic's admin is texted; the doctor acknowledges; the lab sees it;
+#     clinic's admin is texted — asserted to have WAITED ≥ 30 s (review round 1, spec M-3); the doctor acknowledges;
+#     the lab sees it;
 #   - lab A corrects the final report (reason) → the old one kept, superseded; the patient, the clinic and the EHR told;
 #     COMPLETED counted once (a correction is not billable); the ABHA publish of the corrected report is queued;
+#   - the patient opens the NEW link: only current reports, a "corrected on" line, no alert times; the superseded file
+#     is refused to the patient (rulings O-2, O-6);
 #   - signed webhooks verified; stored rows read back; no name, phone, value, OTP or token in the logs, audit details,
 #     outbox payloads, order events, webhook payloads or idempotency answers.
 #
@@ -57,7 +60,7 @@ PATIENT_NAMES=("Tara Resultcheck")
 for n in "${PATIENT_NAMES[@]}"; do remember "$n"; done
 # Values that must never leave the result tables (logs, audit, outbox, events, webhooks). Chosen so they cannot occur
 # by chance inside a timestamp ("…:28.207116" once matched a bare "20711") or a UUID:
-for v in "13.5791" "1873.46" "Reactive-RC" "6.2468"; do remember "$v"; done
+for v in "13.5791" "1873.46" "Reactive-RC" "6.2468" "187.346"; do remember "$v"; done
 ABHA_NUMBER="91-4455-6677-8812"; remember "91445566778812"
 RUN_ID="$(rnd)$(rnd)"
 
@@ -265,12 +268,12 @@ download "$LINK_URL" "$WORK/got1.pdf"; [[ "$STATUS" == "200" && "$(sha "$WORK/go
 
 step "the patient answers the ABHA question: recorded with time and channel; ABDM is off, so it waits (nothing sent)"
 call GET /api/v1/patient/order/abha "patient:$PATIENT"; expect 200
-[[ "$(field .can_add)|$(field .question)" == "true|Add this report to your ABHA record?" ]] || fail "ABHA question"
+[[ "$(field .can_add)|$(field .question)|$(field .abha_mask)" == "true|Add this report to your ABHA record?|XXXX-XXXX-XX-8812" ]] || fail "ABHA question"
 call POST /api/v1/patient/order/abha "patient:$PATIENT" '{"agree":true}'; expect 200
 [[ "$(field .decision)|$(field .publish_status)" == "AGREED|WAITING_FOR_ABDM" ]] || fail "ABHA answer"
 grep -q "when the connection is available" <<<"$(field .message)" || fail "the patient is not told honestly"
-ROW=$(owner_sql "SELECT decision || '|' || channel || '|' || publish_status || '|' || (patient_link_id IS NOT NULL) || '|' || (patient_session_id IS NOT NULL) || '|' || (recorded_at IS NOT NULL) FROM abha_agreements WHERE order_id = '$O1'")
-echo "→ abha_agreements: $ROW"; [[ "$ROW" == "AGREED|PATIENT_LINK|WAITING_FOR_ABDM|true|true|true" ]] || fail "stored agreement"
+ROW=$(owner_sql "SELECT decision || '|' || channel || '|' || (patient_link_id IS NOT NULL) || '|' || (patient_session_id IS NOT NULL) || '|' || (recorded_at IS NOT NULL) FROM abha_agreements WHERE order_id = '$O1'")
+echo "→ abha_agreements: $ROW"; [[ "$ROW" == "AGREED|PATIENT_LINK|true|true|true" ]] || fail "stored agreement"   # latest answer wins; no stored publish state
 for _ in $(seq 1 40); do
   [[ "$(owner_sql "SELECT count(*) FROM outbox_events WHERE event_type = 'abha.publish_requested' AND payload->>'order_id' = '$O1' AND status = 'DONE'")" == "1" ]] && break; sleep 0.5
 done
@@ -306,6 +309,8 @@ done
 WAITED=$(owner_sql "SELECT round(extract(epoch FROM escalated_at - raised_at)) || 's|' || admins_texted || '|' || doctor_texted FROM critical_alerts WHERE order_id = '$O1'")
 echo "→ escalated after|admins texted|doctor texted: $WAITED"
 [[ "$WAITED" == *"|1|true" ]] || fail "escalation: $WAITED"
+SECONDS_WAITED=${WAITED%%s|*}   # round 1 (spec M-3): the doctor was texted, so the escalation WAITED for the 30 s window
+[[ "$SECONDS_WAITED" -ge 30 ]] || fail "escalated after only ${SECONDS_WAITED}s: the at-once path fired for a reachable doctor"
 latest_message_text "$CLINIC_PHONE" CRITICAL_RESULT_ESCALATION | grep -q "has not been acknowledged by the ordering doctor" || fail "admin text"
 call GET "/api/v1/lab/orders/$O1" "bearer:$LAB_A_TOKEN"; expect 200
 [[ "$(field .critical_alert.escalated_at)" != "null" && "$(field .critical_alert.acknowledged_at)" == "null" ]] || fail "lab view after escalation"
@@ -331,6 +336,13 @@ call POST "/api/v1/orders/$O1/results/$R2/download-link" "bearer:$CLINIC_TOKEN";
 LINK_URL=$(field .url); remember "${LINK_URL##*/}"
 download "$LINK_URL" "$WORK/got3.pdf"; [[ "$(sha "$WORK/got3.pdf")" == "$(sha "$PDF2")" ]] || fail "superseded download"
 [[ "$(owner_sql "SELECT string_agg(payload->>'report_id', ',' ORDER BY created_at) FROM outbox_events WHERE event_type = 'abha.publish_requested' AND payload->>'order_id' = '$O1'")" == "$R1,$R2,$R3" ]] || fail "ABHA publish requests"
+
+step "the patient opens the new link: only CURRENT reports, a 'corrected on' line, no alert times; the superseded file is not theirs"
+open_order "$P1" RESULT_CORRECTED
+call GET /api/v1/patient/order/results "patient:$PATIENT"; expect 200
+[[ "$(field '[.reports[].id]|join(",")')|$(field '.reports[1].correction.reason')|$(field '.reports[1].correction.note')" == "$R1,$R3|TRANSCRIPTION_ERROR|Triglyceride unit typed wrong" ]] || fail "patient view after the correction"
+[[ "$(field 'has("critical_alerts")')|$(field '.reports[1].correction.corrected_on != null')" == "false|true" ]] || fail "patient view shape"
+call POST "/api/v1/patient/order/results/$R2/download-link" "patient:$PATIENT"; expect 404
 
 step "COMPLETED counted once (usage for plan 07); a correction is not billable; event sequence without gaps"
 EVENTS=$(owner_sql "SELECT string_agg(seq || ':' || kind || ':' || to_status, ' ' ORDER BY seq) FROM order_events WHERE order_id = '$O1'")

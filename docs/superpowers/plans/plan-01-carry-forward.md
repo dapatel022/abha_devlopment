@@ -297,9 +297,13 @@ derivable (ORDER_COMPLETED once). Ledger: `.superpowers/sdd/2026-11-26-plan-04b-
 - `RESULT_READY` texts say "Your lab results from <lab>" — fine for a family member; no "Your doctor" wording is used.
 
 #### Plan 06 (ABDM) inherits
-- Agreements wait as `abha_agreements.publish_status = WAITING_FOR_ABDM`; `abha.publish_requested` events (one per
-  current report, again for each new report and correction) are DONE no-ops while `ABDM_ENABLED` is false. Plan 06
-  must (a) re-queue the WAITING agreements' current reports when switched on, (b) publish a correction as the
+- **Corrected in round 1 (security I-1 / spec I-3): the LATEST answer wins.** `abha_agreements` is append-only and
+  holds NO publish state; the order's decision is its latest row (`results.abha.latest`). `abha.publish_requested`
+  events (one per current report, again for each new report and correction) are DONE no-ops while `ABDM_ENABLED` is
+  false, and no-ops whenever the latest answer is not AGREED. Plan 06 must (a) publish a report **only if the latest
+  decision is AGREED at the moment of sending** (`results.abha.publishable`, re-checked inside the send transaction
+  with the order locked — never from a stored status), and when switched on re-queue the current reports of orders
+  whose latest answer is AGREED, (b) publish a correction as the
   replacement of the original (design §4.2b), (c) record REPORT_PUBLISHED_TO_ABHA as its own event/row for plan 07,
   (d) refuse a lab whose HFR id is only pending (`results.abha.why_not` reads the APPROVED `hfr_id`).
 - The ABHA number on an order is unverified until plan 06 (`abha_verified` false); publishing needs verification.
@@ -327,6 +331,21 @@ derivable (ORDER_COMPLETED once). Ledger: `.superpowers/sdd/2026-11-26-plan-04b-
 - Patient: the RESULT link page (`/o#<token>`, same OTP door): results, download (the link lasts 5 minutes — fetch it
   when the button is pressed), and the ABHA question with the honest messages (`can_add`, `reason`, `message`).
 - Downloads: `url` is relative to the API base; open it directly (no headers needed).
+- **Added by plan 04B round 1:**
+  - **O-5: the patient asks for a fresh link themselves** (a result link that expired or was replaced): a self-service
+    "send me a new link" on the `/o` page, by phone + OTP, under the per-phone cap. Not built.
+  - **O-7: a "new / reviewed" marker for doctors** on each result (who reviewed, when). Not built.
+  - **Correction notices for dashboard-only doctors** (no login phone): today only the flag REPORT_CORRECTED and the
+    webhook tell them; the dashboard must show the notice prominently. Not built.
+  - Patient view (`PatientResultsOut`): current reports only, a "corrected on <date>: <reason>" line
+    (`correction`), `critical_notice` (plain text) and `tests_not_performed`; never superseded files or alert times.
+  - Lab: "mark not performed" per pending test (reason list + note, identifier-guarded) — `POST
+    /lab/orders/{id}/tests/{code}/not-performed`; the alert box shows `escalation_reached_nobody` → "phone the clinic".
+  - Doctor/clinic: `tests_not_performed` with reasons; flag TEST_NOT_PERFORMED; a cumulative final report may repeat
+    identical values (`repeated_tests`), a differing one gets 409 VALUE_DIFFERS naming the test.
+  - ABHA question shows `abha_mask`, so a wrong number given by the clinic is noticed.
+  - PDF answers carry `Content-Security-Policy: sandbox` and `Referrer-Policy: no-referrer`: open in a new tab or
+    download; never embed in an iframe of the app.
 
 #### Before real use
 - The proxy must not log `/api/v1/files/*` paths and must raise its body limit to 25 MiB for the upload path only.

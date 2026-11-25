@@ -310,3 +310,32 @@ of the generated SQL, before it shipped)
 - **Instead:** commit (or roll back) the read-only work before any slow wait — reading a big body, calling storage or
   another service — and write the rows afterwards in a fresh transaction. Test it by watching
   `get_engine().pool.checkedout()` from inside the slow call.
+
+## 47. An app-wide check that reads the body before sign-in, on a route that raised the body limit (2026-11-26, plan 04B review round 1)
+- **What:** the NUL-byte check (an app-wide dependency) parsed every JSON or form body before authentication. The report
+  upload route raised its body limit to 25 MiB for PDFs, so ONE unauthenticated 24 MiB JSON body made the API parse a
+  list of 12 million items and grow by ~615 MB (security review C-1). Elsewhere the 1 MB limit had hidden the cost.
+- **Instead:** a route that raises the limit takes files only: refuse any other content type BEFORE the body is read
+  (`errors.binary_upload`), and never parse a JSON or form body above the normal limit anywhere
+  (`note_nul_bytes` checks the route's limit). Test with a spy on the parser, not only the status code
+  (`test_a_raised_limit_route_never_reads_a_json_or_form_body`), and keep a test listing every raised-limit route.
+
+## 48. "Done" recorded when the action reached nobody (2026-11-26, plan 04B review round 1)
+- **What:** the critical-result escalation stamped `escalated_at` even when the clinic had no admin with a phone, so an
+  alert nobody was told about looked handled; it also texted the ordering doctor again (an admin who is also the doctor)
+  and its failures shared the order's timer counter.
+- **Instead:** count an alert as escalated only when someone was texted; fall back (clinic contact phone); when there is
+  nobody, record it, show it (lab view, operator CLI) and retry. Give each safety timer its own failure counter.
+
+## 49. One attention slot cleared instead of recomputed (2026-11-26, plan 04B review round 1)
+- **What:** acknowledging a critical result set the order's single `attention` to NULL, wiping the "report overdue" flag
+  the alert had been hiding (and the timer never raised it again: once per wait).
+- **Instead:** recompute the flag from the order's state (`results.service.recompute_attention`) whenever something
+  that can change it happens; never clear it blindly.
+
+## 50. A status-keyed timer for work that progresses inside one status (2026-11-26, plan 04B review round 1)
+- **What:** the result-stall clock ran from `status_changed_at`; a second partial report (still REPORT_READY) neither
+  restarted it nor cleared the "overdue" mark, so the rest could stall unnoticed.
+- **Instead:** keep a progress timestamp (`orders.result_progress_at`) for events that do not change the status, and
+  key the timer on the later of the two. Same check for any future timer (the ACCEPTED stall if labs ever record
+  progress without a status change).
