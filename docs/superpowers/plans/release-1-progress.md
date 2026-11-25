@@ -33,7 +33,7 @@ Branch: `release-1` (from `main` @ ca8e3d6 = plan 01).
 | 01 | Foundation | DONE (committed ca8e3d6) |
 | 02 | Members join | DONE — 3 review rounds (634 tests ×2 green; `members-join-check.sh` 26 steps + `foundation-check.sh` 14 steps passed 2026-11-25) |
 | 03 | Catalogue and lab list | DONE — 3 review rounds (758 tests ×2 green; `catalogue-check.sh` 16 steps + `members-join-check.sh` 26 + `foundation-check.sh` 14 passed 2026-11-25). Ledger: `.superpowers/sdd/2026-11-25-plan-03-catalogue/progress.md` |
-| 04 | Doctor order → lab → result | **04A (orders and lab choice) built; review rounds 1 and 2 fixed 2026-11-26, awaiting re-review** — 967 tests ×2 green; `orders-check.sh` 24 steps + catalogue 16 + members-join 26 + foundation 14 passed (fresh API + worker, migrations to 0034). Owner to confirm `docs/superpowers/specs/2026-11-26-amendments-orders.md`. Ledger: `.superpowers/sdd/2026-11-25-plan-04a-orders/progress.md`. 04B (results): — |
+| 04 | Doctor order → lab → result | **04A DONE — 3 review rounds** (2026-11-26): 1054 tests ×2 green; mutations 47/48 killed (survivor proven equivalent); `orders-check.sh` 25 steps + catalogue 16 + members-join 26 + foundation 14 passed (fresh API + worker, migrations to 0035). Owner to confirm `docs/superpowers/specs/2026-11-26-amendments-orders.md`. Ledger: `.superpowers/sdd/2026-11-25-plan-04a-orders/progress.md`. **04B (results): next.** |
 | 05 | Family-ordered tests | — |
 | 06 | ABDM sandbox | WAITING for sandbox access (R-03) |
 | 07 | Money | — |

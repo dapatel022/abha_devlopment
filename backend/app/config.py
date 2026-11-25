@@ -146,6 +146,8 @@ class Settings(BaseSettings):
     ORDER_MAX_RECOLLECTIONS: int = 3
     #: Round 2: patient links issued for one order per 24 hours, beyond which the clinic's "resend link" is refused.
     ORDER_LINKS_PER_ORDER_PER_DAY: int = 5
+    #: Round 3: patient-link texts to one phone per 24 hours across ALL its orders (the resend route refuses past it).
+    PATIENT_LINKS_PER_PHONE_PER_DAY: int = 10
     #: Round 2: a receiver answering 4xx (other than 408/429) is refused for good after this many attempts.
     WEBHOOK_MAX_ATTEMPTS_CLIENT_ERROR: int = 3
     #: On stop, the webhook dispatcher waits this long for deliveries in flight, then cancels them (round 1, C2).

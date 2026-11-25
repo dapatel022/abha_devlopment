@@ -59,8 +59,9 @@ async def get_order(order_id: uuid.UUID, caller: MemberCaller, db: DbSession):
 @router.post("/orders/{order_id}/cancel", response_model=OrderOut)
 @write_roles("DOCTOR", "CLINIC_STAFF")
 async def cancel_order(order_id: uuid.UUID, body: CancelIn, caller: MemberCaller, db: DbSession):
-    """Cancel before the sample is collected. The patient is told; the lab (if any) receives the event."""
-    order = await service.visible_order(db, caller, order_id)
+    """Cancel before the sample is collected. The patient is told; the lab (if any) receives the event. A doctor acts
+    only on orders in their own name, even when the clinic lets doctors see all its orders (round 3)."""
+    order = await service.visible_order(db, caller, order_id, own_only=True)
     await service.lock_parties(db, order)
     order = await service.lock_order(db, order.id)
     await service.cancel(db, order, actor=service.member_actor(caller), reason=body.reason, by_patient=False)
@@ -76,8 +77,9 @@ class LinkResent(BaseModel):
 @write_roles("DOCTOR", "CLINIC_STAFF")
 async def resend_link(order_id: uuid.UUID, caller: MemberCaller, db: DbSession):
     """Text the patient a NEW link for this order (the old one stops working). For an order still waiting for its lab;
-    at most ``ORDER_LINKS_PER_ORDER_PER_DAY`` links a day; audited. Nothing about the patient in the answer."""
-    order = await service.visible_order(db, caller, order_id)
+    at most ``ORDER_LINKS_PER_ORDER_PER_DAY`` links a day per order and ``PATIENT_LINKS_PER_PHONE_PER_DAY`` per phone;
+    audited. A doctor only for orders in their own name. Nothing about the patient in the answer."""
+    order = await service.visible_order(db, caller, order_id, own_only=True)
     await service.lock_parties(db, order)
     order = await service.lock_order(db, order.id)
     await service.resend_link(db, caller, order)

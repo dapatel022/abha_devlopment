@@ -64,6 +64,9 @@ async def _each(condition: list, due, act) -> int:
                     continue
                 acted = await act(session, order)
                 order.timer_failures = 0
+                order.timer_failed_at = None
+                if order.attention == Attention.TIMER_FAILED:  # round 3: a retry that worked clears the flag
+                    order.attention = None
             if acted is not False:  # False: looked at, nothing to do (e.g. a reminder held back while paused)
                 done += 1
         except Exception as exc:  # ids and error classes only: never a value

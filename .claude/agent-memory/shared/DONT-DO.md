@@ -284,3 +284,17 @@ of the generated SQL, before it shipped)
   texts to one phone.
 - **Instead:** keep ceilings that protect a person (per phone, per purpose, per day) absolute and unaffected by anything
   a caller can do; put "start again" only on the narrow counter it belongs to (here: per code digest).
+
+## 44. A nullable JSON column that stores Python None as JSON null (2026-11-26, plan 04A review round 3)
+- **What:** `members.pending_changes` was plain `JSONB`. SQLAlchemy writes Python `None` into it as the JSON value
+  `null`, which is NOT SQL NULL — so `pending_changes IS NOT NULL` stayed true after a held change was approved or
+  withdrawn, and the operator's review queue never emptied. The suite passed because no test cleared it and then
+  queried with SQL.
+- **Instead:** every NULLABLE JSON/JSONB column is `JSONB(none_as_null=True)` (a test enforces it across all models);
+  a migration converts existing JSON `null` to SQL NULL. Test the CLEAR path through the same SQL filter that reads it.
+
+## 45. A guard that checks a number only when it stands alone (2026-11-26, plan 04A review round 3)
+- **What:** the identifier guard looked at each run of digits as a whole (or a fixed prefix), so "Bed 4 2345 6789 0124"
+  (an Aadhaar after a bed number) or "Hb 12 9876 543 210" passed: the neighbouring number changed the run's length.
+- **Instead:** check every window of CONSECUTIVE groups inside a run (bounded by the longest identifier, so it stays
+  linear), and normalise first (Unicode digits, dashes, commas, tabs). Write the reviewers' bypasses as tests.

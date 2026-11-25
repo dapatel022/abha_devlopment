@@ -393,6 +393,7 @@ async def test_m2_the_clinic_can_resend_the_patients_link(client, make_member_ke
 
 
 AAD = "234567890124"
+# Round 3 (ruling R3-G): a bare 5-5 split is a phone unless both halves end in 00 (rounded lab values).
 GUARD = {
     AAD: True, f"{AAD[:4]} {AAD[4:8]} {AAD[8:]}": True, f"{AAD[:4]}-{AAD[4:8]}-{AAD[8:]}": True,
     f"{AAD[:4]}  {AAD[4:8]}  {AAD[8:]}": True, f"{AAD[:4]}.{AAD[4:8]}.{AAD[8:]}": True,
@@ -400,10 +401,10 @@ GUARD = {
     f"XXXX XXXX {AAD[8:]}": False, AAD.translate(str.maketrans("0123456789", "０１２３４５６７８９")): True,
     AAD.translate(str.maketrans("0123456789", "०१२३४५६७८९")): True,
     "9876543210": True, "+919876543210": True, "+91 9876543210": True, "91-9876543210": True, "09876543210": True,
-    "98765 43210": False, "987 654 3210": True, "98 7654 3210": True, "9876 543 210": True, "98765.43210": False,
+    "98765 43210": True, "987 654 3210": True, "98 7654 3210": True, "9876 543 210": True, "98765.43210": True,
     "(+91) 98765-43210": True, "+91-98765-43210": True, "00919876543210": True, "9 8 7 6 5 4 3 2 1 0": True,
     "nine876543210": False, "९८७६५४३२१०": True, "９８７６５４３２１０": True, "98765432l0": False,
-    "98765 43210": False, "98765​43210": True, "ph9876543210": True, "call 9876543210.": True,
+    "98765 43210": True, "98765​43210": True, "ph9876543210": True, "call 9876543210.": True,
     "HbA1c 6.5, FBS 126, 9876 units": False, "BP 120/80 pulse 72": False, "on 12-06-2026 at 10:30": False,
     "Report 234567890123": False, "LDL 160 HDL 40 TG 200 TC 240": False, "Platelets 150000 to 450000": False,
     "count 7000000000": False, "TSH 6.12345 67890": False, "2019-2024 2020-2025": False,

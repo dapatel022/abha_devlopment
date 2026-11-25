@@ -364,8 +364,9 @@ async def message_patient(db: AsyncSession, order: Order, template: MessageTempl
     """A fixed text to the order's phone; templates that carry a link get a NEW link (older links are revoked).
     Round 2 (O-3): while the sender cannot send, "choose another lab" becomes the plain "contact your clinic"."""
     from app.orders.patients import issue_link
+    paused_why = None
     if template == MessageTemplate.ORDER_CHOOSE_AGAIN and not await sender_can_send(db, order):
-        template = MessageTemplate.ORDER_PAUSED
+        template, paused_why = MessageTemplate.ORDER_PAUSED, why
     doctor = templates.doctor_name((await db.get(Doctor, order.doctor_id)).full_name if order.doctor_id else None)
     lab_text = templates.lab_name(lab.legal_name if lab is not None else None)
     url = await issue_link(db, order) if template in (MessageTemplate.ORDER_LINK, MessageTemplate.ORDER_SENT,
@@ -389,7 +390,14 @@ async def message_patient(db: AsyncSession, order: Order, template: MessageTempl
     elif template == MessageTemplate.ORDER_EXPIRED:
         text = templates.order_expired(templates.india_date(order.created_at))
     elif template == MessageTemplate.ORDER_PAUSED:
-        text = templates.order_paused(doctor)
+        # Round 3: words that fit where the order is — still at a lab that has not answered, at a lab that cannot take
+        # it, or back with the patient.
+        if paused_why == "not_accepted":
+            text = templates.order_paused_not_accepted(lab_text)
+        elif paused_why == "unavailable":
+            text = templates.order_paused_lab_cannot(lab_text)
+        else:
+            text = templates.order_paused(doctor)
     else:
         raise ValueError(f"not an order template: {template}")
     await queue_message(db, template=template, channel=Channel.SMS, destination=crypto.decrypt(order.phone_encrypted),
@@ -509,23 +517,27 @@ def _snapshot(order: Order, data: PatientIn) -> None:
             _protect_abha(data.abha_number)
 
 
-#: Free text a person types (names, notes, reasons) must not carry a phone or Aadhaar number (rounds 1 and 2): stored
-#: text is not protected like the phone column is. Ordinary clinical numbers pass (7.2, 120/80, a 12-digit report number
-#: that fails the Aadhaar checksum, dengue-style platelet counts "Plt 85000 90000").
-#: Ruling R2-G: the text is normalised (NFKC, every Unicode digit → 0-9, zero-width characters removed); a RUN is digits
-#: joined by 0–2 of space - . / ; an Aadhaar is a run of 12 digits (one group, 4-4-4 or 3-3-3-3) starting 2–9 that
-#: passes Verhoeff; a mobile is 10 digits starting 6–9, after an optional 0 / 91 / 0091 prefix, written as one group,
-#: in groups of 2+ digits, or one digit at a time with one separator — but a bare 5-5 split ("85000 90000") only after
-#: +91 / 0 / mob / ph / phone / cell / call / tel / contact / WhatsApp. A 10-digit number ending in six zeros is not a
-#: mobile. Accepted false positive: a 10-digit reference starting 6–9 ("ref 6000012345") is refused — it cannot be told
-#: from a mobile number.
+#: Free text a person types (names, notes, reasons) must not carry a phone or Aadhaar number (product rule 7; review
+#: rounds 1–3): stored text is not protected like the phone column is. Ordinary clinical numbers pass (7.2, 120/80, a
+#: 12-digit report number that fails the Aadhaar checksum, dengue-style platelet counts "Plt 85000 90000").
+#: Ruling R3-G (supersedes R2-G): the text is normalised (NFKC, every Unicode digit → 0-9, zero-width characters
+#: removed). A RUN is digit groups joined by separators of 1–3 characters (whitespace, - . / , _ ( ), the dashes
+#: U+2010–2015 and minus U+2212; so " - " is one separator). EVERY window of consecutive groups in a run is checked
+#: (a neighbouring number never hides one): 12 digits starting 2–9 that pass Verhoeff, in any grouping → Aadhaar;
+#: 10 digits starting 6–9 (after an optional 0 / 91 / 0091, inside the window or as the group just before it) →
+#: mobile when written as one group, as groups of 2+ digits, or one digit at a time without a decimal point — except a
+#: bare 5-5 split whose two halves both end in 00 (rounded lab values: "85000 90000"), unless a phone word
+#: (+91, mob, ph, phone, cell, call, tel, contact, WhatsApp, wa) is next to it. A 10-digit number ending in six zeros is
+#: not a mobile. Accepted false positive: "ref 6000012345" (cannot be told from a mobile). Linear: a window never spans
+#: more than 14 digits.
 _ZERO_WIDTH = dict.fromkeys(map(ord, "\u200b\u200c\u200d\u2060\ufeff"))
-_RUN = re.compile(r"[0-9](?:[ \-./]{0,2}[0-9])*")
-_SEPARATORS = re.compile(r"[ \-./]+")
-_PHONE_PREFIX = re.compile(
-    r"(?:\+\s*91|\(\s*\+?\s*91\s*\)|(?<![0-9])0091|(?<![a-z])(?:mob(?:ile)?|ph(?:one)?|cell|call|tel(?:ephone)?"
-    r"|contact|whats\s*app|wa)(?![a-z])\.?)[\W_]{0,3}$", re.IGNORECASE)
-_AADHAAR_SHAPES = {(12,), (4, 4, 4), (3, 3, 3, 3)}
+_SEP = "\\s\\-./,_()\u2010-\u2015\u2212"
+_RUN = re.compile(f"[0-9](?:[{_SEP}]{{1,3}}[0-9]|[0-9])*")
+_SEPARATORS = re.compile(f"[{_SEP}]+")
+_PHONE_WORD = r"(?:\+\s*91|0091|(?<![a-z])(?:mob(?:ile)?|ph(?:one)?|cell|call|tel(?:ephone)?|contact|whats\s*app|wa)(?![a-z])\.?)"
+_PHONE_BEFORE = re.compile(_PHONE_WORD + r"[\W_]{0,3}$", re.IGNORECASE)
+_PHONE_AFTER = re.compile(r"^[\W_]{0,3}" + _PHONE_WORD, re.IGNORECASE)
+_PREFIX_GROUPS = ("0", "91", "0091")
 
 
 def _normalise_digits(value: str) -> str:
@@ -546,35 +558,42 @@ def _is_mobile(digits: str) -> bool:
     return len(digits) == 10 and digits[0] in "6789" and not digits.endswith("000000")
 
 
-def _run_is_identifier(text: str, start: int, run: str) -> bool:
+def _run_is_identifier(text: str, start: int, end: int, run: str) -> bool:
     groups = _SEPARATORS.split(run)
     seps = _SEPARATORS.findall(run)
-    digits = "".join(groups)
-    if (len(digits) == 12 and digits[0] in "23456789" and verhoeff.is_valid(digits)
-            and (tuple(map(len, groups)) in _AADHAAR_SHAPES or (set(map(len, groups)) == {1} and len(set(seps)) == 1))):
-        return True
-    # any single group that is a mobile number on its own (with or without its country prefix)
-    if any(_is_mobile(_strip_country(g)[0]) for g in groups):
-        return True
-    core, core_seps, prefixed = groups, seps, False
-    if len(groups) > 1 and groups[0] in ("0", "91", "0091"):
-        core, core_seps, prefixed = groups[1:], seps[1:], True
-    number = "".join(core)
-    if not _is_mobile(number):
-        return False
-    lengths = [len(g) for g in core]
-    if lengths == [5, 5]:
-        return prefixed or bool(_PHONE_PREFIX.search(text[:start]))
-    if set(lengths) == {1}:
-        return len(set(core_seps)) == 1
-    return min(lengths) >= 2
+    for i in range(len(groups)):
+        digits = ""
+        for j in range(i, len(groups)):
+            digits += groups[j]
+            if len(digits) > 14:
+                break
+            if len(digits) == 12 and digits[0] in "23456789" and verhoeff.is_valid(digits):
+                return True
+            number, prefixed = _strip_country(digits)
+            if not _is_mobile(number):
+                continue
+            window, window_seps = groups[i:j + 1], seps[i:j]
+            prefixed = prefixed or (i > 0 and groups[i - 1] in _PREFIX_GROUPS)
+            lengths = [len(g) for g in window]
+            if lengths == [5, 5]:
+                rounded = window[0].endswith("00") and window[1].endswith("00")
+                worded = ((i == 0 and _PHONE_BEFORE.search(text[:start]))
+                          or (j == len(groups) - 1 and _PHONE_AFTER.search(text[end:])))
+                if prefixed or worded or not rounded:
+                    return True
+            elif set(lengths) == {1}:
+                if not any("." in sep for sep in window_seps):  # "9.8 7.6 8.9" is a list of decimals
+                    return True
+            elif min(lengths) >= 2:
+                return True
+    return False
 
 
 def refuse_identifiers_in_text(value: str | None, field: str) -> None:
     if not value:
         return
     text = _normalise_digits(value)
-    if any(_run_is_identifier(text, m.start(), m.group(0)) for m in _RUN.finditer(text)):
+    if any(_run_is_identifier(text, m.start(), m.end(), m.group(0)) for m in _RUN.finditer(text)):
         raise ApiError(422, "IDENTIFIER_IN_TEXT", "Do not type a phone or Aadhaar number here", field)
 
 
@@ -698,6 +717,13 @@ async def resend_link(db: AsyncSession, caller: Any, order: Order) -> None:
     ).scalar_one()
     if issued >= get_settings().ORDER_LINKS_PER_ORDER_PER_DAY:
         raise ApiError(429, "TOO_MANY_LINKS", "Too many links sent for this order today. Try again tomorrow.", None)
+    # Round 3: and per PHONE across all its orders (a patient with several orders, or several clinics, is one person).
+    to_phone = (await db.execute(select(func.count()).select_from(PatientLink).join(Order, Order.id == PatientLink.order_id)
+                                 .where(Order.phone_digest == order.phone_digest,
+                                        PatientLink.created_at > func.now() - func.make_interval(0, 0, 0, 1)))
+                ).scalar_one()
+    if to_phone >= get_settings().PATIENT_LINKS_PER_PHONE_PER_DAY:
+        raise ApiError(429, "TOO_MANY_LINKS", "Too many links sent to this phone today. Try again tomorrow.", None)
     if order.status == OrderStatus.SENT:
         await message_patient(db, order, MessageTemplate.ORDER_SENT, lab=await db.get(Member, order.lab_member_id))
     else:
@@ -711,7 +737,9 @@ async def resend_link(db: AsyncSession, caller: Any, order: Order) -> None:
 # =========================================================================== reading
 
 
-async def visible_clauses(db: AsyncSession, caller: Any) -> list:
+async def visible_clauses(db: AsyncSession, caller: Any, *, own_only: bool = False) -> list:
+    """``own_only``: for ACTIONS (cancel, resend link) a DOCTOR session is limited to the orders in their own name even
+    when the clinic lets doctors SEE all its orders (round 3)."""
     from app.members.service import doctor_for_caller
     if caller.is_operator or caller.member_id is None:
         raise ApiError(403, "FORBIDDEN", "The operator does not read patients' orders", None)
@@ -721,7 +749,7 @@ async def visible_clauses(db: AsyncSession, caller: Any) -> list:
             if own is None:
                 raise ApiError(403, "NOT_A_DOCTOR", "Your doctor record is not active in this clinic", None)
             clinic = await db.get(Member, caller.member_id)
-            if clinic is not None and clinic.doctors_see_all_clinic_orders:  # ruling R2-6: the clinic opened it
+            if not own_only and clinic is not None and clinic.doctors_see_all_clinic_orders:  # R2-6: seeing only
                 return [Order.clinic_member_id == caller.member_id]
             return [Order.clinic_member_id == caller.member_id, Order.doctor_id == own.id]
         return [Order.clinic_member_id == caller.member_id]
@@ -742,8 +770,9 @@ def app_still_authorised_clause(app_id: uuid.UUID):
         AppAuthorisation.revoked_at.is_(None))))
 
 
-async def visible_order(db: AsyncSession, caller: Any, order_id: uuid.UUID, *, lock: bool = False) -> Order:
-    clauses = await visible_clauses(db, caller)
+async def visible_order(db: AsyncSession, caller: Any, order_id: uuid.UUID, *, lock: bool = False,
+                        own_only: bool = False) -> Order:
+    clauses = await visible_clauses(db, caller, own_only=own_only)
     order = (await db.execute(select(Order).where(Order.id == order_id, *clauses))).scalar_one_or_none()
     if order is None:
         raise _not_found()

@@ -162,8 +162,10 @@ async def recollection(db: AsyncSession, caller: Any, order_id: uuid.UUID, reaso
     order, lab = await _locked(db, caller, order_id)
     if order.status not in (OrderStatus.SAMPLE_COLLECTED, OrderStatus.IN_TESTING):
         raise ApiError(409, "ORDER_STATE_CONFLICT", "Only an order with a sample can need a new sample", None)
+    # Counted per SEND (round 3): an order the patient moved to a new lab starts again there.
     done = (await db.execute(select(func.count()).select_from(OrderEvent).where(
-        OrderEvent.order_id == order.id, OrderEvent.reason == EventReason.RECOLLECTION_NEEDED))).scalar_one()
+        OrderEvent.order_id == order.id, OrderEvent.send_id == order.current_send_id,
+        OrderEvent.reason == EventReason.RECOLLECTION_NEEDED))).scalar_one()
     if done >= get_settings().ORDER_MAX_RECOLLECTIONS:
         # Round 2: each one texts the patient; past the limit the lab reports, or the clinic and lab talk.
         raise ApiError(409, "RECOLLECTION_LIMIT_REACHED", "This order has had the most new samples allowed. Report "
@@ -199,7 +201,7 @@ async def make_unavailable(db: AsyncSession, lab_id: uuid.UUID) -> int:
                                 end=SendEnd.LAB_UNAVAILABLE)
         order.attention = Attention.LAB_UNAVAILABLE
         await db.flush()
-        await service.message_patient(db, order, MessageTemplate.ORDER_CHOOSE_AGAIN, lab=lab)
+        await service.message_patient(db, order, MessageTemplate.ORDER_CHOOSE_AGAIN, lab=lab, why="unavailable")
         moved += 1
     return moved
 

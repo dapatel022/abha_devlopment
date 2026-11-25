@@ -331,6 +331,29 @@ call GET /api/v1/orders "key:$APP_KEY"; expect 200
 call GET /api/v1/lab/orders "bearer:$LAB_A_TOKEN"; expect 200
 [[ "$(field '[.items[].id]|sort|join(",")')" == "$(printf '%s\n' "$O1" "$O3" | sort | paste -sd, -)" ]] || fail "lab A's list"
 
+step "the clinic resends ②a's link (the old one stops working); 'doctors see all' lets the DOCTOR see — not act on — colleagues' orders; a held NABL change sits in the operator's review queue until withdrawn"
+OLD_LINK=$(latest_message_text "$P2" ORDER_CHOOSE_AGAIN | grep -oE 'onp_[A-Za-z0-9_-]{43}' | head -1); remember "$OLD_LINK"
+call POST "/api/v1/orders/$O2/resend-link" "bearer:$STAFF_TOKEN"; expect 202
+NEW_LINK=$(latest_message_text "$P2" ORDER_LINK | grep -oE 'onp_[A-Za-z0-9_-]{43}' | head -1); remember "$NEW_LINK"
+[[ -n "$NEW_LINK" && "$NEW_LINK" != "$OLD_LINK" ]] || fail "no new link"
+call POST /api/v1/patient-links/peek none "{\"token\":\"$OLD_LINK\"}"; expect 404
+call POST /api/v1/patient-links/peek none "{\"token\":\"$NEW_LINK\"}"; expect 200
+call PUT /api/v1/members/me/order-visibility "bearer:$DOCTOR2_TOKEN" '{"doctors_see_all_clinic_orders":true}'; expect 403
+call PUT /api/v1/members/me/order-visibility "bearer:$CLINIC_TOKEN" '{"doctors_see_all_clinic_orders":true}'; expect 200
+call GET /api/v1/orders "bearer:$DOCTOR2_TOKEN"; expect 200
+[[ "$(field .total)" == "5" ]] || fail "with the setting on the DOCTOR sees $(field .total) orders"
+call POST "/api/v1/orders/$O1/cancel" "bearer:$DOCTOR2_TOKEN" '{}'; expect 404   # seeing is not acting
+call PUT /api/v1/members/me/order-visibility "bearer:$CLINIC_TOKEN" '{"doctors_see_all_clinic_orders":false}'; expect 200
+call GET /api/v1/orders "bearer:$DOCTOR2_TOKEN"; expect 200
+[[ "$(field .total)" == "2" ]] || fail "with the setting off the DOCTOR sees $(field .total) orders"
+call GET /api/v1/members/me "bearer:$LAB_A_TOKEN"; expect 200; NABL_BEFORE=$(jq -c .nabl_number <<<"$BODY")
+call PATCH /api/v1/members/me "bearer:$LAB_A_TOKEN" '{"nabl_number":"MC-77001"}'; expect 200
+call GET "/api/v1/admin/members?needs_review=true&kind=LAB" op; expect 200
+jq -e --arg id "$LAB_A" '[.items[].id] | index($id)' <<<"$BODY" >/dev/null || fail "the held change is not in the review queue"
+call PATCH /api/v1/members/me "bearer:$LAB_A_TOKEN" "{\"nabl_number\":$NABL_BEFORE}"; expect 200
+call GET "/api/v1/admin/members?needs_review=true&kind=LAB" op; expect 200
+jq -e --arg id "$LAB_A" '[.items[].id] | index($id) | not' <<<"$BODY" >/dev/null || fail "a withdrawn change stays in the review queue"
+
 # --------------------------------------------------------------------------------------------- webhooks
 step "the receiver got SIGNED webhooks: the HMAC verifies for the EHR and for lab B; event ids are ids only"
 for _ in $(seq 1 40); do

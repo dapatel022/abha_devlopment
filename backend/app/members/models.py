@@ -136,7 +136,7 @@ class Member(Base):
     reverification_required_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     #: When a contact change last completed: no new API key for a cooling-off period after it (review round 3).
     contact_changed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    reverification_fields: Mapped[list | None] = mapped_column(JSONB, nullable=True)
+    reverification_fields: Mapped[list | None] = mapped_column(JSONB(none_as_null=True), nullable=True)
     #: Incremented on every change the operator's decision rests on (profile, doctors, evidence). A decision
     #: names the version it saw; a mismatch is refused (review round 1, D-I4).
     profile_version: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default=text("1"))
@@ -167,7 +167,7 @@ class Member(Base):
     ce_registration_state: Mapped[str | None] = mapped_column(String(2), nullable=True)
     latitude: Mapped[Decimal | None] = mapped_column(Numeric(9, 6), nullable=True)
     longitude: Mapped[Decimal | None] = mapped_column(Numeric(9, 6), nullable=True)
-    opening_hours: Mapped[list | None] = mapped_column(JSONB, nullable=True)
+    opening_hours: Mapped[list | None] = mapped_column(JSONB(none_as_null=True), nullable=True)
     nabl_number: Mapped[str | None] = mapped_column(String(30), nullable=True)
     #: Set only by the operator, with NABL evidence; plan 03 shows "accredited" only when set.
     nabl_verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -190,7 +190,7 @@ class Member(Base):
     pending_abdm_client_id: Mapped[str | None] = mapped_column(String(100), nullable=True)
     #: Plan 04A round 1 (I1): HFR id, NABL number and address line 2 changed after approval wait here for the operator
     #: WITHOUT blocking business; the approved values stay in force until the operator applies these.
-    pending_changes: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+    pending_changes: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True), nullable=True)
 
     #: The member that nominated this one, if any. Creates no preference of any kind (design §5).
     nominated_by_member_id: Mapped[uuid.UUID | None] = mapped_column(

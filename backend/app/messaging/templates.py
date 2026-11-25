@@ -111,6 +111,16 @@ def order_expired(created_on: str) -> str:
             "Ask your clinic if you still need the tests.")
 
 
+def order_paused_not_accepted(lab: str) -> str:
+    """Round 3: the order is still at the lab; the clinic cannot send now, so no "choose another lab"."""
+    return f"{lab} has not accepted your lab order yet. Please contact your clinic."
+
+
+def order_paused_lab_cannot(lab: str) -> str:
+    """Round 3: the lab cannot take the order (suspended) and the clinic cannot send now."""
+    return f"{lab} can't take your lab order right now. Please contact your clinic."
+
+
 def order_paused(doctor: str) -> str:
     """Round 2 (O-3): the sender cannot send right now — never "choose another lab", no link."""
     return (f"Your lab order from {doctor} can't be sent right now. Please contact your clinic.")

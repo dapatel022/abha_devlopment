@@ -188,7 +188,7 @@ it moves to "Deployment" below.
 - **Lock order** (DONT-DO #20, round 3): any new code that locks a doctor row locks the clinic's member row FIRST.
 
 
-### Added by plan 04A (2026-11-25, built; review round 1 fixed 2026-11-26, awaiting re-review)
+### Added by plan 04A (2026-11-25; DONE 2026-11-26 after 3 review rounds)
 Plan 04A met these plan-04 items: per-order event sequence; idempotent async delivery with per-destination isolation;
 resolved-IP SSRF check at delivery (approved URL only); Idempotency-Key mandatory on order creation; sendability at
 creation and at send; `@write_roles` for DOCTOR/CLINIC_STAFF; R3-3 doctor identity; member → doctor → order lock order;
@@ -214,6 +214,10 @@ tokens/OTPs redacted from captured bodies (ruling M-2). Ledger: `.superpowers/sd
   service refuses it today (`FAMILY_ORDERS_NOT_YET`). The order's phone is per order (the account holder's).
 - Choice in the app = a new evidence kind; add it to `states.ALLOWED_CHOICES` AND the database CHECK in one migration.
 - `app_still_authorised_clause` lets clinic-less orders depend on the app alone.
+- (Round 3) `fk_orders_patient_owner` uses the default MATCH SIMPLE: with `clinic_member_id` NULL it is not checked,
+  so a clinic-less (family) order could point at a CLINIC's patient record. Before enabling family orders, constrain
+  it (MATCH FULL with a NOT NULL sentinel, or a CHECK/trigger that a clinic-less order's patient has
+  `clinic_member_id IS NULL` and `owner_member_id = sender_member_id`).
 
 #### Web plan inherits
 - Patient pages: `/o#<token>` — read the token from the URL FRAGMENT (never sent to a server; round 1) and POST it to
@@ -244,6 +248,20 @@ tokens/OTPs redacted from captured bodies (ruling M-2). Ledger: `.superpowers/sd
   the accepted-no-progress alert: clinic flag + patient message, never a cancel.
 - The result link reuses `service.resend_link` / `issue_link` (one mechanism, one daily limit).
 - A lab that had not accepted loses a cancelled order (round 2); results only ever attach to the send that accepted.
+- (Round 3) Corrected reports (design §4.2b): a new version of a result, the earlier one kept and marked superseded,
+  the doctor and the patient told.
+- (Round 3) Critical-alert escalation: a 30-minute timer (config) reusing the sweep pattern — one order per
+  transaction, SKIP LOCKED, re-check under the lock, retry on a backoff, TIMER_FAILED flag. Under the doctor-visibility
+  default it reaches the ORDERING doctor and the clinic's admins (a doctor who merely can SEE all orders is not paged).
+- (Round 3) Whether a lab may ask for a new sample after a PARTIAL report (some tests REPORT_READY) is a 04B decision;
+  today recollection is allowed only from SAMPLE_COLLECTED / IN_TESTING (counted per lab, limit 3).
+- (Round 3) Result links: widen `service.resend_link` with a link PURPOSE (choose a lab / see results), not a second
+  mechanism; the per-order and per-phone daily caps (`ORDER_LINKS_PER_ORDER_PER_DAY`,
+  `PATIENT_LINKS_PER_PHONE_PER_DAY`) stay shared across purposes.
+
+#### Plan 07 inherits (review round 2/3)
+- A replay for webhook deliveries that FAILED permanently (4xx refusals after 3 attempts, ruling R2-H; or the 15-attempt
+  budget): the member re-queues them from its delivery log, audited.
 
 #### Plan 05 / plan 07 inherit (review round 1)
 - Plan 05: patient messages must not say "Your doctor" for a family order (no doctor): `templates.doctor_name` falls

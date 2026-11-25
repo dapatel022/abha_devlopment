@@ -109,7 +109,7 @@ Design: `docs/superpowers/specs/2026-11-23-lab-order-network-design.md`.
 - **Plan 02 follow-up:** a clinic can re-invite a previously linked doctor only to the same phone as that doctor's
   last login; any other phone needs the operator's `POST /admin/members/{id}/doctors/{doctor_id}/login-invites`.
 
-## What exists (plan 04A, orders and lab choice — built, awaiting review)
+## What exists (plan 04A, orders and lab choice — DONE after 3 review rounds)
 - **Orders** `POST /api/v1/orders` (**Idempotency-Key required**; the answer holds ids and states only) by a clinic
   (DOCTOR — own name only —, CLINIC_STAFF and CLINIC_ADMIN sessions naming `doctor_id`, the clinic's key) or an EHR/EMR
   app for a clinic that authorised it (`clinic_id` + `doctor_id`). Family (PHR) orders: plan 05 (403
@@ -123,7 +123,9 @@ Design: `docs/superpowers/specs/2026-11-23-lab-order-network-design.md`.
   never rewrites an earlier one. The ABHA number and the order's phone are stored protected.
   `GET /orders` (audited `orders.listed`), `GET /orders/{id}` (audited `order.viewed`), `POST /orders/{id}/cancel`
   (before the sample; a lab that had not accepted loses the order), `POST /orders/{id}/resend-link` (a new patient
-  link, the old one stops working; at most `ORDER_LINKS_PER_ORDER_PER_DAY` = 5 links a day; audited). An Idempotency-Key replay answers only the same declared actor (`X-Actor-Id`).
+  link, the old one stops working; at most `ORDER_LINKS_PER_ORDER_PER_DAY` = 5 links a day per order and
+  `PATIENT_LINKS_PER_PHONE_PER_DAY` = 10 per phone; audited). With `doctors_see_all_clinic_orders` on, a doctor SEES
+  colleagues' orders but cancels or resends links only for orders in their own name. An Idempotency-Key replay answers only the same declared actor (`X-Actor-Id`).
   A doctor sees orders in their name; staff and the clinic's key the clinic's; an app only those it placed AND only
   while the clinic still authorises it; the operator none.
 - **Three ways to choose the lab** (`lab_choice.mode`): `PATIENT_CHOSE_IN_CLINIC` → SENT at once;

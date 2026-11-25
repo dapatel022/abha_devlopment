@@ -56,20 +56,21 @@ doctor and the patient, and — if the patient agrees — into the patient's ABH
   India Post pincode file (only the 19-pincode seed is loaded); performance at thousands of labs on real hosting; Linux.
   **Before plan 04, read** the plan-03 sections of `plan-01-carry-forward.md` (one list code path, COMPONENT_IN_PANEL /
   PANELS_OVERLAP at order creation, price snapshot, upload content checks, lock order, mode ②/③ marks).
-- **2026-11-25: Plan 04A (orders and lab choice) built; 2026-11-26: review rounds 1 and 2 (3 reviewers each) fixed,
-  awaiting re-review** — plan `docs/superpowers/plans/2026-11-25-plan-04a-orders-and-lab-choice.md`. Orders by clinics
-  and authorised EHR apps (Idempotency-Key required), the three lab-choice modes with recorded chooser + evidence +
-  price snapshot, the patient's link + OTP door for one order, lab accept/decline/release/sample/testing/recollection,
-  "decide later" codes redeemed at a lab with the patient's OTP, signed webhooks, worker timers on the database clock.
+- **2026-11-26: Plan 04A (orders and lab choice) DONE — 3 review rounds (3 reviewers each)** — plan
+  `docs/superpowers/plans/2026-11-25-plan-04a-orders-and-lab-choice.md`. Orders by clinics and authorised EHR apps
+  (Idempotency-Key required), the three lab-choice modes with recorded chooser + evidence + price snapshot, the
+  patient's link + OTP door for one order, lab accept/decline/release/sample/testing/recollection, "decide later" codes
+  redeemed at a lab with the patient's OTP, signed webhooks, worker timers on the database clock, migrations to 0035.
   **Behaviour added beyond the approved design is listed for the owner in
   `docs/superpowers/specs/2026-11-26-amendments-orders.md` (PROPOSED — needs the owner's confirmation).**
-  **Tested:** 967 automated tests (run twice) on real PostgreSQL, ruff clean; live `orders-check.sh` (24 steps:
-  all modes, a real DOCTOR session, recollection, release, decline, cancel, code redemption, signed webhooks, no leaks)
-  plus catalogue 16, members-join 26, foundation 14 — all passed against a fresh API + worker with migrations to 0034
-  (0034 also applied to existing dev rows). **NOT tested:** results (plan 04B, not built), family orders (plan 05), a
-  real SMS provider, real HTTPS webhook receivers on the internet, timers firing in the live worker (tested in the suite
-  with rows moved into the past), load beyond the suite's race tests. Read the "Added by plan 04A" section of
-  `plan-01-carry-forward.md` before plan 04B.
+  **Tested:** 1054 automated tests (run twice) on real PostgreSQL, ruff clean; the reviewers' mutation set: 47 of
+  48 killed (the survivor is a proven-equivalent change). Live `orders-check.sh` (25 steps: all modes, a real DOCTOR
+  session, the doctor-visibility setting, resend-link, the operator's review queue, recollection, release, decline,
+  cancel, code redemption, signed webhooks, no leaks) plus catalogue 16, members-join 26, foundation 14 — all passed
+  against a fresh API + worker (0034/0035 also applied to existing dev rows). **NOT tested:** results (plan 04B, not
+  built), family orders (plan 05), a real SMS provider, real HTTPS webhook receivers on the internet, timers firing in
+  the live worker (tested in the suite with rows moved into the past), load beyond the suite's race tests. **Before
+  plan 04B, read** the "Added by plan 04A" section of `plan-01-carry-forward.md`.
 - **No ABDM sandbox access yet** — the owner's company applies for it. Steps that need ABDM wait for it.
 - Copying from `../online-clinic/abha-identity-service` and `pharmacy-network-service` is now allowed **as the
   approved design lists** (read only there; copy, never link).
