@@ -76,8 +76,9 @@ class CatalogueTest(Base):
     retired_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     retired_by: Mapped[str | None] = mapped_column(String(128), nullable=True)
     created_by: Mapped[str] = mapped_column(String(128), nullable=False)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_now,
-                                                 server_default=text("now()"))
+    #: Stamped by the DATABASE (transaction start): panel items may be added only in the creating transaction
+    #: (trigger, migration 0027).
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=text("now()"))
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_now,
                                                  onupdate=_now, server_default=text("now()"))
 
@@ -154,7 +155,9 @@ class PincodeCentroid(Base):
     #: DOP = the Department of Posts directory (data.gov.in). Nothing else is accepted.
     source: Mapped[str] = mapped_column(String(8), nullable=False)
     loaded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=text("now()"))
-    #: Not in the most recently loaded file: no longer used to locate a patient (kept, never deleted).
+    #: Known only by a placeholder point shared with other pincodes (round 2): coarse; the list says so.
+    approximate: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=text("false"))
+    #: Withdrawn by an explicit replace-all load: no longer used to locate a patient (kept, never deleted).
     withdrawn_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     __table_args__ = (

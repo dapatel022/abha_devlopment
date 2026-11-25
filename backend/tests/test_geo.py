@@ -58,8 +58,8 @@ def test_outlier_offices_are_discarded():
     ]
     centroids = geo.centroids_from_offices(rows)
     assert set(centroids) == {"560008", "560034", "560066"}
-    lat, lon, n = centroids["560008"]
-    assert (round(lat, 4), round(lon, 4), n) == (12.9685, 77.6426, 1)
+    c = centroids["560008"]
+    assert (round(c.latitude, 4), round(c.longitude, 4), c.offices) == (12.9685, 77.6426, 1)
 
 
 def test_seed_centroids_come_from_the_committed_rows():

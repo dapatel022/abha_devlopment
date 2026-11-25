@@ -84,8 +84,11 @@ async def load_catalogue(db: AsyncSession, actor: Any, path: Path = SEED_FILE) -
             continue
         wanted = {(panel.id, by_code[c].id) for c in entry["components"]}
         have = {pair for pair in current if pair[0] == panel.id}
-        if have - wanted:
-            raise SeedError(f"the seed would remove a component from panel {entry['code']}; use a new code")
+        if have and have != wanted:
+            # A panel's contents are frozen at creation (round 2; the database refuses it too): a new code instead.
+            raise SeedError(f"the seed would change the contents of panel {entry['code']}; use a new code")
+        if have:
+            continue
         for panel_id, test_id in sorted(wanted - have):
             db.add(CataloguePanelItem(panel_id=panel_id, test_id=test_id))
     await db.flush()

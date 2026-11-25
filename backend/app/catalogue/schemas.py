@@ -150,6 +150,8 @@ class LabListOut(BaseModel):
     sort: str
     radius_km: float
     tests: list[str]
+    #: The pincode is known only approximately (a placeholder point in the India Post directory): distances are rough.
+    location_approximate: bool = False
 
 
 # ---------------------------------------------------------------- the doctor's shortlist

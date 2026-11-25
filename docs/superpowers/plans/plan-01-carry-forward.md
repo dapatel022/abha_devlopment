@@ -157,18 +157,24 @@ it moves to "Deployment" below.
 - Load the FULL India Post directory (`load-pincodes --csv`): the seed covers 19 pincodes only. Re-check centroids that
   look wrong (560002's offices sit ~6 km from where a local would expect; the directory is the authority).
 - Road distance vs straight-line distance (ruling D-1) — decide after real patient feedback.
-- Review the 3 null LOINC panels with ABDM's profile guidance (send components only?).
+- Review the 6 entries without a LOINC code with ABDM's profile guidance: 3 panels (THYROID, KFT, ELECTROLYTES —
+  send components only?) and 3 single tests (WIDAL, STOOL_RE, PERIPHERAL_SMEAR).
 
 ### Added by plan 03 review round 1 (2026-11-25)
-- **Plan 04:** decide whether the doctor's shortlist marks show on the patient's link page in mode ③ (ASK_PATIENT).
-  Recommendation: **NOT shown** (it steers the patient); only mode ② says "Dr X suggests <lab>".
-- **Plan 04:** order creation refuses a panel together with one of its own components (422 `COMPONENT_IN_PANEL`, as the
-  list does) and builds its lab list through `app.catalogue.lab_list.build_query` + `run` (one code path).
+- **Plan 04 (coordinator ruling, round 2):** in mode ② the patient is told plainly "Dr X suggests <lab>"; in mode ③
+  (ASK_PATIENT) the patient's list shows NO doctor marks (`doctor_id` is never passed for the patient page).
+- **Plan 04:** order creation refuses a panel together with one of its own components (422 `COMPONENT_IN_PANEL`) and
+  two panels that share a test (422 `PANELS_OVERLAP`), as the list does, and builds its lab list through
+  `app.catalogue.lab_list.build_query` + `run` (one code path; it also inherits the control-character check).
+- **Plan 04 / web:** name search (`name=`) is WITHIN the radius: the screen must say so, or widen the radius when a
+  name is given. Show "location approximate" when `location_approximate` is true.
+- **Operator checklist (before approving real labs):** refuse legal names that borrow another lab's brand (name
+  search makes look-alike names an easy way to be picked by mistake).
 - **Plan 07:** the lab plan and usage-ledger rows must be added to
   `tests/test_neutrality.py::test_neutrality_property_related_rows` (and any new `members` or `lab_test_offers` column
   must be classified — the guards fail until it is).
 - **Release 1b (lab-to-lab referral):** reopens ruling L-1 (labs may not query the list) — a referring lab needs a list.
 - **Owner note:** an approved PHR app can harvest every lab's prices by grid queries. Allowed under §5 (prices are
   public to orderers); a per-key rate limit is a hosting-phase proxy item.
-- **Before real patients:** a loaded directory file is the WHOLE set (`load-pincodes --csv` withdraws pincodes missing
-  from it).
+- **Before real patients:** load the full directory with `load-pincodes --csv FILE` (adds/updates only); use
+  `--replace-all` (with `--dry-run` first) only to withdraw pincodes India Post has removed.

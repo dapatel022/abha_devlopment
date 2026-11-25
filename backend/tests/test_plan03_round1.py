@@ -41,7 +41,7 @@ def test_a_two_office_pincode_with_one_bad_row_keeps_the_good_office():
             _office("560008", 12.1656, 77.1068, "BENGALURU URBAN", "KARNATAKA"),  # ~100 km off (real directory row)
             _office("560034", 12.9271, 77.6266, "BENGALURU URBAN", "KARNATAKA"),
             _office("560066", 12.9775, 77.7408, "BENGALURU URBAN", "KARNATAKA"),
-            # A 2-office district where one row is bad: the pincode must survive.
+            # One row at (0, 0) is outside India and removed by the in-India check; the pincode keeps its other office.
             _office("999001", 0, 0, "TINY", "X"), _office("999001", 15.5, 74.0, "TINY", "X")]
     centroids = geo.centroids_from_offices(rows)
     assert (round(centroids["560008"][0], 4), round(centroids["560008"][1], 4)) == (12.9685, 77.6426)
@@ -51,8 +51,8 @@ def test_a_two_office_pincode_with_one_bad_row_keeps_the_good_office():
 def test_an_office_far_from_its_own_pincode_is_dropped_when_the_pincode_has_three_or_more():
     rows = [_office("400001", 18.936, 72.835, "MUMBAI", "MH"), _office("400001", 18.938, 72.833, "MUMBAI", "MH"),
             _office("400001", 18.934, 72.837, "MUMBAI", "MH"), _office("400001", 19.9, 73.8, "MUMBAI", "MH")]
-    lat, _lon, n = geo.centroids_from_offices(rows)["400001"]
-    assert n == 3 and abs(lat - 18.936) < 0.01
+    c = geo.centroids_from_offices(rows)["400001"]
+    assert c.offices == 3 and abs(c.latitude - 18.936) < 0.01
 
 
 def test_placeholder_coordinates_shared_by_many_pincodes_are_ignored():
@@ -62,7 +62,8 @@ def test_placeholder_coordinates_shared_by_many_pincodes_are_ignored():
     rows += [_office("110010", 28.60, 77.20, "CENTRAL", "DELHI"), _office("110010", 28.61, 77.21, "CENTRAL", "DELHI")]
     centroids = geo.centroids_from_offices(rows)
     assert abs(centroids["110010"][0] - 28.605) < 0.001 and centroids["110010"][2] == 2
-    assert "110011" not in centroids  # nothing real left to locate it by: no centroid rather than a false one
+    # Round 2: known only by the shared point → kept, flagged approximate (not dropped).
+    assert centroids["110011"].approximate is True and centroids["110010"].approximate is False
 
 
 async def test_reloading_withdraws_pincodes_missing_from_the_new_file(owner_conn):
@@ -73,8 +74,8 @@ async def test_reloading_withdraws_pincodes_missing_from_the_new_file(owner_conn
         await geo.load_pincodes(s, Actor("CLI", "ops:test"), rows, source="DOP")
         await s.commit()
     smaller = [r for r in rows if r["pincode"] != "560034"]
-    async with SessionLocal() as s:
-        result = await geo.load_pincodes(s, Actor("CLI", "ops:test"), smaller, source="DOP")
+    async with SessionLocal() as s:  # round 2: withdrawal only with an explicit replace_all
+        result = await geo.load_pincodes(s, Actor("CLI", "ops:test"), smaller, source="DOP", replace_all=True)
         await s.commit()
         assert result["withdrawn"] == 1
         assert await geo.pincode_point(s, "560034") is None
@@ -102,10 +103,7 @@ async def test_name_filter_only_filters(client, make_member_key, owner_conn):
     assert r.status_code == 422
 
 
-def test_one_query_builder_for_every_caller():
-    """Plan 04's patient link page must use the same parsing and location rules (review I-2)."""
-    from app.catalogue import lab_list as ll
-    assert callable(ll.build_query)
+# (test_one_query_builder_for_every_caller moved to test_plan03_round2.test_the_route_fails_when_build_query_fails)
 
 
 # =========================================================================== minor: path params, NaN

@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import uuid
 from dataclasses import dataclass
 from typing import Literal
@@ -54,6 +55,8 @@ class ListQuery:
     #: Finding the lab the patient named (mode ①): a case-insensitive substring of the name. It only FILTERS; it is
     #: deliberately NOT part of the fingerprint, so filtering can never reorder labs that tie (review round 1, I-2).
     name: str | None = None
+    #: The pincode's point is approximate (a placeholder shared by several pincodes). Not part of the fingerprint.
+    location_approximate: bool = False
 
     @property
     def fingerprint(self) -> str:
@@ -85,32 +88,47 @@ async def resolve_codes(db: AsyncSession, codes: list[str]) -> list[CatalogueTes
             raise ApiError(422, "TEST_RETIRED", "A test has been retired from the catalogue", "tests")
     panels = [t.id for t in rows.values() if t.is_panel]
     if panels:
-        inside = {c for components in (await components_by_panel(db, panels)).values() for c in components}
+        contents = await components_by_panel(db, panels)
+        inside = {c for components in contents.values() for c in components}
         if inside & set(codes):
             # e.g. CBC + HB: the panel already contains it; the total would count it twice (review round 1).
             raise ApiError(422, "COMPONENT_IN_PANEL", "A requested test is already part of a requested panel",
                            "tests")
+        seen: set[str] = set()
+        for components in contents.values():
+            if seen & set(components):
+                # e.g. KFT + ELECTROLYTES both contain NA, K, CL: the patient would pay twice (review round 2).
+                raise ApiError(422, "PANELS_OVERLAP", "Two requested panels contain the same test; ask for one",
+                               "tests")
+            seen |= set(components)
     return [rows[c] for c in codes]
 
 
 NAME_MIN, NAME_MAX = 2, 100
+_CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 
 
 async def build_query(db: AsyncSession, *, tests: str, pincode: str | None, lat: float | None, lon: float | None,
                       sort: Sort, radius_km: float, limit: int, offset: int, name: str | None = None) -> ListQuery:
     """THE one place the list's inputs are checked (codes, page depth, location, name) — the API route and plan 04's
     patient link page both build their query here (review round 1, I-2)."""
-    from app.catalogue.geo import pincode_point
+    from app.catalogue.geo import pincode_location
     codes = parse_codes(tests)
     check_page(limit, offset)
     if name is not None:
+        if _CONTROL.search(name):
+            # NUL reaches PostgreSQL as a 500; other control characters have no place in a name (review round 2).
+            raise ApiError(422, "CONTROL_CHARACTERS", "The name may not contain control characters", "name")
         name = name.strip()
         if not NAME_MIN <= len(name) <= NAME_MAX:
             raise ApiError(422, "NAME_TOO_SHORT", f"Search by at least {NAME_MIN} characters of the lab's name", "name")
     if pincode is not None and (lat is not None or lon is not None):
         raise ApiError(422, "ONE_LOCATION_ONLY", "Send a pincode or coordinates, not both", "pincode")
+    approximate = False
     if pincode is not None:
-        point = await pincode_point(db, pincode)
+        located = await pincode_location(db, pincode)
+        point = located[:2] if located else None
+        approximate = bool(located and located[2])
         if point is None:
             raise ApiError(422, "PINCODE_UNKNOWN", "This pincode has no location yet; share a location instead",
                            "pincode")
@@ -120,7 +138,8 @@ async def build_query(db: AsyncSession, *, tests: str, pincode: str | None, lat:
         raise ApiError(422, "LOCATION_REQUIRED", "Send the patient's pincode, or lat and lon", "pincode")
     resolved = await resolve_codes(db, codes)
     return ListQuery(test_ids=tuple(t.id for t in resolved), codes=tuple(codes), latitude=point[0],
-                     longitude=point[1], sort=sort, radius_km=radius_km, limit=limit, offset=offset, name=name)
+                     longitude=point[1], sort=sort, radius_km=radius_km, limit=limit, offset=offset, name=name,
+                     location_approximate=approximate)
 
 
 def _like_literal(value: str) -> str:

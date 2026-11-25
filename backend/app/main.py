@@ -11,7 +11,7 @@ import app.models_registry  # noqa: F401 — every model mapped before use
 from app.catalogue.router import router as catalogue_router
 from app.catalogue.router_admin import router as catalogue_admin_router
 from app.config import get_settings
-from app.errors import install_error_handlers
+from app.errors import install_error_handlers, refuse_nul_bytes
 from app.joining.router import router as joining_router
 from app.logging_setup import configure_logging
 from app.members.authorisations import router as authorisations_router
@@ -41,7 +41,8 @@ def create_app() -> FastAPI:
 
     app = FastAPI(
         # Review round 1: deny-by-default for dashboard writes, app-wide (app/auth/deps.py).
-        dependencies=[Depends(global_write_guard)],
+        # Plan 03 review round 2: a NUL character never reaches the database (422, not 500).
+        dependencies=[Depends(refuse_nul_bytes), Depends(global_write_guard)],
         title="Neutral Health Order Network", version="0.1.0",
         # The public API schema is published everywhere (spec §10: integrators need it);
         # operator routes are excluded from it. The interactive docs pages only run locally.

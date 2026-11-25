@@ -48,8 +48,10 @@ Separate from NB-006 (overload timeouts), which also struck the same evening (lo
 
 ## NB-010 — Pincode centroids cover only the seed area (2026-11-25, plan 03)
 `pincode_centroids` holds 19 pincodes from the committed seed (real Department of Posts rows). Since review round 1
-each office is judged against its own pincode (not the district), and reloading withdraws pincodes missing from the
-file. Any other pincode answers
+each office is judged against its own pincode (not the district). Since round 2 a load never withdraws pincodes unless
+`--replace-all` is given (with a 90% guard and `--dry-run`). **Known limit:** a pincode with 1 good office and 2 bad
+offices that agree with each other keeps the bad pair (the median follows the majority); a pincode known only by a
+placeholder point shared with other pincodes is kept as `approximate`. Any other pincode answers
 422 `PINCODE_UNKNOWN` until the full directory CSV is loaded with `load-pincodes --csv`. The data.gov.in sample API key
 allows 10 rows per call and rate-limits; the full file needs a registered data.gov.in key or a manual download.
 

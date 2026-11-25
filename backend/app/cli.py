@@ -11,8 +11,10 @@
                                                         convert protected values to the current PII keys
                                                         (procedure: app/security/rotation.py)
     python -m app.cli load-catalogue --actor A          load/correct the versioned test catalogue seed (idempotent)
-    python -m app.cli load-pincodes --actor A [--csv F] pincode centroids from the India Post directory CSV
-                                                        (default: the committed seed rows; idempotent)
+    python -m app.cli load-pincodes --actor A [--csv F [--replace-all [--force]]] [--dry-run]
+                                                        pincode centroids from the India Post directory CSV
+                                                        (default: the committed seed; never withdraws without
+                                                        --replace-all)
 
 The raw key is not stored and cannot be recovered; store it in a password manager straight away.
 """
@@ -114,13 +116,20 @@ async def _load_catalogue(actor: str) -> dict:
         return result
 
 
-async def _load_pincodes(actor: str, csv_path: str | None) -> dict:
+async def _load_pincodes(actor: str, csv_path: str | None, replace_all: bool, force: bool, dry_run: bool) -> dict:
     from app.audit.service import Actor
     from app.catalogue import geo
     rows = geo.read_offices_csv(csv_path or geo.SEED_OFFICES_CSV)
     async with SessionLocal() as session:
-        result = await geo.load_pincodes(session, Actor("CLI", actor), rows, source="DOP")
-        await session.commit()
+        result = await geo.load_pincodes(session, Actor("CLI", actor), rows, source="DOP", replace_all=replace_all,
+                                         force=force, dry_run=dry_run)
+        # The counts — including how many pincodes would be withdrawn — are printed BEFORE anything is committed.
+        print("pincode centroids{}: created {created}, updated {updated}, unchanged {unchanged}, reinstated "
+              "{reinstated}, withdrawn {withdrawn}".format(" (dry run, nothing changed)" if dry_run else "", **result))
+        if dry_run:
+            await session.rollback()
+        else:
+            await session.commit()
         return result
 
 
@@ -162,7 +171,12 @@ def main(argv: list[str] | None = None) -> int:
     pins = sub.add_parser("load-pincodes", help="pincode centroids from the India Post directory (idempotent)")
     pins.add_argument("--actor", required=True, help="opaque id of the person loading it, e.g. ops:asha")
     pins.add_argument("--csv", default=None, help="the data.gov.in 'All India Pincode Directory' CSV (default: seed). "
-                      "The file is the WHOLE set: pincodes missing from it are withdrawn (never deleted)")
+                      "A normal load only adds, updates and reinstates pincodes; it never withdraws any")
+    pins.add_argument("--replace-all", action="store_true",
+                      help="also withdraw active pincodes missing from --csv (never from the seed); refused for an "
+                           "empty result or below 90%% of the active pincodes unless --force")
+    pins.add_argument("--force", action="store_true", help="with --replace-all: accept a file below the 90%% guard")
+    pins.add_argument("--dry-run", action="store_true", help="print the counts and change nothing")
     args = parser.parse_args(argv)
 
     if args.command == "create-operator-key":
@@ -232,9 +246,16 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "load-pincodes":
         if not _ACTOR.match(args.actor):
             parser.error("--actor must be 1-128 characters of A-Z a-z 0-9 . _ : / -")
-        result = asyncio.run(_run(_load_pincodes(args.actor, args.csv)))
-        print("pincode centroids: created {created}, updated {updated}, unchanged {unchanged}, reinstated {reinstated}, "
-              "withdrawn {withdrawn}".format(**result))
+        if args.replace_all and not args.csv:
+            parser.error("--replace-all needs --csv: the built-in seed never withdraws pincodes")
+        if args.force and not args.replace_all:
+            parser.error("--force only applies to --replace-all")
+        from app.catalogue import geo
+        try:
+            asyncio.run(_run(_load_pincodes(args.actor, args.csv, args.replace_all, args.force, args.dry_run)))
+        except (geo.PincodeFileError, geo.PincodeLoadError) as exc:
+            print(f"error: {exc}", file=sys.stderr)  # names columns and counts only, never file values
+            return 1
         return 0
     if args.command == "outbox-status":
         for status, count in asyncio.run(_run(_outbox_status())).items():

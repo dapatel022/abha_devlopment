@@ -131,7 +131,7 @@ async def lab_list(caller: AnyCaller, db: DbSession,
     shortlisted = await shortlist_marks(db, caller, context, doctor_id)
     items, total = await ll.run(db, query, shortlisted=shortlisted)
     return LabListOut(items=items, total=total, limit=limit, offset=offset, sort=sort, radius_km=radius_km,
-                      tests=codes)
+                      tests=codes, location_approximate=query.location_approximate)
 
 
 async def shortlist_marks(db, caller, context, doctor_id: uuid.UUID | None) -> set[uuid.UUID] | None:

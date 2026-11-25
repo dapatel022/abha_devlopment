@@ -139,3 +139,15 @@ def install_error_handlers(app: FastAPI) -> None:
         return JSONResponse(status_code=exc.status_code, content=_body(code, str(exc.detail), None))
 
     app.add_middleware(SafeErrorMiddleware)
+
+
+async def refuse_nul_bytes(request: Request) -> None:
+    """App-wide dependency (plan 03 review round 2, DONT-DO #33): PostgreSQL cannot store a NUL character in text, so a
+    NUL anywhere in the query string or the request body is a 422 here — never a 500 from the database. Path parameters
+    are typed (patterns) or hashed before any lookup."""
+    if any("\x00" in key or "\x00" in value for key, value in request.query_params.multi_items()):
+        raise ApiError(422, "NUL_NOT_ALLOWED", "The request contains a NUL character", None)
+    if request.method in ("POST", "PUT", "PATCH"):
+        body = await request.body()
+        if b"\x00" in body or b"\\u0000" in body:
+            raise ApiError(422, "NUL_NOT_ALLOWED", "The request contains a NUL character", None)
