@@ -55,6 +55,6 @@ allows 10 rows per call and rate-limits; the full file needs a registered data.g
 
 ## NB-011 — Dev database leftovers from plan 03's live check (2026-11-25)
 Each run of `catalogue-check.sh` leaves two approved, priced test labs near Koramangala (one key-holding, key revoked),
-an approved clinic with a doctor and a shortlist entry (all "… – TEST ONLY"). Four runs on 2026-11-25 (three failed part
+an approved clinic with a doctor and a shortlist entry (all "… – TEST ONLY"). Five runs on 2026-11-25 (three failed part
 way while the script was being fixed; their lab B keys were revoked by hand). They appear in later lab lists for
 560034; the check filters to its own labs. Reset the dev volume before real data (as NB-003/NB-005).

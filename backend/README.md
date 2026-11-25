@@ -71,9 +71,10 @@ Design: `docs/superpowers/specs/2026-11-23-lab-order-network-design.md`.
 - **Key rotation** for protected values: `python -m app.cli rotate-pii-keys`.
 
 ## What exists (plan 03, catalogue and lab list)
-- **Network test catalogue** (`app/catalogue/`): 66 entries (58 tests, 8 panels) from the versioned seed
-  `app/catalogue/data/catalogue_v1.json`; 63 LOINC codes verified against LOINC 2.83 (HL7 terminology server,
-  cross-checked on the NLM LOINC table), 3 panels without a LOINC code on purpose (THYROID, KFT, ELECTROLYTES).
+- **Network test catalogue** (`app/catalogue/`): 72 entries (64 tests, 8 panels) from the versioned seed
+  `app/catalogue/data/catalogue_v2.json`; 66 LOINC codes verified against LOINC 2.83 (HL7 terminology server,
+  cross-checked on the NLM LOINC table), 6 without a code on purpose (THYROID, KFT, ELECTROLYTES, WIDAL, STOOL_RE,
+  PERIPHERAL_SMEAR). The database keeps codes and retirement permanent; an older seed is refused.
   `python -m app.cli load-catalogue --actor …` loads or corrects it (idempotent). The operator adds and retires
   entries (`/api/v1/admin/catalogue/tests`); nothing is ever deleted. Any member (PENDING too) reads
   `/api/v1/catalogue/tests`.
@@ -81,13 +82,16 @@ Design: `docs/superpowers/specs/2026-11-23-lab-order-network-design.md`.
   `POST /members/me/tests/{code}/withdraw`, `POST /members/me/tests/bulk` (≤ 500 items, all or nothing,
   Idempotency-Key, optional `withdraw_missing`), each with the lab's own code. LAB_ADMIN session or the lab's key.
   A lab with no priced test cannot receive (`NO_PRICED_TESTS` in its eligibility, and in `lab_can_receive_clause()`).
-- **Distance:** straight-line (haversine) in SQL. A pincode becomes a point from the Department of Posts directory
-  (median of its post offices after a 25 km district outlier filter). The committed seed is 84 real office rows for 19
+- **Distance:** straight-line (haversine) in SQL. A pincode becomes a point from the Department of Posts directory:
+  the median of its own post offices, after ignoring placeholder points and offices > 15 km from the pincode's own
+  median (rules in `app/catalogue/geo.py`). A loaded file is the whole set: pincodes missing from it are withdrawn. The committed seed is 84 real office rows for 19
   pincodes (Bengaluru, Delhi, Mumbai, Chennai); load the full directory CSV from data.gov.in with
   `python -m app.cli load-pincodes --actor … --csv FILE`. Unknown pincode → 422 `PINCODE_UNKNOWN` (share a location).
 - **The lab list** `GET /api/v1/lab-list?tests=CBC,HBA1C&pincode=560034` (or `lat`/`lon`; `sort=distance|price`,
   `radius_km` ≤ 100, `limit` ≤ 50, offset + limit ≤ 200): labs that can receive RIGHT NOW and offer EVERY test, ordered
   by distance (0.1 km) → total price → a neutral per-query hash. Nothing else moves a lab (`tests/test_neutrality.py`).
+  `name=` (2+ characters) finds the lab a patient named; it only filters. A panel with one of its own components in
+  one request is refused (`COMPONENT_IN_PANEL`). Inputs are checked in one place: `lab_list.build_query`.
   Clinics, PHR apps, EHR/EMR apps for a clinic that authorised them, and the operator may ask; labs may not.
 - **Doctor's shortlist** `GET|POST /api/v1/lab-shortlist`, `POST /api/v1/lab-shortlist/{lab_id}/remove`: per doctor and
   clinic; marks list entries (`doctor_shortlisted`), never reorders them.

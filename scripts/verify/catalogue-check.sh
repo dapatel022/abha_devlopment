@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Live check of plan 03 (catalogue and lab list) against the RUNNING API, worker and database.
+# Live check of plan 03 (catalogue and lab list; 16 steps since review round 1) against the RUNNING API, worker and database.
 #
 # Through the public API, as members would use it: the catalogue is loaded (CLI) and readable; two labs join by
 # link, are approved with evidence and switch on; lab A prices its tests in its dashboard session, lab B collects an
@@ -183,6 +183,10 @@ echo "→ this run's labs: distances (km) $(jq -r 'map(.distance_km)|join(", ")'
 step "the same list by price: cheapest first"
 call GET "/api/v1/lab-list?tests=$TESTS&pincode=$PIN&sort=price" "bearer:$CLINIC_TOKEN"; expect 200
 [[ "$(ids)" == "$LAB_B,$LAB_A" ]] || fail "price order is $(ids)"
+
+step "staff find the lab the patient named, by part of its name (filters only)"
+call GET "/api/v1/lab-list?tests=$TESTS&pincode=$PIN&name=koramangala%20live" "bearer:$CLINIC_TOKEN"; expect 200
+[[ "$(ids)" == "$LAB_A" ]] || fail "name search returned $(ids)"
 
 step "the doctor shortlists lab A (the dearer one): marked, order unchanged"
 call POST /api/v1/lab-shortlist "bearer:$CLINIC_TOKEN" "{\"lab_id\":\"$LAB_A\"}"; expect 201

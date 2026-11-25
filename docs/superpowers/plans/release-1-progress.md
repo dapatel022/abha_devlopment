@@ -32,7 +32,7 @@ Branch: `release-1` (from `main` @ ca8e3d6 = plan 01).
 |---|---|---|
 | 01 | Foundation | DONE (committed ca8e3d6) |
 | 02 | Members join | DONE — 3 review rounds (634 tests ×2 green; `members-join-check.sh` 26 steps + `foundation-check.sh` 14 steps passed 2026-11-25) |
-| 03 | Catalogue and lab list | built, awaiting review (708 tests ×2 green; `catalogue-check.sh` 15 steps + `members-join-check.sh` 26 + `foundation-check.sh` 14 passed 2026-11-25). Ledger: `.superpowers/sdd/2026-11-25-plan-03-catalogue/progress.md` |
+| 03 | Catalogue and lab list | round 1 fixed, awaiting round 2 (729 tests ×2 green; `catalogue-check.sh` 16 steps + `members-join-check.sh` 26 + `foundation-check.sh` 14 passed 2026-11-25). Ledger: `.superpowers/sdd/2026-11-25-plan-03-catalogue/progress.md` |
 | 04 | Doctor order → lab → result | — |
 | 05 | Family-ordered tests | — |
 | 06 | ABDM sandbox | WAITING for sandbox access (R-03) |

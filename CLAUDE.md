@@ -42,13 +42,14 @@ doctor and the patient, and — if the patient agrees — into the patient's ABH
   channel is never exercised); proxy rate limits (no proxy); email OTP in the LIVE check (API tests only); retention
   jobs (not built, NB-004); Linux/hosting; webhook DNS names that resolve to internal addresses (plan 04 delivery-time
   check); behaviour under host overload (NB-006).
-- **2026-11-25: Plan 03 (catalogue and lab list) built, awaiting review** — `docs/superpowers/plans/2026-11-25-plan-03-catalogue-and-lab-list.md`.
-  **Tested:** 708 automated tests against real PostgreSQL (run twice), ruff clean; live checks
-  `catalogue-check.sh` (15 steps), `members-join-check.sh` (26) and `foundation-check.sh` (14) passed against the
+- **2026-11-25: Plan 03 (catalogue and lab list) built; review round 1 fixed (no Critical), awaiting round 2** — `docs/superpowers/plans/2026-11-25-plan-03-catalogue-and-lab-list.md`.
+  **Tested:** 729 automated tests against real PostgreSQL (run twice after round 1), ruff clean; live checks
+  `catalogue-check.sh` (16 steps), `members-join-check.sh` (26) and `foundation-check.sh` (14) passed against the
   running API + worker; neutrality tests shown to FAIL when the order is sabotaged (name, join date) — before review round 1 the join-date
   sabotage was missed by 1 of 3 seeds (only the static ORDER BY check caught it); after strengthening, both are caught
   by all 3 seeds and the static check. 63 LOINC codes
-  verified (LOINC 2.83 via the HL7 terminology server + NLM table; loinc.org itself refused automated access), 3 null.
+  verified in seed v1 + 3 in v2 = 66 (LOINC 2.83 via the HL7 terminology server + NLM table; loinc.org itself refused
+  automated access), 6 null.
   Plan-02 follow-up fixed (doctor re-link to another phone needs the operator).
   **NOT tested:** the web app (not built); orders (plan 04 — the neutrality test has no real order count yet); the full
   India Post pincode file (only the 19-pincode seed was loaded); performance with thousands of labs; Linux hosting.
