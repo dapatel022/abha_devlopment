@@ -83,11 +83,12 @@ async def test_seed_reload_updates_rule_of_seed_entries_only(owner_conn):
 
 
 async def test_check_family_tests(owner_conn):
+    from sqlalchemy import select
+
     from app.catalogue.family import check_family_tests
     from app.catalogue.models import CatalogueTest
     from app.db import SessionLocal
     from app.errors import ApiError
-    from sqlalchemy import select
     await load_seed()
     async with SessionLocal() as s:
         by_code = {t.code: t for t in (await s.execute(select(CatalogueTest))).scalars()}
