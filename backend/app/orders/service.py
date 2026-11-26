@@ -48,6 +48,7 @@ from app.orders.models import Order, OrderEvent, OrderItem, OrderSend, OrderSend
 from app.orders.schemas import (
     DoctorRef,
     EventOut,
+    FamilyOut,
     LabRef,
     OrderCreate,
     OrderCreated,
@@ -925,6 +926,32 @@ async def resend_link(db: AsyncSession, caller: Any, order: Order, purpose: str 
                      member_id=caller.member_id, detail={"order_id": order.id})
 
 
+# =========================================================================== the family app chooses (again)
+
+
+async def choose_lab_for_family(db: AsyncSession, caller: Any, order_id: uuid.UUID, lab_id: uuid.UUID) -> Order:
+    """Plan 05 (P5-10): the family app that placed the order records the patient side's choice of lab — after a
+    decline, a release or no response, or to move an order the lab has not accepted yet. Only through ``send_to_lab``;
+    the patient's own link keeps working too (the latest send wins)."""
+    if caller.member_kind != MemberKind.APP or (await db.get(Member, caller.member_id)).app_kind != AppKind.PHR:
+        raise ApiError(403, "FAMILY_APPS_ONLY", "Only the family app that placed an order chooses its lab here; the "
+                       "patient chooses through their link", None)
+    if caller.key_id is not None and caller.actor_user_id is None:
+        raise ApiError(422, "ACTOR_REQUIRED", "Send X-Actor-Id naming the person who chose the lab", "X-Actor-Id")
+    order = await visible_order(db, caller, order_id)
+    lab = await lock_parties(db, order, lab_id)
+    order = await lock_order(db, order.id)
+    from app.orders.states import PATIENT_MAY_CHOOSE
+    if order.status not in PATIENT_MAY_CHOOSE:
+        raise ApiError(409, "ORDER_STATE_CONFLICT", f"An order that is {order.status.value} cannot change its lab",
+                       None)
+    actor = member_actor(caller)
+    await send_to_lab(db, order, lab, Choice(
+        mode=ChoiceMode.ASK_PATIENT, chosen_by=ChosenBy.PATIENT, evidence=ChoiceEvidence.APP_RECORDED_PATIENT_CHOICE,
+        evidence_actor_type=caller.actor_type, evidence_actor=actor_handle(caller)), actor=actor)
+    return order
+
+
 # =========================================================================== reading
 
 
@@ -1098,6 +1125,9 @@ def patient_out(patient: Patient, order: Order) -> PatientOut:
 
 
 async def order_out(db: AsyncSession, order: Order) -> OrderOut:
+    """Plan 05 (P5-12): a family order shows its family facts and never the critical-alert timeline (the app gets the
+    patient's view)."""
+    family = order.family_account_ref is not None
     [summary] = await summaries(db, [order])
     names = await _names(db, {order.suggested_lab_member_id})
     patient = await db.get(Patient, order.patient_id)
@@ -1108,7 +1138,11 @@ async def order_out(db: AsyncSession, order: Order) -> OrderOut:
                     cancel_reason=order.cancel_reason, event_seq=order.event_seq, fasting=order.fasting,
                     pregnancy=order.pregnancy, lmp_date=order.lmp_date,
                     sends=await sends_of(db, order.id), events=await events_of(db, order.id),
-                    results=await _results_summary(db, order), critical_alert=await _latest_alert(db, order))
+                    results=await _results_summary(db, order),
+                    critical_alert=None if family else await _latest_alert(db, order),
+                    family=FamilyOut(relationship=order.family_relationship,
+                                     patient_is_minor=order.patient_is_minor, consent_basis=order.consent_basis,
+                                     consent_text_version=order.consent_text_version) if family else None)
 
 
 async def _results_summary(db: AsyncSession, order: Order):

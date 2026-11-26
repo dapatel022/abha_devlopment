@@ -175,6 +175,11 @@ class CancelIn(_In):
     reason: CancelReason = CancelReason.OTHER
 
 
+class LabChoiceLaterIn(_In):
+    """Plan 05 (P5-10): the family app records the patient side's (new) choice of lab."""
+    lab_id: uuid.UUID
+
+
 # =========================================================================== responses
 
 
@@ -309,6 +314,14 @@ class OrderSummary(BaseModel):
     critical_unacknowledged: bool = False
 
 
+class FamilyOut(BaseModel):
+    """Plan 05: the family facts, shown to the app that placed the order (and nobody else)."""
+    relationship: Relationship
+    patient_is_minor: bool
+    consent_basis: ConsentBasis
+    consent_text_version: str
+
+
 class OrderOut(OrderSummary):
     sender_id: uuid.UUID
     door: Door
@@ -327,7 +340,10 @@ class OrderOut(OrderSummary):
     events: list[EventOut]
     #: Plan 04B.
     results: ResultsSummary | None = None
+    #: Plan 05 (P5-12): null on a family order — the app shows the patient's notice, never the alert timeline.
     critical_alert: CriticalAlertOut | None = None
+    #: Plan 05: the family facts of a family order (null for clinic orders).
+    family: FamilyOut | None = None
 
 
 class OrderPage(BaseModel):

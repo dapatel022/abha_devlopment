@@ -111,6 +111,11 @@ class LabOrderOut(BaseModel):
     patient: LabPatient
     doctor: LabDoctor | None
     clinic: LabClinic | None
+    #: Plan 05 (P5-22): a family order — the app it came through, "no doctor" (phone the patient), and whether the
+    #: patient is a minor. Never the account, the relationship or the consent.
+    ordered_through: LabClinic | None = None
+    no_doctor: bool = False
+    patient_is_minor: bool | None = None
     choice_mode: ChoiceMode | None
     chosen_by: ChosenBy | None
     sent_at: datetime | None

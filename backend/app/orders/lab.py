@@ -404,6 +404,8 @@ async def lab_view(db: AsyncSession, order: Order) -> dict:
     accepted = order.status in _PHONE_VISIBLE
     doctor = await db.get(Doctor, order.doctor_id) if order.doctor_id else None
     clinic = await db.get(Member, order.clinic_member_id) if order.clinic_member_id else None
+    family = order.family_account_ref is not None
+    app = await db.get(Member, order.sender_member_id) if family else None
     sends = await service.sends_of(db, order.id, lab_id=order.lab_member_id) if order.lab_member_id else []
     send = sends[-1] if sends else None
     return {
@@ -419,6 +421,8 @@ async def lab_view(db: AsyncSession, order: Order) -> dict:
         "doctor": {"full_name": doctor.full_name, "council": doctor.council,
                    "registration_number": doctor.registration_number} if doctor else None,
         "clinic": {"id": clinic.id, "name": clinic.legal_name} if clinic else None,
+        "ordered_through": {"id": app.id, "name": app.legal_name} if app else None,
+        "no_doctor": order.doctor_id is None, "patient_is_minor": order.patient_is_minor if family else None,
         "chosen_by": send.chosen_by if send else None, "choice_mode": send.choice_mode if send else None,
         "sent_at": send.sent_at if send else None,
         "total_price_paise": send.total_price_paise if send else None,

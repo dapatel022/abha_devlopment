@@ -246,6 +246,33 @@ async def test_neutrality_property_related_rows(owner_conn):
                 "WHERE id = :o"), {"l": lab_id, "s": send_id, "o": order_id})
             if n % 2:  # and some of them further along
                 await owner_conn.execute(text("UPDATE orders SET status = 'ACCEPTED' WHERE id = :o"), {"o": order_id})
+    # Plan 05: many FAMILY orders (a PHR app, no clinic, no doctor) at a few other labs.
+    app = (await owner_conn.execute(text(
+        "INSERT INTO members (kind, legal_name, verification_status, app_kind) VALUES ('APP', 'Family App – TEST ONLY', "
+        "'APPROVED', 'PHR') RETURNING id"))).scalar_one()
+    family_patient = (await owner_conn.execute(text(
+        "INSERT INTO patients (owner_member_id, family_account_ref, sender_ref, full_name, age_years, sex) "
+        "VALUES (:a, 'acct-1', 'm1', 'Family Member', 40, 'FEMALE') RETURNING id"), {"a": app})).scalar_one()
+    for lab_id in chosen[3:5]:
+        for n in range(rng.randrange(20, 40)):
+            order_id = (await owner_conn.execute(text(
+                "INSERT INTO orders (sender_member_id, sender_kind, patient_id, door, entered_by_actor_type, "
+                "entered_by, urgency, phone_digest, phone_encrypted, phone_mask, hmac_key_fp, enc_key_fp, status, "
+                "choice_mode, patient_name, patient_sex, patient_age_years, family_account_ref, family_relationship, "
+                "patient_is_minor, consent_basis, consent_recorded_at, consent_text_version) VALUES (:a, 'APP', :p, "
+                "'API', 'API_KEY', 'acct-holder', 'ROUTINE', 'd', 'e', '******0000', 'kf', 'kf', "
+                "'AWAITING_PATIENT_CHOICE', 'ASK_PATIENT', 'Family Member', 'FEMALE', 40, 'acct-1', 'SELF', false, "
+                "'SELF', now(), 'v1') RETURNING id"), {"a": app, "p": family_patient})).scalar_one()
+            send_id = (await owner_conn.execute(text(
+                "INSERT INTO order_sends (order_id, seq_no, lab_member_id, choice_mode, chosen_by, evidence, "
+                "evidence_actor_type, evidence_actor, total_price_paise) VALUES (:o, 1, :l, 'ASK_PATIENT', 'PATIENT', "
+                "'APP_RECORDED_PATIENT_CHOICE', 'API_KEY', 'acct-holder', :t) RETURNING id"),
+                {"o": order_id, "l": lab_id, "t": rng.randrange(100, 10**6)})).scalar_one()
+            await owner_conn.execute(text(
+                "UPDATE orders SET status = 'SENT', chosen_by = 'PATIENT', lab_member_id = :l, current_send_id = :s "
+                "WHERE id = :o"), {"l": lab_id, "s": send_id, "o": order_id})
+            if n % 2:
+                await owner_conn.execute(text("UPDATE orders SET status = 'ACCEPTED' WHERE id = :o"), {"o": order_id})
     # Plan 04B: RESULTS for a few labs — reports (critical ones too), corrections, unacknowledged critical alerts. How
     # often a lab reports critical results, or how fast, must never move it in the list.
     for lab_id in chosen[:2]:

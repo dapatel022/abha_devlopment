@@ -19,7 +19,7 @@ from app.db import DbSession
 from app.errors import ApiError
 from app.idempotency import IdempotencyDep
 from app.orders import service
-from app.orders.schemas import CancelIn, OrderCreate, OrderCreated, OrderOut, OrderPage
+from app.orders.schemas import CancelIn, LabChoiceLaterIn, OrderCreate, OrderCreated, OrderOut, OrderPage
 from app.orders.states import Attention, OrderStatus  # noqa: F401 — documented in OpenAPI
 from app.results.schemas import ResendIn
 
@@ -69,6 +69,16 @@ async def cancel_order(order_id: uuid.UUID, body: CancelIn, caller: MemberCaller
     order = await service.lock_order(db, order.id)
     await service.cancel(db, order, actor=service.member_actor(caller), reason=body.reason, by_patient=False)
     await service.record_view(db, caller, order)  # the answer carries the patient's details: a read (round 2)
+    return await service.order_out(db, order)
+
+
+@router.post("/orders/{order_id}/lab-choice", response_model=OrderOut)
+async def choose_lab(order_id: uuid.UUID, body: LabChoiceLaterIn, caller: MemberCaller, db: DbSession):
+    """Plan 05 (P5-10): a FAMILY app records the patient side's choice of lab for an order it placed — while the order
+    waits for a lab, or is at a lab that has not accepted it yet. ``X-Actor-Id`` (the person in the app) is required.
+    The lab must be able to take every test now (409 LAB_CANNOT_RECEIVE otherwise)."""
+    order = await service.choose_lab_for_family(db, caller, order_id, body.lab_id)
+    await service.record_view(db, caller, order)
     return await service.order_out(db, order)
 
 
