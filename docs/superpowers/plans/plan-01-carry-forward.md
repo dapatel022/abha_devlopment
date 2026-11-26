@@ -302,8 +302,10 @@ derivable (ORDER_COMPLETED once). Ledger: `.superpowers/sdd/2026-11-26-plan-04b-
   events (one per current report, again for each new report and correction) are DONE no-ops while `ABDM_ENABLED` is
   false, and no-ops whenever the latest answer is not AGREED. Plan 06 must (a) publish a report **only if the latest
   decision is AGREED at the moment of sending** (`results.abha.publishable`, re-checked inside the send transaction
-  with the order locked — never from a stored status), and when switched on re-queue the current reports of orders
-  whose latest answer is AGREED, (b) publish a correction as the
+  with the order locked — never from a stored status; round 2: the latest answer is the row with the highest `seq`,
+  written under the order lock) **and only while the report is still current** (not superseded, not withdrawn —
+  `results.abha.report_still_current`), and when switched on re-queue the current reports of orders whose latest answer
+  is AGREED; also decide what a "no" after publication tells the patient (spec r2 m-4), (b) publish a correction as the
   replacement of the original (design §4.2b), (c) record REPORT_PUBLISHED_TO_ABHA as its own event/row for plan 07,
   (d) refuse a lab whose HFR id is only pending (`results.abha.why_not` reads the APPROVED `hfr_id`).
 - The ABHA number on an order is unverified until plan 06 (`abha_verified` false); publishing needs verification.
@@ -313,8 +315,14 @@ derivable (ORDER_COMPLETED once). Ledger: `.superpowers/sdd/2026-11-26-plan-04b-
   the lab sends one.
 
 #### Plan 07 (money) inherits
-- ORDER_COMPLETED = `app.results.service.completed_orders(lab_id, since, until)` (the one STATUS_CHANGED → COMPLETED
-  event per order; corrections are REPORT_CORRECTED events and never count). Bill from `order_events`.
+- ORDER_COMPLETED = `app.results.service.completed_orders(lab_id, since, until)` — round 2: the FIRST STATUS_CHANGED →
+  COMPLETED event per order (a withdrawal can reopen a completed order and a later report completes it again; still
+  counted once). Corrections never count. Bill from `order_events`.
+- **Round 2, ruling D-8 (lawyer review pending):** a completion with tests NOT PERFORMED is billable only if at least
+  one test was reported; `CLOSED_NOT_PERFORMED` (nothing could be done, D-5) is never billable.
+- **Round 2, ruling D-3:** a report withdrawn AFTER the order completed (entered in error) leaves the first completion
+  counted; plan 07 decides whether that is credited back (and what if every report of a completed order is withdrawn
+  and the order is never completed again).
 - **Critical alerts and the patient's ABHA agreement must never depend on a lab's plan** (design §9.2): nothing on
   those paths reads a plan today; keep it so, and add the plan table to the neutrality related-rows test.
 - Retention (NB-004) must keep `report_files` rows and their objects under the legal hold of design §14.6; never
@@ -332,8 +340,9 @@ derivable (ORDER_COMPLETED once). Ledger: `.superpowers/sdd/2026-11-26-plan-04b-
   when the button is pressed), and the ABHA question with the honest messages (`can_add`, `reason`, `message`).
 - Downloads: `url` is relative to the API base; open it directly (no headers needed).
 - **Added by plan 04B round 1:**
-  - **O-5: the patient asks for a fresh link themselves** (a result link that expired or was replaced): a self-service
-    "send me a new link" on the `/o` page, by phone + OTP, under the per-phone cap. Not built.
+  - **O-5: the patient asks for a fresh link themselves — BLOCKS REAL PATIENTS (ruling D-9).** A result link that
+    expired or was replaced (every new report replaces it) can today only be resent by the clinic. Build a
+    self-service "send me a new link" on the `/o` page, by phone + OTP, under the per-phone cap, before go-live.
   - **O-7: a "new / reviewed" marker for doctors** on each result (who reviewed, when). Not built.
   - **Correction notices for dashboard-only doctors** (no login phone): today only the flag REPORT_CORRECTED and the
     webhook tell them; the dashboard must show the notice prominently. Not built.
@@ -346,6 +355,21 @@ derivable (ORDER_COMPLETED once). Ledger: `.superpowers/sdd/2026-11-26-plan-04b-
   - ABHA question shows `abha_mask`, so a wrong number given by the clinic is noticed.
   - PDF answers carry `Content-Security-Policy: sandbox` and `Referrer-Policy: no-referrer`: open in a new tab or
     download; never embed in an iframe of the app.
+- **Added by plan 04B round 2:**
+  - Lab: "withdraw — entered in error" per current report (reason list + note; `POST …/reports/{id}/withdraw`);
+    "not performed" for every pending test even with nothing reported (the order may end CLOSED_NOT_PERFORMED);
+    reporting a test it marked not performed clears the mark; "sample collected" in REPORT_READY after a new-sample
+    request; the alert box's `escalation_reached_nobody` clears on acknowledgement.
+  - Doctor/clinic: reports have status CURRENT / SUPERSEDED / WITHDRAWN (with reason and note); `repeated_tests` and
+    `corrected_later` marks on cumulative reports; the flag order of ruling D-7 (critical → corrected/withdrawn → timers
+    failing → overdue → new sample/not performed) — opening the results answers "corrected", "withdrawn" and
+    "not performed"; show the reason a flag is there.
+  - Patient: the critical notice is conditional (D-2) and always ends "If you feel unwell, seek care now."; withdrawn
+    reports never shown; `corrected_later` marks; CLOSED_NOT_PERFORMED explained plainly.
+  - Operator: `GET /api/v1/admin/critical-alerts` (order ids, UNREACHED/FAILING, since) — the review list for
+    critical results nobody acknowledged and nobody could be reached for; show it prominently.
+- **Hosting (round 2, security N-3):** turn on bucket VERSIONING or OBJECT LOCK for the reports bucket — the service
+  user's PUT is create-only only in our client; the storage must stop overwrite and deletion itself (KNOWN-BUGS NB-015).
 
 #### Before real use
 - The proxy must not log `/api/v1/files/*` paths and must raise its body limit to 25 MiB for the upload path only.

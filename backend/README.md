@@ -204,6 +204,14 @@ Design: `docs/superpowers/specs/2026-11-23-lab-order-network-design.md`.
   order completes when every test is reported or not performed. `Idempotency-Key` is accepted on reports and
   corrections. At most `REPORT_UNATTACHED_FILES_PER_ORDER_PER_DAY` (10) unattached uploads per order per day. Any
   other content type on the upload route is refused before the body is read; stored objects are create-only.
+  Review round 2: `POST /lab/orders/{id}/reports/{report_id}/withdraw {reason, note?}` withdraws a report entered in
+  error (WRONG_PATIENT, WRONG_ORDER, WRONG_FILE, DUPLICATE, OTHER): its tests go back to pending (REPORT_READY or
+  IN_TESTING), the patient never sees it, it is never published, `order.report_withdrawn` goes out. "Not performed" is
+  allowed with nothing reported; when every test is not performed and none reported the order ends
+  `CLOSED_NOT_PERFORMED` (terminal, not billable). A test marked not performed may still be reported (the mark is
+  cleared, `order.test_not_performed_cleared`). After a new-sample request in REPORT_READY, `sample-collected` records
+  `SAMPLE_RECOLLECTED`. A cumulative report's repeated tests are recorded; a later correction marks it
+  (`corrected_later`). The upload checks lab, order, declared size and the cap BEFORE reading the body.
 - **Reading results:** `GET /orders/{id}/results` (senders, with 04A's visibility; audited `order.results_viewed`),
   `GET /lab/orders/{id}/results`, `GET /patient/order/results` (a RESULT link session). Every version is listed with its
   values; superseded ones with the correction's reason (the PATIENT sees only current versions with a "corrected on"
@@ -231,7 +239,11 @@ Design: `docs/superpowers/specs/2026-11-23-lab-order-network-design.md`.
   or at once when nothing could reach the doctor — the worker texts every active clinic admin once, never the ordering
   doctor again (`order.critical_escalated`); with no other admin, the clinic's contact phone; with nobody, the
   escalation is NOT done: `order.critical_unreached`, the lab sees `escalation_reached_nobody`, the operator lists it
-  with `python -m app.cli critical-alert-status`, retried hourly. Acknowledging recomputes the order's flag. Orders without a doctor (plan 05) get the lab's plain "contact a doctor today" text with
+  with `python -m app.cli critical-alert-status` or `GET /api/v1/admin/critical-alerts`, retried hourly for newly added
+  admins only. Round 2 (solo-doctor clinic): when nobody but the ordering doctor exists, the doctor gets ONE reminder
+  (at most 3 texts per alert) and the lab one text "please phone the clinic"; every text is recorded per recipient
+  (`critical_alert_contacts`). Acknowledging (or the clinic reading the results) recomputes the order's flag: critical
+  → corrected/withdrawn → timers failing → overdue → new sample/not performed. Orders without a doctor (plan 05) get the lab's plain "contact a doctor today" text with
   the lab's phone instead.
 - **Webhooks** gain `order.report_added`, `order.report_corrected`, `order.critical_result`,
   `order.critical_acknowledged`, `order.critical_escalated`, `order.recollection_requested`, `order.test_not_performed`,

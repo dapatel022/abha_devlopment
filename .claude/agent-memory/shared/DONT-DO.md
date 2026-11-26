@@ -339,3 +339,37 @@ of the generated SQL, before it shipped)
 - **Instead:** keep a progress timestamp (`orders.result_progress_at`) for events that do not change the status, and
   key the timer on the later of the two. Same check for any future timer (the ACCEPTED stall if labs ever record
   progress without a status change).
+
+## 51. A server-made handle built as "<prefix>:<uuid>" written to a guarded field (2026-11-26, plan 04B review round 2)
+- **What:** `patient_link:<uuid>` went to the audit row's actor field, which the identifier guard scans; only a bare UUID
+  was exempt, so about 1.2 % of real links (digit groups like `7838-4832-8103`) were refused with a 500 — randomly, so
+  fixed test data never showed it and the suite was flaky.
+- **Instead:** exempt server-made shapes by provenance (`identifiers.GENERATED_HANDLE_PREFIXES`), never in
+  caller-supplied text; test with a property test over many random ids, a pinned failing id, and a test that fails when
+  a new prefix appears in the code.
+
+## 52. A notification cap that drops the most important message (2026-11-26, plan 04B review round 2)
+- **What:** the daily cap on automatic result texts skipped whatever text came after the limit — in practice the "all
+  results ready" and "corrected report" texts after a lab's partial reports.
+- **Instead:** rank before capping: completion, correction and withdrawal notices are always sent; only the routine
+  (partial) ones are throttled.
+
+## 53. A granted UPDATE column is a rewrite path (2026-11-26, plan 04B review round 2)
+- **What:** column grants stopped most silent changes, but the granted columns still let the service role rewrite who
+  acknowledged a critical result, whom an escalation reached, or un-report a test without a correction.
+- **Instead:** for every granted column write the LEGAL transitions as a trigger (set once from NULL; only together
+  with the fact that justifies it — "not current" only when superseded by its own correction or withdrawn) and test
+  each forbidden change as the service role.
+
+## 54. Ordering by `now()` (transaction START) to decide "the latest" (2026-11-26, plan 04B review round 2)
+- **What:** "the latest ABHA answer wins" ordered rows by `recorded_at = now()`, the time the transaction STARTED. Two
+  near-simultaneous answers: the one that started first but committed last was stored as the older one.
+- **Instead:** take the lock first and order by something taken under it — an identity/sequence column or
+  `clock_timestamp()` — so the row that commits last is the latest; test with a forced interleaving.
+
+## 55. A test that re-creates database types while the app's connection pool stays open (2026-11-26, plan 04B round 2)
+- **What:** the new migration round-trip test (downgrade, upgrade) dropped and re-created enum types; the next test
+  file got a 500, because pooled asyncpg connections cache type ids and still held the dropped ones. It looked like a
+  flaky CLI test in two full runs.
+- **Instead:** dispose every engine (`app.db.dispose_engines()`) before and after anything that re-creates types or
+  tables in the test database, and run such a test where a failure is easy to attribute.

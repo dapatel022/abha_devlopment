@@ -104,4 +104,23 @@ values that cannot occur in a timestamp or UUID — its EHR key was revoked thro
 Plan 04B review round 1: the three reviewers' own live runs against the dev stack left more of the same kind (labs,
 clinics, EHR apps, orders for fictional patients, reports, encrypted objects, and a test object written twice by the
 overwrite probe), plus the round-1 re-run of `results-check.sh`. None holds real data.
+Plan 04B review round 2: the reviewers' live runs (a private API on 8311 and 8313, private databases they dropped) left
+more test objects in the TEST bucket and one more set of "Results Check … – TEST ONLY" rows in the dev database; the
+round-2 re-run of `results-check.sh` adds another. None holds real data.
 Reset the dev volume and the MinIO volume before real data (as NB-003/NB-005/NB-011/NB-012).
+
+## NB-015 — Report storage stops overwrite only in our client (2026-11-26, plan 04B review round 2, security N-3)
+The service's storage user may `PutObject`; our client sends `If-None-Match: *`, so the service never replaces a file,
+but the same credential used by someone else can overwrite (proven by the reviewer on the test bucket). A replaced file
+is refused at download (the authenticated encryption is bound to the file's row) — a LOST file, never a silently changed
+one. **Local:** `docker/minio/init.sh` now turns on bucket versioning (proven on the test bucket 2026-11-26: an
+unconditional PUT by the test user answered 200, and `mc ls --versions` showed v1 "original" kept beside v2). **Open:**
+the dev volume's existing objects were written before versioning (they gain versions from now on); **hosting
+requirement:** keep versioning (or object lock) on the reports bucket, and a restore procedure for the operator.
+
+## NB-016 — About 1 in 85 patient result links failed with a 500 (2026-11-26, plan 04B review round 2, data N-1) — FIXED
+The patient's audit handle `patient_link:<uuid>` was scanned by the identifier guard (only a BARE uuid was exempt);
+the digit groups of about 1.2 % of random UUIDs look like an Aadhaar or a mobile number. Every results view, download
+and ABHA answer through such a link failed for the link's whole life, and the suite was flaky. Fixed by exempting the
+server-made handle shapes by provenance (`GENERATED_HANDLE_PREFIXES`), with a property test over 20,000 UUIDs per
+prefix, a pinned bad id through the real routes, and a test that lists every prefixed handle in the code.

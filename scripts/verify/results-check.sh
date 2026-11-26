@@ -18,7 +18,12 @@
 #     COMPLETED counted once (a correction is not billable); the ABHA publish of the corrected report is queued;
 #   - the patient opens the NEW link: only current reports, a "corrected on" line, no alert times; the superseded file
 #     is refused to the patient (rulings O-2, O-6);
-#   - signed webhooks verified; stored rows read back; no name, phone, value, OTP or token in the logs, audit details,
+#   - round 2: a second order in the name of the clinic's only admin (a solo-doctor clinic): a critical partial
+#     report; a test marked NOT PERFORMED; a CUMULATIVE final repeating a value identically (no second alert) →
+#     COMPLETED; the final WITHDRAWN as entered in error → REPORT_READY, patient and EHR told; nobody acknowledges →
+#     the doctor reminded once, the lab texted to phone the clinic, the operator's list shows it, acknowledgement clears;
+#   - signed webhooks verified (incl. order.test_not_performed, order.report_withdrawn, order.critical_unreached);
+#     stored rows read back; no name, phone, value, OTP or token in the logs, audit details,
 #     outbox payloads, order events, webhook payloads or idempotency answers.
 #
 # Needs: OPERATOR_KEY, API_LOG, WORKER_LOG; API_BASE default http://127.0.0.1:8300. Run the API with
@@ -54,13 +59,13 @@ remember() { printf '%s\n' "$1" >> "$SECRETS"; }
 rnd() { printf '%04d' $(( (RANDOM * 32768 + RANDOM) % 10000 )); }
 phone() { printf '+91%s%s%s' "$1" "$(rnd)" "$(rnd | cut -c1-3)"; }
 LAB_A_PHONE=$(phone 951); LAB_B_PHONE=$(phone 952); CLINIC_PHONE=$(phone 953); APP_PHONE=$(phone 955)
-DOCTOR2_PHONE=$(phone 956); P1=$(phone 941)
-for p in "$LAB_A_PHONE" "$LAB_B_PHONE" "$CLINIC_PHONE" "$APP_PHONE" "$DOCTOR2_PHONE" "$P1"; do remember "${p#+91}"; done
-PATIENT_NAMES=("Tara Resultcheck")
+DOCTOR2_PHONE=$(phone 956); P1=$(phone 941); P2=$(phone 942)
+for p in "$LAB_A_PHONE" "$LAB_B_PHONE" "$CLINIC_PHONE" "$APP_PHONE" "$DOCTOR2_PHONE" "$P1" "$P2"; do remember "${p#+91}"; done
+PATIENT_NAMES=("Tara Resultcheck" "Uma Resultcheck")
 for n in "${PATIENT_NAMES[@]}"; do remember "$n"; done
 # Values that must never leave the result tables (logs, audit, outbox, events, webhooks). Chosen so they cannot occur
 # by chance inside a timestamp ("…:28.207116" once matched a bare "20711") or a UUID:
-for v in "13.5791" "1873.46" "Reactive-RC" "6.2468" "187.346"; do remember "$v"; done
+for v in "13.5791" "1873.46" "Reactive-RC" "6.2468" "187.346" "12.3579" "176.543" "143.219"; do remember "$v"; done
 ABHA_NUMBER="91-4455-6677-8812"; remember "91445566778812"
 RUN_ID="$(rnd)$(rnd)"
 
@@ -328,10 +333,11 @@ call POST "/api/v1/lab/orders/$O1/reports/$R2/correction" "bearer:$LAB_A_TOKEN" 
 expect 201; R3=$(field .id)
 [[ "$(field .kind)|$(field .corrects_report_id)|$(field .correction_reason)" == "CORRECTION|$R2|TRANSCRIPTION_ERROR" ]] || fail "correction"
 latest_message_text "$P1" RESULT_CORRECTED | grep -q "has issued a corrected lab report" || fail "patient not told about the correction"
-call GET "/api/v1/orders/$O1/results" "bearer:$CLINIC_TOKEN"; expect 200
+call GET "/api/v1/orders/$O1" "bearer:$CLINIC_TOKEN"; expect 200; [[ "$(field .attention)|$(field .status)" == "REPORT_CORRECTED|COMPLETED" ]] || fail "clinic flag"
+call GET "/api/v1/orders/$O1/results" "bearer:$CLINIC_TOKEN"; expect 200   # reading the results answers the flag (D-7)
 [[ "$(field '[.reports[] | "\(.version):\(.kind):\(.status)"]|join(",")')" == "1:ORIGINAL:CURRENT,2:ORIGINAL:SUPERSEDED,3:CORRECTION:CURRENT" ]] || fail "versions"
 [[ "$(field '.reports[2].correction_note')" == "Triglyceride unit typed wrong" ]] || fail "the reason is not visible"
-call GET "/api/v1/orders/$O1" "bearer:$CLINIC_TOKEN"; expect 200; [[ "$(field .attention)|$(field .status)" == "REPORT_CORRECTED|COMPLETED" ]] || fail "clinic flag"
+call GET "/api/v1/orders/$O1" "bearer:$CLINIC_TOKEN"; expect 200; [[ "$(field .attention)" == "null" ]] || fail "the flag did not clear on review"
 call POST "/api/v1/orders/$O1/results/$R2/download-link" "bearer:$CLINIC_TOKEN"; expect 200   # history stays downloadable
 LINK_URL=$(field .url); remember "${LINK_URL##*/}"
 download "$LINK_URL" "$WORK/got3.pdf"; [[ "$(sha "$WORK/got3.pdf")" == "$(sha "$PDF2")" ]] || fail "superseded download"
@@ -351,6 +357,57 @@ echo "→ $EVENTS"
 [[ "$(owner_sql "SELECT count(*) || '|' || max(seq) || '|' || min(seq) FROM order_events WHERE order_id = '$O1'")" == "$(owner_sql "SELECT event_seq || '|' || event_seq || '|1' FROM orders WHERE id = '$O1'")" ]] || fail "event sequence"
 for k in REPORT_ADDED REPORT_CORRECTED CRITICAL_RESULT CRITICAL_ESCALATED CRITICAL_ACKNOWLEDGED; do grep -q ":$k:" <<<"$EVENTS" || fail "missing $k"; done
 
+# --------------------------------------------------------------------------------------------- round 2 rulings
+step "a second order in the name of the clinic's ONLY admin, whose phone is also the clinic's (a solo-doctor clinic): a critical partial report"
+call GET /api/v1/members/me/doctors "bearer:$CLINIC_TOKEN"; expect 200
+DOCTOR1_ID=$(field '[.items[] | select(.full_name == "Dr. Results Admin")][0].id')
+call POST "/api/v1/admin/members/$CLINIC_ID/evidence" op "{\"kind\":\"HPR_LOOKUP\",\"doctor_id\":\"$DOCTOR1_ID\",\"document_name\":\"council-lookup-1.pdf\",\"content_type\":\"application/pdf\",\"size_bytes\":100}"
+expect 201; LOOKUP1=$(field .id)
+call POST "/api/v1/admin/members/$CLINIC_ID/doctors/$DOCTOR1_ID/verification" op "{\"decision\":\"APPROVE\",\"note\":\"Council register checked\",\"evidence_ids\":[\"$LOOKUP1\"],\"profile_version\":$(version_of "$CLINIC_ID")}"
+expect 200
+call POST /api/v1/orders "keyactor:$APP_KEY" "$(order_body "$P2" "${PATIENT_NAMES[1]}" "$LAB_A" "$CLINIC_ID" "$DOCTOR1_ID")" "Idempotency-Key: rc-$RUN_ID-2"
+expect 201; O2=$(field .id)
+for s in accept sample-collected; do call POST "/api/v1/lab/orders/$O2/$s" "bearer:$LAB_A_TOKEN"; expect 200; done
+upload "$O2" "bearer:$LAB_A_TOKEN" "$PDF1"; G1="$FILE_ID"
+call POST "/api/v1/lab/orders/$O2/reports" "bearer:$LAB_A_TOKEN" "{\"file_id\":\"$G1\",\"tests\":[\"CBC\"],\"values\":[{\"test_code\":\"HB\",\"value_quantity\":\"12.3579\",\"unit\":\"g/dL\",\"flag\":\"CRITICAL_LOW\"}]}"
+expect 201; S1=$(field .id); [[ "$(field .critical)" == "true" ]] || fail "critical partial report"
+latest_message_text "$CLINIC_PHONE" CRITICAL_RESULT_DOCTOR >/dev/null || fail "the solo doctor was not texted"
+
+step "lab A marks HBA1C NOT PERFORMED (doctor flagged; EHR told); a CUMULATIVE final repeats CBC identically and adds LIPID → COMPLETED"
+call POST "/api/v1/lab/orders/$O2/tests/HBA1C/not-performed" "bearer:$LAB_A_TOKEN" '{"reason":"SAMPLE_UNSUITABLE","note":"Haemolysed"}'
+expect 200; [[ "$(field .status)|$(field '.tests_not_performed[0].code')" == "REPORT_READY|HBA1C" ]] || fail "not performed"
+upload "$O2" "bearer:$LAB_A_TOKEN" "$PDF2"; G2="$FILE_ID"
+call POST "/api/v1/lab/orders/$O2/reports" "bearer:$LAB_A_TOKEN" "{\"file_id\":\"$G2\",\"tests\":[\"CBC\",\"LIPID\"],\"values\":[{\"test_code\":\"HB\",\"value_quantity\":\"12.35790\",\"unit\":\"g/dL\",\"flag\":\"CRITICAL_LOW\"},{\"test_code\":\"CHOL\",\"value_quantity\":\"176.543\",\"unit\":\"mg/dL\"},{\"test_code\":\"TG\",\"value_quantity\":\"143.219\",\"unit\":\"mg/dL\"}]}"
+expect 201; S2=$(field .id)
+[[ "$(field '.repeated_tests|join(",")')|$(field '.tests|join(",")')|$(field .completes_order)" == "CBC|LIPID|true" ]] || fail "cumulative final"
+[[ "$(owner_sql "SELECT count(*) FROM critical_alerts WHERE order_id = '$O2'")" == "1" ]] || fail "a repeated critical value raised a second alert"
+latest_message_text "$P2" RESULT_READY | grep -q "Some tests could not be done" || fail "the completion text does not say a test was not done"
+
+step "lab A WITHDRAWS the final report as entered in error → REPORT_READY again; the patient and the EHR are told; the doctor is flagged"
+call POST "/api/v1/lab/orders/$O2/reports/$S2/withdraw" "bearer:$LAB_A_TOKEN" '{"reason":"WRONG_FILE","note":"Uploaded the wrong PDF"}'
+expect 200; [[ "$(field .status)|$(field '.tests_pending|join(",")')" == "REPORT_READY|LIPID" ]] || fail "withdrawal"
+latest_message_text "$P2" RESULT_WITHDRAWN | grep -q "withdrawn a lab report" || fail "the patient was not told"
+call GET "/api/v1/orders/$O2/results" "keyactor:$APP_KEY"; expect 200
+[[ "$(field '[.reports[] | "\(.version):\(.status)"]|join(",")')" == "1:CURRENT,2:WITHDRAWN" ]] || fail "history after withdrawal"
+[[ "$(owner_sql "SELECT count(*) FROM order_events WHERE order_id = '$O2' AND kind = 'STATUS_CHANGED' AND to_status = 'COMPLETED'")" == "1" ]] || fail "completed once"
+
+step "nobody acknowledges: the solo doctor is REMINDED once, the lab is texted to phone the clinic, the operator's list shows the order"
+for _ in $(seq 1 90); do
+  [[ "$(owner_sql "SELECT count(*) FROM critical_alerts WHERE order_id = '$O2' AND unreached_at IS NOT NULL")" == "1" ]] && break; sleep 2
+done
+WAITED=$(owner_sql "SELECT round(extract(epoch FROM unreached_at - raised_at)) || 's|' || (escalated_at IS NULL) FROM critical_alerts WHERE order_id = '$O2'")
+echo "→ reached nobody after|not counted as escalated: $WAITED"
+[[ "${WAITED%%s|*}" -ge 30 && "$WAITED" == *"|true" ]] || fail "solo escalation: $WAITED"
+latest_message_text "$CLINIC_PHONE" CRITICAL_RESULT_DOCTOR_REMINDER | grep -q "still not acknowledged" || fail "no reminder"
+LAB_SMS=$(latest_message_text "$LAB_A_PHONE" CRITICAL_UNREACHED_LAB); grep -q "phone the clinic" <<<"$LAB_SMS" || fail "lab not texted"
+grep -qE "Resultcheck|12.3579|HB|CBC" <<<"$LAB_SMS" && fail "the lab's text carries patient data"
+[[ "$(owner_sql "SELECT kind || ':' || count(*) FROM critical_alert_contacts c JOIN critical_alerts a ON a.id = c.alert_id WHERE a.order_id = '$O2' GROUP BY kind ORDER BY kind" | paste -sd, -)" == "DOCTOR:1,DOCTOR_REMINDER:1,LAB:1" ]] || fail "contacts"
+call GET /api/v1/admin/critical-alerts op; expect 200
+[[ "$(field "[.items[] | select(.order_id == \"$O2\") | .reason][0]")" == "UNREACHED" ]] || fail "operator list"
+call POST "/api/v1/orders/$O2/critical-alerts/acknowledge" "bearer:$CLINIC_TOKEN"; expect 200
+call GET /api/v1/admin/critical-alerts op; expect 200
+[[ "$(field "[.items[] | select(.order_id == \"$O2\")] | length")" == "0" ]] || fail "still on the operator list"
+
 step "the EHR's webhooks are SIGNED and say which report, its version and flags — never a value"
 for _ in $(seq 1 40); do
   [[ "$(owner_sql "SELECT count(*) FROM webhook_deliveries WHERE status = 'PENDING' AND member_id = '$APP_ID'")" == "0" ]] && break; sleep 0.5
@@ -359,7 +416,8 @@ EHR_EVENTS=$(cd "$ROOT/scripts/verify" && WEBHOOK_SECRET="$APP_SECRET" python3 w
 echo "→ EHR: $(head -1 <<<"$EHR_EVENTS")"
 TYPES=$(jq -r 'select(.path == "/ehr") | .body | fromjson | .type' "$HOOKS" | sort -u | paste -sd, -)
 echo "→ types: $TYPES"
-for t in order.report_added order.report_corrected order.critical_result order.critical_escalated order.critical_acknowledged; do
+for t in order.report_added order.report_corrected order.critical_result order.critical_escalated order.critical_acknowledged \
+         order.test_not_performed order.report_withdrawn order.critical_unreached; do
   grep -q "$t" <<<"$TYPES" || fail "no $t webhook"
 done
 CRIT=$(jq -c 'select(.path == "/ehr") | .body | fromjson | select(.type == "order.critical_result") | {report_id, report_version, report_critical, report_final, tests_reported, tests_total}' "$HOOKS" | head -1)
