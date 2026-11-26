@@ -373,3 +373,20 @@ of the generated SQL, before it shipped)
   flaky CLI test in two full runs.
 - **Instead:** dispose every engine (`app.db.dispose_engines()`) before and after anything that re-creates types or
   tables in the test database, and run such a test where a failure is easy to attribute.
+
+## 56. A hand-written copy of an enum in a payload allow-list (2026-11-26, plan 04B review round 3, data C-1)
+- **What:** `payloads.OrderStatusCode` listed the order statuses by hand. Round 2 added `CLOSED_NOT_PERFORMED` to the
+  enum but not to the copy, so the webhook payload failed validation INSIDE the order's transaction: closing an order
+  returned 500 for every clinic connected to an EHR (no webhook secret, no failure — the tests had no webhook on).
+- **Instead:** derive every allow-list Literal from its enum (`Literal[tuple(s.value for s in OrderStatus)]`) and keep a
+  test that feeds EVERY value of every enum used in a payload allow-list through the validator, plus a check that every
+  `EventKind` has a webhook type. Run new state changes once with a webhook configured.
+
+## 57. A transition table keyed only by from/to, with an action that never checks where it starts (2026-11-26, plan 04B round 3, data C-2)
+- **What:** the withdrawal path added REPORT_READY/COMPLETED → IN_TESTING to the one transition table; the lab's
+  "in testing" action never checked the current state, so a late call from lab software moved a reported (even
+  completed) order back. The database trigger allowed it too, because it knows only from/to.
+- **Instead:** every action checks its OWN from-states (`states.ACTION_FROM`, `check_action`); moves that exist for one
+  path only (backward moves: withdrawal) need that path named (`transition(via=WITHDRAWAL)`), and the database trigger
+  checks the same through a transaction-local setting. Keep a property test: every action endpoint × every state —
+  only the listed moves succeed, everything else is a 4xx and changes nothing.

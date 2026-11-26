@@ -323,6 +323,11 @@ derivable (ORDER_COMPLETED once). Ledger: `.superpowers/sdd/2026-11-26-plan-04b-
 - **Round 2, ruling D-3:** a report withdrawn AFTER the order completed (entered in error) leaves the first completion
   counted; plan 07 decides whether that is credited back (and what if every report of a completed order is withdrawn
   and the order is never completed again).
+- **Round 3, ruling E-9 (supersedes the D-3 open question above):** an order is billable ONCE, to the lab whose
+  reports were current at its FIRST completion (the first STATUS_CHANGED → COMPLETED event, by time then seq). Not
+  billable: orders that END cancelled, expired or `CLOSED_NOT_PERFORMED` (including completed → every report withdrawn
+  → closed), and the second lab when the first lab's completion was withdrawn and the order moved. `completed_orders`
+  applies this; bill from it, and re-run it at invoice time (the final state can change after the first completion).
 - **Critical alerts and the patient's ABHA agreement must never depend on a lab's plan** (design §9.2): nothing on
   those paths reads a plan today; keep it so, and add the plan table to the neutrality related-rows test.
 - Retention (NB-004) must keep `report_files` rows and their objects under the legal hold of design §14.6; never
@@ -368,8 +373,29 @@ derivable (ORDER_COMPLETED once). Ledger: `.superpowers/sdd/2026-11-26-plan-04b-
     reports never shown; `corrected_later` marks; CLOSED_NOT_PERFORMED explained plainly.
   - Operator: `GET /api/v1/admin/critical-alerts` (order ids, UNREACHED/FAILING, since) — the review list for
     critical results nobody acknowledged and nobody could be reached for; show it prominently.
+- **Added by plan 04B round 3 (final):**
+  - Lab form and lab documentation: **"comments and notes reach the doctor and the clinic, never the patient"** (E-1);
+    a withdrawal names the reason code; WRONG_PATIENT / WRONG_ORDER withdraws the whole correction chain, WRONG_FILE /
+    DUPLICATE on a correction restores the previous version (E-3); a withdrawal refused with 409
+    REPEATED_BY_CURRENT_REPORT names the cumulative report to correct or withdraw first (E-4); 429 TOO_MANY_CHANGES
+    after 5 corrections + withdrawals per order per day (E-5); "in testing" is offered only after "sample collected".
+  - Doctor/clinic: a WITHDRAWN report is a marker (version, tests, date, reason code; `file_id`, `size_bytes`, values,
+    notes and comment are null/empty) (E-2); `corrected_later[].change` is CORRECTED or WITHDRAWN (E-4); the new flag
+    LATE_RESULT (E-6); a critical alert of a withdrawn report has `closed_reason = "WITHDRAWN"`.
+  - **Flags clear only when a PERSON reviews (E-7):** the dashboard read does it; EHRs call `POST
+    /api/v1/orders/{id}/results/mark-reviewed` with `X-Actor-Id` naming the person (422 ACTOR_REQUIRED without it).
+    Automatic reads never clear flags. Document this for EHR vendors.
+  - Patient: `correction` is `{corrected_on, reason, text}` with a fixed sentence per reason; no `comment`, no note,
+    no value comments (E-1). The ABHA question reads "Add the results of this order to your ABHA record?". The RESULT
+    link also opens an order whose reports were all withdrawn (shows "no results yet") or that closed with nothing
+    performed.
+  - Texts: the merged follow-up RESULT_UPDATED (no new link) within 10 minutes (E-5).
 - **Hosting (round 2, security N-3):** turn on bucket VERSIONING or OBJECT LOCK for the reports bucket — the service
   user's PUT is create-only only in our client; the storage must stop overwrite and deletion itself (KNOWN-BUGS NB-015).
+  **Round 3 (security M-4):** with versioning on, the retention job must delete EVERY stored version (and delete
+  markers) of an object it removes, by version id, as the operator role (NB-004); and the bucket gets a lifecycle
+  rule that expires non-current versions after the legal-hold period.
+- **Before go-live (round 3, E-5):** a daily ceiling of texts per phone number across orders — owner decision (NB-017).
 
 #### Before real use
 - The proxy must not log `/api/v1/files/*` paths and must raise its body limit to 25 MiB for the upload path only.

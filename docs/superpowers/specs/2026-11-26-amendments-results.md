@@ -1,6 +1,31 @@
 # Amendments to the lab-order design — results (plan 04B)
 
-**Status: PROPOSED — for the owner to confirm.** Written 2026-11-26 after plan 04B's review rounds 1 and 2.
+**Status: PROPOSED — for the owner to confirm.** Written 2026-11-26 after plan 04B's review rounds 1, 2 and 3.
+
+> **THE SHORT VERSION (read this; the detail is below)**
+> **Text messages (paid by the network, per order):** the patient gets 1 text when results are complete, 1 per partial
+> report (at most 5 a day), 1 per correction or withdrawal — but texts within **10 minutes** of the last one are merged
+> into **one** follow-up. A lab can make at most **5** corrections + withdrawals per order per day. Each new link the
+> patient opens costs 1 one-time-code text. A critical result: 1 text to the doctor; after 30 minutes 1 per clinic
+> administrator; in a one-doctor clinic 1 reminder to the doctor + 1 to the lab.
+> **What is billed:** each order **once**, to the lab whose reports first completed it. Never: cancelled or expired
+> orders, orders closed with nothing performed (even after a withdrawn completion), the second lab after the first
+> lab's completion was withdrawn, corrections, withdrawals.
+> **Blockers before real patients and labs:** (1) the patient cannot get a fresh link themselves yet (O-5);
+> (2) no daily ceiling of texts **per phone number across orders** yet — owner decision (KNOWN-BUGS NB-017);
+> (3) clinical-establishment registration of the network's role; (4) a healthcare lawyer on billing, the critical-result
+> wording and what labs may write.
+> **Five decisions to confirm (my recommendation in brackets):**
+> 1. *Privacy of lab text* — the patient never sees the lab's free text; withdrawn reports are a marker only for the
+>    clinic (E-1, E-2). [Yes: a lab note can name another patient.]
+> 2. *Withdrawals* — wrong patient/order withdraws the whole correction chain; wrong file/duplicate restores the
+>    previous version; refused while a cumulative report still prints the value (E-3, E-4). [Yes.]
+> 3. *Text limits* — 5 changes per order per day, 10-minute merge, per-phone ceiling decided before go-live (E-5).
+>    [Yes; ceiling about 10 texts per phone per day.]
+> 4. *Flags* — only a person clears them (dashboard, or the EHR naming the person); late results are flagged (E-6,
+>    E-7). [Yes; EHRs make one extra call.]
+> 5. *Billing* — once, first completing lab, never closed/cancelled orders; marks and new-sample counts reset when the
+>    order moves lab (E-8, E-9). [Yes, subject to the lawyer.]
 **Amends:** `2026-11-23-lab-order-network-design.md`, mostly §4.2 (results), §4.2a (critical results), §4.2b
 (corrected reports) and §4.3 (timers). Everything below is built and tested. Each item can be changed or reversed;
 where it is a setting, the setting is named.
@@ -13,21 +38,26 @@ coordinator on the owner's behalf. They change what doctors, clinic staff, labs 
 
 Each item says **what happens**, **what it costs**, and **when it fails** (the case it does not cover). Items are marked
 **[confirm]** (the owner is asked to decide) or **[for information]** (technical, or follows from the design or the
-law). Section F lists every builder ruling R4B-1..R4B-42 in one line each.
+law). Section F lists every builder ruling R4B-1..R4B-50 in one line each; round 3's owner rulings are E-1..E-9.
 
 ## At a glance: the costs
 - **Text messages per order, paid by the network** (local capture today; a real SMS provider later):
   - the patient: 1 text per report or correction, but partial-report texts are capped at **5 per order per day**
-    (`RESULT_TEXTS_PER_ORDER_PER_DAY`); "all results ready", "corrected", "withdrawn" and "no test could be done" texts
-    are never dropped. Each time the patient opens a new link: **1 one-time-code text**.
+    (`RESULT_TEXTS_PER_ORDER_PER_DAY`). "All results ready", "corrected" and "withdrawn" texts sent within **10
+    minutes** of the previous one are merged into ONE follow-up ("your results have been updated", no new link;
+    `RESULT_TEXT_MERGE_MINUTES`, ruling E-5). A lab's 6th correction or withdrawal on one order in a day is refused
+    (`REPORT_CHANGES_PER_ORDER_PER_DAY` = 5). Each time the patient opens a new link: **1 one-time-code text**.
+    No ceiling per phone number across orders yet (owner decision before go-live, NB-017).
   - a critical result: **1** text to the ordering doctor (if they have a login); after 30 minutes **1 per clinic
     administrator** (or 1 to the clinic's phone); in a solo-doctor clinic **1 reminder** to the doctor and **1** to the
     lab instead. At most **3** texts to the doctor per critical result.
-- **What is billed (plan 07, lawyer review pending):** an order counts **once**, at its FIRST completion. A completion
-  where some tests were "not performed" counts only if at least one test was reported. An order where no test could be
-  done ("closed — not performed") never counts. Corrections and withdrawals never count.
-- **One flag per order on the doctor's list, in this order:** critical result → corrected / withdrawn report →
-  "timers failing" → report overdue → new sample needed / test not performed.
+- **What is billed (plan 07, lawyer review pending; ruling E-9):** an order counts **once**, to the lab whose reports
+  completed it FIRST. A completion where some tests were "not performed" counts only if at least one test was
+  reported. Never counted: an order that ENDS cancelled, expired or "closed — not performed" (including completed →
+  report withdrawn → closed), a second lab after the first lab's completion was withdrawn and the order moved,
+  corrections, withdrawals.
+- **One flag per order on the doctor's list, in this order:** critical result → corrected / withdrawn report / late
+  result → "timers failing" → report overdue → new sample needed / test not performed.
 
 ## A. How reports work
 
@@ -68,9 +98,12 @@ Many labs print one cumulative final report. It is accepted: tests already repor
 are exactly the same** — value, unit, reference range, flag, comparator and LOINC code (13.5 and 13.50 count as the
 same). A difference is refused with a message naming the analyte ("differs", "is missing", "was not in report v1") and
 saying to send a correction. The network records which tests the cumulative report repeated.
-- **When a repeated test is corrected later**, every current report that repeated it shows "contains a value corrected
-  on <date> — see the correction", to the doctor, the lab and the patient; the value shown for that test always comes
-  from the latest correction.
+- **When a repeated test is corrected or withdrawn later**, every current report that repeated it shows "contains a
+  value corrected on <date> — see the correction" (or "withdrawn"), to the doctor, the lab and the patient. Round 3
+  (E-4): this mark is **worked out each time the results are read**, from which report holds the test now — so it
+  appears after a correction, disappears again if that correction is withdrawn as the wrong file, and also covers a
+  correction of the cumulative report itself. A correction of a cumulative report may repeat the tests other reports
+  hold (they must match; the message names the report that holds them).
 - **When it fails:** the cumulative report's PDF itself still prints the old value; only the mark warns the reader.
 
 ### 6. Lab software must send values; the web page need not (R4B-6, O-4) **[confirm]**
@@ -84,14 +117,20 @@ not anything was reported. The order ends when every test is reported or not per
 - **at least one test reported → "completed"**; the patient's text says some tests could not be done;
 - **nothing reported → "closed — not performed"**, a final state: the doctor and the patient are told, and it is
   **not billed**. This is also the way out after the limit of 3 new samples.
-If the lab marked a test by mistake, it can still report that test: the report clears the mark and the doctor and the
-clinic's software are told ("not performed — cleared"). In a completed order the late result arrives and the order
+If the lab marked a test by mistake, it can still report that test: the report clears the mark; the clinic's software
+gets "not performed — cleared" and, in a completed order, the doctor's list shows **"late result"** until a person
+reads it. In a completed order the late result arrives and the order
 stays completed (not counted again).
+Round 3 (E-8): "not performed" marks and the count of new samples **belong to the lab** — if the order moves to
+another lab, that lab starts with every test pending. (E-6) A late result in a completed order raises the flag
+**"late result"** until a person reads it.
 - **When it fails:** once an order is "closed — not performed" nothing can be added; the clinic places a new order.
 
 ### 8. A new sample can be asked for after a partial report (R4B-7, D-7) **[confirm]**
 If some results are out, the lab can still ask for a new sample for the rest. The order keeps showing "report ready";
-the doctor's flag "new sample needed" stays until the lab records **"sample collected"** again.
+the doctor's flag "new sample needed" stays until the lab records **"sample collected"** again, or the order completes
+or closes (round 3, data I-4). "Sample collected" is accepted once per request (a second call is refused). After the
+3rd new sample the lab is told to report what it can and mark the rest "not performed".
 - **Cost:** 1 text to the patient per request; at most 3 per lab.
 
 ### 9. A lab can withdraw a report "entered in error" (D-3) **[confirm]**
@@ -100,9 +139,23 @@ with a reason (and a note the patient never sees). The report stays in the docto
 "withdrawn"; its tests go back to "pending"; the patient never sees it again and it is never sent to ABHA; the doctor
 and the clinic's software get a distinct "report withdrawn" signal; the patient gets a short text with no details.
 If no current report is left, the order goes back to "in testing"; a completed order with tests pending again goes back
-to "report ready". A critical alert raised by a withdrawn report stops (the value belonged elsewhere).
-- **What is billed:** the order still counts once, from its first completion (plan 07 must decide whether a completion
-  later withdrawn should be refunded — carry-forward).
+to "report ready". **Only a withdrawal can move an order back** — the database refuses any other move from results to
+testing (round 3, C-2). A critical alert raised by a withdrawn report stops and shows as **closed (withdrawn)** to the
+lab and the doctor; it is never escalated or counted.
+Round 3 rulings:
+- **E-2 — what the clinic still sees:** for a withdrawn report the clinic, doctor and EHR see only a **marker** —
+  version, test names, date and reason code. No values, no file, no note, no comment. The lab and the operator keep
+  everything; the audit keeps who viewed what before. **Cost:** the clinic cannot re-read what it saw before; the
+  operator can produce it on a legal request.
+- **E-3 — the correction chain:** "wrong patient" or "wrong order" on a corrected report withdraws **the original and
+  every correction**, and stops all their alerts. "Wrong file" or "duplicate" on a correction withdraws only that
+  correction and makes the **previous version current again**; its alert (if any) stays for the doctor to acknowledge.
+- **E-4 — refused while repeated:** a withdrawal that would put a test back to pending is refused (409) while another
+  current cumulative report prints that test; the message names that report: correct or withdraw it first.
+- **E-5 — limits:** at most 5 corrections + withdrawals per order per lab per day (429 after); texts merged within 10
+  minutes.
+- **What is billed:** the order counts once, to the lab that first completed it — but **not at all** if it ends "closed
+  — not performed" or cancelled (E-9). A second lab never bills an order the first lab completed.
 - **When it fails:** the report's PDF was already downloaded by whoever opened it before the withdrawal.
 
 ## B. Critical results
@@ -120,10 +173,12 @@ does not stop the others.
 **Solo-doctor clinic** (the doctor is the only administrator and the clinic's phone is the doctor's own — common in
 India): the escalation reaches nobody new, so the network
 - texts the ordering doctor **a reminder** (a second text; never more than 3 per alert),
-- texts the **lab**: "the doctor could not be reached, please phone the clinic" (no patient details),
+- texts the **lab**: "the doctor could not be reached, please phone the clinic" (no patient details) — **only when the
+  lab's contact channel is a phone**; a lab whose contact is an email address gets no text (round 3, m-N10),
 - puts the order on the **operator's review list** (`GET /api/v1/admin/critical-alerts`, CLI `critical-alert-status`).
-Every hour it looks again only for **newly added** administrators and texts nobody twice. Everything stops at
-acknowledgement.
+Every hour it looks again only for **newly added** administrators and texts nobody twice; each critical report counts
+on its own (a second alert in the same order gets its own reminder and lab text). Everything stops at acknowledgement
+or when the report is withdrawn.
 - **Cost:** 2 texts to the solo doctor + 1 to the lab per critical result.
 - **When it fails:** a solo doctor who misses both texts depends on the lab phoning; the operator list is not pushed
   to anyone's phone.
@@ -132,20 +187,29 @@ acknowledgement.
 
 ### 13. Acknowledging or reading the results answers the flags (R4B-20, D-7) **[confirm]**
 An order shows one flag at a time, in the order of "At a glance". Each clears when its cause is resolved: "corrected",
-"withdrawn" and "not performed" when the doctor or clinic opens the results (or acknowledges); "new sample needed" when
-the sample is collected again; "overdue" when the next result arrives; "timers failing" when the timer works again.
-A timer failure never hides a critical result.
+"withdrawn", "late result" and "not performed" when **a person** reviews the results — a doctor or staff member opening
+them on the dashboard, an acknowledgement, or the clinic's software calling **"mark reviewed"** naming the person
+(`POST /orders/{id}/results/mark-reviewed` with `X-Actor-Id`; ruling E-7). **Automatic reads by software never clear
+a flag.** "New sample needed" clears when the sample is collected again or the order completes or closes; "overdue"
+when the next result arrives; "timers failing" when the timer works again. A timer failure never hides a critical
+result. A flag from the previous lab ("lab released") is never replaced by an older flag (data m-4).
+- **Cost:** EHRs make one more call (E-7).
 - **When it fails:** a doctor who only reads the list (never opens the results) keeps seeing "corrected".
 
 ### 14. Orders without a doctor (R4B-15) **[for information — plan 05]**
+Texts for such orders never say "your doctor" (the withdrawal and "nothing could be done" texts say "contact the lab
+or a doctor" instead; round 3, spec m-N8).
 
 ## C. What the patient sees
 
 ### 15. Only the current version of each report (O-2, replaces R4B-16) **[confirm]**
-A corrected report shows "corrected on <date>: <reason>" (the lab's short note too). Older versions and withdrawn
-reports are never shown or downloadable to the patient.
-- **When it fails:** the lab's free-text correction note is shown to the patient; it is checked for phone and Aadhaar
-  numbers but not for names — labs must not name another patient there.
+A corrected report shows "corrected on <date>" and **a fixed sentence for its reason** ("A value was corrected.", "A
+typing error was corrected.", …). **Ruling E-1 (round 3): the patient never sees any lab free text** — no correction
+note, no withdrawal note, no report comment, no comment on a value. The patient sees values, units, ranges, flags, the
+PDF and the fixed sentences. Older versions and withdrawn reports are never shown or downloadable to the patient.
+- **Cost:** the patient misses the lab's interpretive comment unless the lab prints it in the PDF. The lab's form and
+  the documentation will warn labs that comments reach doctors (web plan, carry-forward).
+- **When it fails:** the PDF itself is the lab's document — whatever the lab printed there, the patient sees.
 
 ### 16. The critical notice says "your doctor has been alerted" only if someone was (O-6, D-2) **[confirm]**
 When a result is critical, the patient sees the lab's flags and one line. "Your doctor has been alerted about a result
@@ -156,14 +220,18 @@ alert's times. (Wording to be checked by a clinician and the lawyer.)
 
 ### 17. A result link is texted with each report (R4B-10, R4B-25, D-6) **[confirm]**
 Each new report and correction texts a new link (it works 30 days; each opening needs a one-time code). Only the
-newest link works. Completion, correction, withdrawal and "nothing could be done" texts are **always** sent; partial-
-report texts are capped at 5 per order per day. These automatic texts never use up the clinic's own "resend link"
-allowance.
+newest link works. Completion, correction and withdrawal texts are merged when they come within 10 minutes of each
+other (one follow-up that reuses the current link); "nothing could be done" texts are always sent; partial-report
+texts are capped at 5 per order per day. These automatic texts never use up the clinic's own "resend link" allowance.
+After the only report is withdrawn the clinic can still resend the link; the patient then sees "no results yet" and
+the pending tests (round 3, spec m-N5).
 - **When it fails:** a patient whose link expired or was lost needs the clinic to resend it — **the patient cannot get
   a fresh link themselves yet (O-5); this blocks real patients and must be built before go-live (web plan).**
 
 ### 18. ABHA: the latest answer wins (R4B-11, round 1 and 2) **[confirm]**
-The patient is asked, per order, whether to add the results to their ABHA record, and sees which ABHA number (masked).
+The patient is asked, per order, "Add the results of this order to your ABHA record?", and sees which ABHA number
+(masked). Withdrawn reports are never queued (round 3, security M-1); the order of answers is fixed by the database
+itself, whatever the caller sends (security M-3).
 They can change their mind; **the answer recorded last counts**, even if two answers arrive at the same moment. One
 "yes" covers later and corrected reports of the same order. Nothing is sent while ABDM is switched off; when it is on
 (plan 06), a report is sent only if the latest answer is "yes" **and the report is still current** (not corrected or
@@ -176,12 +244,17 @@ No result for **7 days** after the sample — or after the latest partial report
 flags "report overdue", tells the lab and texts the patient "taking longer than expected". Never a cancellation.
 - **Cost:** 1 text to the patient per overdue wait. **When it fails:** slow tests (cultures, biopsies) raise it.
 
-### 20. Billing hooks (R4B-13, D-3, D-5, D-8) **[confirm — lawyer review pending]**
-See "At a glance". Recorded for plan 07 in the carry-forward.
+### 20. Billing hooks (R4B-13, D-3, D-5, D-8, E-9) **[confirm — lawyer review pending]**
+See "At a glance". The usage query (`results.service.completed_orders`) takes the order's FIRST completion event,
+bills only the lab that made it, and drops orders whose final state is cancelled, expired or closed — not performed.
+Recorded for plan 07 in the carry-forward.
 
 ### 21. Signals to the clinic's and EHR's software (R4B-14, round 1 and 2) **[for information]**
 Report added, corrected, **withdrawn**; critical result, acknowledged, escalated, reached nobody; test not performed,
-**not performed cleared**; **sample re-collected**. Ids, counts and yes/no facts only — never values or names.
+**not performed cleared**; **sample re-collected**; every status including **closed — not performed**. Ids, counts and
+yes/no facts only — never values or names. Round 3 (C-1): the lists of statuses and reasons the signals may carry are
+now taken from the network's own lists, and a test checks every value — before, the "closed — not performed" status
+was missing and closing such an order failed for every clinic connected to an EHR.
 
 ## E. Not yet done (recorded, not built)
 - **O-5 the patient asks for a fresh link themselves — blocks real patients** (web plan, release-1 progress).
@@ -233,3 +306,11 @@ Report added, corrected, **withdrawn**; critical result, acknowledged, escalated
 | R4B-40 | Bucket versioning on (local proven); hosting must keep versioning or object lock | without it a stolen key can destroy files |
 | R4B-41 | Upload cap held by a per-lab-per-order lock; a refused upload leaves an unreadable object | orphan objects (NB-004) |
 | R4B-42 | Withdrawal text carries no reason (it may name another patient) | the patient asks the clinic |
+| R4B-43 | Payload allow-lists (statuses, reasons) derived from the enums; a test enumerates every value | none |
+| R4B-44 | Backward moves (results → testing) only via a withdrawal: a transaction-local setting the DB trigger checks | a future "reopen" needs its own path |
+| R4B-45 | Every lab action has its own from-states (`ACTION_FROM`); property test action × state | none |
+| R4B-46 | The "corrected later" mark compares the repeat's checked-against report with the current holder | none |
+| R4B-47 | Merged follow-up text RESULT_UPDATED, sent by the timer when the 10-minute window ends; no new link | a patient waits up to 10 minutes for the final word |
+| R4B-48 | Mark-reviewed by a key needs X-Actor-Id (422 ACTOR_REQUIRED); audited `order.results_reviewed` | EHRs must name the person |
+| R4B-49 | A RESULT link also opens IN_TESTING (all reports withdrawn) and CLOSED_NOT_PERFORMED | none — nothing withdrawn is shown |
+| R4B-50 | ABHA answer seq and time assigned by a BEFORE INSERT trigger (SECURITY DEFINER) | none |

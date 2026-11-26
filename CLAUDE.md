@@ -71,35 +71,36 @@ doctor and the patient, and — if the patient agrees — into the patient's ABH
   built), family orders (plan 05), a real SMS provider, real HTTPS webhook receivers on the internet, timers firing in
   the live worker (tested in the suite with rows moved into the past), load beyond the suite's race tests. **Before
   plan 04B, read** the "Added by plan 04A" section of `plan-01-carry-forward.md`.
-- **2026-11-26: Plan 04B (results) BUILT; review rounds 1 and 2 FIXED, awaiting round 3** — plan
-  `docs/superpowers/plans/2026-11-26-plan-04b-results.md` (rulings R4B-1..R4B-42 in the ledger
+- **2026-11-26: Plan 04B (results) DONE — 3 review rounds (3 reviewers each) fixed** — plan
+  `docs/superpowers/plans/2026-11-26-plan-04b-results.md` (rulings R4B-1..R4B-50 and owner rulings O/D/E in the ledger
   `.superpowers/sdd/2026-11-26-plan-04b-results/progress.md`, ALL also listed for the owner in the amendments note).
   Report PDFs in MinIO (own container, 127.0.0.1:9450/9451, restricted users, buckets VERSIONED; `docker compose up -d
   minio` + `run --rm minio-init`), encrypted per file by the API; labs upload a PDF + values (partial → REPORT_READY,
-  all → COMPLETED; cumulative final reports with identical values, marked when a repeated value is corrected later;
-  tests NOT PERFORMED, ending CLOSED_NOT_PERFORMED when nothing could be done; a mark cleared by a later report;
-  reports WITHDRAWN as entered in error), corrections with a reason supersede; doctor/lab views with full history, the
-  patient's own view (current reports only); 5-minute download links re-checked at download with the results page's
-  visibility rules; RESULT patient links; the ABHA agreement per order (the answer recorded last wins, nothing sent —
-  ABDM off); critical alerts (doctor texted at once, admins after 30 min, else the clinic's phone; a solo-doctor clinic
-  gets one doctor reminder + one lab text + the operator's list; "reached nobody" never counts as done); one flag per
-  order by the priority of ruling D-7; result stall; usage (first completion once). Migrations to 0038; database
-  triggers allow only legal changes of the granted columns.
+  all → COMPLETED; cumulative final reports with identical values, marked at READ time when a repeated value is later
+  corrected or withdrawn; tests NOT PERFORMED, ending CLOSED_NOT_PERFORMED when nothing could be done; marks belong to
+  the lab; reports WITHDRAWN as entered in error — the whole correction chain for wrong patient/order, the previous
+  version restored for wrong file/duplicate), corrections with a reason supersede; the clinic sees a withdrawn report
+  as a marker only; the patient never sees lab free text; every lab action checks its own from-states and only a
+  withdrawal moves an order back (also enforced by the database); 5 changes per order per day; result texts within 10
+  minutes merged; flags clear only when a PERSON reviews (dashboard or `POST /orders/{id}/results/mark-reviewed`);
+  5-minute download links re-checked at download; RESULT patient links; the ABHA agreement per order (the answer
+  recorded last wins, nothing sent — ABDM off); critical alerts (doctor texted at once, admins after 30 min, else the
+  clinic's phone; a solo-doctor clinic gets one doctor reminder + one lab text + the operator's list); usage billed once
+  to the first completing lab, never closed/cancelled orders. Migrations to 0039.
   **Behaviour beyond the approved design, with costs and failure cases, is listed for the owner in
-  `docs/superpowers/specs/2026-11-26-amendments-results.md` (PROPOSED — needs the owner's confirmation).**
-  **Blocks real patients: the patient cannot get a fresh result link themselves (O-5, web plan).**
-  **Tested:** 1184 automated tests (real PostgreSQL + real MinIO), run twice, ruff clean; round-2 mutations: the 13
-  reviewer survivors + 7 new, 20/20 killed; a migration round trip 0035 → head → 0036 → head in the suite; live
-  `results-check.sh` (23 steps: incl. not performed, a cumulative final, a withdrawal, the solo-clinic escalation with
-  reminder + lab text + operator list, the new webhook types) + orders 25 + catalogue 16 + members-join 26 + foundation
-  14 PASSED on a fresh API + worker (0038 also applied to existing dev rows). **NOT tested:** the result-stall timer, the
-  AT-ONCE escalation path and the D-4 "not performed → reported after all" path never ran in a live worker or the live
-  check (suite only, rows moved into the past where needed); CLOSED_NOT_PERFORMED only in the suite (the live check
-  shows the operator list, not the closed outcome); MinIO versioning proven by hand once (not in
-  the suite); review round 3 (not yet done); real SMS delivery; uploads over a slow network; MinIO with TLS or a KMS;
-  production hosting/proxy (body limit and path logging for `/files/*`, versioning/object lock); ABDM publishing (plan
-  06); family orders end to end (plan 05); the web pages. Before plan 05 read the 04B section of
-  `plan-01-carry-forward.md` and KNOWN-BUGS NB-004/NB-014/NB-015.
+  `docs/superpowers/specs/2026-11-26-amendments-results.md` (PROPOSED — a short box at the top lists five decisions).**
+  **Blocks real patients: the patient cannot get a fresh result link themselves (O-5, web plan). Owner decision before
+  real labs: a daily text ceiling per phone across orders (NB-017).**
+  **Tested:** 1221 automated tests (real PostgreSQL + real MinIO), run twice, ruff clean; round-3 mutations 43 of
+  44 killed (the survivor proven equivalent); a migration round trip through 0039 in the suite; live `results-check.sh`
+  (26 steps: incl. merged texts, a wrong-patient chain withdrawal seen as a marker by the clinic and not at all by the
+  patient, "in testing" refused on a reported order, an EHR order closed NOT PERFORMED with its webhook delivered and
+  not billable) + orders 25 + catalogue 16 + members-join 26 + foundation 14 PASSED on a fresh API + worker (0039 also
+  applied to existing dev rows). **NOT tested:** the result-stall timer, the AT-ONCE escalation path and late results in
+  a live worker (suite only, rows moved into the past); MinIO versioning proven by hand once (not in the suite); real
+  SMS delivery; uploads over a slow network; MinIO with TLS or a KMS; production hosting/proxy; ABDM publishing (plan
+  06); family orders end to end (plan 05); the web pages; the per-phone text ceiling (not built, NB-017). Before plan 05
+  read the 04B section of `plan-01-carry-forward.md` and KNOWN-BUGS NB-004/NB-014/NB-015/NB-017/NB-018.
 - **No ABDM sandbox access yet** — the owner's company applies for it. Steps that need ABDM wait for it.
 - Copying from `../online-clinic/abha-identity-service` and `pharmacy-network-service` is now allowed **as the
   approved design lists** (read only there; copy, never link).

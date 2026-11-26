@@ -20,6 +20,9 @@ Plan 04B round 1 adds: **storage objects with no row** — the upload stores the
 MinIO with no row pointing at it. Harmless (encrypted, its data key was never stored, so nobody can open it), but the
 retention job must also list objects under `report-files/` with no row older than a day and remove them (as the owner
 role, since the service user cannot delete).
+Plan 04B round 3 (security M-4): MinIO buckets are VERSIONED (NB-015), so deleting an object leaves its earlier
+versions. When a report file may be deleted at all (orphans above; the end of the legal hold), the job must delete
+**every stored version** of the object (and any delete marker), or the encrypted bytes stay in storage.
 Needs an owner-run retention job (with the outbox DONE-row job, plan-01 carry-forward) before real traffic.
 
 ## NB-005 — Dev database leftovers from plan 02's live check (2026-11-24, updated 2026-11-25)
@@ -124,3 +127,20 @@ the digit groups of about 1.2 % of random UUIDs look like an Aadhaar or a mobile
 and ABHA answer through such a link failed for the link's whole life, and the suite was flaky. Fixed by exempting the
 server-made handle shapes by provenance (`GENERATED_HANDLE_PREFIXES`), with a property test over 20,000 UUIDs per
 prefix, a pinned bad id through the real routes, and a test that lists every prefixed handle in the code.
+
+## NB-017 — No ceiling on texts per phone number across orders (2026-11-26, plan 04B review round 3, ruling E-5) — OWNER DECISION before real labs
+Per ORDER the texts are bounded: partial-report texts 5 a day, a lab's corrections + withdrawals 5 a day (429 after),
+completion/correction/withdrawal texts within 10 minutes merged into one. Across ORDERS there is no ceiling: a clinic
+placing many orders for one phone, or labs changing reports on several orders of one patient, texts that phone without
+a daily limit (cost; a nuisance; the SMS provider may block the sender). Security scan finding (data m-6, spec m-N9).
+**Owner to decide before go-live:** a daily ceiling per phone (recommended about 10 texts a day, OTP texts counted
+separately as today), what happens above it (hold and send one summary next morning), and who is told. Recorded in
+`release-1-progress.md` as a go-live blocker.
+
+## NB-018 — Plan 04B round 3 leftovers (2026-11-26)
+- A withdrawal of a CORRECTION as WRONG_FILE/DUPLICATE restores the previous version; that version's earlier patient
+  link texts are not re-sent (the patient sees it on the current link). By design (E-3); noted.
+- The merged follow-up text (E-5) is sent by the worker's timer sweep (every `TIMER_SWEEP_SECONDS`), so it can arrive
+  up to the sweep interval after the 10-minute window ends.
+- E-2 masks withdrawn reports for the clinic side; the OPERATOR's access to a withdrawn report on a legal request is
+  through the owner role and the audit (no operator results route yet — plan 07/ops).
