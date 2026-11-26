@@ -15,12 +15,15 @@ from app.orders.states import OrderStatus
 from app.results.models import CorrectionReason, NotPerformedReason, ReportKind, ResultFlag, WithdrawalReason
 
 Quantity = Annotated[Decimal, Field(max_digits=20, decimal_places=8, allow_inf_nan=False)]
-ShortText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200),
+#: Ruling F-3 (verification after round 3): a written VALUE and a written RANGE reach the patient (ruling E-1 shows
+#: values, units and ranges), and names cannot be reliably detected — so they are kept short (40 / 60 characters) and
+#: still checked for phone and Aadhaar numbers. Comments and notes (which never reach the patient) stay longer.
+ValueText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=40),
                       AfterValidator(_no_control)]
 Unit = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=30), AfterValidator(_no_control)]
 Analyte = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80),
                     AfterValidator(_no_control)]
-RangeText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120),
+RangeText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=60),
                       AfterValidator(_no_control)]
 Comment = Annotated[str, StringConstraints(max_length=500), AfterValidator(_note)]
 ReportComment = Annotated[str, StringConstraints(max_length=1000), AfterValidator(_note)]
@@ -39,11 +42,13 @@ class ValueIn(_In):
     loinc_code: Loinc | None = None
     value_quantity: Quantity | None = None
     comparator: Literal["<", "<=", ">", ">="] | None = None
-    value_text: ShortText | None = None
+    value_text: ValueText | None = Field(default=None, description=(
+        "A written result, at most 40 characters. SHOWN TO THE PATIENT: never a name or any other person's detail."))
     unit: Unit | None = None
     reference_low: Quantity | None = None
     reference_high: Quantity | None = None
-    reference_text: RangeText | None = None
+    reference_text: RangeText | None = Field(default=None, description=(
+        "A written reference range, at most 60 characters. SHOWN TO THE PATIENT: never a name."))
     #: The LAB's flag; CRITICAL* makes the report critical (the network keeps no thresholds, design §4.2a).
     flag: ResultFlag | None = None
     comment: Comment | None = None
@@ -98,8 +103,9 @@ class WithdrawIn(_In):
 
 class CorrectedMark(BaseModel):
     """Round 2 (data N-2), computed at read time since round 3 (E-4): this report repeated ``test``, and the report
-    that now holds it is another one (CORRECTED: the value shown comes from ``correction_report_id``) or none
-    (WITHDRAWN). The PDF of this report still prints the old value."""
+    that now holds it is another one (CORRECTED: the value shown comes from ``correction_report_id``), or the value it
+    printed was withdrawn (WITHDRAWN, ``corrected_on`` = the withdrawal date; ``correction_report_id`` = the report now
+    current, if any). The PDF of this report still prints the old value."""
     test: str
     corrected_on: datetime | None
     correction_report_id: uuid.UUID | None

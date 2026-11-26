@@ -253,12 +253,11 @@ async def transition(db: AsyncSession, order: Order, target: OrderStatus, *, act
                      reason: EventReason | None = None, send_id: uuid.UUID | None = None,
                      lab_id: uuid.UUID | None = None, via: str | None = None, **event_detail: Any) -> OrderEvent:
     """THE status change (plan 04B's hook for REPORT_READY / COMPLETED). The order row must be locked.
-    ``via``: round 3 — the backward moves (results → testing) are allowed only ``via=WITHDRAWAL``; the database trigger
-    checks the same through a transaction-local setting."""
-    from sqlalchemy import text as sql_text
+    ``via``: round 3 — the backward moves (results → testing) are allowed only ``via=WITHDRAWAL``. The database checks
+    the DATA (migration 0040): back to IN_TESTING only with no current report, COMPLETED → REPORT_READY only with a test
+    pending."""
     before = order.status
     check_transition(before, target, order.order_kind or "LAB", via=via)
-    await db.execute(sql_text("SELECT set_config('order_network.transition_via', :v, true)"), {"v": via or ""})
     order.status = target
     order.attention = None                    # a new state answers the old flag; callers flag again after this
     order.reminded_at = None                  # timers start again in the new state
@@ -269,8 +268,6 @@ async def transition(db: AsyncSession, order: Order, target: OrderStatus, *, act
     if target != OrderStatus.AWAITING_PATIENT_CHOICE:
         order.code_digest = None              # a "decide later" code lives only while the patient decides
     await db.flush()
-    if via:
-        await db.execute(sql_text("SELECT set_config('order_network.transition_via', '', true)"))
     await db.refresh(order, attribute_names=["status_changed_at", "updated_at"])
     if lab_id is None and (target in AT_LAB or before in AT_LAB):
         lab_id = order.lab_member_id
@@ -380,7 +377,8 @@ async def message_patient(db: AsyncSession, order: Order, template: MessageTempl
                     MessageTemplate.RESULT_UPDATED):
         lab_text = templates.lab_name(lab.legal_name if lab is not None else None)
         has_doctor = order.doctor_id is not None
-        important = (template in (MessageTemplate.RESULT_CORRECTED, MessageTemplate.RESULT_WITHDRAWN)
+        # Ruling F-2: a withdrawal always sends its own "issued in error" text (never merged).
+        important = (template == MessageTemplate.RESULT_CORRECTED
                      or (template == MessageTemplate.RESULT_READY and complete)) and not by_clinic
         if important and await _merge_result_text(db, order):
             return      # round 3 (E-5): folded into one later text; the current link keeps working
@@ -800,6 +798,13 @@ async def resend_link(db: AsyncSession, caller: Any, order: Order, purpose: str 
         if order.status not in result_states:
             raise ApiError(409, "ORDER_STATE_CONFLICT", "A result link is only for an order with results", None)
     else:
+        if order.status == OrderStatus.CLOSED_NOT_PERFORMED:
+            raise ApiError(409, "ORDER_STATE_CONFLICT", "No test could be performed on this order, so there is no "
+                           "link to send; the patient was told by text. Place a new order if tests are still needed.",
+                           None)
+        if order.status in (OrderStatus.CANCELLED, OrderStatus.EXPIRED):
+            raise ApiError(409, "ORDER_STATE_CONFLICT", f"This order is {order.status.value.lower()}; there is no "
+                           "link to send.", None)
         if order.status not in PATIENT_MAY_CHOOSE:
             raise ApiError(409, "ORDER_STATE_CONFLICT", "The patient's link is only for an order still waiting for "
                            "its lab", None)

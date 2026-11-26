@@ -352,14 +352,19 @@ async def _write(db: AsyncSession, caller: Any, order: Order, file: ReportFile, 
         await db.flush()
         await db.execute(update(OrderReportTest).where(OrderReportTest.report_id == corrects.id)
                          .values(current=False))
+    # Verification (security M-2): the new report's test rows are written FIRST, not yet current — the database clears a
+    # not-performed mark only by a report that covers that test — then the marks, then the rows become current.
+    db.add_all([OrderReportTest(report_id=report.id, order_id=order.id, test_id=t, current=False) for t in covered])
+    db.add_all([OrderReportRepeat(report_id=report.id, order_id=order.id, test_id=t,
+                                  matched_report_id=holders[t].id if t in holders else None) for t in repeated])
+    await db.flush()
     if clear_marks:
         # Ruling D-4: the test was marked not performed; this report clears the mark (once, by this report).
         await db.execute(update(OrderTestNotPerformed).where(
             *_marks_of_current_send(order.id), OrderTestNotPerformed.test_id.in_(clear_marks))
             .values(cleared_at=func.now(), cleared_by_report_id=report.id))
-    db.add_all([OrderReportTest(report_id=report.id, order_id=order.id, test_id=t) for t in covered])
-    db.add_all([OrderReportRepeat(report_id=report.id, order_id=order.id, test_id=t,
-                                  matched_report_id=holders[t].id if t in holders else None) for t in repeated])
+    if covered:
+        await db.execute(update(OrderReportTest).where(OrderReportTest.report_id == report.id).values(current=True))
     await db.flush()
     db.add_all([ResultValue(report_id=report.id, covered_test_id=v.covered_test_id, test_id=v.test_id, position=i,
                             analyte=v.data.analyte, loinc_code=v.loinc_code, value_quantity=v.data.value_quantity,
@@ -710,12 +715,13 @@ async def withdraw_report(db: AsyncSession, caller: Any, order_id: uuid.UUID, re
     if order.status not in (OrderStatus.REPORT_READY, OrderStatus.COMPLETED):
         raise ApiError(409, "ORDER_STATE_CONFLICT", "Only a reported order can have a report withdrawn", None)
     report = await _report_for_change(db, caller, order, report_id)
-    await _changes_today(db, order, lab.id)
+    whole_chain = getattr(reason, "value", reason) in CHAIN_REASONS
+    if not whole_chain:     # ruling F-1: a wrong-patient / wrong-order withdrawal is never refused (it still counts)
+        await _changes_today(db, order, lab.id)
     chain = [report]
     while chain[-1].corrects_report_id is not None:
         chain.append((await db.execute(select(OrderReport).where(OrderReport.id == chain[-1].corrects_report_id)
                                        .with_for_update())).scalar_one())
-    whole_chain = getattr(reason, "value", reason) in CHAIN_REASONS
     restore = chain[1] if (not whole_chain and len(chain) > 1) else None
     to_withdraw = chain if whole_chain else [report]
     own_tests = list((await db.execute(select(OrderReportTest.test_id).where(
@@ -777,9 +783,11 @@ def _num(value) -> str | None:
     return None if value is None else format(value, "f")
 
 
-async def report_outs(db: AsyncSession, order_id: uuid.UUID, *, for_lab: bool = True) -> list[ReportOut]:
-    """``for_lab``: the lab (and internal callers) see every report whole. Round 3 (ruling E-2): for the CLINIC side a
-    WITHDRAWN report is a marker only — version, tests, date, reason code — no values, file, comment or notes."""
+async def report_outs(db: AsyncSession, order_id: uuid.UUID, *, viewer_lab_id: uuid.UUID | None = None
+                      ) -> list[ReportOut]:
+    """Ruling E-2, narrowed by verification B-1: a WITHDRAWN report is a marker only — version, tests, date, reason
+    code; no values, file, comment or notes — for EVERY viewer except the lab that WROTE it (``viewer_lab_id``). Fails
+    closed: a caller that passes no lab sees markers (the clinic side, the patient view, a later lab)."""
     reports = list((await db.execute(select(OrderReport).where(OrderReport.order_id == order_id)
                                      .order_by(OrderReport.version))).scalars())
     if not reports:
@@ -821,6 +829,7 @@ async def report_outs(db: AsyncSession, order_id: uuid.UUID, *, for_lab: bool = 
     # Round 3 (ruling E-4, data I-3): the mark is COMPUTED AT READ TIME — a repeated test whose current holder is no
     # longer the report the repeat was checked against (corrected, withdrawn, or restored) marks the cumulative report.
     holders = await current_holders(db, order_id)
+    by_id = {r.id: r for r in reports}
 
     def marks(r: OrderReport) -> list[CorrectedMark]:
         out = []
@@ -829,8 +838,15 @@ async def report_outs(db: AsyncSession, order_id: uuid.UUID, *, for_lab: bool = 
             if holder is None:
                 out.append(CorrectedMark(test=code, corrected_on=None, correction_report_id=None, change="WITHDRAWN"))
             elif (holder.id != was) if was is not None else holder.version > r.version:
-                out.append(CorrectedMark(test=code, corrected_on=holder.created_at, correction_report_id=holder.id,
-                                         change="CORRECTED"))
+                matched = by_id.get(was)
+                if matched is not None and matched.withdrawn_at is not None:
+                    # Data N-3: the value this report printed was WITHDRAWN (e.g. a wrong-file correction, the
+                    # earlier version restored) — say so, with the withdrawal date.
+                    out.append(CorrectedMark(test=code, corrected_on=matched.withdrawn_at,
+                                             correction_report_id=holder.id, change="WITHDRAWN"))
+                else:
+                    out.append(CorrectedMark(test=code, corrected_on=holder.created_at,
+                                             correction_report_id=holder.id, change="CORRECTED"))
         return out
 
     def status(r: OrderReport) -> str:
@@ -839,7 +855,7 @@ async def report_outs(db: AsyncSession, order_id: uuid.UUID, *, for_lab: bool = 
     from app.orders.schemas import LabRef
     out = []
     for r in reports:
-        masked = not for_lab and r.withdrawn_at is not None
+        masked = r.withdrawn_at is not None and (viewer_lab_id is None or viewer_lab_id != r.lab_member_id)
         out.append(ReportOut(
             id=r.id, version=r.version, kind=r.kind, status=status(r), tests=tests[r.id],
             file_id=None if masked else r.file_id, size_bytes=None if masked else sizes[r.file_id],
@@ -880,18 +896,22 @@ def alert_out(a: CriticalAlert, withdrawn: bool = False) -> CriticalAlertOut:
                             and open_, closed_reason="WITHDRAWN" if withdrawn else None)
 
 
-async def alerts_of(db: AsyncSession, order_id: uuid.UUID) -> list[tuple[CriticalAlert, bool]]:
-    """Every alert of the order with whether its report was withdrawn (round 3: closed)."""
+async def alerts_of(db: AsyncSession, order_id: uuid.UUID, *, lab_id: uuid.UUID | None = None
+                    ) -> list[tuple[CriticalAlert, bool]]:
+    """Every alert of the order with whether its report was withdrawn (round 3: closed). ``lab_id``: only alerts of
+    that lab's reports (verification B-1: a lab's order view never shows another lab's alert)."""
+    where = [CriticalAlert.order_id == order_id] + ([OrderReport.lab_member_id == lab_id] if lab_id else [])
     return [(a, w) for a, w in (await db.execute(
         select(CriticalAlert, OrderReport.withdrawn_at.is_not(None)).join(
-            OrderReport, OrderReport.id == CriticalAlert.report_id).where(CriticalAlert.order_id == order_id)
+            OrderReport, OrderReport.id == CriticalAlert.report_id).where(*where)
         .order_by(CriticalAlert.raised_at, CriticalAlert.id))).all()]
 
 
-async def latest_alert(db: AsyncSession, order_id: uuid.UUID) -> CriticalAlertOut | None:
+async def latest_alert(db: AsyncSession, order_id: uuid.UUID, *, lab_id: uuid.UUID | None = None
+                       ) -> CriticalAlertOut | None:
     """The newest alert, but an OPEN one first (the lab must see "not yet acknowledged"); a withdrawn report's alert is
     shown closed (round 3, data m-2)."""
-    alerts = await alerts_of(db, order_id)
+    alerts = await alerts_of(db, order_id, lab_id=lab_id)
     if not alerts:
         return None
     open_ = [(a, w) for a, w in alerts if a.acknowledged_at is None and not w]
@@ -899,12 +919,12 @@ async def latest_alert(db: AsyncSession, order_id: uuid.UUID) -> CriticalAlertOu
     return alert_out(a, w)
 
 
-async def results_out(db: AsyncSession, order: Order, *, for_lab: bool = False) -> ResultsOut:
+async def results_out(db: AsyncSession, order: Order, *, viewer_lab_id: uuid.UUID | None = None) -> ResultsOut:
     reported, pending = await coverage_codes(db, order.id)
     return ResultsOut(order_id=order.id, status=order.status, tests_reported=reported, tests_pending=pending,
                       tests_not_performed=await not_performed_out(db, order.id),
                       complete=order.status == OrderStatus.COMPLETED,
-                      reports=await report_outs(db, order.id, for_lab=for_lab),
+                      reports=await report_outs(db, order.id, viewer_lab_id=viewer_lab_id),
                       critical_alerts=[alert_out(a, w) for a, w in await alerts_of(db, order.id)])
 
 
@@ -991,14 +1011,27 @@ async def record_results_view(db: AsyncSession, caller: Any, order: Order) -> No
         await mark_reviewed(db, order.id)
 
 
+async def own_report(db: AsyncSession, caller: Any, report_id: uuid.UUID) -> tuple[OrderReport, Order]:
+    """Ruling F-4 (verification B-1): a lab reads a report it WROTE by the report's id — whole, withdrawn or not,
+    wherever the order is now (the order itself may have moved to another lab, whose routes then answer 404 to this
+    lab). Nothing else of the order: no other lab's reports, no progress. 404 for any report it did not write."""
+    report = (await db.execute(select(OrderReport).where(OrderReport.id == report_id,
+                                                         OrderReport.lab_member_id == caller.member_id))
+              ).scalar_one_or_none()
+    if report is None:
+        raise ApiError(404, "REPORT_NOT_FOUND", "No report with this id from your lab", "report_id")
+    return report, await db.get(Order, report.order_id)
+
+
 async def report_of(db: AsyncSession, order_id: uuid.UUID, report_id: uuid.UUID, *, current_only: bool = False,
-                    hide_withdrawn: bool = False) -> OrderReport:
+                    hide_withdrawn: bool = False, lab_id: uuid.UUID | None = None) -> OrderReport:
     """``current_only``: the patient never gets a superseded file (ruling O-2). ``hide_withdrawn``: the clinic side
     never gets a withdrawn report's file (ruling E-2)."""
     report = (await db.execute(select(OrderReport).where(OrderReport.id == report_id,
                                                          OrderReport.order_id == order_id))).scalar_one_or_none()
     if report is None or (current_only and (report.superseded_at is not None or report.withdrawn_at is not None)) \
-            or (hide_withdrawn and report.withdrawn_at is not None):
+            or (hide_withdrawn and report.withdrawn_at is not None) \
+            or (lab_id is not None and report.withdrawn_at is not None and report.lab_member_id != lab_id):
         raise ApiError(404, "REPORT_NOT_FOUND", "No report with this id on this order", "report_id")
     return report
 
@@ -1120,6 +1153,8 @@ async def _issuer_still_allowed(db: AsyncSession, link: FileLink, report: OrderR
         caller = await _member_caller_now(db, link)
         if caller is None:
             return False
+        if caller.member_kind == MemberKind.LAB and report.lab_member_id == caller.member_id:
+            return True       # ruling F-4: the lab that WROTE a report keeps its own file, wherever the order went
         try:
             if caller.member_kind == MemberKind.LAB:
                 await lab_orders.lab_order(db, caller.member_id, link.order_id)
@@ -1127,8 +1162,9 @@ async def _issuer_still_allowed(db: AsyncSession, link: FileLink, report: OrderR
                 await orders.visible_order(db, caller, link.order_id)
         except ApiError:
             return False
-        # Round 3 (ruling E-2): a withdrawn report's file is the lab's only (and the operator's under legal hold).
-        return caller.member_kind == MemberKind.LAB or report.withdrawn_at is None
+        # Ruling E-2 / verification B-1: a withdrawn report's file is its WRITING lab's only (and the operator's under
+        # legal hold) — never the clinic side's, never another lab's.
+        return report.withdrawn_at is None
     if link.patient_session_id is not None:
         alive = (await db.execute(
             select(PatientSession.id).join(PatientLink, PatientLink.id == PatientSession.link_id)

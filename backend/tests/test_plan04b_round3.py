@@ -95,7 +95,7 @@ async def test_in_testing_never_moves_a_reported_order_back(client, make_member_
     r = await client.post(f"/api/v1/lab/orders/{order_id}/in-testing", headers=H(w.near))
     assert r.status_code == 409 and await _status(owner_conn, order_id) == "COMPLETED"
     # The database refuses the backward move too, unless it comes through a withdrawal.
-    with pytest.raises(Exception, match="only through a withdrawal"):
+    with pytest.raises(Exception, match="current report"):     # 0040: the database checks the data
         await owner_conn.execute(text("UPDATE orders SET status = 'IN_TESTING' WHERE id = :o"), {"o": order_id})
 
 
@@ -309,7 +309,8 @@ async def test_a_sixth_correction_or_withdrawal_in_a_day_is_refused(client, make
         rep = await correct(client, H(w.near), order_id, rep["id"], tests=["CBC"])
     r = await correct(client, H(w.near), order_id, rep["id"], tests=["CBC"], expect=429)
     assert r["detail"]["code"] == "TOO_MANY_CHANGES"
-    assert (await _withdraw(client, H(w.near), order_id, rep["id"])).status_code == 429
+    assert (await _withdraw(client, H(w.near), order_id, rep["id"], reason="DUPLICATE")).status_code == 429
+    # Ruling F-1 (verification): a wrong-patient withdrawal is never refused by the cap.
 
 
 async def test_completion_correction_and_withdrawal_texts_within_ten_minutes_are_merged(client, make_member_key,

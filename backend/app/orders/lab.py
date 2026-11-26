@@ -440,7 +440,7 @@ async def _result_view(db: AsyncSession, order: Order) -> dict:
                 "critical": r.critical, "created_at": r.created_at} for r in await results.report_outs(db, order.id)]
     return {"tests_reported": reported, "tests_pending": pending, "reports": reports,
             "tests_not_performed": await results.not_performed_out(db, order.id),
-            "critical_alert": await results.latest_alert(db, order.id),
+            "critical_alert": await results.latest_alert(db, order.id, lab_id=order.lab_member_id),   # B-1
             "overdue": order.status in REPORTABLE and order.stall_alerted_at is not None}
 
 

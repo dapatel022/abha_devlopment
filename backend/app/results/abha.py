@@ -1,10 +1,10 @@
 """The patient's ABHA agreement for one order, and the publish request that waits behind the ABDM switch (design §8.2;
 R-03; ruling R4B-11).
 
-★ ASKED PER ORDER in the result link ("Add this report to your ABHA record?"); recorded append-only with the database
+★ ASKED PER ORDER in the result link ("Add the results of this order to your ABHA record?"); recorded append-only with the database
   time, the channel and the link + session as evidence; the latest answer wins.
 ★ HONEST: when the lab has no approved HFR id, or the order carries no ABHA number, the patient is told plainly that
-  this report cannot be added, and no agreement is recorded (409 ``ABHA_NOT_POSSIBLE``).
+  the order's results cannot be added, and no agreement is recorded (409 ``ABHA_NOT_POSSIBLE``).
 ★ LATEST ANSWER WINS (review round 1, I-1): the decision is the order's LATEST row; no publish state is stored on the
   append-only rows (it could never follow a change of mind). Plan 06 publishes a report only if the latest answer is
   AGREED AT THE MOMENT OF SENDING (``publishable``, re-checked inside the handler) — never by scanning stored rows.
@@ -60,20 +60,20 @@ async def why_not(db: AsyncSession, order: Order) -> str | None:
 
 
 _NOT_POSSIBLE = {
-    "LAB_HAS_NO_HFR_ID": "This lab is not yet connected to ABHA, so this report cannot be added to your ABHA record. "
+    "LAB_HAS_NO_HFR_ID": "This lab is not yet connected to ABHA, so the results of this order cannot be added to your ABHA record. "
                          "You can still see and download it here.",
-    "NO_ABHA_NUMBER": "No ABHA number was given with this order, so this report cannot be added to your ABHA record. "
+    "NO_ABHA_NUMBER": "No ABHA number was given with this order, so its results cannot be added to your ABHA record. "
                       "You can still see and download it here.",
 }
 
 
 def _message(decision: AbhaDecision | None) -> str:
     if decision == AbhaDecision.AGREED:
-        return ("Thank you. Your report will be added to your ABHA record when the connection is available. "
+        return ("Thank you. The results of this order will be added to your ABHA record when the connection is available. "
                 "Nothing has been sent yet.")
     if decision == AbhaDecision.DECLINED:
-        return "Your report will not be added to your ABHA record."
-    return "You decide whether this report is added to your ABHA record."
+        return "The results of this order will not be added to your ABHA record."
+    return "You decide whether the results of this order are added to your ABHA record."
 
 
 def _status(decision: AbhaDecision | None) -> str | None:

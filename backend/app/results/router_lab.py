@@ -31,8 +31,28 @@ from app.results.schemas import (
 router = APIRouter(prefix="/api/v1/lab", tags=["lab results"])
 
 
-async def _report_out(db, order_id: uuid.UUID, report_id: uuid.UUID) -> ReportOut:
-    return next(r for r in await service.report_outs(db, order_id) if r.id == report_id)
+async def _report_out(db, order_id: uuid.UUID, report_id: uuid.UUID, lab_id: uuid.UUID | None = None) -> ReportOut:
+    return next(r for r in await service.report_outs(db, order_id, viewer_lab_id=lab_id) if r.id == report_id)
+
+
+@router.get("/reports/{report_id}", response_model=ReportOut)
+async def own_report(report_id: uuid.UUID, caller: MemberCaller, db: DbSession):
+    """Ruling F-4: a report THIS lab wrote, by its id — whole (values, comment, notes), withdrawn or not, even after the
+    order moved to another lab. Audited as a read of the order's results."""
+    lab_orders.require_lab(caller)
+    report, order = await service.own_report(db, caller, report_id)
+    await service.record_results_view(db, caller, order)
+    return await _report_out(db, order.id, report.id, caller.member_id)
+
+
+@router.post("/reports/{report_id}/download-link", response_model=DownloadLink)
+@write_roles("LAB_STAFF")
+async def own_report_download_link(report_id: uuid.UUID, caller: MemberCaller, db: DbSession):
+    """Ruling F-4: a short download link for a report THIS lab wrote, wherever the order is now."""
+    lab_orders.require_lab(caller)
+    report, order = await service.own_report(db, caller, report_id)
+    url, expires = await service.issue_download_link(db, order, report, service.member_issuer(caller))
+    return DownloadLink(url=url, expires_at=expires)
 
 
 @router.post("/orders/{order_id}/report-files", status_code=201, response_model=FileUploaded,
@@ -68,9 +88,9 @@ async def _read_capped(request: Request) -> bytes:
     return b"".join(chunks)
 
 
-async def _replayed(db, order_id: uuid.UUID, replay) -> ReportOut:
+async def _replayed(db, order_id: uuid.UUID, replay, caller) -> ReportOut:
     ref = ReportRef.model_validate_json(replay.body)
-    out = await _report_out(db, order_id, ref.id)
+    out = await _report_out(db, order_id, ref.id, caller.member_id)
     out.repeated_tests = ref.repeated_tests
     return out
 
@@ -83,10 +103,10 @@ async def add_report(order_id: uuid.UUID, body: ReportIn, caller: MemberCaller, 
     report may repeat tests already reported if their values are identical (ruling O-3). ``Idempotency-Key``
     (optional): a retry answers the same report (the key table keeps ids only, never values)."""
     if (replay := await idem.begin(caller, body)) is not None:
-        return await _replayed(db, order_id, replay)
+        return await _replayed(db, order_id, replay, caller)
     report, repeated = await service.add_report(db, caller, order_id, body)
     await idem.finish(201, ReportRef(id=report.id, repeated_tests=repeated))
-    out = await _report_out(db, report.order_id, report.id)
+    out = await _report_out(db, report.order_id, report.id, caller.member_id)
     out.repeated_tests = repeated
     return out
 
@@ -99,10 +119,10 @@ async def correct_report(order_id: uuid.UUID, report_id: uuid.UUID, body: Correc
     is kept, superseded. The doctor, the patient and the sender's webhook are told. Not a new billable event.
     ``Idempotency-Key`` optional, as for reports."""
     if (replay := await idem.begin(caller, body)) is not None:
-        return await _replayed(db, order_id, replay)
+        return await _replayed(db, order_id, replay, caller)
     report = await service.correct_report(db, caller, order_id, report_id, body)
     await idem.finish(201, ReportRef(id=report.id))
-    return await _report_out(db, report.order_id, report.id)
+    return await _report_out(db, report.order_id, report.id, caller.member_id)
 
 
 @router.post("/orders/{order_id}/reports/{report_id}/withdraw", response_model=LabOrderOut)
@@ -133,7 +153,8 @@ async def lab_results(order_id: uuid.UUID, caller: MemberCaller, db: DbSession):
     lab_orders.require_lab(caller)
     order = await lab_orders.lab_order(db, caller.member_id, order_id)
     await service.record_results_view(db, caller, order)
-    return await service.results_out(db, order, for_lab=True)   # the lab sees its withdrawn reports whole
+    # Verification B-1: the lab sees ITS OWN withdrawn reports whole; another lab's are markers.
+    return await service.results_out(db, order, viewer_lab_id=caller.member_id)
 
 
 @router.post("/orders/{order_id}/results/{report_id}/download-link", response_model=DownloadLink)
@@ -141,6 +162,6 @@ async def lab_results(order_id: uuid.UUID, caller: MemberCaller, db: DbSession):
 async def lab_download_link(order_id: uuid.UUID, report_id: uuid.UUID, caller: MemberCaller, db: DbSession):
     lab_orders.require_lab(caller)
     order = await lab_orders.lab_order(db, caller.member_id, order_id)
-    report = await service.report_of(db, order.id, report_id)
+    report = await service.report_of(db, order.id, report_id, lab_id=caller.member_id)   # B-1: not another lab's
     url, expires = await service.issue_download_link(db, order, report, service.member_issuer(caller))
     return DownloadLink(url=url, expires_at=expires)

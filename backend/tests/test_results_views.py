@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime
 
 from sqlalchemy import text
 
@@ -92,19 +92,24 @@ async def test_download_link_streams_the_pdf_and_expires(client, make_member_key
     w, order_id = await at_sample(client, make_member_key, owner_conn)
     rep = await add_report(client, H(w.near), order_id, ["CBC", "HBA1C", "LIPID"])
     out = await _link(client, f"/api/v1/orders/{order_id}/results/{rep['id']}/download-link", H(w.clinic))
-    assert out["url"].startswith("/api/v1/files/onf_") and set(out) == {"url", "expires_at"}
+    assert out["url"].startswith("/api/v1/files/onf_") and set(out) == {"url", "expires_at"}, out
     expires = datetime.fromisoformat(out["expires_at"])
-    assert 200 < (expires - datetime.now(timezone.utc)).total_seconds() <= 305
+    # The expiry is stamped by the DATABASE clock: compare it with that clock, never the host's (NB-009 class).
+    db_now = (await owner_conn.execute(text("SELECT now()"))).scalar_one()
+    left = (expires - db_now).total_seconds()
+    assert 200 < left <= 300, f"link lifetime {left:.1f}s against the database clock"
     r = await client.get(out["url"])                       # the link IS the credential: no key, no session
-    assert r.status_code == 200 and r.content == PDF
-    assert r.headers["content-type"] == "application/pdf" and r.headers["cache-control"] == "no-store"
-    assert r.headers["x-content-type-options"] == "nosniff"
-    assert r.headers["content-disposition"] == 'attachment; filename="lab-report-v1.pdf"'
+    assert r.status_code == 200, f"download answered {r.status_code}: {r.text[:200]}"
+    assert r.content == PDF, "the downloaded bytes differ from the uploaded PDF"
+    assert r.headers["content-type"] == "application/pdf", r.headers
+    assert r.headers["cache-control"] == "no-store", r.headers
+    assert r.headers["x-content-type-options"] == "nosniff", r.headers
+    assert r.headers["content-disposition"] == 'attachment; filename="lab-report-v1.pdf"', r.headers
     # Stored: only the token's hash, bound to the file and to who asked.
     row = (await owner_conn.execute(text("SELECT token_hash, issued_to_actor_type, issued_member_id, uses FROM "
                                          "file_links"))).one()
-    assert len(row.token_hash) == 64 and out["url"].split("/")[-1] not in row.token_hash
-    assert (row.issued_to_actor_type, row.issued_member_id, row.uses) == ("API_KEY", w.clinic.member_id, 1)
+    assert len(row.token_hash) == 64 and out["url"].split("/")[-1] not in row.token_hash, "the raw token is stored"
+    assert (row.issued_to_actor_type, row.issued_member_id, row.uses) == ("API_KEY", w.clinic.member_id, 1), row
     # Expired, unknown or malformed: the same 404.
     await owner_conn.execute(text("UPDATE file_links SET expires_at = now() - interval '1 second'"))
     for url in (out["url"], "/api/v1/files/onf_" + "A" * 43, "/api/v1/files/nonsense"):
@@ -113,7 +118,7 @@ async def test_download_link_streams_the_pdf_and_expires(client, make_member_key
     # Audit: who asked for which report, and each download — ids only.
     rows = (await owner_conn.execute(text("SELECT action, detail FROM audit_events WHERE action LIKE 'report.%' "
                                           "ORDER BY occurred_at"))).all()
-    assert [r.action for r in rows] == ["report.added", "report.download_link_issued", "report.downloaded"]
+    assert [r.action for r in rows] == ["report.added", "report.download_link_issued", "report.downloaded"], rows
     assert set(rows[2].detail) == {"order_id", "report_id", "link_id", "access"}
 
 

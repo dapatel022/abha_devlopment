@@ -220,8 +220,10 @@ class OrderReport(Base):
         CheckConstraint("(withdrawn_at IS NULL) = (withdrawal_reason IS NULL) AND (withdrawn_at IS NULL) = "
                         "(withdrawn_by IS NULL) AND (withdrawn_at IS NULL) = (withdrawn_by_actor_type IS NULL)",
                         name="ck_order_reports_withdrawal"),
+        #: Verification B-2: one LIVE correction per report — a withdrawn correction (WRONG_FILE / DUPLICATE restores the
+        #: version it corrected, ruling E-3) no longer blocks the next correction of that version.
         Index("uq_order_reports_corrects", "corrects_report_id", unique=True,
-              postgresql_where=text("corrects_report_id IS NOT NULL")),
+              postgresql_where=text("corrects_report_id IS NOT NULL AND withdrawn_at IS NULL")),
         Index("ix_order_reports_order", "order_id", "version"),
     )
 

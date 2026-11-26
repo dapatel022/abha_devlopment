@@ -92,8 +92,9 @@ PATIENT_MAY_CHOOSE = frozenset({S.AWAITING_PATIENT_CHOICE, S.AWAITING_PATIENT_CO
 
 
 #: Plan 04B round 3 (data C-2): the moves BACK from results to testing exist only for a withdrawal (ruling D-3). Any
-#: other caller — e.g. a late "in testing" call from lab software — is refused, here and by the database trigger
-#: (which reads the transaction-local setting ``order_network.transition_via`` that ``service.transition`` sets).
+#: other caller — e.g. a late "in testing" call from lab software — is refused here; the database checks the DATA
+#: (migration 0040: no going back to testing while a report is current, COMPLETED → REPORT_READY only with a test
+#: pending).
 BACKWARD = frozenset({(S.REPORT_READY, S.IN_TESTING), (S.COMPLETED, S.IN_TESTING), (S.COMPLETED, S.REPORT_READY)})
 WITHDRAWAL = "WITHDRAWAL"
 
