@@ -72,3 +72,61 @@ async def test_a_self_order_app_may_still_change_the_answer(client, make_member_
     assert (await client.post("/api/v1/patient/order/abha", json={"agree": False}, headers=patient)).status_code == 200
     r = await client.post(f"/api/v1/orders/{order_id}/abha", json={"agree": True}, headers=fam_headers(f.app))
     assert r.status_code == 200 and r.json()["decision"] == "AGREED"
+
+
+async def _adult_relative_order(client, make_member_key, owner_conn):
+    f = await family_world(client, make_member_key, owner_conn)
+    await owner_conn.execute(text("UPDATE members SET hfr_id = 'IN2910000001' WHERE id = :m"), {"m": f.near.member_id})
+    payload = family_body("CHOSEN_IN_APP", f.near, relationship="PARENT", basis="ADULT_PATIENT_AGREED", ref="parent-2")
+    payload["patient"]["abha_number"] = ABHA
+    order_id = (await place_family(client, f.app, payload))["id"]
+    for step in ("accept", "sample-collected"):
+        assert (await client.post(f"/api/v1/lab/orders/{order_id}/{step}", headers=H(f.near))).status_code == 200
+    await add_report(client, H(f.near), order_id, ["CBC", "HBA1C", "LIPID"])
+    token = link_token([b for t, b in await messages_to(FAMILY_PHONE) if t == "RESULT_READY"][-1])
+    await open_order(client, FAMILY_PHONE, token=token)            # a real link + session (the patient's evidence)
+    ids = (await owner_conn.execute(text(
+        "SELECT s.link_id, s.id FROM patient_sessions s WHERE s.order_id = :o ORDER BY s.created_at DESC LIMIT 1"),
+        {"o": order_id})).one()
+    return f, order_id, ids
+
+
+async def test_the_patient_decided_check_runs_under_the_order_lock(client, make_member_key, owner_conn):
+    """Coordinator (security review): the patient's own answer committed while the app's request waits for the order
+    lock must still refuse the app — the check reads state under the same lock as the write it guards."""
+    import asyncio
+
+    from tests.conftest import _owner_engine
+    f, order_id, (link_id, session_id) = await _adult_relative_order(client, make_member_key, owner_conn)
+    engine = _owner_engine()
+    try:
+        async with engine.connect() as other:
+            tx = await other.begin()
+            await other.execute(text("SELECT 1 FROM orders WHERE id = :o FOR UPDATE"), {"o": order_id})
+            await other.execute(text(
+                "INSERT INTO abha_agreements (order_id, decision, channel, patient_link_id, patient_session_id) "
+                "VALUES (:o, 'DECLINED', 'PATIENT_LINK', :l, :s)"), {"o": order_id, "l": link_id, "s": session_id})
+            app_call = asyncio.create_task(client.post(f"/api/v1/orders/{order_id}/abha", json={"agree": True},
+                                                       headers=fam_headers(f.app)))
+            await asyncio.sleep(1.0)                 # the app's request is now waiting for the order lock
+            assert not app_call.done()
+            await tx.commit()
+            r = await asyncio.wait_for(app_call, 30)
+    finally:
+        await engine.dispose()
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "ABHA_PATIENT_DECIDED", r.text
+    rows = (await owner_conn.execute(text("SELECT channel::text FROM abha_agreements WHERE order_id = :o"),
+                                     {"o": order_id})).scalars().all()
+    assert rows == ["PATIENT_LINK"]
+
+
+async def test_any_patient_answer_blocks_the_app_even_when_not_the_latest(client, make_member_key, owner_conn):
+    f, order_id, (link_id, session_id) = await _adult_relative_order(client, make_member_key, owner_conn)
+    await owner_conn.execute(text(
+        "INSERT INTO abha_agreements (order_id, decision, channel, patient_link_id, patient_session_id) "
+        "VALUES (:o, 'DECLINED', 'PATIENT_LINK', :l, :s)"), {"o": order_id, "l": link_id, "s": session_id})
+    await owner_conn.execute(text(           # a later app row (e.g. from before this rule): the patient's still counts
+        "INSERT INTO abha_agreements (order_id, decision, channel, api_key_id, declared_actor) "
+        "VALUES (:o, 'AGREED', 'FAMILY_APP', :k, 'acct-holder-7')"), {"o": order_id, "k": f.app.id})
+    r = await client.post(f"/api/v1/orders/{order_id}/abha", json={"agree": True}, headers=fam_headers(f.app))
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "ABHA_PATIENT_DECIDED", r.text

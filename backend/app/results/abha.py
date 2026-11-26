@@ -115,24 +115,27 @@ async def record_by_app(db: AsyncSession, caller: Any, order: Order, agree: bool
     if caller.actor_user_id is None:
         raise ApiError(422, "ACTOR_REQUIRED", "Send X-Actor-Id naming the person who answered", "X-Actor-Id")
     from app.orders.states import ConsentBasis
-    if order.consent_basis == ConsentBasis.ADULT_PATIENT_AGREED:
-        # Final review (Important 2, product rule 8): an adult relative who answered through their OWN link + OTP has
-        # decided; the account holder's app no longer answers for them (the patient may still change their mind).
-        row = await latest(db, order.id)
-        if row is not None and row.channel == AgreementChannel.PATIENT_LINK:
-            raise ApiError(409, "ABHA_PATIENT_DECIDED", "The patient answered this question themselves; only they can "
-                           "change it, through their own link", None)
+    # Final review (Important 2, product rule 8): an adult relative who answered through their OWN link + OTP has
+    # decided; the account holder's app no longer answers for them (the patient may still change their mind). Checked
+    # in _record UNDER the order lock (security review: a check before the lock lost the race to the patient's answer).
     return await _record(db, order, agree, channel=AgreementChannel.FAMILY_APP,
+                         deny_if_patient_decided=order.consent_basis == ConsentBasis.ADULT_PATIENT_AGREED,
                          evidence={"api_key_id": caller.key_id, "declared_actor": caller.actor_user_id},
                          audit={"actor_key_id": caller.key_id, "actor_type": caller.actor_type,
                                 "actor_user_id": caller.actor_user_id, "member_id": caller.member_id})
 
 
 async def _record(db: AsyncSession, order: Order, agree: bool, *, channel: AgreementChannel, evidence: dict,
-                  audit: dict) -> AbhaOut:
+                  audit: dict, deny_if_patient_decided: bool = False) -> AbhaOut:
     from app.orders import service as orders
     await orders.lock_parties(db, order)
     order = await orders.lock_order(db, order.id)   # a report arriving at the same moment waits for us (or we for it)
+    if deny_if_patient_decided and (await db.execute(select(AbhaAgreement.id).where(
+            AbhaAgreement.order_id == order.id, AbhaAgreement.channel == AgreementChannel.PATIENT_LINK).limit(1))
+            ).first() is not None:
+        # ANY answer of the patient's own (not only the latest): once they answered, the app never answers for them.
+        raise ApiError(409, "ABHA_PATIENT_DECIDED", "The patient answered this question themselves; only they can "
+                       "change it, through their own link", None)
     reason = await why_not(db, order)
     if reason is not None:
         raise ApiError(409, "ABHA_NOT_POSSIBLE", _NOT_POSSIBLE[reason], None)

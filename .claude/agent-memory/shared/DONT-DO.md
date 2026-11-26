@@ -397,3 +397,25 @@ of the generated SQL, before it shipped)
   operator key had to be issued to clean up.
 - **Instead:** revoke in one command, read every status code, prove the operator key gives 401, and only then delete
   its file and stop the API — in separate steps.
+
+## 59. A settings object whose repr carries secrets (2026-11-27, plan 05 — seen in test output, not in a log)
+- **What:** a test referred to a setting that did not exist yet; pytest printed the whole `Settings` object — the test
+  database password, the PII keys and the storage keys — into the run's output.
+- **Why it matters:** any error message, log line or debugger that prints the settings object does the same with the
+  production values. **Instead:** secret settings as `SecretStr` (repr shows `**********`), and a test that
+  `repr(get_settings())` contains no secret value (KNOWN-BUGS NB-021).
+
+## 60. Re-using a "safe name" rule for a new place a name is printed (2026-11-27, plan 05)
+- **What:** the family app's name goes into every patient text. The plan-02 name rule (`templates._safe`) accepted
+  "Call 98765 43210": it recognises one phone shape, not a number split in two.
+- **Instead:** a name that reaches a text passes the SAME identifier check as free text in orders
+  (`refuse_identifiers_in_text`), with a plain fallback ("your health app"). Look for every other name printed in a
+  text (labs, clinics) — NB-021.
+
+## 61. A permission check that reads state before taking the lock its write takes (2026-11-27, plan 05 final, security review)
+- **What:** "the app may not answer the ABHA question once the adult patient answered" read the latest answer BEFORE
+  `_record` locked the order. A patient's answer committed while the app's request waited for the lock; the app's row
+  then landed after it and became the decision — the patient's own "no" was overturned.
+- **Instead:** a permission check that reads state must run under the same lock as the write it guards (here: after
+  `lock_order`, inside `_record`), and should test the FACT that blocks ("any patient answer exists"), not an ordering
+  ("the latest row is the patient's"). Prove it with a second session holding the lock and committing the blocking row.
