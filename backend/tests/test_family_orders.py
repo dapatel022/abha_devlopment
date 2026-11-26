@@ -81,9 +81,13 @@ async def test_family_order_decide_later_texts_a_code_only(client, make_member_k
     o = await place_family(client, f.app, family_body("DECIDE_LATER"))
     assert o["status"] == "AWAITING_PATIENT_CHOICE" and o["code_sent_to"] == "ORDER_PHONE"
     assert not any("code" in k and k != "code_sent_to" for k in o), o
-    assert not re.search(r"\b[A-Z0-9]{4}-[A-Z0-9]{4}\b", str(o))
     sent = await messages_to(FAMILY_PHONE)
     assert [t for t, _b in sent] == ["ORDER_CODE"]
+    # The code exists only in the text: never in the answer (compare with the REAL code — a code-shaped pattern also
+    # matches digit groups inside a UUID; that made this test flaky once).
+    code = re.search(r"\b([A-Z0-9]{4})-([A-Z0-9]{4})\b", sent[0][1])
+    assert code is not None
+    assert code.group(0) not in str(o) and code.group(1) + code.group(2) not in str(o)
     row = (await owner_conn.execute(text("SELECT status, code_digest IS NOT NULL, choice_mode FROM orders "
                                          "WHERE id = :o"), {"o": o["id"]})).one()
     assert tuple(row) == ("AWAITING_PATIENT_CHOICE", True, "ASK_PATIENT")

@@ -1,0 +1,474 @@
+#!/usr/bin/env bash
+# Live check of plan 05 (family orders) against the RUNNING API, worker, database and MinIO.
+#
+# Through the public API only, as a family (PHR) app would use it — no private shortcut, no code naming the app:
+#   - lab A joins (dashboard, HFR id, SMS contact) and lab B; both price CBC, HBA1C, LIPID, TSH, URINE_PREG, HIV_SCREEN;
+#   - a PHR app ("Family Check App – TEST ONLY") joins by invite, is approved, claims its key, sets a webhook + secret;
+#   - the catalogue shows family_rule; the app's lab list has no doctor marks; refusals store nothing;
+#   - order 1 (adult SELF, CHOSEN_IN_APP lab A) → SENT with APP_RECORDED_PATIENT_CHOICE, no ORDER_SENT text, replay;
+#   - order 2 (child of 8, ASK_PATIENT) → the link text names the app; the patient chooses lab B by link + OTP;
+#   - order 3 (a parent, DECIDE_LATER) → code_sent_to, no code; lab A redeems code + OTP;
+#   - keying: same (account, ref) → same record; another account → a new record; the FK refuses a cross-account order;
+#   - lab B declines order 2 → family "choose another lab" text; the app re-chooses lab A (send 2);
+#   - results on order 1: partial (comment) → the app's patient view has no comment, /results 403; a CRITICAL final →
+#     patient (lab phone + seek care), lab ("phone the patient"), app webhook, no admin; nobody acknowledges → after
+#     the shortened window (asserted ≥ 30 s) the lab is reminded ONCE and the operator lists it; the lab records
+#     "patient contacted" → closed, off the list;
+#   - a correction (no "doctor" in the text), a withdrawal on order 2 ("contact <lab> or a doctor");
+#   - the app answers ABHA "yes" (FAMILY_APP row, key + actor), then the patient's link says "no" → latest DECLINED;
+#   - the app's download of the current report (same SHA-256), the superseded one 404; billing counts order 1 once;
+#   - the 5th order to the shared phone in a day → 429 (ORDERS_PER_PHONE_PER_DAY=4), nothing created;
+#   - the operator suspends the app → new order 403; order 3 still readable, its webhook still delivered; the patient
+#     page says "contact the app you ordered through";
+#   - signed webhooks (clinic_id / doctor_id null); no name, phone, value, OTP, token, account ref or consent detail in
+#     the logs, audit details, outbox payloads, order events, webhook payloads or idempotency answers.
+#
+# Needs: OPERATOR_KEY, API_LOG, WORKER_LOG; API_BASE default http://127.0.0.1:8300. Run the API with
+# CRITICAL_ESCALATE_AFTER_MINUTES=0.5 and ORDERS_PER_PHONE_PER_DAY=4, the worker with TIMER_SWEEP_SECONDS=5 and
+# CRITICAL_ESCALATE_AFTER_MINUTES=0.5 (see backend/README.md). Secrets are never printed.
+
+ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+BACKEND="$ROOT/backend"
+API_BASE="${API_BASE:-http://127.0.0.1:8300}"
+ACTOR="${ACTOR:-ops:family-check}"
+: "${OPERATOR_KEY:?OPERATOR_KEY must be set}"
+: "${API_LOG:?API_LOG must point at the API log file}"
+: "${WORKER_LOG:?WORKER_LOG must point at the worker log file}"
+from_file() { grep -E "^$1=" "$2" | head -1 | cut -d= -f2-; }
+OWNER_URL="$(from_file MIGRATION_DATABASE_URL "$BACKEND/alembic/.env")"; OWNER_URL="${OWNER_URL/+asyncpg/}"
+APP_URL="$(from_file DATABASE_URL "$BACKEND/.env")"; APP_URL="${APP_URL/+asyncpg/}"
+
+pg() {  # credentials via PG* variables of psql's own process, never argv
+  local url="${1#postgresql://}"; shift
+  local creds="${url%%@*}" rest="${url#*@}"; local hostport="${rest%%/*}"
+  PGUSER="${creds%%:*}" PGPASSWORD="${creds#*:}" PGHOST="${hostport%%:*}" PGPORT="${hostport##*:}" \
+    PGDATABASE="${rest#*/}" psql "$@"
+}
+owner_sql() { echo "\$ psql (network_owner) -c \"$1\"" >&2; pg "$OWNER_URL" -tA -v ON_ERROR_STOP=1 -c "$1"; }
+cli() { (cd "$BACKEND" && .venv/bin/python -m app.cli "$@"); }
+
+WORK="$(mktemp -d)"; BODY_FILE="$WORK/body"; HEADERS="$WORK/headers"; SECRETS="$WORK/secrets"; HOOKS="$WORK/hooks.jsonl"
+touch "$SECRETS" "$HOOKS"
+RECEIVER_PID=""
+cleanup() { [[ -n "$RECEIVER_PID" ]] && kill "$RECEIVER_PID" 2>/dev/null; rm -rf "$WORK"; }
+trap cleanup EXIT
+remember() { printf '%s\n' "$1" >> "$SECRETS"; }
+
+rnd() { printf '%04d' $(( (RANDOM * 32768 + RANDOM) % 10000 )); }
+phone() { printf '+91%s%s%s' "$1" "$(rnd)" "$(rnd | cut -c1-3)"; }
+LAB_A_PHONE=$(phone 961); LAB_B_PHONE=$(phone 962); APP_PHONE=$(phone 965)
+SHARED=$(phone 971); OTHER=$(phone 972)          # the account holder's phone; another account's phone
+for p in "$LAB_A_PHONE" "$LAB_B_PHONE" "$APP_PHONE" "$SHARED" "$OTHER"; do remember "${p#+91}"; done
+NAMES=("Gita Familycheck" "Hari Familycheck" "Indu Familycheck" "Jaya Familycheck")
+for n in "${NAMES[@]}"; do remember "$n"; done
+RUN_ID="$(rnd)$(rnd)"
+ACCOUNT="fc-acct-$RUN_ID"; OTHER_ACCOUNT="fc-other-$RUN_ID"; remember "$ACCOUNT"; remember "$OTHER_ACCOUNT"
+CONSENT_VERSION="fc-consent-v1"; remember "$CONSENT_VERSION"
+for v in "13.4682" "1942.37" "6.3579"; do remember "$v"; done
+ABHA_NUMBER="91-3355-7799-1124"; remember "91335577991124"
+APP_NAME="Family Check App – TEST ONLY"; APP_TEXT="Family Check App - TEST ONLY"
+
+STEP=0
+fail() { echo "FAILED at step $STEP: $*" >&2; exit 1; }
+step() { STEP=$((STEP + 1)); echo; echo "== $STEP. $*"; }
+mask() { sed -E 's/(onk|ons|oni|onp|onps|onf|whsec)_[A-Za-z0-9_-]+/\1_…(hidden)/g; s/\+?9?1?9[0-9]{9}/…(phone)/g; s/[A-Z][a-z]+ Familycheck/…(patient)/g; s/fc-(acct|other)-[0-9]+/…(account)/g'; }
+# call METHOD PATH AUTH [JSON] [EXTRA_HEADER] — AUTH: op | none | bearer:<t> | key:<k> | app:<k> (key + X-Actor-Id) |
+# patient:<t>
+call() {
+  local method="$1" path="$2" auth="$3" data="${4:-}" extra="${5:-}"
+  : > "$HEADERS"
+  case "$auth" in
+    op) printf 'X-API-Key: %s\nX-Actor-Id: %s\n' "$OPERATOR_KEY" "$ACTOR" >> "$HEADERS" ;;
+    bearer:*) printf 'Authorization: Bearer %s\n' "${auth#bearer:}" >> "$HEADERS" ;;
+    key:*) printf 'X-API-Key: %s\n' "${auth#key:}" >> "$HEADERS" ;;
+    app:*) printf 'X-API-Key: %s\nX-Actor-Id: fc-holder-1\n' "${auth#app:}" >> "$HEADERS" ;;
+    patient:*) printf 'X-Patient-Token: %s\n' "${auth#patient:}" >> "$HEADERS" ;;
+  esac
+  [[ -n "$extra" ]] && printf '%s\n' "$extra" >> "$HEADERS"
+  local args=(-s -o "$BODY_FILE" -w '%{http_code}' -X "$method" "$API_BASE$path" -H @"$HEADERS")
+  [[ -n "$data" ]] && args+=(-H 'Content-Type: application/json' --data-binary @-)
+  STATUS=$(printf '%s' "$data" | curl "${args[@]}")
+  BODY=$(cat "$BODY_FILE")
+  local who="${auth%%:*}"; [[ "$who" == "bearer" ]] && who="session"
+  echo "\$ curl -X $method $(mask <<<"$path") [$who${extra:+, $(cut -d: -f1 <<<"$extra")}]${data:+ -d '$(mask <<<"$data")'}"
+  echo "→ $STATUS $(mask <<<"$BODY" | cut -c1-600)"
+}
+expect() { [[ "$STATUS" == "$1" ]] || fail "expected HTTP $1, got $STATUS"; }
+field() { jq -r "$1" <<<"$BODY"; }
+
+latest_message_text() {  # latest_message_text PHONE TEMPLATE [NOT_ID] — the newest DELIVERED one (not NOT_ID)
+  local id=""
+  for _ in $(seq 1 40); do
+    id=$(cli messages-list --to "$1" --limit 20 | awk -F'\t' -v t="$2" -v n="${3:-}" '$3 == t && $6 == "DELIVERED" && $1 != n {print $1; exit}')
+    [[ -n "$id" ]] && break; sleep 0.5
+  done
+  [[ -n "$id" ]] || fail "no DELIVERED $2 message to …${1: -4} (is the worker running?)"
+  LAST_MESSAGE_ID="$id"
+  cli messages-show "$id"
+}
+newest_otp() {  # newest_otp PHONE — the text of the NEWEST OTP to PHONE, once it is delivered (never an older one)
+  local id="" status=""
+  for _ in $(seq 1 40); do
+    read -r id status < <(cli messages-list --to "$1" --limit 20 | awk -F'\t' '$3 == "OTP" {print $1, $6; exit}')
+    [[ "$status" == "DELIVERED" ]] && break; sleep 0.5
+  done
+  [[ "$status" == "DELIVERED" ]] || fail "the newest OTP to …${1: -4} was not delivered"
+  cli messages-show "$id"
+}
+count_messages() { cli messages-list --to "$1" --limit 100 | awk -F'\t' -v t="$2" '$3 == t' | wc -l | tr -d ' '; }
+sign_in() {
+  call POST /api/v1/auth/otp/request none "{\"phone\":\"$1\"}"; expect 202
+  local challenge; challenge=$(field .challenge_id)
+  local code; code=$(latest_message_text "$1" OTP | grep -oE '\b[0-9]{6}\b' | head -1); remember "$code"
+  call POST /api/v1/auth/otp/verify none "{\"challenge_id\":\"$challenge\",\"code\":\"$code\"}"; expect 200
+  SESSION=$(field .session_token); remember "$SESSION"
+}
+version_of() { call GET "/api/v1/admin/members/$1" op >/dev/null; jq -r .profile_version <<<"$BODY"; }
+approve() {  # approve MEMBER_ID AUTH_FOR_EVIDENCE KIND
+  call POST /api/v1/members/me/evidence "$2" "{\"kind\":\"$3\",\"document_name\":\"doc.pdf\",\"content_type\":\"application/pdf\",\"size_bytes\":1000}"
+  expect 201; local evidence; evidence=$(field .id)
+  call POST "/api/v1/admin/members/$1/verification" op "{\"decision\":\"APPROVE\",\"note\":\"Checked\",\"evidence_ids\":[\"$evidence\"],\"profile_version\":$(version_of "$1")}"
+  expect 200
+}
+open_order() {  # open_order PHONE TEMPLATE → PATIENT (a session for the order the newest such link belongs to)
+  local text link; text=$(latest_message_text "$1" "$2"); link=$(grep -oE 'onp_[A-Za-z0-9_-]+' <<<"$text" | head -1)
+  [[ -n "$link" ]] || fail "no link in the $2 message"; remember "$link"
+  call POST /api/v1/patient-links/peek none "{\"token\":\"$link\"}"; expect 200
+  local before; before=$(count_messages "$1" OTP)
+  call POST /api/v1/patient-links/otp none "{\"token\":\"$link\"}"; expect 202; local challenge; challenge=$(field .challenge_id)
+  # The worker writes the OTP text (DONT-DO #17): wait for a NEW one — a shared phone already holds older codes.
+  for _ in $(seq 1 40); do [[ "$(count_messages "$1" OTP)" -gt "$before" ]] && break; sleep 0.5; done
+  local code; code=$(newest_otp "$1" | grep -oE '\b[0-9]{6}\b' | head -1); remember "$code"
+  call POST /api/v1/patient-links/verify none "{\"token\":\"$link\",\"challenge_id\":\"$challenge\",\"code\":\"$code\"}"; expect 200
+  PATIENT=$(field .access_token); remember "$PATIENT"
+}
+consent_at() { python3 -c 'import datetime; print((datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=1)).isoformat())'; }
+# family_body PHONE NAME REF ACCOUNT RELATIONSHIP BASIS AGE MODE [LAB] [TESTS] [EXTRA_PATIENT]
+family_body() {
+  local lab=""; [[ -n "${9:-}" ]] && lab=",\"lab_id\":\"$9\""
+  printf '{"patient":{"ref":"%s","full_name":"%s","phone":"%s","age_years":%s,"sex":"FEMALE"%s},"tests":%s,"lab_choice":{"mode":"%s"%s},"family":{"account_ref":"%s","relationship":"%s","consent":{"basis":"%s","recorded_at":"%s","text_version":"%s"}}}' \
+    "$3" "$2" "$1" "$7" "${11:-}" "${10:-[\"CBC\",\"HBA1C\",\"LIPID\"]}" "$8" "$lab" "$4" "$5" "$6" "$(consent_at)" "$CONSENT_VERSION"
+}
+upload() {  # upload ORDER_ID AUTH FILE → FILE_ID
+  : > "$HEADERS"; printf 'Authorization: Bearer %s\nContent-Type: application/pdf\n' "${2#bearer:}" >> "$HEADERS"
+  STATUS=$(curl -s -o "$BODY_FILE" -w '%{http_code}' -X POST "$API_BASE/api/v1/lab/orders/$1/report-files" -H @"$HEADERS" --data-binary @"$3")
+  BODY=$(cat "$BODY_FILE")
+  echo "\$ curl -X POST /api/v1/lab/orders/$1/report-files [session, application/pdf, $(wc -c < "$3" | tr -d ' ') bytes]"
+  echo "→ $STATUS $BODY"
+  expect 201; FILE_ID=$(field .file_id)
+}
+download() { STATUS=$(curl -s -o "$2" -w '%{http_code}' "$API_BASE$1"); echo "\$ curl $(mask <<<"$1") → $STATUS"; }
+sha() { shasum -a 256 "$1" | cut -d' ' -f1; }
+no_doctor_words() {  # no_doctor_words TEXT — a family text never says "your doctor", "Dr." or "your clinic"
+  grep -qiE "your doctor|doctor has|Dr\.|your clinic" <<<"$1" && fail "doctor/clinic wording in a family text: $(mask <<<"$1")"
+  return 0
+}
+counts() { owner_sql "SELECT (SELECT count(*) FROM orders) || '|' || (SELECT count(*) FROM patients) || '|' || (SELECT count(*) FROM outgoing_messages)"; }
+
+STARTED_LOG_API=$(wc -l < "$API_LOG"); STARTED_LOG_WORKER=$(wc -l < "$WORKER_LOG")
+RUN_START=$(owner_sql "SELECT now()")   # the dev database keeps earlier checks' rows: count only this run's
+PDF1="$WORK/partial.pdf"; PDF2="$WORK/final.pdf"; PDF3="$WORK/corrected.pdf"; PDF4="$WORK/other.pdf"
+for f in "$PDF1" "$PDF2" "$PDF3" "$PDF4"; do
+  python3 - "$f" <<'PY'
+import os, sys
+body = b"%PDF-1.7\n%\xe2\xe3\xcf\xd3\n1 0 obj\n<< /Type /Catalog >>\nendobj\nstream\n" + os.urandom(60_000) + b"\x00" * 64 + b"\nendstream\ntrailer\n%%EOF\n"
+open(sys.argv[1], "wb").write(body)
+PY
+done
+
+# --------------------------------------------------------------------------------------------- the network
+step "health; the operator key works; catalogue and pincodes loaded; a local webhook receiver"
+call GET /health none; expect 200
+call GET /api/v1/admin/members op; expect 200
+cli load-catalogue --actor "$ACTOR" >/dev/null; cli load-pincodes --actor "$ACTOR" >/dev/null
+HOOK_PORT=$(( 19000 + RANDOM % 1000 ))
+python3 "$ROOT/scripts/verify/webhook_receiver.py" "$HOOK_PORT" "$HOOKS" & RECEIVER_PID=$!
+sleep 0.5; kill -0 "$RECEIVER_PID" || fail "the receiver did not start"
+echo "→ receiver on 127.0.0.1:$HOOK_PORT"
+
+join_lab() {  # join_lab NAME PHONE LAT LON [HFR_ID] → LAB_ID LAB_TOKEN
+  call POST /api/v1/admin/invites op "{\"kind\":\"LAB\",\"legal_name\":\"$1\",\"channel\":\"SMS\",\"destination\":\"$2\"}"
+  expect 201; LAB_ID=$(field .member_id)
+  local link; link=$(latest_message_text "$2" MEMBER_INVITE | grep -oE 'oni_[A-Za-z0-9_-]+' | head -1); remember "$link"
+  call POST "/api/v1/public/invites/$link" none "{\"kind\":\"LAB\",\"legal_name\":\"$1\",
+    \"address\":{\"line1\":\"5 Family Check Road\",\"city\":\"Bengaluru\",\"district\":\"Bengaluru Urban\",\"state\":\"KA\",\"pincode\":\"560034\"},
+    \"ce_registration\":{\"number\":\"KA/CE/FAM/$(rnd)\",\"state\":\"KA\"},\"location\":{\"latitude\":$3,\"longitude\":$4},
+    \"opening_hours\":[{\"day\":\"MON\",\"opens\":\"07:00\",\"closes\":\"20:00\"}],
+    \"admin\":{\"full_name\":\"Lab Admin Family Check\",\"phone\":\"$2\"}}"
+  expect 200
+  sign_in "$2"; LAB_TOKEN="$SESSION"
+  if [[ -n "${5:-}" ]]; then call PATCH /api/v1/members/me "bearer:$LAB_TOKEN" "{\"hfr_id\":\"$5\"}"; expect 200; fi
+  approve "$LAB_ID" "bearer:$LAB_TOKEN" CE_REGISTRATION
+  call PUT /api/v1/members/me/accepting-orders "bearer:$LAB_TOKEN" '{"accepting":true}'; expect 200
+  for t in CBC:30000 HBA1C:50000 LIPID:60000 TSH:40000 URINE_PREG:20000 HIV_SCREEN:45000; do
+    call PUT "/api/v1/members/me/tests/${t%%:*}" "bearer:$LAB_TOKEN" "{\"price_paise\":${t#*:}}" >/dev/null; expect 200
+  done
+}
+
+step "lab A (HFR id, SMS contact) and lab B join, are approved and priced"
+join_lab "Family Check Lab A – TEST ONLY" "$LAB_A_PHONE" 12.9352 77.6245 IN2900000025
+LAB_A="$LAB_ID"; LAB_A_TOKEN="$LAB_TOKEN"
+join_lab "Family Check Lab B – TEST ONLY" "$LAB_B_PHONE" 12.9121 77.6446
+LAB_B="$LAB_ID"; LAB_B_TOKEN="$LAB_TOKEN"
+
+step "the PHR app joins by invite, is approved, claims its key (link to its contact), sets a webhook and a secret"
+call POST /api/v1/admin/invites op "{\"kind\":\"APP\",\"legal_name\":\"$APP_NAME\",\"channel\":\"SMS\",\"destination\":\"$APP_PHONE\"}"
+expect 201; APP_ID=$(field .member_id)
+APP_LINK=$(latest_message_text "$APP_PHONE" MEMBER_INVITE | grep -oE 'oni_[A-Za-z0-9_-]+' | head -1); remember "$APP_LINK"
+call POST "/api/v1/public/invites/$APP_LINK" none "{\"kind\":\"APP\",\"legal_name\":\"$APP_NAME\",\"app_kind\":\"PHR\",\"webhook_url\":\"http://127.0.0.1:$HOOK_PORT/family\"}"
+expect 200
+call POST "/api/v1/admin/members/$APP_ID/evidence" op '{"kind":"COMPANY_REGISTRATION","document_name":"mca.pdf","content_type":"application/pdf","size_bytes":100}'
+expect 201; APP_EVIDENCE=$(field .id)
+call POST "/api/v1/admin/members/$APP_ID/verification" op "{\"decision\":\"APPROVE\",\"note\":\"Checked\",\"evidence_ids\":[\"$APP_EVIDENCE\"],\"profile_version\":$(version_of "$APP_ID")}"
+expect 200
+call POST "/api/v1/admin/members/$APP_ID/api-keys" op '{"name":"family"}'; expect 201
+CLAIM=$(latest_message_text "$APP_PHONE" KEY_CLAIM | grep -oE 'oni_[A-Za-z0-9_-]+' | head -1); remember "$CLAIM"
+call POST "/api/v1/public/api-key-claims/$CLAIM" none '{"claim":true}'; expect 201
+APP_KEY=$(field .key); APP_KEY_ID=$(field .id); remember "$APP_KEY"
+call POST /api/v1/members/me/webhook-secret "key:$APP_KEY"; expect 201
+APP_SECRET=$(field .secret); remember "$APP_SECRET"
+[[ "$(owner_sql "SELECT app_kind FROM members WHERE id = '$APP_ID'")" == "PHR" ]] || fail "not a PHR app"
+
+step "the catalogue shows family_rule; the app's lab list for 560034 [CBC, HBA1C] is the neutral list without doctor marks"
+call GET /api/v1/catalogue/tests "key:$APP_KEY"; expect 200
+[[ "$(field '[.items[] | select(.code == "HIV_SCREEN" or .code == "URINE_PREG" or .code == "CBC") | .code + "=" + .family_rule] | join(",")')" == "CBC=ALLOWED,HIV_SCREEN=NOT_ALLOWED,URINE_PREG=ADULTS_ONLY" ]] || fail "family rules"
+call GET "/api/v1/lab-list?tests=CBC&tests=HBA1C&pincode=560034&name=Family%20Check%20Lab" "key:$APP_KEY"; expect 200   # the dev database holds earlier checks' labs
+[[ "$(field '[.items[].lab_id] | index("'"$LAB_A"'") != null')" == "true" ]] || fail "lab A not listed"
+[[ "$(field '[.items[] | select(.doctor_shortlisted == true)] | length')" == "0" ]] || fail "doctor marks for an app"
+
+step "refusals: HIV_SCREEN, URINE_PREG for a child of 8, a clinic_id, no X-Actor-Id, no Idempotency-Key, URGENT — nothing stored"
+BEFORE=$(counts)
+call POST /api/v1/orders "app:$APP_KEY" "$(family_body "$SHARED" "${NAMES[0]}" m-self "$ACCOUNT" SELF SELF 41 ASK_PATIENT "" '["HIV_SCREEN"]')" "Idempotency-Key: fc-$RUN_ID-r1"
+expect 422; [[ "$(field .detail.code)" == "TEST_NEEDS_A_DOCTOR" ]] || fail "HIV_SCREEN"
+call POST /api/v1/orders "app:$APP_KEY" "$(family_body "$SHARED" "${NAMES[1]}" m-child "$ACCOUNT" CHILD PARENT_OR_GUARDIAN_OF_MINOR 8 ASK_PATIENT "" '["URINE_PREG"]')" "Idempotency-Key: fc-$RUN_ID-r2"
+expect 422; [[ "$(field .detail.code)" == "TEST_NOT_FOR_MINORS" ]] || fail "URINE_PREG for a child"
+WITH_CLINIC=$(family_body "$SHARED" "${NAMES[0]}" m-self "$ACCOUNT" SELF SELF 41 ASK_PATIENT | jq -c '. + {clinic_id: "'"$LAB_A"'"}')
+call POST /api/v1/orders "app:$APP_KEY" "$WITH_CLINIC" "Idempotency-Key: fc-$RUN_ID-r3"
+expect 422; [[ "$(field .detail.code)|$(field .detail.field)" == "NOT_FOR_FAMILY_ORDERS|clinic_id" ]] || fail "clinic_id"
+call POST /api/v1/orders "key:$APP_KEY" "$(family_body "$SHARED" "${NAMES[0]}" m-self "$ACCOUNT" SELF SELF 41 ASK_PATIENT)" "Idempotency-Key: fc-$RUN_ID-r4"
+expect 422; [[ "$(field .detail.code)" == "ACTOR_REQUIRED" ]] || fail "no actor"
+call POST /api/v1/orders "app:$APP_KEY" "$(family_body "$SHARED" "${NAMES[0]}" m-self "$ACCOUNT" SELF SELF 41 ASK_PATIENT)"
+expect 422; [[ "$(field .detail.code)" == "IDEMPOTENCY_KEY_REQUIRED" ]] || fail "no idempotency key"
+URGENT=$(family_body "$SHARED" "${NAMES[0]}" m-self "$ACCOUNT" SELF SELF 41 ASK_PATIENT | jq -c '. + {urgency: "URGENT"}')
+call POST /api/v1/orders "app:$APP_KEY" "$URGENT" "Idempotency-Key: fc-$RUN_ID-r5"
+expect 422; [[ "$(field .detail.code)|$(field .detail.field)" == "NOT_FOR_FAMILY_ORDERS|urgency" ]] || fail "URGENT"
+AFTER=$(counts); echo "→ orders|patients|messages before $BEFORE, after $AFTER"; [[ "$BEFORE" == "$AFTER" ]] || fail "a refusal stored something"
+
+# --------------------------------------------------------------------------------------------- orders
+step "order 1 (adult SELF, CHOSEN_IN_APP lab A) → SENT; send evidence APP_RECORDED_PATIENT_CHOICE; no ORDER_SENT text; a replay"
+O1_BODY=$(family_body "$SHARED" "${NAMES[0]}" m-self "$ACCOUNT" SELF SELF 41 CHOSEN_IN_APP "$LAB_A" '["CBC","HBA1C","LIPID"]' ",\"abha_number\":\"$ABHA_NUMBER\"")
+call POST /api/v1/orders "app:$APP_KEY" "$O1_BODY" "Idempotency-Key: fc-$RUN_ID-1"
+expect 201; O1=$(field .id); [[ "$(field .status)|$(field .choice_mode)|$(field .chosen_by)" == "SENT|ASK_PATIENT|PATIENT" ]] || fail "order 1"
+call POST /api/v1/orders "app:$APP_KEY" "$O1_BODY" "Idempotency-Key: fc-$RUN_ID-1"
+expect 201; [[ "$(field .id)" == "$O1" ]] || fail "the replay made a second order"
+SEND=$(owner_sql "SELECT choice_mode || '|' || chosen_by || '|' || evidence || '|' || evidence_actor FROM order_sends WHERE order_id = '$O1'")
+echo "→ send: $SEND"; [[ "$SEND" == "ASK_PATIENT|PATIENT|APP_RECORDED_PATIENT_CHOICE|fc-holder-1" ]] || fail "send row"
+sleep 2; [[ "$(count_messages "$SHARED" ORDER_SENT)" == "0" ]] || fail "an ORDER_SENT text went out"
+
+step "order 2 (a child of 8, PARENT_OR_GUARDIAN_OF_MINOR, ASK_PATIENT) → the link text names the app; the patient chooses lab B"
+call POST /api/v1/orders "app:$APP_KEY" "$(family_body "$SHARED" "${NAMES[1]}" m-child "$ACCOUNT" CHILD PARENT_OR_GUARDIAN_OF_MINOR 8 ASK_PATIENT)" "Idempotency-Key: fc-$RUN_ID-2"
+expect 201; O2=$(field .id)
+TEXT=$(latest_message_text "$SHARED" ORDER_LINK); echo "→ text: $(mask <<<"$TEXT")"
+grep -q "Your lab order through $APP_TEXT is ready" <<<"$TEXT" || fail "the link text does not name the app"; no_doctor_words "$TEXT"
+open_order "$SHARED" ORDER_LINK
+call GET /api/v1/patient/order "patient:$PATIENT"; expect 200
+[[ "$(field .ordered_through)|$(field .doctor_name)" == "$APP_TEXT|null" ]] || fail "patient page"
+call POST /api/v1/patient/order/choose "patient:$PATIENT" "{\"lab_id\":\"$LAB_B\"}"; expect 200
+[[ "$(field .status)" == "SENT" ]] || fail "not sent"
+ROW=$(owner_sql "SELECT patient_is_minor || '|' || family_relationship || '|' || consent_basis || '|' || (consent_text_version = '$CONSENT_VERSION') FROM orders WHERE id = '$O2'")
+echo "→ stored: $ROW"; [[ "$ROW" == "true|CHILD|PARENT_OR_GUARDIAN_OF_MINOR|true" ]] || fail "family facts"
+
+step "order 3 (a parent, ADULT_PATIENT_AGREED, DECIDE_LATER) → code_sent_to, no code in the answer; lab A redeems code + OTP"
+call POST /api/v1/orders "app:$APP_KEY" "$(family_body "$SHARED" "${NAMES[2]}" m-parent "$ACCOUNT" PARENT ADULT_PATIENT_AGREED 70 DECIDE_LATER)" "Idempotency-Key: fc-$RUN_ID-3"
+expect 201; O3=$(field .id)
+[[ "$(field .code_sent_to)|$(field .status)" == "ORDER_PHONE|AWAITING_PATIENT_CHOICE" ]] || fail "decide later answer"
+ANSWER="$BODY"
+CODE=$(latest_message_text "$SHARED" ORDER_CODE | grep -oE '\b[A-Z0-9]{4}-[A-Z0-9]{4}\b' | head -1); remember "$CODE"; remember "${CODE/-/}"
+grep -qF -- "$CODE" <<<"$ANSWER" && fail "the code is in the answer"
+grep -qF -- "${CODE/-/}" <<<"$ANSWER" && fail "the code is in the answer"
+BEFORE_OTP=$(count_messages "$SHARED" OTP)
+call POST /api/v1/lab/order-codes/otp "bearer:$LAB_A_TOKEN" "{\"code\":\"$CODE\"}"; expect 202; CH=$(field .challenge_id)
+for _ in $(seq 1 40); do [[ "$(count_messages "$SHARED" OTP)" -gt "$BEFORE_OTP" ]] && break; sleep 0.5; done
+OTP=$(newest_otp "$SHARED" | grep -oE '\b[0-9]{6}\b' | head -1); remember "$OTP"
+call POST /api/v1/lab/order-codes/redeem "bearer:$LAB_A_TOKEN" "{\"code\":\"$CODE\",\"challenge_id\":\"$CH\",\"otp\":\"$OTP\"}"; expect 200
+[[ "$(field .id)|$(field .status)|$(field .no_doctor)|$(field .ordered_through.name)" == "$O3|SENT|true|$APP_NAME" ]] || fail "redeem"
+[[ "$(owner_sql "SELECT evidence FROM order_sends WHERE order_id = '$O3'")" == "LAB_CODE_OTP" ]] || fail "code evidence"
+
+step "keying: the same (account, ref) → the same record; the same ref under another account → a new record; a cross-account INSERT is refused"
+call POST /api/v1/orders "app:$APP_KEY" "$(family_body "$SHARED" "${NAMES[0]}" m-self "$ACCOUNT" SELF SELF 41 ASK_PATIENT '' '["TSH"]')" "Idempotency-Key: fc-$RUN_ID-4"
+expect 201; O4=$(field .id)
+call POST /api/v1/orders "app:$APP_KEY" "$(family_body "$OTHER" "${NAMES[3]}" m-self "$OTHER_ACCOUNT" SELF SELF 33 ASK_PATIENT '' '["TSH"]')" "Idempotency-Key: fc-$RUN_ID-5"
+expect 201; O5=$(field .id)
+SAME=$(owner_sql "SELECT (a.patient_id = b.patient_id) || '|' || (a.patient_id = c.patient_id) FROM orders a, orders b, orders c WHERE a.id = '$O1' AND b.id = '$O4' AND c.id = '$O5'")
+echo "→ same record for (account, ref) | same across accounts: $SAME"; [[ "$SAME" == "true|false" ]] || fail "keying"
+OTHER_PATIENT=$(owner_sql "SELECT patient_id FROM orders WHERE id = '$O5'")
+REFUSED=$(pg "$APP_URL" -tA -c "INSERT INTO orders (sender_member_id, sender_kind, patient_id, door, entered_by_actor_type, entered_by, urgency, phone_digest, phone_encrypted, phone_mask, hmac_key_fp, enc_key_fp, status, choice_mode, patient_name, patient_sex, patient_age_years, family_account_ref, family_relationship, patient_is_minor, consent_basis, consent_recorded_at, consent_text_version) VALUES ('$APP_ID', 'APP', '$OTHER_PATIENT', 'API', 'API_KEY', 'x', 'ROUTINE', 'd', 'e', '******0000', 'kf', 'kf', 'AWAITING_PATIENT_CHOICE', 'ASK_PATIENT', 'X', 'MALE', 40, '$ACCOUNT', 'SELF', false, 'SELF', now(), 'v1')" 2>&1)
+echo "→ \$ psql (network_app) INSERT a clinic-less order on another account's record → $(grep -oE 'fk_orders_patient_owner' <<<"$REFUSED" | head -1)"
+grep -q "fk_orders_patient_owner" <<<"$REFUSED" || fail "the database accepted a cross-account order"
+
+step "lab B declines order 2 → the family 'choose another lab' text; the app re-chooses lab A (send 2, app evidence)"
+call POST "/api/v1/lab/orders/$O2/decline" "bearer:$LAB_B_TOKEN" '{"reason":"NO_CAPACITY"}'; expect 200
+TEXT=$(latest_message_text "$SHARED" ORDER_CHOOSE_AGAIN); echo "→ text: $(mask <<<"$TEXT")"; no_doctor_words "$TEXT"
+call POST "/api/v1/orders/$O2/lab-choice" "key:$APP_KEY" "{\"lab_id\":\"$LAB_A\"}"; expect 422
+call POST "/api/v1/orders/$O2/lab-choice" "app:$APP_KEY" "{\"lab_id\":\"$LAB_A\"}"; expect 200
+[[ "$(field .status)|$(field .lab.id)|$(field .critical_alert)|$(field .family.relationship)" == "SENT|$LAB_A|null|CHILD" ]] || fail "re-choice"
+[[ "$(owner_sql "SELECT seq_no || '|' || evidence FROM order_sends WHERE order_id = '$O2' ORDER BY seq_no DESC LIMIT 1")" == "2|APP_RECORDED_PATIENT_CHOICE" ]] || fail "send 2"
+call GET "/api/v1/lab/orders/$O2" "bearer:$LAB_B_TOKEN"; expect 404
+
+# --------------------------------------------------------------------------------------------- results
+step "lab A accepts order 1, collects the sample, uploads a PARTIAL report with a comment → the patient's RESULT text; the app's patient view has no comment; /results 403"
+for s in accept sample-collected; do call POST "/api/v1/lab/orders/$O1/$s" "bearer:$LAB_A_TOKEN"; expect 200; done
+upload "$O1" "bearer:$LAB_A_TOKEN" "$PDF1"; F1="$FILE_ID"
+call POST "/api/v1/lab/orders/$O1/reports" "bearer:$LAB_A_TOKEN" "{\"file_id\":\"$F1\",\"tests\":[\"CBC\"],\"comment\":\"Checked by Ravi Familycheck\",\"values\":[{\"test_code\":\"HB\",\"value_quantity\":\"13.4682\",\"unit\":\"g/dL\",\"flag\":\"NORMAL\",\"comment\":\"Bench note Ravi Familycheck\"}]}"
+expect 201; R1=$(field .id); remember "Ravi Familycheck"
+TEXT=$(latest_message_text "$SHARED" RESULT_READY); grep -q "Some of your lab results from Family Check Lab A - TEST ONLY" <<<"$TEXT" || fail "patient result text"
+call GET "/api/v1/orders/$O1/patient-results" "app:$APP_KEY"; expect 200
+grep -q "Ravi" <<<"$BODY" && fail "a lab comment reached the app"
+[[ "$(field '.reports[0].id')" == "$R1" ]] || fail "patient view"
+call GET "/api/v1/orders/$O1/results" "app:$APP_KEY"; expect 403; [[ "$(field .detail.code)" == "FAMILY_APP_PATIENT_VIEW" ]] || fail "clinic view"
+for _ in $(seq 1 40); do grep -q "order.report_added" "$HOOKS" && break; sleep 0.5; done
+grep -q "order.report_added" "$HOOKS" || fail "no order.report_added webhook"
+
+step "a FINAL report with a value the lab flags critical → COMPLETED; patient (lab phone + seek care), lab ('phone the patient'), app webhook; no admin; lab sees no_doctor, not acknowledged"
+upload "$O1" "bearer:$LAB_A_TOKEN" "$PDF2"; F2="$FILE_ID"
+call POST "/api/v1/lab/orders/$O1/reports" "bearer:$LAB_A_TOKEN" "{\"file_id\":\"$F2\",\"tests\":[\"HBA1C\",\"LIPID\"],\"values\":[{\"test_code\":\"HBA1C\",\"value_quantity\":\"6.3579\",\"unit\":\"%\",\"flag\":\"HIGH\"},{\"test_code\":\"TG\",\"value_quantity\":\"1942.37\",\"unit\":\"mg/dL\",\"flag\":\"CRITICAL_HIGH\"}]}"
+expect 201; R2=$(field .id); [[ "$(field .critical)|$(field .completes_order)" == "true|true" ]] || fail "final report"
+TEXT=$(latest_message_text "$SHARED" CRITICAL_RESULT_PATIENT); echo "→ patient: $(mask <<<"$TEXT")"
+grep -q "Please contact a doctor today" <<<"$TEXT" && grep -q "If you feel unwell, seek care now." <<<"$TEXT" || fail "patient critical text"
+grep -q "${LAB_A_PHONE#+91}" <<<"$TEXT" || fail "no lab phone in the patient's text"
+LAB_TEXT=$(latest_message_text "$LAB_A_PHONE" CRITICAL_NO_DOCTOR_LAB); echo "→ lab: $(mask <<<"$LAB_TEXT")"
+grep -q "Please phone the patient now" <<<"$LAB_TEXT" && grep -q "$APP_TEXT" <<<"$LAB_TEXT" || fail "lab text"
+grep -qE "Familycheck|1942|6.3579|TG" <<<"$LAB_TEXT" && fail "the lab's text carries patient data"
+[[ "$(owner_sql "SELECT count(*) FROM outgoing_messages WHERE template IN ('CRITICAL_RESULT_ESCALATION', 'CRITICAL_RESULT_DOCTOR', 'CRITICAL_RESULT_DOCTOR_REMINDER') AND created_at > '$RUN_START'")" == "0" ]] || fail "a doctor or admin was paged"
+call GET "/api/v1/lab/orders/$O1" "bearer:$LAB_A_TOKEN"; expect 200
+[[ "$(field .status)|$(field .no_doctor)|$(field .critical_alert.no_doctor)|$(field .critical_alert.acknowledged_at)" == "COMPLETED|true|true|null" ]] || fail "lab view"
+[[ "$(owner_sql "SELECT kind || '|' || (doctor_id IS NULL) FROM critical_alerts WHERE order_id = '$O1'")" == "NO_DOCTOR|true" ]] || fail "alert row"
+for _ in $(seq 1 40); do grep -q "order.critical_result" "$HOOKS" && break; sleep 0.5; done
+grep -q "order.critical_result" "$HOOKS" || fail "no order.critical_result webhook"
+
+step "nobody acknowledges: after the shortened window (≥ 30 s) the lab is reminded ONCE; the operator lists it; never escalated; 'patient contacted' closes it"
+for _ in $(seq 1 90); do
+  [[ "$(owner_sql "SELECT count(*) FROM critical_alerts WHERE order_id = '$O1' AND unreached_at IS NOT NULL")" == "1" ]] && break; sleep 2
+done
+WAITED=$(owner_sql "SELECT round(extract(epoch FROM unreached_at - raised_at)) || '|' || (escalated_at IS NULL) FROM critical_alerts WHERE order_id = '$O1'")
+echo "→ seconds before the reminder | never escalated: $WAITED"; [[ "${WAITED#*|}" == "true" && "${WAITED%%|*}" -ge 30 ]] || fail "reminder timing: $WAITED"
+latest_message_text "$LAB_A_PHONE" CRITICAL_NO_DOCTOR_LAB_REMINDER >/dev/null
+call GET /api/v1/admin/critical-alerts op; expect 200
+[[ "$(field '[.items[].order_id] | index("'"$O1"'") != null')" == "true" ]] || fail "not on the operator's list"
+sleep 12; [[ "$(count_messages "$LAB_A_PHONE" CRITICAL_NO_DOCTOR_LAB_REMINDER)" == "1" ]] || fail "more than one reminder"
+call POST "/api/v1/lab/orders/$O1/critical-alerts/patient-contacted" "bearer:$LAB_A_TOKEN"; expect 200
+[[ "$(field .acknowledged)" == "1" ]] || fail "patient contacted"
+[[ "$(owner_sql "SELECT acknowledged_role || '|' || (escalated_at IS NULL) FROM critical_alerts WHERE order_id = '$O1'")" == "LAB|true" ]] || fail "closed by the lab"
+call GET /api/v1/admin/critical-alerts op; expect 200
+[[ "$(field '[.items[].order_id] | index("'"$O1"'") == null')" == "true" ]] || fail "still on the operator's list"
+
+step "lab A corrects the final report → the correction text names no doctor; the app's order.report_corrected; a partial report on order 2 withdrawn → 'contact <lab> or a doctor'"
+owner_sql "UPDATE orders SET result_texted_at = now() - interval '1 hour' WHERE id = '$O1'" >/dev/null   # outside the 10-minute merge window (E-5)
+upload "$O1" "bearer:$LAB_A_TOKEN" "$PDF3"; F3="$FILE_ID"
+call POST "/api/v1/lab/orders/$O1/reports/$R2/correction" "bearer:$LAB_A_TOKEN" "{\"file_id\":\"$F3\",\"reason\":\"VALUE_ERROR\",\"tests\":[\"HBA1C\",\"LIPID\"],\"values\":[{\"test_code\":\"HBA1C\",\"value_quantity\":\"6.3579\",\"unit\":\"%\",\"flag\":\"HIGH\"}]}"
+expect 201; R3=$(field .id)
+TEXT=$(latest_message_text "$SHARED" RESULT_CORRECTED); echo "→ text: $(mask <<<"$TEXT")"; no_doctor_words "$TEXT"
+for s in accept sample-collected; do call POST "/api/v1/lab/orders/$O2/$s" "bearer:$LAB_A_TOKEN"; expect 200; done
+upload "$O2" "bearer:$LAB_A_TOKEN" "$PDF4"; F4="$FILE_ID"
+call POST "/api/v1/lab/orders/$O2/reports" "bearer:$LAB_A_TOKEN" "{\"file_id\":\"$F4\",\"tests\":[\"CBC\"],\"values\":[]}"; expect 201; W1=$(field .id)
+call POST "/api/v1/lab/orders/$O2/reports/$W1/withdraw" "bearer:$LAB_A_TOKEN" '{"reason":"WRONG_FILE"}'; expect 200
+TEXT=$(latest_message_text "$SHARED" RESULT_WITHDRAWN); echo "→ text: $(mask <<<"$TEXT")"
+grep -q "Please contact Family Check Lab A - TEST ONLY or a doctor" <<<"$TEXT" || fail "withdrawal text"; no_doctor_words "$TEXT"
+for _ in $(seq 1 40); do grep -q "order.report_corrected" "$HOOKS" && grep -q "order.report_withdrawn" "$HOOKS" && break; sleep 0.5; done
+grep -q "order.report_corrected" "$HOOKS" && grep -q "order.report_withdrawn" "$HOOKS" || fail "correction/withdrawal webhooks"
+
+step "the app answers ABHA 'yes' for order 1 (FAMILY_APP, key + person; nothing pushed); the patient's link then says 'no' → latest DECLINED"
+call GET "/api/v1/orders/$O1/abha" "app:$APP_KEY"; expect 200
+[[ "$(field .can_add)|$(field .consent_basis)" == "true|SELF" ]] || fail "ABHA question"
+call POST "/api/v1/orders/$O1/abha" "app:$APP_KEY" '{"agree":true}'; expect 200; [[ "$(field .decision)" == "AGREED" ]] || fail "app answer"
+ROW=$(owner_sql "SELECT channel || '|' || (api_key_id = '$APP_KEY_ID') || '|' || declared_actor FROM abha_agreements WHERE order_id = '$O1' ORDER BY seq DESC LIMIT 1")
+echo "→ stored: $ROW"; [[ "$ROW" == "FAMILY_APP|true|fc-holder-1" ]] || fail "stored app answer"
+open_order "$SHARED" RESULT_CORRECTED
+call POST /api/v1/patient/order/abha "patient:$PATIENT" '{"agree":false}'; expect 200
+[[ "$(owner_sql "SELECT decision || '|' || channel FROM abha_agreements WHERE order_id = '$O1' ORDER BY seq DESC LIMIT 1")" == "DECLINED|PATIENT_LINK" ]] || fail "latest answer"
+call GET /api/v1/patient/order "patient:$PATIENT"; expect 200; no_doctor_words "$BODY"
+
+step "the app downloads the CURRENT report (same SHA-256); the superseded one → 404; billing counts order 1 once"
+call POST "/api/v1/orders/$O1/results/$R3/download-link" "app:$APP_KEY"; expect 200
+LINK_URL=$(field .url); remember "${LINK_URL##*/}"
+download "$LINK_URL" "$WORK/got.pdf"; [[ "$STATUS" == "200" && "$(sha "$WORK/got.pdf")" == "$(sha "$PDF3")" ]] || fail "download"
+call POST "/api/v1/orders/$O1/results/$R2/download-link" "app:$APP_KEY"; expect 404
+(cd "$BACKEND" && .venv/bin/python - "$LAB_A" "$O1" <<'PY'
+import asyncio, sys, uuid
+from app.db import SessionLocal
+from app.results.service import completed_orders
+async def main():
+    async with SessionLocal() as s:
+        ids = [str(u.order_id) for u in await completed_orders(s, uuid.UUID(sys.argv[1]))]
+    print(f"→ billable for lab A: order 1 counted {ids.count(sys.argv[2])} time(s)")
+    assert ids.count(sys.argv[2]) == 1
+asyncio.run(main())
+PY
+) || fail "billing"
+
+step "orders per phone: the 5th order to the shared phone within the day → 429; nothing created"
+BEFORE=$(counts)
+call POST /api/v1/orders "app:$APP_KEY" "$(family_body "$SHARED" "${NAMES[0]}" m-self "$ACCOUNT" SELF SELF 41 ASK_PATIENT '' '["TSH"]')" "Idempotency-Key: fc-$RUN_ID-6"
+expect 429; [[ "$(field .detail.code)" == "TOO_MANY_ORDERS_FOR_PHONE" ]] || fail "ceiling"
+[[ "$(counts)" == "$BEFORE" ]] || fail "the refused order stored something"
+
+step "the operator suspends the app → a new order 403; order 3 still readable and its webhooks still delivered; the paused notice names the app"
+call GET "/api/v1/orders/$O5" "app:$APP_KEY"; expect 200
+call POST "/api/v1/admin/members/$APP_ID/suspend" op '{"reason":"OPERATOR_REVIEW"}'; expect 200
+call POST /api/v1/orders "app:$APP_KEY" "$(family_body "$OTHER" "${NAMES[3]}" m-two "$OTHER_ACCOUNT" SELF SELF 33 ASK_PATIENT '' '["TSH"]')" "Idempotency-Key: fc-$RUN_ID-7"
+expect 403
+call GET "/api/v1/orders/$O3" "app:$APP_KEY"; expect 200
+call POST "/api/v1/lab/orders/$O3/accept" "bearer:$LAB_A_TOKEN"; expect 200
+for _ in $(seq 1 40); do
+  [[ "$(owner_sql "SELECT count(*) FROM webhook_deliveries WHERE order_id = '$O3' AND payload->>'status' = 'ACCEPTED' AND status = 'DELIVERED'")" == "1" ]] && break; sleep 0.5
+done
+[[ "$(owner_sql "SELECT count(*) FROM webhook_deliveries WHERE order_id = '$O3' AND payload->>'status' = 'ACCEPTED' AND status = 'DELIVERED'")" == "1" ]] || fail "suspended app's existing order webhook"
+open_order "$OTHER" ORDER_LINK
+call GET /api/v1/patient/order "patient:$PATIENT"; expect 200
+[[ "$(field .notice)" == "This order can't be sent right now. Please contact the app you ordered through." ]] || fail "paused notice"
+
+step "every webhook signature verifies; clinic_id and doctor_id are null; no name, phone, value, OTP, token, account or consent in stored rows or payloads"
+for _ in $(seq 1 40); do
+  [[ "$(owner_sql "SELECT count(*) FROM webhook_deliveries WHERE status = 'PENDING' AND member_id = '$APP_ID'")" == "0" ]] && break; sleep 0.5
+done
+EVENTS=$(cd "$ROOT/scripts/verify" && WEBHOOK_SECRET="$APP_SECRET" python3 webhook_receiver.py --verify "$HOOKS" /family) || fail "webhooks: $EVENTS"
+echo "→ app: $(head -1 <<<"$EVENTS")"
+[[ "$(jq -r 'select(.path == "/family") | .body | fromjson | [.clinic_id, .doctor_id] | map(. == null) | all' "$HOOKS" | sort -u)" == "true" ]] || fail "clinic/doctor ids in a family webhook"
+for leaked in "SELF" "CHILD" "PARENT_OR_GUARDIAN" "ADULT_PATIENT_AGREED" "relationship" "consent"; do
+  jq -r 'select(.path == "/family") | .body' "$HOOKS" | grep -q "$leaked" && fail "'$leaked' in a webhook body"
+done
+HITS=0
+while IFS= read -r secret; do
+  [[ -z "$secret" || ${#secret} -le 3 ]] && continue
+  [[ ${#secret} -eq 6 && "$secret" =~ ^[0-9]+$ ]] && continue
+  for q in "SELECT detail::text FROM audit_events" "SELECT payload::text FROM outbox_events" \
+           "SELECT row_to_json(e)::text FROM order_events e" "SELECT payload::text FROM webhook_deliveries" \
+           "SELECT coalesce(response_body::text, '') FROM idempotency_keys"; do
+    n=$(printf "SELECT count(*) FROM (%s) x(v) WHERE strpos(v, '%s') > 0;" "$q" "${secret//\'/\'\'}" | pg "$OWNER_URL" -tA -v ON_ERROR_STOP=1)
+    if [[ "$n" != "0" ]]; then echo "  leak: a secret of length ${#secret} in: ${q%% FROM*} …"; HITS=$((HITS + n)); fi
+  done
+  grep -qF -- "$secret" "$HOOKS" && { echo "  leak: a secret of length ${#secret} in a webhook body"; HITS=$((HITS + 1)); }
+done < "$SECRETS"
+[[ "$HITS" == "0" ]] || fail "$HITS leaks"
+echo "→ none found"
+
+step "the check's keys revoked (401 after), lab sessions signed out"
+call POST "/api/v1/admin/api-keys/$APP_KEY_ID/revoke" op; expect 200
+call GET "/api/v1/orders/$O1" "app:$APP_KEY"; expect 401
+for t in "$LAB_A_TOKEN" "$LAB_B_TOKEN"; do call POST /api/v1/auth/sign-out "bearer:$t" >/dev/null; done
+
+step "the API and worker logs from this run contain no phone, name, value, OTP, link, key, account ref or secret"
+RUN_LOGS="$WORK/run.log"
+tail -n +"$((STARTED_LOG_API + 1))" "$API_LOG" > "$RUN_LOGS"; tail -n +"$((STARTED_LOG_WORKER + 1))" "$WORKER_LOG" >> "$RUN_LOGS"
+LINES=$(wc -l < "$RUN_LOGS"); [[ "$LINES" -gt 40 ]] || fail "only $LINES log lines — are API_LOG/WORKER_LOG right?"
+LEAKS=0
+while IFS= read -r secret; do
+  [[ -z "$secret" || ${#secret} -le 3 ]] && continue
+  if grep -qF -- "$secret" "$RUN_LOGS"; then echo "  leak: a secret of length ${#secret} is in the logs"; LEAKS=$((LEAKS + 1)); fi
+done < "$SECRETS"
+grep -qE '(oni|ons|onk|onp|onps|onf|whsec)_[A-Za-z0-9_-]{8,}' "$RUN_LOGS" && { echo "  leak: a token-shaped string"; LEAKS=$((LEAKS + 1)); }
+echo "→ $LINES log lines checked: $LEAKS leaks"
+[[ "$LEAKS" == "0" ]] || fail "secrets in the logs"
+
+echo
+echo "FAMILY CHECK PASSED"

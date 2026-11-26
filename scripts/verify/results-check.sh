@@ -412,7 +412,7 @@ echo "→ reached nobody after|not counted as escalated: $WAITED"
 latest_message_text "$CLINIC_PHONE" CRITICAL_RESULT_DOCTOR_REMINDER | grep -q "still not acknowledged" || fail "no reminder"
 LAB_SMS=$(latest_message_text "$LAB_A_PHONE" CRITICAL_UNREACHED_LAB); grep -q "phone the clinic" <<<"$LAB_SMS" || fail "lab not texted"
 grep -qE "Resultcheck|12.3579|HB|CBC" <<<"$LAB_SMS" && fail "the lab's text carries patient data"
-[[ "$(owner_sql "SELECT kind || ':' || count(*) FROM critical_alert_contacts c JOIN critical_alerts a ON a.id = c.alert_id WHERE a.order_id = '$O2' GROUP BY kind ORDER BY kind" | paste -sd, -)" == "DOCTOR:1,DOCTOR_REMINDER:1,LAB:1" ]] || fail "contacts"
+[[ "$(owner_sql "SELECT c.kind || ':' || count(*) FROM critical_alert_contacts c JOIN critical_alerts a ON a.id = c.alert_id WHERE a.order_id = '$O2' GROUP BY c.kind ORDER BY c.kind" | paste -sd, -)" == "DOCTOR:1,DOCTOR_REMINDER:1,LAB:1" ]] || fail "contacts"
 call GET /api/v1/admin/critical-alerts op; expect 200
 [[ "$(field "[.items[] | select(.order_id == \"$O2\") | .reason][0]")" == "UNREACHED" ]] || fail "operator list"
 call POST "/api/v1/orders/$O2/critical-alerts/acknowledge" "bearer:$CLINIC_TOKEN"; expect 200
