@@ -207,6 +207,9 @@ class Order(Base):
     #: Plan 04B round 1 (data I-2): the last report / not-performed / recollection without a status change — the
     #: result-stall clock runs from the later of this and ``status_changed_at`` (DATABASE clock).
     result_progress_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    #: Plan 04B round 2 (ruling D-7): the order's event seq when the clinic side (doctor, staff, its key or EHR) last
+    #: read the results or acknowledged — "corrected", "withdrawn" and "not performed" flags clear on review.
+    results_reviewed_seq: Mapped[int | None] = mapped_column(Integer, nullable=True)
     #: Timer handling that failed for this order; skipped after TIMER_MAX_FAILURES (round 1, I7).
     timer_failures: Mapped[int] = mapped_column(SmallInteger, nullable=False, default=0, server_default=text("0"))
     #: When it last failed (round 2): a poisoned order is retried TIMER_RETRY_AFTER_MINUTES later, not never.

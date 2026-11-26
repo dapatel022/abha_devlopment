@@ -1,6 +1,9 @@
 """The patient's result routes (design §4.1 step 4, §8.2): a RESULT link + OTP opens ONE order's results (ruling
-R4B-10). The patient sees the reports (current and superseded, with the reason), their own values and the lab's flags
-(R4B-16), downloads the PDF through a short-lived link, and answers the ABHA question for this order (R4B-11)."""
+R4B-10). The patient sees only the CURRENT version of each report — a corrected one with a "corrected on <date>:
+<reason>" line, a cumulative one with a mark when a value it repeated was corrected later — never a superseded or
+withdrawn report or file (rulings O-2, D-3, N-2); their own values and the lab's flags; a plain critical notice, never
+the clinic's alert timeline (O-6, D-2). They download the PDF through a short-lived link and answer the ABHA question
+for this order (the latest answer wins, R4B-11)."""
 
 from __future__ import annotations
 

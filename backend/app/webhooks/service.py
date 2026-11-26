@@ -52,6 +52,9 @@ EVENT_TYPES = {
     EventKind.RECOLLECTION_REQUESTED: "order.recollection_requested",
     EventKind.TEST_NOT_PERFORMED: "order.test_not_performed",
     EventKind.CRITICAL_UNREACHED: "order.critical_unreached",
+    EventKind.REPORT_WITHDRAWN: "order.report_withdrawn",
+    EventKind.NOT_PERFORMED_CLEARED: "order.test_not_performed_cleared",
+    EventKind.SAMPLE_RECOLLECTED: "order.sample_recollected",
 }
 
 

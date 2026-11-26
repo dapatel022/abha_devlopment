@@ -251,7 +251,9 @@ APP_ROLE_ALLOWLIST = {
     "critical_alerts": {"SELECT", "INSERT"},       # column UPDATE: acknowledged / escalated
     "abha_agreements": {"SELECT", "INSERT"},
     "file_links": {"SELECT", "INSERT"},            # column UPDATE: uses counted
-    "order_tests_not_performed": {"SELECT", "INSERT"},  # ruling O-1; append-only (trigger as well)
+    "order_tests_not_performed": {"SELECT", "INSERT"},  # ruling O-1; column UPDATE: cleared once (D-4, trigger)
+    "order_report_repeats": {"SELECT", "INSERT"},       # round 2 (N-2): append-only
+    "critical_alert_contacts": {"SELECT", "INSERT"},    # round 2 (D-1, N-12): append-only
 }
 
 

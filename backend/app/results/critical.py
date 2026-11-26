@@ -22,6 +22,7 @@
 
 from __future__ import annotations
 
+import logging
 import uuid
 from datetime import datetime
 from typing import Any
@@ -31,7 +32,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.audit.service import actor_handle, record_for
 from app.config import get_settings
-from app.errors import ApiError
+from app.errors import ApiError, describe_exception
 from app.members.models import Channel, Doctor, Member
 from app.messaging import templates
 from app.messaging.models import MessageTemplate
@@ -39,8 +40,10 @@ from app.messaging.service import queue_message
 from app.orders import service as orders
 from app.orders.models import Order
 from app.orders.states import Attention, EventKind
-from app.results.models import CriticalAlert, OrderReport
+from app.results.models import ContactKind, ContactOutcome, CriticalAlert, CriticalAlertContact, OrderReport
 from app.security import crypto
+
+logger = logging.getLogger("app.results")
 
 
 def dashboard_url(order: Order) -> str:
@@ -71,6 +74,12 @@ async def _webhook_capable(db: AsyncSession, member_id: uuid.UUID | None, clinic
                 and await may_receive(db, member, clinic_id))
 
 
+async def _sender_or_clinic_hears(db: AsyncSession, order: Order) -> bool:
+    return await _webhook_capable(db, order.sender_member_id, order.clinic_member_id) or (
+        order.clinic_member_id not in (None, order.sender_member_id)
+        and await _webhook_capable(db, order.clinic_member_id, order.clinic_member_id))
+
+
 async def raise_alert(db: AsyncSession, order: Order, report: OrderReport, *, lab: Member,
                       actor: orders.OrderActor) -> CriticalAlert | None:
     """In the report's transaction (the order row is locked)."""
@@ -88,14 +97,16 @@ async def raise_alert(db: AsyncSession, order: Order, report: OrderReport, *, la
         await queue_message(db, template=MessageTemplate.CRITICAL_RESULT_DOCTOR, channel=Channel.SMS,
                             destination=phone, body=templates.critical_doctor(lab_text, _clinic_text(clinic),
                                                                               dashboard_url(order)))
-    reachable = phone is not None or await _webhook_capable(db, order.sender_member_id, order.clinic_member_id) or (
-        order.clinic_member_id not in (None, order.sender_member_id)
-        and await _webhook_capable(db, order.clinic_member_id, order.clinic_member_id))
-    minutes = get_settings().CRITICAL_ESCALATE_AFTER_MINUTES if reachable else 0
+    hears = await _sender_or_clinic_hears(db, order)
+    minutes = get_settings().CRITICAL_ESCALATE_AFTER_MINUTES if (phone is not None or hears) else 0
     alert = CriticalAlert(order_id=order.id, report_id=report.id, doctor_id=order.doctor_id,
                           escalate_due_at=func.now() + func.make_interval(0, 0, 0, 0, 0, 0, minutes * 60),
-                          doctor_texted=phone is not None)
+                          doctor_texted=phone is not None, webhook_notified=hears)
     db.add(alert)
+    await db.flush()
+    if phone is not None:
+        db.add(CriticalAlertContact(alert_id=alert.id, kind=ContactKind.DOCTOR, user_id=doctor.user_id,
+                                    outcome=ContactOutcome.QUEUED))
     order.attention = Attention.CRITICAL_RESULT
     await db.flush()
     return alert
@@ -116,8 +127,10 @@ async def notify_family(db: AsyncSession, order: Order, lab: Member) -> None:
 
 async def acknowledge(db: AsyncSession, caller: Any, order_id: uuid.UUID) -> tuple[int, datetime | None]:
     """Acknowledge every open alert of the order. Returns (how many, when). Visibility first (404 like every order
-    read), then the RIGHT to acknowledge (403), then locks in the global order."""
+    read), then the RIGHT to acknowledge (403), then locks in the global order. Round 2 (ruling D-7): an
+    acknowledgement is also a review of the results (the "corrected" / "withdrawn" / "not performed" flags clear)."""
     from app.members.service import doctor_for_caller
+    from app.results.service import mark_reviewed
     order = await orders.visible_order(db, caller, order_id)
     if caller.user_id is not None:
         own = await doctor_for_caller(db, caller)   # a DOCTOR session, or an admin linked to their own record (R3-3)
@@ -145,11 +158,12 @@ async def acknowledge(db: AsyncSession, caller: Any, order_id: uuid.UUID) -> tup
         acknowledged_at=func.now(), acknowledged_by_actor_type=caller.actor_type,
         acknowledged_by=actor_handle(caller), acknowledged_role=role))
     await db.flush()
-    await recompute(db, order)     # round 1 (data m-2): brings back a flag the alert was hiding, never wipes one
-    await db.flush()
     await orders.record_event(db, order, kind=EventKind.CRITICAL_ACKNOWLEDGED, from_status=order.status,
                               to_status=order.status, actor=orders.member_actor(caller), send_id=order.current_send_id,
                               lab_id=order.lab_member_id, report_id=open_alerts[-1].report_id)
+    await mark_reviewed(db, order.id)          # recomputes: brings back a flag the alert was hiding (round 1, m-2)
+    await recompute(db, order)
+    await db.flush()
     await record_for(db, caller, action="critical.acknowledged", subject_type="order", subject_id=order.id,
                      member_id=caller.member_id,
                      detail={"order_id": order.id, "alert_count": len(open_alerts), "role": role})
@@ -161,81 +175,161 @@ async def acknowledge(db: AsyncSession, caller: Any, order_id: uuid.UUID) -> tup
 # =========================================================================== escalating (the timer sweep)
 
 
+async def _admins(db: AsyncSession, clinic_id: uuid.UUID) -> list[tuple[uuid.UUID, str]]:
+    """Every ACTIVE clinic admin (membership accepted, not revoked; person active): (user id, encrypted phone)."""
+    from app.people.models import Membership, User, UserRole
+    return [(r.id, r.phone_encrypted) for r in (await db.execute(
+        select(User.id, User.phone_encrypted).join(Membership, Membership.user_id == User.id).where(
+            Membership.member_id == clinic_id, Membership.role == UserRole.CLINIC_ADMIN,
+            Membership.revoked_at.is_(None), Membership.activated_at.is_not(None), User.is_active.is_(True))
+        .order_by(Membership.created_at))).all()]
+
+
 async def admin_phones(db: AsyncSession, clinic_id: uuid.UUID, *, not_user: uuid.UUID | None = None,
                        not_phone: str | None = None) -> list[str]:
-    """Every ACTIVE clinic admin with a phone (memberships accepted, not revoked; person active) — except the ordering
-    doctor (by person, and by phone: one person can hold two records)."""
-    from app.people.models import Membership, User, UserRole
-    rows = (await db.execute(select(User.id, User.phone_encrypted).join(Membership, Membership.user_id == User.id)
-                             .where(Membership.member_id == clinic_id, Membership.role == UserRole.CLINIC_ADMIN,
-                                    Membership.revoked_at.is_(None), Membership.activated_at.is_not(None),
-                                    User.is_active.is_(True))
-                             .order_by(Membership.created_at))).all()
+    """Phones of the active clinic admins except the ordering doctor (by person and by phone). A phone that cannot be
+    decrypted is skipped (round 2, data N-12)."""
     phones: list[str] = []
-    for user_id, encrypted in rows:
-        phone = crypto.decrypt(encrypted)
+    for user_id, encrypted in await _admins(db, clinic_id):
+        try:
+            phone = crypto.decrypt(encrypted)
+        except Exception:
+            continue
         if user_id != not_user and phone != not_phone and phone not in phones:
             phones.append(phone)
     return phones
 
 
-def _clinic_contact_phone(clinic: Member | None) -> str | None:
-    if clinic is None or not clinic.contact_phone_encrypted or clinic.contact_channel is None \
-            or not clinic.contact_channel.is_phone:
+def _clinic_contact_phone(member: Member | None) -> str | None:
+    if member is None or not member.contact_phone_encrypted or member.contact_channel is None \
+            or not member.contact_channel.is_phone:
         return None
-    return crypto.decrypt(clinic.contact_phone_encrypted)
+    return crypto.decrypt(member.contact_phone_encrypted)
 
 
 UNREACHED_RETRY_MINUTES = 60
+#: Ruling D-1: the ordering doctor gets at most this many texts per alert (the first, then one reminder).
+MAX_DOCTOR_TEXTS = 3
+
+
+async def _contacted(db: AsyncSession, alert_ids: list[uuid.UUID]) -> list[tuple[ContactKind, uuid.UUID | None]]:
+    return [(r.kind, r.user_id) for r in (await db.execute(select(
+        CriticalAlertContact.kind, CriticalAlertContact.user_id).where(
+        CriticalAlertContact.alert_id.in_(alert_ids), CriticalAlertContact.outcome == ContactOutcome.QUEUED))).all()]
+
+
+async def _text(db: AsyncSession, alerts: list[CriticalAlert], kind: ContactKind, user_id: uuid.UUID | None,
+                send) -> bool:
+    """Send one text and record it against every due alert; a failure is recorded, never raised (data N-12)."""
+    try:
+        async with db.begin_nested():
+            await send()
+        outcome = ContactOutcome.QUEUED
+    except _Skip:
+        raise
+    except Exception as exc:  # one recipient's failure is recorded; ids and error class only
+        logger.error("critical escalation text failed for alert %s: %s", alerts[-1].id, describe_exception(exc))
+        outcome = ContactOutcome.FAILED
+    db.add_all([CriticalAlertContact(alert_id=a.id, kind=kind, user_id=user_id, outcome=outcome) for a in alerts])
+    await db.flush()
+    return outcome == ContactOutcome.QUEUED
 
 
 async def escalate(db: AsyncSession, order: Order) -> bool:
-    """Called by the timer sweep with the order row locked (FOR UPDATE SKIP LOCKED). Idempotent: only alerts still
-    open, not yet escalated and due (re-checked under the lock) are escalated, each once. Returns False when nobody
-    could be reached (not done; recorded once, retried hourly)."""
+    """Called by the timer sweep with the order row locked (FOR UPDATE SKIP LOCKED). Only alerts still open (not
+    withdrawn), not yet escalated and due (re-checked under the lock) are escalated, each once.
+
+    Recipients (round 1 R4B-19, round 2 D-1): every active clinic admin except the ordering doctor and anyone already
+    texted for this alert; with none, the clinic's contact phone (if it is not the doctor's own). Each text is recorded
+    per recipient; one failure never undoes the others (data N-12). Reaching someone → escalated (done).
+    Reaching nobody → NOT done: ``unreached_at`` stamped, one CRITICAL_UNREACHED event per alert (data N-8), the
+    ordering doctor reminded once (at most ``MAX_DOCTOR_TEXTS`` per alert) and the lab texted once ("phone the
+    clinic"), the operator's list shows it; retried hourly for NEWLY reachable admins only — nobody is texted twice."""
     due = list((await db.execute(select(CriticalAlert).where(
         CriticalAlert.order_id == order.id, *_due_conditions()).with_for_update())).scalars())
     if not due:
         return False
+    ids = [a.id for a in due]
+    done = await _contacted(db, ids)
+    texted_users = {u for _k, u in done if u is not None}
     doctor = await db.get(Doctor, order.doctor_id) if order.doctor_id else None
     doctor_phone = await _phone_of_user(db, doctor.user_id if doctor else None)
     clinic = await db.get(Member, order.clinic_member_id) if order.clinic_member_id else None
-    phones = await admin_phones(db, clinic.id, not_user=doctor.user_id if doctor else None,
-                                not_phone=doctor_phone) if clinic else []
-    contact_used = False
-    if not phones:
-        contact = _clinic_contact_phone(clinic)
-        if contact is not None and contact != doctor_phone:
-            phones, contact_used = [contact], True
-    ids = [a.id for a in due]
-    if not phones:
-        first_time = all(a.unreached_at is None for a in due)
-        await db.execute(update(CriticalAlert).where(CriticalAlert.id.in_(ids)).values(unreached_at=func.now()))
-        await recompute(db, order)
-        await db.flush()
-        if first_time:
-            await orders.record_event(db, order, kind=EventKind.CRITICAL_UNREACHED, from_status=order.status,
-                                      to_status=order.status, actor=orders.SYSTEM_ACTOR,
-                                      send_id=order.current_send_id, lab_id=order.lab_member_id,
-                                      report_id=due[-1].report_id)
-        return False
     lab = await db.get(Member, order.lab_member_id) if order.lab_member_id else None
+    lab_text = templates.lab_name(lab.legal_name if lab else None)
     minutes = int(get_settings().CRITICAL_ESCALATE_AFTER_MINUTES)
     at_once = any(a.escalate_due_at <= a.raised_at for a in due)    # due at once: nothing reached the doctor
-    for phone in phones:
-        await queue_message(db, template=MessageTemplate.CRITICAL_RESULT_ESCALATION, channel=Channel.SMS,
-                            destination=phone, body=templates.critical_escalation(
-                                templates.lab_name(lab.legal_name if lab else None), minutes, dashboard_url(order),
-                                at_once=at_once))
-    await db.execute(update(CriticalAlert).where(CriticalAlert.id.in_(ids)).values(
-        escalated_at=func.now(), admins_texted=0 if contact_used else len(phones),
-        clinic_contact_texted=contact_used, escalated_to=len(phones)))
+    reached, admins_texted, contact_texted = 0, 0, False
+
+    def escalation_text(phone: str):
+        async def send():
+            await queue_message(db, template=MessageTemplate.CRITICAL_RESULT_ESCALATION, channel=Channel.SMS,
+                                destination=phone, body=templates.critical_escalation(
+                                    lab_text, minutes, dashboard_url(order), at_once=at_once))
+        return send
+
+    if clinic is not None:
+        seen: set[str] = set()
+        for user_id, encrypted in await _admins(db, clinic.id):
+            if user_id in texted_users or (doctor is not None and user_id == doctor.user_id):
+                continue
+
+            async def admin_send(encrypted=encrypted, user_id=user_id):
+                phone = crypto.decrypt(encrypted)
+                if phone == doctor_phone or phone in seen:
+                    raise _Skip
+                seen.add(phone)
+                await escalation_text(phone)()
+            try:
+                ok = await _text(db, due, ContactKind.ADMIN, user_id, admin_send)
+            except _Skip:
+                continue
+            if ok:
+                reached += 1
+                admins_texted += 1
+        if not reached and not any(k == ContactKind.CLINIC_CONTACT for k, _u in done):
+            contact = _clinic_contact_phone(clinic)
+            if contact is not None and contact != doctor_phone and await _text(
+                    db, due, ContactKind.CLINIC_CONTACT, None, escalation_text(contact)):
+                reached, contact_texted = 1, True
+    if reached:
+        await db.execute(update(CriticalAlert).where(CriticalAlert.id.in_(ids)).values(
+            escalated_at=func.now(), admins_texted=admins_texted, clinic_contact_texted=contact_texted,
+            escalated_to=reached))
+        await recompute(db, order)
+        await db.flush()
+        await orders.record_event(db, order, kind=EventKind.CRITICAL_ESCALATED, from_status=order.status,
+                                  to_status=order.status, actor=orders.SYSTEM_ACTOR, send_id=order.current_send_id,
+                                  lab_id=order.lab_member_id, report_id=due[-1].report_id)
+        return True
+    # ---- nobody besides the ordering doctor (ruling D-1)
+    kinds = [k for k, _u in done]
+    doctor_texts = kinds.count(ContactKind.DOCTOR) + kinds.count(ContactKind.DOCTOR_REMINDER)
+    if doctor_phone is not None and ContactKind.DOCTOR_REMINDER not in kinds and doctor_texts < MAX_DOCTOR_TEXTS:
+        async def remind():
+            await queue_message(db, template=MessageTemplate.CRITICAL_RESULT_DOCTOR_REMINDER, channel=Channel.SMS,
+                                destination=doctor_phone, body=templates.critical_doctor_reminder(
+                                    lab_text, _clinic_text(clinic), dashboard_url(order)))
+        await _text(db, due, ContactKind.DOCTOR_REMINDER, doctor.user_id, remind)
+    lab_phone = _clinic_contact_phone(lab)
+    if lab_phone is not None and ContactKind.LAB not in kinds:
+        async def tell_lab():
+            await queue_message(db, template=MessageTemplate.CRITICAL_UNREACHED_LAB, channel=Channel.SMS,
+                                destination=lab_phone, body=templates.critical_unreached_lab(_clinic_text(clinic)))
+        await _text(db, due, ContactKind.LAB, None, tell_lab)
+    first_time = [a for a in due if a.unreached_at is None]
+    await db.execute(update(CriticalAlert).where(CriticalAlert.id.in_(ids)).values(unreached_at=func.now()))
     await recompute(db, order)
     await db.flush()
-    await orders.record_event(db, order, kind=EventKind.CRITICAL_ESCALATED, from_status=order.status,
-                              to_status=order.status, actor=orders.SYSTEM_ACTOR, send_id=order.current_send_id,
-                              lab_id=order.lab_member_id, report_id=due[-1].report_id)
-    return True
+    for alert in first_time:      # one event (and webhook) per alert, the first time it reached nobody (data N-8)
+        await orders.record_event(db, order, kind=EventKind.CRITICAL_UNREACHED, from_status=order.status,
+                                  to_status=order.status, actor=orders.SYSTEM_ACTOR, send_id=order.current_send_id,
+                                  lab_id=order.lab_member_id, report_id=alert.report_id)
+    return False
+
+
+class _Skip(Exception):
+    """An admin who turns out to be the doctor (same phone) or a phone already texted: not a recipient."""
 
 
 async def recompute(db: AsyncSession, order: Order) -> None:
@@ -244,11 +338,14 @@ async def recompute(db: AsyncSession, order: Order) -> None:
 
 
 def _due_conditions() -> list:
-    """Open, not escalated, due (database clock); an escalation that reached nobody is retried hourly; one whose own
-    handling keeps failing waits TIMER_RETRY_AFTER_MINUTES after the last failure (its OWN counter, round 1 m-4)."""
+    """Open (unacknowledged, report not withdrawn), not escalated, due (database clock); an escalation that reached
+    nobody is retried hourly; one whose own handling keeps failing waits TIMER_RETRY_AFTER_MINUTES after the last
+    failure (its OWN counter, round 1 m-4)."""
     from sqlalchemy import or_
+
+    from app.results.service import open_alert_conditions
     s = get_settings()
-    return [CriticalAlert.acknowledged_at.is_(None), CriticalAlert.escalated_at.is_(None),
+    return [*open_alert_conditions(), CriticalAlert.escalated_at.is_(None),
             CriticalAlert.escalate_due_at <= func.now(),
             or_(CriticalAlert.unreached_at.is_(None),
                 CriticalAlert.unreached_at <= func.now() - func.make_interval(0, 0, 0, 0, 0, UNREACHED_RETRY_MINUTES)),
@@ -264,26 +361,45 @@ def due_clause():
 
 
 async def count_failure(db: AsyncSession, order_id: uuid.UUID) -> None:
-    """The escalation's OWN failure counter (round 1, data m-4): never mixed with the order's other timers."""
-    await db.execute(update(CriticalAlert).where(
-        CriticalAlert.order_id == order_id, CriticalAlert.acknowledged_at.is_(None),
-        CriticalAlert.escalated_at.is_(None)).values(escalation_failures=CriticalAlert.escalation_failures + 1,
-                                                     escalation_failed_at=func.now()))
+    """The escalation's OWN failure counter (round 1, data m-4) — only the alerts that were DUE (round 2, N-12)."""
+    await db.execute(update(CriticalAlert).where(CriticalAlert.order_id == order_id, *_due_conditions())
+                     .values(escalation_failures=CriticalAlert.escalation_failures + 1,
+                             escalation_failed_at=func.now()))
 
 
 async def needing_operator(db: AsyncSession) -> tuple[list, list]:
-    """(unreached, failing) order ids — open alerts whose escalation reached nobody / keeps failing. Ids only."""
+    """(unreached, failing) order ids — open alerts whose escalation reached nobody / keeps failing. Ids only. This is
+    the operator's review flag (CLI ``critical-alert-status`` and ``GET /api/v1/admin/critical-alerts``)."""
+    from app.results.service import open_alert_conditions
     unreached = list((await db.execute(select(CriticalAlert.order_id).where(
-        CriticalAlert.acknowledged_at.is_(None), CriticalAlert.escalated_at.is_(None),
+        *open_alert_conditions(), CriticalAlert.escalated_at.is_(None),
         CriticalAlert.unreached_at.is_not(None)).distinct())).scalars())
     failing = list((await db.execute(select(CriticalAlert.order_id).where(
-        CriticalAlert.acknowledged_at.is_(None), CriticalAlert.escalated_at.is_(None),
+        *open_alert_conditions(), CriticalAlert.escalated_at.is_(None),
         CriticalAlert.escalation_failures >= get_settings().TIMER_MAX_FAILURES).distinct())).scalars())
     return unreached, failing
 
 
+async def operator_list(db: AsyncSession) -> list[dict]:
+    """For ``GET /api/v1/admin/critical-alerts``: order id, reason (UNREACHED / FAILING), since when. Ids and times
+    only — no patient, test or value (the operator does not read orders)."""
+    from app.results.service import open_alert_conditions
+    rows = (await db.execute(select(CriticalAlert.order_id, CriticalAlert.unreached_at, CriticalAlert.escalation_failures,
+                                    CriticalAlert.escalation_failed_at).where(
+        *open_alert_conditions(), CriticalAlert.escalated_at.is_(None),
+        (CriticalAlert.unreached_at.is_not(None))
+        | (CriticalAlert.escalation_failures >= get_settings().TIMER_MAX_FAILURES))
+        .order_by(CriticalAlert.raised_at))).all()
+    out: dict = {}
+    for order_id, unreached_at, _failures, failed_at in rows:
+        reason = "UNREACHED" if unreached_at is not None else "FAILING"
+        out.setdefault(order_id, {"order_id": order_id, "reason": reason, "since": unreached_at or failed_at})
+    return list(out.values())
+
+
 def open_clause():
-    """Orders with an unacknowledged critical alert (lists, filters)."""
+    """Orders with an open critical alert (lists, filters)."""
     from sqlalchemy import exists
-    return exists(select(CriticalAlert.id).where(CriticalAlert.order_id == Order.id,
-                                                 CriticalAlert.acknowledged_at.is_(None)))
+
+    from app.results.service import open_alert_conditions
+    return exists(select(CriticalAlert.id).where(CriticalAlert.order_id == Order.id, *open_alert_conditions()))

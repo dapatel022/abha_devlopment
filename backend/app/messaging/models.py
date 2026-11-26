@@ -48,6 +48,11 @@ class MessageTemplate(enum.StrEnum):
     CRITICAL_RESULT_DOCTOR = "CRITICAL_RESULT_DOCTOR"          # to the ordering doctor's own phone (no patient data)
     CRITICAL_RESULT_ESCALATION = "CRITICAL_RESULT_ESCALATION"  # to the clinic's admins after the window
     CRITICAL_RESULT_PATIENT = "CRITICAL_RESULT_PATIENT"        # family orders: "contact a doctor today" + lab phone
+    # Plan 04B round 2
+    RESULT_WITHDRAWN = "RESULT_WITHDRAWN"                      # D-3: a report entered in error was withdrawn
+    RESULT_NOT_PERFORMED = "RESULT_NOT_PERFORMED"              # D-5: none of the tests could be done
+    CRITICAL_RESULT_DOCTOR_REMINDER = "CRITICAL_RESULT_DOCTOR_REMINDER"  # D-1: still not acknowledged, nobody else
+    CRITICAL_UNREACHED_LAB = "CRITICAL_UNREACHED_LAB"          # D-1: "please phone the clinic"
 
 
 class MessageStatus(enum.StrEnum):

@@ -362,23 +362,32 @@ async def send_to_lab(db: AsyncSession, order: Order, lab: Member | None, choice
 
 
 async def message_patient(db: AsyncSession, order: Order, template: MessageTemplate, *, lab: Member | None = None,
-                          why: str = "declined", complete: bool = True, by_clinic: bool = False) -> None:
+                          why: str = "declined", complete: bool = True, by_clinic: bool = False,
+                          some_not_done: bool = False) -> None:
     """A fixed text to the order's phone; templates that carry a link get a NEW link (older links are revoked).
     Round 2 (O-3): while the sender cannot send, "choose another lab" becomes the plain "contact your clinic".
     Plan 04B: RESULT_READY / RESULT_CORRECTED carry a RESULT link (``complete``: every test reported)."""
     from app.orders.models import LinkPurpose
     from app.orders.patients import issue_link
-    if template in (MessageTemplate.RESULT_READY, MessageTemplate.RESULT_CORRECTED, MessageTemplate.RESULT_OVERDUE):
+    if template in (MessageTemplate.RESULT_READY, MessageTemplate.RESULT_CORRECTED, MessageTemplate.RESULT_OVERDUE,
+                    MessageTemplate.RESULT_WITHDRAWN, MessageTemplate.RESULT_NOT_PERFORMED):
         lab_text = templates.lab_name(lab.legal_name if lab is not None else None)
         if template == MessageTemplate.RESULT_OVERDUE:
             text = templates.result_overdue(lab_text)
+        elif template == MessageTemplate.RESULT_WITHDRAWN:
+            text = templates.result_withdrawn(lab_text)
+        elif template == MessageTemplate.RESULT_NOT_PERFORMED:
+            text = templates.result_not_performed(lab_text)
         else:
-            if not by_clinic and await _automatic_result_links_today(db, order) >= \
+            # Ruling D-6 (round 2): completion and correction texts are ALWAYS sent; only PARTIAL-report texts are
+            # throttled by the daily cap (the next text — partial or final — carries a new link anyway).
+            partial = template == MessageTemplate.RESULT_READY and not complete
+            if partial and not by_clinic and await _automatic_result_links_today(db, order) >= \
                     get_settings().RESULT_TEXTS_PER_ORDER_PER_DAY:
-                return      # round 1 (M-5): no more automatic texts today; the earlier link keeps working
+                return      # throttled: the earlier link keeps working and shows the new report
             url = await issue_link(db, order, LinkPurpose.RESULT, by_clinic=by_clinic)
-            text = (templates.result_ready(lab_text, url, complete=complete) if template == MessageTemplate.RESULT_READY
-                    else templates.result_corrected(lab_text, url))
+            text = (templates.result_ready(lab_text, url, complete=complete, some_not_done=some_not_done)
+                    if template == MessageTemplate.RESULT_READY else templates.result_corrected(lab_text, url))
         await queue_message(db, template=template, channel=Channel.SMS,
                             destination=crypto.decrypt(order.phone_encrypted), body=text)
         return

@@ -69,7 +69,13 @@ async def test_one_current_report_per_test_and_only_the_orders_tests(owner_conn)
     with pytest.raises(Exception, match="fk_order_report_tests_item"):
         await owner_conn.execute(text("INSERT INTO order_report_tests (report_id, order_id, test_id) "
                                       "VALUES (:r, :o, :t)"), {"r": second, "o": order, "t": tsh})
-    # Once the first is superseded, its test may be covered by the correction.
+    # A test stops being current only when its report is superseded by its own correction or withdrawn (round 2).
+    with pytest.raises(Exception, match="superseded or withdrawn"):
+        await owner_conn.execute(text("UPDATE order_report_tests SET current = false WHERE report_id = :r"),
+                                 {"r": first})
+    await owner_conn.execute(text("UPDATE order_reports SET withdrawn_at = now(), withdrawal_reason = 'DUPLICATE', "
+                                  "withdrawn_by = 'x', withdrawn_by_actor_type = 'API_KEY' WHERE id = :r"),
+                             {"r": first})
     await owner_conn.execute(text("UPDATE order_report_tests SET current = false WHERE report_id = :r"), {"r": first})
     await owner_conn.execute(text("INSERT INTO order_report_tests (report_id, order_id, test_id) VALUES (:r, :o, :t)"),
                              {"r": second, "o": order, "t": cbc})
@@ -130,7 +136,8 @@ async def test_service_role_deletes_nothing_on_result_tables(owner_conn):
     expected = {"report_files": "INSERT,SELECT", "order_reports": "INSERT,SELECT",
                 "order_report_tests": "INSERT,SELECT", "result_values": "INSERT,SELECT",
                 "critical_alerts": "INSERT,SELECT", "abha_agreements": "INSERT,SELECT",
-                "file_links": "INSERT,SELECT", "order_tests_not_performed": "INSERT,SELECT"}
+                "file_links": "INSERT,SELECT", "order_tests_not_performed": "INSERT,SELECT",
+                "order_report_repeats": "INSERT,SELECT", "critical_alert_contacts": "INSERT,SELECT"}
     for table, privileges in expected.items():
         got = (await owner_conn.execute(text(
             "SELECT string_agg(privilege_type, ',' ORDER BY privilege_type) FROM information_schema.role_table_grants "
@@ -157,12 +164,15 @@ async def test_service_role_updates_only_the_columns_that_change(owner_conn):
     rows = (await owner_conn.execute(text(
         "SELECT table_name, column_name FROM information_schema.column_privileges WHERE grantee = 'network_app' "
         "AND privilege_type = 'UPDATE' AND table_name IN ('report_files', 'order_reports', 'order_report_tests', "
-        "'result_values', 'critical_alerts', 'abha_agreements', 'file_links', 'order_tests_not_performed')"))).all()
+        "'result_values', 'critical_alerts', 'abha_agreements', 'file_links', 'order_tests_not_performed', "
+        "'order_report_repeats', 'critical_alert_contacts')"))).all()
     got: dict[str, set[str]] = {}
     for table, column in rows:
         got.setdefault(table, set()).add(column)
     assert got == {
-        "order_reports": {"superseded_at", "superseded_by_report_id"},
+        "order_reports": {"superseded_at", "superseded_by_report_id", "withdrawn_at", "withdrawal_reason",
+                          "withdrawal_note", "withdrawn_by_actor_type", "withdrawn_by"},
+        "order_tests_not_performed": {"cleared_at", "cleared_by_report_id"},
         "order_report_tests": {"current"},
         "report_files": {"data_key_encrypted", "hmac_key_fp", "enc_key_fp"},
         "critical_alerts": {"escalated_at", "admins_texted", "clinic_contact_texted", "escalated_to", "unreached_at",

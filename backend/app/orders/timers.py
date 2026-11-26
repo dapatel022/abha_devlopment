@@ -43,7 +43,16 @@ from app.members.models import Member
 from app.messaging.models import MessageTemplate
 from app.orders import service
 from app.orders.models import Order
-from app.orders.states import AWAITING, REPORTABLE, Attention, EventKind, EventReason, OrderStatus, SendEnd
+from app.orders.states import (
+    AFTER_SAMPLE,
+    AWAITING,
+    REPORTABLE,
+    Attention,
+    EventKind,
+    EventReason,
+    OrderStatus,
+    SendEnd,
+)
 
 logger = logging.getLogger("app.orders.timers")
 BATCH = 100
@@ -70,12 +79,14 @@ async def _each(condition: list, due, act, *, on_failure=None) -> int:
                                                .with_for_update(skip_locked=True))).scalar_one_or_none()
                 if order is None:  # no longer due, or someone else is handling it
                     continue
-                acted = await act(session, order)
                 if on_failure is None:
+                    # Round 2 (data N-4): healthy BEFORE the act, so a flag the act derives (REPORT_OVERDUE) is not
+                    # hidden behind TIMER_FAILED and then blanked.
                     order.timer_failures = 0
                     order.timer_failed_at = None
-                    if order.attention == Attention.TIMER_FAILED:  # round 3: a retry that worked clears the flag
-                        order.attention = None
+                acted = await act(session, order)
+                if on_failure is None and order.attention == Attention.TIMER_FAILED:
+                    await _reflag(session, order)      # round 3: a retry that worked clears the flag
             if acted is not False:  # False: looked at, nothing to do (e.g. a reminder held back while paused)
                 done += 1
         except Exception as exc:  # ids and error classes only: never a value
@@ -91,7 +102,22 @@ async def _each(condition: list, due, act, *, on_failure=None) -> int:
                     attention=case((Order.timer_failures + 1 >= limit,
                                     literal(Attention.TIMER_FAILED, type_=Order.__table__.c.attention.type)),
                                    else_=Order.attention)))
+                # Round 2 (data N-4, ruling D-7): after the sample the flag is recomputed — TIMER_FAILED never hides an
+                # open critical result (nor a correction or withdrawal waiting for review).
+                order = await session.get(Order, order_id)
+                if order is not None and order.status in AFTER_SAMPLE:
+                    from app.results.service import recompute_attention
+                    await recompute_attention(session, order)
     return done
+
+
+async def _reflag(session, order: Order) -> None:
+    """A retry worked: the TIMER_FAILED flag gives way — to the recomputed flag after the sample, else to none."""
+    if order.status in AFTER_SAMPLE:
+        from app.results.service import recompute_attention
+        await recompute_attention(session, order)
+    else:
+        order.attention = None
 
 
 def _healthy():

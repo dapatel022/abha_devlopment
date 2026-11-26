@@ -30,6 +30,9 @@ class OrderStatus(enum.StrEnum):
     COMPLETED = "COMPLETED"
     CANCELLED = "CANCELLED"
     EXPIRED = "EXPIRED"
+    #: Plan 04B round 2 (ruling D-5): after the sample, every test was marked not performed and none reported. Terminal,
+    #: not billable; the doctor and the patient are told.
+    CLOSED_NOT_PERFORMED = "CLOSED_NOT_PERFORMED"
 
 
 S = OrderStatus
@@ -45,12 +48,16 @@ TRANSITIONS: dict[OrderStatus, frozenset[OrderStatus]] = {
     S.DECLINED: frozenset({S.AWAITING_PATIENT_CHOICE}),
     # A lab may report without a separate "in testing" step (plan 04B). → ACCEPTED: the sample must be taken again
     # ("recollection needed", round 1, I3).
-    S.SAMPLE_COLLECTED: frozenset({S.IN_TESTING, S.REPORT_READY, S.ACCEPTED}),
-    S.IN_TESTING: frozenset({S.REPORT_READY, S.ACCEPTED}),
-    S.REPORT_READY: frozenset({S.COMPLETED}),
-    S.COMPLETED: frozenset(),
+    # → CLOSED_NOT_PERFORMED: no test could be done (ruling D-5, round 2).
+    S.SAMPLE_COLLECTED: frozenset({S.IN_TESTING, S.REPORT_READY, S.ACCEPTED, S.CLOSED_NOT_PERFORMED}),
+    S.IN_TESTING: frozenset({S.REPORT_READY, S.ACCEPTED, S.CLOSED_NOT_PERFORMED}),
+    # → IN_TESTING / REPORT_READY: a report was WITHDRAWN as entered in error (ruling D-3, round 2) — back to testing
+    # when no current report remains, back to REPORT_READY when a completed order has tests pending again.
+    S.REPORT_READY: frozenset({S.COMPLETED, S.IN_TESTING}),
+    S.COMPLETED: frozenset({S.REPORT_READY, S.IN_TESTING}),
     S.CANCELLED: frozenset(),
     S.EXPIRED: frozenset(),
+    S.CLOSED_NOT_PERFORMED: frozenset(),
 }
 
 class OrderKind(enum.StrEnum):
@@ -67,6 +74,8 @@ INITIAL = frozenset({S.AWAITING_PATIENT_CHOICE, S.AWAITING_PATIENT_CONFIRMATION,
 #: Cancel: doctor/staff/patient/sender app, any time before SAMPLE_COLLECTED (design §4.1).
 CANCELLABLE = frozenset(s for s, targets in TRANSITIONS.items() if S.CANCELLED in targets)
 TERMINAL = frozenset(s for s, targets in TRANSITIONS.items() if not targets)
+#: Round 2: closed for the lab's work (no report or mark changes it), but not terminal — a withdrawal reopens it.
+FINISHED = TERMINAL | {S.COMPLETED}
 #: Waiting for the patient (reminder and expiry timers apply).
 AWAITING = frozenset({S.AWAITING_PATIENT_CHOICE, S.AWAITING_PATIENT_CONFIRMATION})
 #: Plan 04B: the lab may report (or correct) results in these states.
@@ -74,7 +83,10 @@ REPORTABLE = frozenset({S.SAMPLE_COLLECTED, S.IN_TESTING, S.REPORT_READY})
 #: Results exist (a RESULT link opens only these).
 WITH_RESULTS = frozenset({S.REPORT_READY, S.COMPLETED})
 #: The order is at a lab (it has a current lab, a chooser and a send).
-AT_LAB = frozenset({S.SENT, S.ACCEPTED, S.SAMPLE_COLLECTED, S.IN_TESTING, S.REPORT_READY, S.COMPLETED})
+AT_LAB = frozenset({S.SENT, S.ACCEPTED, S.SAMPLE_COLLECTED, S.IN_TESTING, S.REPORT_READY, S.COMPLETED,
+                    S.CLOSED_NOT_PERFORMED})
+#: After the sample: the results part of the order (the attention slot is recomputed for these, ruling D-7).
+AFTER_SAMPLE = REPORTABLE | {S.COMPLETED, S.CLOSED_NOT_PERFORMED}
 #: The patient may still choose or change the lab (a lab that has not accepted can be left).
 PATIENT_MAY_CHOOSE = frozenset({S.AWAITING_PATIENT_CHOICE, S.AWAITING_PATIENT_CONFIRMATION, S.SENT})
 
@@ -173,6 +185,12 @@ class EventKind(enum.StrEnum):
     TEST_NOT_PERFORMED = "TEST_NOT_PERFORMED"
     #: Round 1 (spec I-4): the escalation could reach nobody — recorded, retried, shown to the lab and the operator.
     CRITICAL_UNREACHED = "CRITICAL_UNREACHED"
+    #: Round 2 (ruling D-3): the lab withdrew a report entered in error; its tests are pending again.
+    REPORT_WITHDRAWN = "REPORT_WITHDRAWN"
+    #: Round 2 (ruling D-4): a test marked not performed was reported after all.
+    NOT_PERFORMED_CLEARED = "NOT_PERFORMED_CLEARED"
+    #: Round 2 (ruling D-7): the new sample asked for after a partial report was collected (no status change).
+    SAMPLE_RECOLLECTED = "SAMPLE_RECOLLECTED"
 
 
 class EventReason(enum.StrEnum):
@@ -231,6 +249,7 @@ class Attention(enum.StrEnum):
     REPORT_OVERDUE = "REPORT_OVERDUE"      # sample taken, no complete report in time
     REPORT_CORRECTED = "REPORT_CORRECTED"  # the lab corrected a report: look at the new version
     TEST_NOT_PERFORMED = "TEST_NOT_PERFORMED"  # round 1 (O-1): a test could not be performed
+    REPORT_WITHDRAWN = "REPORT_WITHDRAWN"      # round 2 (D-3): a report was withdrawn as entered in error
 
 
 class ReleaseReason(enum.StrEnum):

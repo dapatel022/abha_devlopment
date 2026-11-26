@@ -12,7 +12,7 @@ from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StringConstra
 from app.catalogue.schemas import TestCode
 from app.orders.schemas import CriticalAlertOut, LabRef, ResultsSummary, _no_control, _note  # noqa: F401
 from app.orders.states import OrderStatus
-from app.results.models import CorrectionReason, NotPerformedReason, ReportKind, ResultFlag
+from app.results.models import CorrectionReason, NotPerformedReason, ReportKind, ResultFlag, WithdrawalReason
 
 Quantity = Annotated[Decimal, Field(max_digits=20, decimal_places=8, allow_inf_nan=False)]
 ShortText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200),
@@ -89,6 +89,21 @@ class CorrectionIn(_In):
     note: Comment | None = None
 
 
+class WithdrawIn(_In):
+    """Ruling D-3 (round 2): why the report is withdrawn as entered in error (and the lab's words, identifier-guarded;
+    shown to the clinic and the lab only, never to the patient)."""
+    reason: WithdrawalReason
+    note: Comment | None = None
+
+
+class CorrectedMark(BaseModel):
+    """Round 2 (data N-2): this report repeated ``test``, and that test was corrected later — the value shown comes from
+    the correction; the PDF of this report still prints the old one."""
+    test: str
+    corrected_on: datetime
+    correction_report_id: uuid.UUID
+
+
 class NotPerformedIn(_In):
     """Ruling O-1: why the lab could not perform this test (and its own words, identifier-guarded)."""
     reason: NotPerformedReason
@@ -136,7 +151,7 @@ class ReportOut(BaseModel):
     id: uuid.UUID
     version: int
     kind: ReportKind
-    status: Literal["CURRENT", "SUPERSEDED"]
+    status: Literal["CURRENT", "SUPERSEDED", "WITHDRAWN"]
     tests: list[str]
     file_id: uuid.UUID
     size_bytes: int
@@ -152,9 +167,15 @@ class ReportOut(BaseModel):
     lab: LabRef
     created_at: datetime
     values: list[ValueOut]
-    #: Ruling O-3: tests this (cumulative) report repeated with identical values — in the answer of the call that made
-    #: it; they stay with their earlier report.
+    #: Ruling O-3: tests this (cumulative) report repeated with identical values; they stay with their earlier report
+    #: (recorded since round 2, data N-2).
     repeated_tests: list[str] = []
+    #: Round 2 (data N-2): repeated tests corrected after this report — "contains a value corrected on <date>".
+    corrected_later: list[CorrectedMark] = []
+    #: Round 2 (ruling D-3): withdrawn as entered in error.
+    withdrawn_at: datetime | None = None
+    withdrawal_reason: WithdrawalReason | None = None
+    withdrawal_note: str | None = None
 
 
 class ResultsOut(BaseModel):
@@ -185,6 +206,8 @@ class PatientReportOut(BaseModel):
     values: list[ValueOut]
     #: "corrected on <date>: <reason>" when this report replaced an earlier one (ruling O-2).
     correction: PatientCorrectionOut | None
+    #: Round 2 (data N-2): a value this report repeated was corrected later — see the correction.
+    corrected_later: list[CorrectedMark] = []
 
 
 class PatientResultsOut(BaseModel):

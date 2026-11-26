@@ -141,9 +141,10 @@ def code_at_lab_otp(lab: str, code: str, minutes: int) -> str:
 # a doctor or an admin never names the patient (ruling R4B-9).
 
 
-def result_ready(lab: str, url: str, *, complete: bool) -> str:
+def result_ready(lab: str, url: str, *, complete: bool, some_not_done: bool = False) -> str:
     if complete:
-        return f"Your lab results from {lab} are ready. Open this link to see and download them: {url}"
+        not_done = " Some tests could not be done; the page says which." if some_not_done else ""
+        return (f"Your lab results from {lab} are ready.{not_done} Open this link to see and download them: {url}")
     return (f"Some of your lab results from {lab} are ready; the rest will follow. Open this link to see them: "
             f"{url}")
 
@@ -155,6 +156,30 @@ def result_corrected(lab: str, url: str) -> str:
 def result_overdue(lab: str) -> str:
     return (f"Your lab results from {lab} are taking longer than expected. Please contact {lab} or your clinic "
             "if you have questions.")
+
+
+def result_withdrawn(lab: str) -> str:
+    """Round 2 (D-3): no link, no reason text (it may name another patient)."""
+    return (f"{lab} has withdrawn a lab report on your order that was issued in error. Your doctor has been told. "
+            "Please contact your clinic if you have questions.")
+
+
+def result_not_performed(lab: str) -> str:
+    """Round 2 (D-5): none of the tests could be done."""
+    return (f"{lab} could not perform the tests on your lab order. Your doctor has been told. Please contact your "
+            "doctor about what to do next.")
+
+
+def critical_doctor_reminder(lab: str, clinic: str, url: str) -> str:
+    """Round 2 (D-1): nobody else at the clinic could be reached; the ordering doctor is reminded once."""
+    return (f"URGENT REMINDER: the critical result from {lab} for an order from {clinic} is still not acknowledged. "
+            f"Please open your dashboard now: {url}")
+
+
+def critical_unreached_lab(clinic: str) -> str:
+    """Round 2 (D-1): to the lab — no patient, test or value."""
+    return (f"URGENT: a critical result you reported for {clinic} has not been acknowledged and the doctor could not "
+            "be reached by text. Please phone the clinic now. Your dashboard shows the order.")
 
 
 def critical_doctor(lab: str, clinic: str, url: str) -> str:

@@ -8,7 +8,7 @@ import uuid
 
 from fastapi import APIRouter
 
-from app.auth.deps import MemberCaller, write_roles
+from app.auth.deps import MemberCaller, OperatorCaller, write_roles
 from app.db import DbSession
 from app.orders import service as orders
 from app.results import critical, service
@@ -44,3 +44,11 @@ async def acknowledge_critical(order_id: uuid.UUID, caller: MemberCaller, db: Db
     the order's critical result(s). Stops the escalation; the lab sees it. A suspended clinic still can (R-01)."""
     count, at = await critical.acknowledge(db, caller, order_id)
     return Acknowledged(acknowledged=count, at=at)
+
+
+@router.get("/admin/critical-alerts", include_in_schema=False)
+async def critical_alerts_needing_the_operator(caller: OperatorCaller, db: DbSession):
+    """Round 2 (ruling D-1): the operator's review flag — open critical results whose escalation reached nobody
+    (``UNREACHED``) or keeps failing (``FAILING``). Order ids and times only; the operator phones the clinic or the
+    lab, and never reads the order."""
+    return {"items": await critical.operator_list(db)}

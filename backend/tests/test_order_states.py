@@ -12,7 +12,7 @@ from tests.catalogue_helpers import load_seed
 def test_every_status_has_a_row_and_terminals_have_no_exit():
     from app.orders.states import CANCELLABLE, TERMINAL, TRANSITIONS, OrderStatus
     assert set(TRANSITIONS) == set(OrderStatus)
-    assert len(OrderStatus) == 11
+    assert len(OrderStatus) == 12   # plan 04B round 2: CLOSED_NOT_PERFORMED
     for status in TERMINAL:
         assert TRANSITIONS[status] == frozenset()
     # Cancel: before SAMPLE_COLLECTED, never after (design §4.1 step 3).

@@ -443,7 +443,8 @@ class WebhookOrderEvent(Payload):
     type: Literal["order.status_changed", "order.reminder_sent", "order.not_accepted_alert", "order.code_issued",
                   "order.stall_alert", "order.report_added", "order.report_corrected", "order.critical_result",
                   "order.critical_acknowledged", "order.critical_escalated", "order.recollection_requested",
-                  "order.test_not_performed", "order.critical_unreached"]
+                  "order.test_not_performed", "order.critical_unreached", "order.report_withdrawn",
+                  "order.test_not_performed_cleared", "order.sample_recollected"]
     order_kind: Literal["LAB"]
     order_id: uuid.UUID
     seq: Count
@@ -524,6 +525,26 @@ class TestNotPerformedDetail(Payload):
 
 
 register_audit("test.not_performed", TestNotPerformedDetail)
+
+
+class TestNotPerformedClearedDetail(Payload):
+    """Round 2 (ruling D-4): the test was reported after all — ids only."""
+    order_id: uuid.UUID
+    test_id: uuid.UUID
+    report_id: uuid.UUID
+
+
+register_audit("test.not_performed_cleared", TestNotPerformedClearedDetail)
+
+
+class ReportWithdrawnDetail(Payload):
+    """Round 2 (ruling D-3): which report, the reason code. Never the lab's note."""
+    order_id: uuid.UUID
+    report_id: uuid.UUID
+    reason: Literal["WRONG_PATIENT", "WRONG_ORDER", "WRONG_FILE", "DUPLICATE", "OTHER"]
+
+
+register_audit("report.withdrawn", ReportWithdrawnDetail)
 
 
 class AbhaPublishRequestedEvent(Payload):

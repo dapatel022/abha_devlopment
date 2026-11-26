@@ -109,9 +109,30 @@ async def accept(db: AsyncSession, caller: Any, order_id: uuid.UUID) -> Order:
 
 
 async def progress(db: AsyncSession, caller: Any, order_id: uuid.UUID, target: OrderStatus) -> Order:
-    """SAMPLE_COLLECTED / IN_TESTING: existing work — allowed to a suspended lab (R-01)."""
-    order, _lab = await _locked(db, caller, order_id)
-    await service.transition(db, order, target, actor=service.member_actor(caller))
+    """SAMPLE_COLLECTED / IN_TESTING: existing work — allowed to a suspended lab (R-01).
+    Round 2 (ruling D-7): after a partial report a new sample was asked for (REPORT_READY stays, R4B-7); "sample
+    collected" then records SAMPLE_RECOLLECTED without a status change — that is what answers the recollection flag."""
+    from app.orders.states import AFTER_SAMPLE, EventKind
+    from app.results.service import recompute_attention
+    order, lab = await _locked(db, caller, order_id)
+    actor = service.member_actor(caller)
+    if order.status == OrderStatus.REPORT_READY and target == OrderStatus.SAMPLE_COLLECTED:
+        asked = (await db.execute(select(func.max(OrderEvent.seq)).where(
+            OrderEvent.order_id == order.id, OrderEvent.kind == EventKind.RECOLLECTION_REQUESTED))).scalar_one()
+        collected = (await db.execute(select(func.max(OrderEvent.seq)).where(
+            OrderEvent.order_id == order.id, OrderEvent.kind == EventKind.SAMPLE_RECOLLECTED))).scalar_one()
+        if asked is None or (collected or 0) > asked:
+            raise ApiError(409, "ORDER_STATE_CONFLICT", "No new sample was asked for on this order", None)
+        order.result_progress_at = func.now()       # a new sample is progress: the result-stall wait restarts
+        order.stall_alerted_at = None
+        await db.flush()
+        await service.record_event(db, order, kind=EventKind.SAMPLE_RECOLLECTED, from_status=order.status,
+                                   to_status=order.status, actor=actor, send_id=order.current_send_id, lab_id=lab.id)
+    else:
+        await service.transition(db, order, target, actor=actor)
+    if order.status in AFTER_SAMPLE:
+        await recompute_attention(db, order)
+        await db.flush()
     return order
 
 

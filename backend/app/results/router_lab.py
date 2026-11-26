@@ -25,6 +25,7 @@ from app.results.schemas import (
     ReportOut,
     ReportRef,
     ResultsOut,
+    WithdrawIn,
 )
 
 router = APIRouter(prefix="/api/v1/lab", tags=["lab results"])
@@ -42,12 +43,29 @@ async def upload_report_file(order_id: uuid.UUID, request: Request, caller: Memb
     """Upload the report PDF as the raw body (``Content-Type: application/pdf``). This route alone raises the body
     limit (the app-wide limit stays 1 MB); the PDF is checked here (type, size cap ``REPORT_MAX_BYTES``, ``%PDF-``
     start, ``%%EOF`` end), encrypted and stored. No filename is kept. Attach it with ``POST …/reports``."""
-    # End the authentication transaction first: a large body from a slow connection must not keep a pooled
-    # connection idle inside a transaction (the server ends those after 60 s, and the pool is small) — DONT-DO #46.
+    # Round 2 (security N-1): refuse everything that does not need the body FIRST — not a lab, not this lab's order, a
+    # declared size above the cap, too many unattached files — so no caller makes the API hold 25 MiB for nothing.
+    await service.check_upload(db, caller, order_id, request.headers.get("content-length"))
+    # End the read-only transaction: a large body from a slow connection must not keep a pooled connection idle
+    # inside a transaction (the server ends those after 60 s, and the pool is small) — DONT-DO #46.
     await db.commit()
-    row = await service.upload_file(db, caller, order_id, await request.body(),
+    row = await service.upload_file(db, caller, order_id, await _read_capped(request),
                                     request.headers.get("content-type", ""))
     return FileUploaded(file_id=row.id, size_bytes=row.size_bytes, sha256=row.sha256)
+
+
+async def _read_capped(request: Request) -> bytes:
+    """The body, but never more than ``REPORT_MAX_BYTES`` + 1 in memory (a missing or false Content-Length)."""
+    from app.config import get_settings
+    from app.errors import ApiError
+    cap = get_settings().REPORT_MAX_BYTES
+    chunks, size = [], 0
+    async for chunk in request.stream():
+        size += len(chunk)
+        if size > cap:
+            raise ApiError(413, "REPORT_TOO_LARGE", "The report file is too large", None)
+        chunks.append(chunk)
+    return b"".join(chunks)
 
 
 async def _replayed(db, order_id: uuid.UUID, replay) -> ReportOut:
@@ -85,6 +103,18 @@ async def correct_report(order_id: uuid.UUID, report_id: uuid.UUID, body: Correc
     report = await service.correct_report(db, caller, order_id, report_id, body)
     await idem.finish(201, ReportRef(id=report.id))
     return await _report_out(db, report.order_id, report.id)
+
+
+@router.post("/orders/{order_id}/reports/{report_id}/withdraw", response_model=LabOrderOut)
+@write_roles("LAB_STAFF")
+async def withdraw_report(order_id: uuid.UUID, report_id: uuid.UUID, body: WithdrawIn, caller: MemberCaller,
+                          db: DbSession):
+    """Ruling D-3: withdraw a CURRENT report entered in error (wrong patient, wrong order, wrong file, duplicate,
+    other). Its tests go back to pending; the patient never sees it again and it is never published to ABHA; the
+    doctor and the sender get ``order.report_withdrawn``."""
+    from app.orders.router_lab import _out
+    order = await service.withdraw_report(db, caller, order_id, report_id, body.reason, body.note)
+    return await _out(db, order, caller)
 
 
 @router.post("/orders/{order_id}/tests/{code}/not-performed", response_model=LabOrderOut)

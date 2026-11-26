@@ -20,11 +20,13 @@ from datetime import datetime
 from decimal import Decimal
 
 from sqlalchemy import (
+    BigInteger,
     Boolean,
     CheckConstraint,
     DateTime,
     ForeignKey,
     ForeignKeyConstraint,
+    Identity,
     Index,
     Integer,
     Numeric,
@@ -88,6 +90,28 @@ class PublishStatus(enum.StrEnum):
     """DERIVED, never stored (round 1, I-1): the order's LATEST answer decides; plan 06 re-checks it at send time."""
     WAITING_FOR_ABDM = "WAITING_FOR_ABDM"   # latest answer AGREED; ABDM is switched off (R-03)
     NOT_REQUESTED = "NOT_REQUESTED"         # latest answer DECLINED
+
+
+class WithdrawalReason(enum.StrEnum):
+    """Round 2, ruling D-3: why a report was withdrawn (entered in error)."""
+    WRONG_PATIENT = "WRONG_PATIENT"
+    WRONG_ORDER = "WRONG_ORDER"
+    WRONG_FILE = "WRONG_FILE"
+    DUPLICATE = "DUPLICATE"
+    OTHER = "OTHER"
+
+
+class ContactKind(enum.StrEnum):
+    DOCTOR = "DOCTOR"                    # the first text at raise
+    DOCTOR_REMINDER = "DOCTOR_REMINDER"  # D-1: no one else could be reached
+    ADMIN = "ADMIN"
+    CLINIC_CONTACT = "CLINIC_CONTACT"
+    LAB = "LAB"                          # D-1: "the doctor could not be reached, please phone the clinic"
+
+
+class ContactOutcome(enum.StrEnum):
+    QUEUED = "QUEUED"
+    FAILED = "FAILED"
 
 
 class NotPerformedReason(enum.StrEnum):
@@ -166,6 +190,13 @@ class OrderReport(Base):
     comment: Mapped[str | None] = mapped_column(String(1000), nullable=True)
     superseded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     superseded_by_report_id: Mapped[uuid.UUID | None] = _fk("order_reports", nullable=True)
+    # ---- round 2, ruling D-3: withdrawn — entered in error (its tests go back to pending; never a patient's)
+    withdrawn_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    withdrawal_reason: Mapped[WithdrawalReason | None] = mapped_column(
+        SAEnum(WithdrawalReason, name="report_withdrawal_reason"), nullable=True)
+    withdrawal_note: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    withdrawn_by_actor_type: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    withdrawn_by: Mapped[str | None] = mapped_column(String(128), nullable=True)
     created_by_actor_type: Mapped[str] = mapped_column(String(16), nullable=False)
     created_by: Mapped[str] = mapped_column(String(128), nullable=False)
     door: Mapped[Door] = mapped_column(SAEnum(Door, name="order_door"), nullable=False)
@@ -185,6 +216,9 @@ class OrderReport(Base):
         CheckConstraint("(superseded_at IS NULL) = (superseded_by_report_id IS NULL)",
                         name="ck_order_reports_superseded"),
         CheckConstraint("critical OR NOT critical_ticked", name="ck_order_reports_critical"),
+        CheckConstraint("(withdrawn_at IS NULL) = (withdrawal_reason IS NULL) AND (withdrawn_at IS NULL) = "
+                        "(withdrawn_by IS NULL) AND (withdrawn_at IS NULL OR superseded_at IS NULL)",
+                        name="ck_order_reports_withdrawal"),
         Index("uq_order_reports_corrects", "corrects_report_id", unique=True,
               postgresql_where=text("corrects_report_id IS NOT NULL")),
         Index("ix_order_reports_order", "order_id", "version"),
@@ -286,6 +320,9 @@ class CriticalAlert(Base):
     escalation_failures: Mapped[int] = mapped_column(SmallInteger, nullable=False, default=0,
                                                      server_default=text("0"))
     escalation_failed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    #: Round 2 (D-2): the sender's or the clinic's software was told at raise (a webhook was queued).
+    webhook_notified: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False,
+                                                   server_default=text("false"))
 
     __table_args__ = (
         ForeignKeyConstraint(["report_id", "order_id"], ["order_reports.id", "order_reports.order_id"],
@@ -312,9 +349,14 @@ class AbhaAgreement(Base):
                                                       nullable=False)
     patient_link_id: Mapped[uuid.UUID | None] = _fk("patient_links", nullable=True)
     patient_session_id: Mapped[uuid.UUID | None] = _fk("patient_sessions", nullable=True)
-    recorded_at: Mapped[datetime] = _db_now()
+    #: Round 2 (security N-4): stamped when the row is written, AFTER the order lock — so the answer that commits last
+    #: has the highest ``seq`` (the decision is the row with the highest seq), and ``recorded_at`` is that moment.
+    recorded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False,
+                                                  server_default=text("clock_timestamp()"))
+    seq: Mapped[int] = mapped_column(BigInteger, Identity(always=True), nullable=False)
 
-    __table_args__ = (Index("ix_abha_agreements_order", "order_id", "recorded_at"),)
+    __table_args__ = (Index("ix_abha_agreements_order", "order_id", "recorded_at"),
+                      Index("ix_abha_agreements_order_seq", "order_id", "seq"))
 
 
 class FileLink(Base):
@@ -334,6 +376,8 @@ class FileLink(Base):
     issued_member_id: Mapped[uuid.UUID | None] = _fk("members", nullable=True)
     #: Round 1 (security I-2): the dashboard membership that asked; re-checked (not revoked) at download.
     issued_membership_id: Mapped[uuid.UUID | None] = _fk("memberships", nullable=True)
+    #: Round 2 (security N-2): the dashboard session that asked; signed out or expired → the link stops.
+    issued_session_id: Mapped[uuid.UUID | None] = _fk("user_sessions", nullable=True)
     patient_session_id: Mapped[uuid.UUID | None] = _fk("patient_sessions", nullable=True)
     uses: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default=text("0"))
     last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -358,9 +402,48 @@ class OrderTestNotPerformed(Base):
     recorded_by_actor_type: Mapped[str] = mapped_column(String(16), nullable=False)
     recorded_by: Mapped[str] = mapped_column(String(128), nullable=False)
     created_at: Mapped[datetime] = _db_now()
+    #: Round 2 (ruling D-4): the lab reported the test after all — set once, by that report.
+    cleared_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    cleared_by_report_id: Mapped[uuid.UUID | None] = _fk("order_reports", nullable=True)
 
     __table_args__ = (
         ForeignKeyConstraint(["order_id", "test_id"], ["order_items.order_id", "order_items.test_id"],
                              name="fk_order_tests_not_performed_item", ondelete="RESTRICT"),
-        UniqueConstraint("order_id", "test_id", name="uq_order_tests_not_performed"),
+        Index("uq_order_tests_not_performed_active", "order_id", "test_id", unique=True,
+              postgresql_where=text("cleared_at IS NULL")),
     )
+
+
+class OrderReportRepeat(Base):
+    """Round 2 (data N-2): a test a cumulative report REPEATED with identical values (ruling O-3). Its values stay
+    with the report that holds the test; this row lets a later correction mark the cumulative report."""
+    __tablename__ = "order_report_repeats"
+
+    report_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    order_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    test_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    created_at: Mapped[datetime] = _db_now()
+
+    __table_args__ = (
+        PrimaryKeyConstraint("report_id", "test_id", name="pk_order_report_repeats"),
+        ForeignKeyConstraint(["report_id", "order_id"], ["order_reports.id", "order_reports.order_id"],
+                             name="fk_order_report_repeats_report_order", ondelete="RESTRICT"),
+        ForeignKeyConstraint(["order_id", "test_id"], ["order_items.order_id", "order_items.test_id"],
+                             name="fk_order_report_repeats_item", ondelete="RESTRICT"),
+    )
+
+
+class CriticalAlertContact(Base):
+    """Round 2 (D-1, data N-12): one row per text an escalation sent — or failed to send — per recipient. The hourly
+    retry texts nobody twice; the ordering doctor gets at most 3 texts per alert."""
+    __tablename__ = "critical_alert_contacts"
+
+    id: Mapped[uuid.UUID] = _id()
+    alert_id: Mapped[uuid.UUID] = _fk("critical_alerts")
+    kind: Mapped[ContactKind] = mapped_column(SAEnum(ContactKind, name="critical_contact_kind"), nullable=False)
+    user_id: Mapped[uuid.UUID | None] = _fk("users", nullable=True)
+    outcome: Mapped[ContactOutcome] = mapped_column(SAEnum(ContactOutcome, name="critical_contact_outcome"),
+                                                    nullable=False)
+    created_at: Mapped[datetime] = _db_now()
+
+    __table_args__ = (Index("ix_critical_alert_contacts_alert", "alert_id"),)

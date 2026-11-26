@@ -62,6 +62,12 @@ _BRACKETS = dict.fromkeys(map(ord, "()"), None)
 
 _UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.IGNORECASE)
 _GENERATED = re.compile(r"^(?:sr_[0-9a-f]{32}|kf_[0-9a-f]{12}|(?=[0-9a-f]*[a-f])[0-9a-f]{64,})$")
+#: Server-made actor handles: "<prefix>:<uuid>" (plan 04B round 2, data N-1). A UUID's digit groups look like an
+#: Aadhaar or a mobile number about 1.2 % of the time once a prefix stops the bare-UUID exemption, so these are exempt
+#: by provenance too — only where the SERVER builds the value (``allow_generated``); a caller who types one is scanned.
+GENERATED_HANDLE_PREFIXES = ("patient_link", "key", "membership")
+_HANDLE = re.compile(rf"^(?:{'|'.join(GENERATED_HANDLE_PREFIXES)}):"
+                     r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.IGNORECASE)
 
 _KEY_PARTS = ("phone", "mobile", "aadha", "abha", "email", "password", "passwd", "secret", "birth",
               "whatsapp", "msisdn", "patientid")
@@ -103,7 +109,7 @@ def looks_like_identifier(value: Any, *, allow_generated: bool = True) -> bool:
         value = str(value)
     if not isinstance(value, str):
         return False
-    if allow_generated and (_UUID.match(value) or _GENERATED.match(value)):
+    if allow_generated and (_UUID.match(value) or _GENERATED.match(value) or _HANDLE.match(value)):
         return False
     text = _normalise_text(value)
     return bool(

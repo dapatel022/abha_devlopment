@@ -35,9 +35,17 @@ QUESTION = "Add this report to your ABHA record?"
 
 
 async def latest(db: AsyncSession, order_id: uuid.UUID) -> AbhaAgreement | None:
+    """The order's decision: the row written LAST under the order lock (round 2, security N-4: ``seq`` — the answer
+    that commits last wins; ``recorded_at`` alone was the transaction START time)."""
     return (await db.execute(select(AbhaAgreement).where(AbhaAgreement.order_id == order_id)
-                             .order_by(AbhaAgreement.recorded_at.desc(), AbhaAgreement.id.desc()).limit(1))
-            ).scalar_one_or_none()
+                             .order_by(AbhaAgreement.seq.desc()).limit(1))).scalar_one_or_none()
+
+
+async def report_still_current(db: AsyncSession, report_id: uuid.UUID) -> bool:
+    """Round 2 (ruling D-3, spec m-4): only a CURRENT report is ever published — never a superseded or withdrawn one."""
+    row = (await db.execute(select(OrderReport.superseded_at, OrderReport.withdrawn_at).where(
+        OrderReport.id == report_id))).first()
+    return row is not None and row.superseded_at is None and row.withdrawn_at is None
 
 
 async def why_not(db: AsyncSession, order: Order) -> str | None:
@@ -136,4 +144,6 @@ async def publish_requested(session: AsyncSession | None, payload: dict) -> None
         return
     if session is not None and not await publishable(session, uuid.UUID(str(payload["order_id"]))):
         return          # the patient withdrew (latest answer is not AGREED): never published (round 1, I-1)
+    if session is not None and not await report_still_current(session, uuid.UUID(str(payload["report_id"]))):
+        return          # superseded or withdrawn since it was queued: never published (round 2, D-3)
     raise RuntimeError("ABDM publishing is not built yet (plan 06); switch ABDM_ENABLED off")

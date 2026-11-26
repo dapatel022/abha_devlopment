@@ -100,8 +100,13 @@ class S3Client:
         raise StorageError(response.status_code, match.group(1).decode() if match else "HTTP_ERROR")
 
     async def put(self, key: str, data: bytes, content_type: str = "application/octet-stream") -> None:
-        """Create only: ``If-None-Match: *`` makes the storage refuse (412) a PUT onto an existing key, so neither a bug
-        nor a stolen service key can replace a stored report (review round 1, M-3; the user cannot DELETE either)."""
+        """Create only: ``If-None-Match: *`` makes the storage refuse (412) a PUT onto an existing key, so a bug in this
+        service never replaces a stored report (review round 1, M-3). This is OUR client's promise only — the same
+        credential used elsewhere can PUT without the header (review round 2, security N-3). What protects the file then
+        is the BUCKET: ``docker/minio/init.sh`` turns on versioning (an overwrite keeps the original version; the service
+        user cannot read old versions, list or delete), and the envelope encryption is bound to the file's row, so a
+        replaced object is refused at download — never served altered. Hosting must keep versioning (or object lock)
+        on (KNOWN-BUGS NB-015)."""
         url, headers = self._signed("PUT", self._object_path(key), hashlib.sha256(data).hexdigest(),
                                     {"content-type": content_type, "if-none-match": "*"})
         try:

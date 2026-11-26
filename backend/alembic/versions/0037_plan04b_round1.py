@@ -60,7 +60,8 @@ def upgrade() -> None:
                           ["report_id", "order_id"], ["id", "order_id"], ondelete="RESTRICT")
 
     # ---- ABHA: the decision is the latest row; publish state is never stored on the append-only rows (security I-1)
-    op.drop_constraint("ck_abha_agreements_status", "abha_agreements")
+    # IF EXISTS (round 2, data N-3): a database that went down and up again must re-apply cleanly.
+    op.execute("ALTER TABLE abha_agreements DROP CONSTRAINT IF EXISTS ck_abha_agreements_status")
     op.drop_column("abha_agreements", "publish_status")
     op.execute("DROP TYPE IF EXISTS abha_publish_status")
 
@@ -152,6 +153,15 @@ def downgrade() -> None:
     op.execute("CREATE TYPE abha_publish_status AS ENUM ('WAITING_FOR_ABDM', 'NOT_REQUESTED')")
     op.add_column("abha_agreements", sa.Column("publish_status", postgresql.ENUM(name="abha_publish_status",
                                                                                  create_type=False), nullable=True))
+    # Round 2 (data N-3): back to 0036's shape exactly — filled from the decision, NOT NULL, with its CHECK. The
+    # append-only trigger forbids UPDATE, so it is paused for this one backfill (owner role, local/test only).
+    op.execute("ALTER TABLE abha_agreements DISABLE TRIGGER USER")
+    op.execute("UPDATE abha_agreements SET publish_status = CASE decision WHEN 'AGREED' THEN 'WAITING_FOR_ABDM' "
+               "ELSE 'NOT_REQUESTED' END::abha_publish_status")
+    op.execute("ALTER TABLE abha_agreements ENABLE TRIGGER USER")
+    op.alter_column("abha_agreements", "publish_status", nullable=False)
+    op.create_check_constraint("ck_abha_agreements_status", "abha_agreements",
+                               "(decision = 'AGREED') = (publish_status = 'WAITING_FOR_ABDM')")
     for name, table in (("fk_critical_alerts_report_order", "critical_alerts"),
                         ("fk_order_report_tests_report_order", "order_report_tests"),
                         ("fk_order_reports_file_order_lab", "order_reports")):

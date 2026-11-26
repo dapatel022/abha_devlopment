@@ -259,8 +259,11 @@ async def test_the_service_role_may_change_only_the_columns_that_change(client, 
         with pytest.raises(Exception, match="permission denied"):
             await db_session.execute(text(sql), params)
         await db_session.rollback()
-    # Allowed columns, one way only (trigger): a current test may stop being current, never come back; an
-    # acknowledgement is never erased.
+    # Allowed columns, one way only (trigger): a current test may stop being current — only once its report is
+    # superseded or withdrawn (round 2) — never come back; an acknowledgement is never erased.
+    await owner_conn.execute(text("UPDATE order_reports SET withdrawn_at = now(), withdrawal_reason = 'DUPLICATE', "
+                                  "withdrawn_by = 'x', withdrawn_by_actor_type = 'API_KEY' WHERE id = :r"),
+                             {"r": rep["id"]})
     await owner_conn.execute(text("UPDATE order_report_tests SET current = false WHERE report_id = :r"),
                              {"r": rep["id"]})
     with pytest.raises(Exception, match="only from true to false"):
@@ -282,8 +285,7 @@ async def test_a_pending_test_can_be_marked_not_performed_and_the_order_complete
     w, order_id = await at_sample(client, make_member_key, owner_conn, phone=phone)
     lab = H(w.near)
     url = f"/api/v1/lab/orders/{order_id}/tests/HBA1C/not-performed"
-    r = await client.post(url, json={"reason": "SAMPLE_UNSUITABLE"}, headers=lab)
-    assert r.status_code == 409 and r.json()["detail"]["code"] == "NOTHING_REPORTED"     # report something first
+    # (Round 2, ruling D-5: a test may be marked not performed before anything is reported — see round-2 tests.)
     await add_report(client, lab, order_id, ["CBC"])
     r = await client.post(f"/api/v1/lab/orders/{order_id}/tests/CBC/not-performed", json={"reason": "OTHER"},
                           headers=lab)
@@ -297,8 +299,7 @@ async def test_a_pending_test_can_be_marked_not_performed_and_the_order_complete
     assert out["tests_not_performed"] == [{"code": "HBA1C", "reason": "SAMPLE_UNSUITABLE", "note": "Haemolysed twice",
                                            "at": out["tests_not_performed"][0]["at"]}]
     assert await _attention(owner_conn, order_id) == "TEST_NOT_PERFORMED"               # the doctor is told
-    r = await add_report(client, lab, order_id, ["HBA1C"], expect=409)
-    assert r["detail"]["code"] == "TEST_NOT_PERFORMED"
+    # (Round 2, ruling D-4: the lab may still report HBA1C, which clears the mark — see the round-2 tests.)
     await add_report(client, lab, order_id, ["LIPID"])                                   # → COMPLETED
     assert (await _q(owner_conn, "SELECT status FROM orders WHERE id = :o", o=order_id)).status == "COMPLETED"
     results = (await client.get(f"/api/v1/orders/{order_id}/results", headers=H(w.clinic))).json()
@@ -341,7 +342,9 @@ async def test_the_patient_sees_only_current_reports_with_a_correction_line(clie
     assert out["reports"][0]["correction"]["note"] == "Unit typed wrong" and out["reports"][0]["correction"]["corrected_on"]
     # The clinic's alert workflow is never shown; a plain line instead.
     assert "critical_alerts" not in out and "escalate_due_at" not in str(out)
-    assert out["critical_notice"] == "Your doctor has been alerted about a result that needs attention."
+    # Round 2 (ruling D-2): nobody was alerted here (no doctor login, no software, no admin) — the plain notice.
+    assert out["critical_notice"].startswith("One result needs a doctor's attention soon. Please contact your doctor "
+                                             "today.") and out["critical_notice"].endswith("seek care now.")
     assert set(out["reports"][0]) >= {"id", "version", "tests", "critical", "values", "created_at", "correction"}
     r = await client.post(f"/api/v1/patient/order/results/{first['id']}/download-link", headers=patient)
     assert r.status_code == 404                                         # the superseded file is not the patient's
@@ -501,11 +504,12 @@ async def test_automatic_result_texts_are_capped_and_never_use_the_clinics_resen
     monkeypatch.setattr(get_settings(), "RESULT_TEXTS_PER_ORDER_PER_DAY", 2)
     phone = "+919812301071"
     w, order_id = await at_sample(client, make_member_key, owner_conn, phone=phone)
-    rep = await add_report(client, H(w.near), order_id, ["CBC", "HBA1C", "LIPID"])
-    for _ in range(4):
-        rep = await correct(client, H(w.near), order_id, rep["id"], tests=["CBC", "HBA1C", "LIPID"])
+    rep = await add_report(client, H(w.near), order_id, ["CBC"])
+    for _ in range(4):                       # corrections are always texted (round 2, ruling D-6) …
+        rep = await correct(client, H(w.near), order_id, rep["id"], tests=["CBC"])
+    await add_report(client, H(w.near), order_id, ["HBA1C"])                # … a further PARTIAL report is not
     texts = [t for t, _b in await messages_to(phone) if t.startswith("RESULT_")]
-    assert len(texts) == 2                                                 # the reports are stored; texts capped
+    assert texts == ["RESULT_READY"] + ["RESULT_CORRECTED"] * 4              # the reports are stored; partials capped
     r = await client.post(f"/api/v1/orders/{order_id}/resend-link", headers=key_headers(w.clinic))
     assert r.status_code == 202, r.text                                    # the clinic can still resend
 
