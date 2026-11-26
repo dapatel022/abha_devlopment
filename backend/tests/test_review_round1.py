@@ -249,6 +249,8 @@ APP_ROLE_ALLOWLIST = {
     "order_report_tests": {"SELECT", "INSERT"},    # column UPDATE: no longer current
     "result_values": {"SELECT", "INSERT"},
     "critical_alerts": {"SELECT", "INSERT"},       # column UPDATE: acknowledged / escalated
+    # Plan 05 (NB-017): column UPDATE only — the count, the summary stamp and key rotation's columns; never DELETE.
+    "phone_text_holds": {"SELECT", "INSERT"},
     "abha_agreements": {"SELECT", "INSERT"},
     "file_links": {"SELECT", "INSERT"},            # column UPDATE: uses counted
     "order_tests_not_performed": {"SELECT", "INSERT"},  # ruling O-1; column UPDATE: cleared once (D-4, trigger)

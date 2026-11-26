@@ -121,9 +121,15 @@ async def test_result_values_hold_one_value_and_are_never_rewritten(owner_conn):
 
 async def test_abha_agreements_are_append_only(owner_conn):
     order, _clinic, _doctor = await _bare_order(owner_conn, status="AWAITING_PATIENT_CHOICE")
+    # Plan 05: every row carries its channel's evidence (ck_abha_agreements_evidence) — an app's key + person here.
+    from app.auth.models import generate_api_key
+    _raw, prefix, digest = generate_api_key()
+    key = (await owner_conn.execute(text("INSERT INTO api_keys (role, name, key_prefix, key_hash) VALUES "
+                                         "('OPERATOR', 'k', :p, :h) RETURNING id"), {"p": prefix, "h": digest})
+           ).scalar_one()
     row = (await owner_conn.execute(text(
-        "INSERT INTO abha_agreements (order_id, decision, channel) "
-        "VALUES (:o, 'AGREED', 'PATIENT_LINK') RETURNING id, recorded_at"), {"o": order})).one()
+        "INSERT INTO abha_agreements (order_id, decision, channel, api_key_id, declared_actor) "
+        "VALUES (:o, 'AGREED', 'FAMILY_APP', :k, 'x') RETURNING id, recorded_at"), {"o": order, "k": key})).one()
     assert row.recorded_at is not None
     for statement in ("UPDATE abha_agreements SET decision = 'DECLINED' WHERE id = :a",
                       "DELETE FROM abha_agreements WHERE id = :a"):
