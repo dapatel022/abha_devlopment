@@ -97,11 +97,13 @@ class WithdrawIn(_In):
 
 
 class CorrectedMark(BaseModel):
-    """Round 2 (data N-2): this report repeated ``test``, and that test was corrected later — the value shown comes from
-    the correction; the PDF of this report still prints the old one."""
+    """Round 2 (data N-2), computed at read time since round 3 (E-4): this report repeated ``test``, and the report
+    that now holds it is another one (CORRECTED: the value shown comes from ``correction_report_id``) or none
+    (WITHDRAWN). The PDF of this report still prints the old value."""
     test: str
-    corrected_on: datetime
-    correction_report_id: uuid.UUID
+    corrected_on: datetime | None
+    correction_report_id: uuid.UUID | None
+    change: Literal["CORRECTED", "WITHDRAWN"] = "CORRECTED"
 
 
 class NotPerformedIn(_In):
@@ -153,8 +155,9 @@ class ReportOut(BaseModel):
     kind: ReportKind
     status: Literal["CURRENT", "SUPERSEDED", "WITHDRAWN"]
     tests: list[str]
-    file_id: uuid.UUID
-    size_bytes: int
+    #: Round 3 (E-2): null for the clinic side when the report is WITHDRAWN (a marker only).
+    file_id: uuid.UUID | None
+    size_bytes: int | None
     critical: bool
     critical_ticked: bool
     completes_order: bool
@@ -190,18 +193,29 @@ class ResultsOut(BaseModel):
     critical_alerts: list[CriticalAlertOut]
 
 
+CORRECTION_TEXT = {
+    "VALUE_ERROR": "A value was corrected.",
+    "TRANSCRIPTION_ERROR": "A typing error was corrected.",
+    "WRONG_REFERENCE_RANGE": "A reference range was corrected.",
+    "RETESTED": "A test was repeated and the result updated.",
+    "ADDED_INFORMATION": "Information was added to the report.",
+    "OTHER": "The report was corrected.",
+}
+
+
 class PatientCorrectionOut(BaseModel):
+    """Round 3 (ruling E-1): the patient never sees the lab's free text — a fixed sentence per reason code."""
     corrected_on: datetime
     reason: CorrectionReason | None
-    note: str | None
+    text: str
 
 
 class PatientReportOut(BaseModel):
+    """Round 3 (ruling E-1): no lab free text — no comment, no correction note, no value comment."""
     id: uuid.UUID
     version: int
     tests: list[str]
     critical: bool
-    comment: str | None
     created_at: datetime
     values: list[ValueOut]
     #: "corrected on <date>: <reason>" when this report replaced an earlier one (ruling O-2).

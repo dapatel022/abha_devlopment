@@ -61,7 +61,7 @@ async def _bare_order(owner_conn, status="AWAITING_PATIENT_CHOICE"):
 async def test_transition_table_matches_the_database_trigger(owner_conn):
     """Every (from, to) pair: the database refuses exactly what the Python table refuses (the trigger binds every
     writer, including a buggy one)."""
-    from app.orders.states import TRANSITIONS, OrderStatus
+    from app.orders.states import BACKWARD, TRANSITIONS, OrderStatus
     order, _clinic, _doctor = await _bare_order(owner_conn)
     lab = (await owner_conn.execute(text(
         "INSERT INTO members (kind, legal_name) VALUES ('LAB', 'Lab – TEST ONLY') RETURNING id"))).scalar_one()
@@ -81,7 +81,7 @@ async def test_transition_table_matches_the_database_trigger(owner_conn):
         await owner_conn.execute(text("UPDATE orders SET status = :s, code_digest = NULL WHERE id = :o"),
                                  {"s": before.value, "o": order})
         await owner_conn.execute(text("ALTER TABLE orders ENABLE TRIGGER trg_orders_status_guard"))
-        allowed = after in TRANSITIONS[before]
+        allowed = after in TRANSITIONS[before] and (before, after) not in BACKWARD   # round 3: backward = withdrawal
         try:
             await owner_conn.execute(text("UPDATE orders SET status = :s WHERE id = :o"),
                                      {"s": after.value, "o": order})
@@ -90,6 +90,16 @@ async def test_transition_table_matches_the_database_trigger(owner_conn):
             assert "order status" in str(exc.__cause__ or exc) or "23514" in repr(exc)
             refused = True
         assert refused != allowed, f"{before} -> {after}: python allows={allowed}, database refused={refused}"
+    # Plan 04B round 3 (data C-2): the backward moves pass only through a withdrawal (the transaction-local setting).
+    await owner_conn.execute(text("SELECT set_config('order_network.transition_via', 'WITHDRAWAL', false)"))
+    try:
+        for before, after in BACKWARD:
+            await owner_conn.execute(text("ALTER TABLE orders DISABLE TRIGGER trg_orders_status_guard"))
+            await owner_conn.execute(text("UPDATE orders SET status = :s WHERE id = :o"), {"s": before.value, "o": order})
+            await owner_conn.execute(text("ALTER TABLE orders ENABLE TRIGGER trg_orders_status_guard"))
+            await owner_conn.execute(text("UPDATE orders SET status = :s WHERE id = :o"), {"s": after.value, "o": order})
+    finally:
+        await owner_conn.execute(text("SELECT set_config('order_network.transition_via', '', false)"))
 
 
 async def test_order_events_are_append_only(owner_conn, db_session):

@@ -79,3 +79,14 @@ async def correct(client, headers, order_id, report_id, *, reason="VALUE_ERROR",
                           headers=headers)
     assert r.status_code == expect, r.text
     return r.json()
+
+
+async def move_alert_clock(owner_conn, sql: str, params: dict) -> None:
+    """Move an alert's timer columns into the PAST for a test (plan 04B round 3): the database lets "reached nobody"
+    and the failure clock only move forward, so the one-way trigger is paused for this owner-role statement."""
+    from sqlalchemy import text
+    await owner_conn.execute(text("ALTER TABLE critical_alerts DISABLE TRIGGER trg_critical_alerts_one_way"))
+    try:
+        await owner_conn.execute(text(sql), params)
+    finally:
+        await owner_conn.execute(text("ALTER TABLE critical_alerts ENABLE TRIGGER trg_critical_alerts_one_way"))

@@ -53,6 +53,7 @@ class MessageTemplate(enum.StrEnum):
     RESULT_NOT_PERFORMED = "RESULT_NOT_PERFORMED"              # D-5: none of the tests could be done
     CRITICAL_RESULT_DOCTOR_REMINDER = "CRITICAL_RESULT_DOCTOR_REMINDER"  # D-1: still not acknowledged, nobody else
     CRITICAL_UNREACHED_LAB = "CRITICAL_UNREACHED_LAB"          # D-1: "please phone the clinic"
+    RESULT_UPDATED = "RESULT_UPDATED"                          # E-5: merged follow-up, points to the earlier link
 
 
 class MessageStatus(enum.StrEnum):

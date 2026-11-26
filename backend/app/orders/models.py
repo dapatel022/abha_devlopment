@@ -210,6 +210,10 @@ class Order(Base):
     #: Plan 04B round 2 (ruling D-7): the order's event seq when the clinic side (doctor, staff, its key or EHR) last
     #: read the results or acknowledged — "corrected", "withdrawn" and "not performed" flags clear on review.
     results_reviewed_seq: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    #: Round 3 (E-5): the last completion/correction/withdrawal text, and when a merged follow-up is due (texts within
+    #: RESULT_TEXT_MERGE_MINUTES of the last one are folded into ONE later text that points to the current link).
+    result_texted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    result_text_due_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     #: Timer handling that failed for this order; skipped after TIMER_MAX_FAILURES (round 1, I7).
     timer_failures: Mapped[int] = mapped_column(SmallInteger, nullable=False, default=0, server_default=text("0"))
     #: When it last failed (round 2): a poisoned order is retried TIMER_RETRY_AFTER_MINUTES later, not never.
@@ -234,7 +238,7 @@ class Order(Base):
         CheckConstraint("choice_mode <> 'DOCTOR_PRESELECTED' OR (doctor_id IS NOT NULL "
                         "AND suggested_lab_member_id IS NOT NULL)", name="ck_orders_preselection"),
         CheckConstraint("status NOT IN ('SENT', 'ACCEPTED', 'SAMPLE_COLLECTED', 'IN_TESTING', 'REPORT_READY', "
-                        "'COMPLETED') OR (lab_member_id IS NOT NULL AND chosen_by IS NOT NULL "
+                        "'COMPLETED', 'CLOSED_NOT_PERFORMED') OR (lab_member_id IS NOT NULL AND chosen_by IS NOT NULL "
                         "AND current_send_id IS NOT NULL)", name="ck_orders_sent_has_lab"),
         CheckConstraint("code_digest IS NULL OR status = 'AWAITING_PATIENT_CHOICE'", name="ck_orders_code_live"),
         CheckConstraint(f"char_length(clinical_note) <= {NOTE_MAX}", name="ck_orders_note_length"),

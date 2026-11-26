@@ -75,9 +75,11 @@ def _session_invalid() -> ApiError:
 
 
 #: Orders a CHOICE link no longer opens (round 1): nothing left to choose.
-CLOSED = (OrderStatus.CANCELLED, OrderStatus.EXPIRED, OrderStatus.COMPLETED)
-#: Plan 04B: a RESULT link opens only an order with results.
-RESULT_STATES = (OrderStatus.REPORT_READY, OrderStatus.COMPLETED)
+CLOSED = (OrderStatus.CANCELLED, OrderStatus.EXPIRED, OrderStatus.COMPLETED, OrderStatus.CLOSED_NOT_PERFORMED)
+#: Plan 04B: a RESULT link opens an order with results — round 3 (spec m-N5): also one whose reports were all
+#: withdrawn (IN_TESTING; a RESULT link exists only once results were issued) or that closed with nothing performed.
+RESULT_STATES = (OrderStatus.REPORT_READY, OrderStatus.COMPLETED, OrderStatus.IN_TESTING,
+                 OrderStatus.CLOSED_NOT_PERFORMED)
 
 
 def link_opens():

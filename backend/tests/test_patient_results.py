@@ -111,7 +111,7 @@ async def test_abha_agreement_is_recorded_with_time_and_channel(client, make_mem
     patient = await open_order(client, phone)
     ask = (await client.get("/api/v1/patient/order/abha", headers=patient)).json()
     assert (ask["can_add"], ask["reason"], ask["question"], ask["decision"]) == (
-        True, None, "Add this report to your ABHA record?", None)
+        True, None, "Add the results of this order to your ABHA record?", None)
     r = await client.post("/api/v1/patient/order/abha", json={"agree": True}, headers=patient)
     assert r.status_code == 200, r.text
     got = r.json()

@@ -239,6 +239,8 @@ class CriticalAlertOut(BaseModel):
     #: Round 1 (spec I-4): how many people the escalation texted; true when it could reach nobody (phone the clinic).
     escalated_to: int = 0
     escalation_reached_nobody: bool = False
+    #: Round 3 (data m-2, spec m-N3): WITHDRAWN when its report was withdrawn — closed, never counted or escalated.
+    closed_reason: str | None = None
 
 
 class ResultsSummary(BaseModel):

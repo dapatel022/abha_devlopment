@@ -9,7 +9,7 @@ import uuid
 from sqlalchemy import text
 
 from tests.orders_helpers import B, body, count, key_headers, messages_to, place, staff_session, world
-from tests.results_helpers import H, add_report, at_sample, correct, values_for
+from tests.results_helpers import H, add_report, at_sample, correct, move_alert_clock, values_for
 from tests.test_people import make_user
 from tests.test_shortlist import doctor_session
 
@@ -190,8 +190,8 @@ async def test_the_escalation_timer_skips_locked_orders_and_survives_failures(cl
     assert tuple(row) == (0, "CRITICAL_RESULT", 2)
     assert (await _sweep())["escalated"] == 0                                # waits for the backoff after 2 failures
     monkeypatch.undo()
-    await owner_conn.execute(text("UPDATE critical_alerts SET escalation_failed_at = now() - interval '2 hours' "
-                                  "WHERE order_id = :o"), {"o": order_id})
+    await move_alert_clock(owner_conn, "UPDATE critical_alerts SET escalation_failed_at = now() - interval '2 hours' "
+                                  "WHERE order_id = :o", {"o": order_id})
     assert (await _sweep())["escalated"] == 1                                # retried on the backoff, never dropped
 
 

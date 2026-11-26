@@ -158,16 +158,34 @@ def result_overdue(lab: str) -> str:
             "if you have questions.")
 
 
-def result_withdrawn(lab: str) -> str:
-    """Round 2 (D-3): no link, no reason text (it may name another patient)."""
-    return (f"{lab} has withdrawn a lab report on your order that was issued in error. Your doctor has been told. "
-            "Please contact your clinic if you have questions.")
+def result_withdrawn(lab: str, *, has_doctor: bool = True) -> str:
+    """Round 2 (D-3): no link, no reason text (it may name another patient). Round 3 (spec m-N8): "your doctor" only
+    when the order has one (family orders, plan 05, use the R4B-15 wording)."""
+    if has_doctor:
+        return (f"{lab} has withdrawn a lab report on your order that was issued in error. Your doctor has been told. "
+                "Please contact your clinic if you have questions.")
+    return (f"{lab} has withdrawn a lab report on your order that was issued in error. Please contact {lab} or a "
+            "doctor if you have questions.")
 
 
-def result_not_performed(lab: str) -> str:
+def result_not_performed(lab: str, *, has_doctor: bool = True) -> str:
     """Round 2 (D-5): none of the tests could be done."""
-    return (f"{lab} could not perform the tests on your lab order. Your doctor has been told. Please contact your "
-            "doctor about what to do next.")
+    if has_doctor:
+        return (f"{lab} could not perform the tests on your lab order. Your doctor has been told. Please contact your "
+                "doctor about what to do next.")
+    return (f"{lab} could not perform the tests on your lab order. Please contact {lab} or a doctor about what to do "
+            "next.")
+
+
+def result_updated(lab: str) -> str:
+    """Round 3 (E-5): the merged follow-up — no new link (the earlier one still opens the current results)."""
+    return (f"Your lab results from {lab} have been updated. Open the link in our earlier message to see the latest "
+            "version.")
+
+
+def result_link(lab: str, url: str) -> str:
+    """Round 3 (spec m-N5): the clinic resends the link while no result is current (a report was withdrawn)."""
+    return f"Open this link to follow your lab order at {lab}: {url}"
 
 
 def critical_doctor_reminder(lab: str, clinic: str, url: str) -> str:

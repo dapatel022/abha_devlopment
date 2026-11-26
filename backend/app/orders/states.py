@@ -91,12 +91,38 @@ AFTER_SAMPLE = REPORTABLE | {S.COMPLETED, S.CLOSED_NOT_PERFORMED}
 PATIENT_MAY_CHOOSE = frozenset({S.AWAITING_PATIENT_CHOICE, S.AWAITING_PATIENT_CONFIRMATION, S.SENT})
 
 
-def check_transition(current: OrderStatus, target: OrderStatus, kind: str = "LAB") -> None:
-    """Against the table of the order's KIND (round 2): pharmacy/imaging get their own tables, never the lab's."""
+#: Plan 04B round 3 (data C-2): the moves BACK from results to testing exist only for a withdrawal (ruling D-3). Any
+#: other caller — e.g. a late "in testing" call from lab software — is refused, here and by the database trigger
+#: (which reads the transaction-local setting ``order_network.transition_via`` that ``service.transition`` sets).
+BACKWARD = frozenset({(S.REPORT_READY, S.IN_TESTING), (S.COMPLETED, S.IN_TESTING), (S.COMPLETED, S.REPORT_READY)})
+WITHDRAWAL = "WITHDRAWAL"
+
+#: Round 3: each lab action and the states it may START from (the from-state check every action must make).
+ACTION_FROM = {
+    "accept": frozenset({S.SENT}),
+    "decline": frozenset({S.SENT}),
+    "release": frozenset({S.ACCEPTED}),
+    "sample-collected": frozenset({S.ACCEPTED, S.REPORT_READY}),   # REPORT_READY: a new sample after a partial report
+    "in-testing": frozenset({S.SAMPLE_COLLECTED}),
+    "recollection-needed": frozenset({S.SAMPLE_COLLECTED, S.IN_TESTING, S.REPORT_READY}),
+    "not-performed": frozenset({S.SAMPLE_COLLECTED, S.IN_TESTING, S.REPORT_READY}),
+}
+
+
+def check_transition(current: OrderStatus, target: OrderStatus, kind: str = "LAB", *, via: str | None = None) -> None:
+    """Against the table of the order's KIND (round 2): pharmacy/imaging get their own tables, never the lab's.
+    Round 3: a BACKWARD move needs ``via=WITHDRAWAL``."""
     table = TRANSITIONS_BY_KIND[getattr(kind, "value", kind)]
-    if target not in table[OrderStatus(current)]:
+    current = OrderStatus(current)
+    if target not in table[current] or ((current, target) in BACKWARD and via != WITHDRAWAL):
         raise ApiError(409, "ORDER_STATE_CONFLICT",
-                       f"An order that is {OrderStatus(current).value} cannot become {target.value}", None)
+                       f"An order that is {current.value} cannot become {target.value}", None)
+
+
+def check_action(action: str, current: OrderStatus) -> None:
+    if OrderStatus(current) not in ACTION_FROM[action]:
+        raise ApiError(409, "ORDER_STATE_CONFLICT",
+                       f"'{action}' is not possible for an order that is {OrderStatus(current).value}", None)
 
 
 def trigger_sql(table: dict | None = None) -> str:
@@ -250,6 +276,7 @@ class Attention(enum.StrEnum):
     REPORT_CORRECTED = "REPORT_CORRECTED"  # the lab corrected a report: look at the new version
     TEST_NOT_PERFORMED = "TEST_NOT_PERFORMED"  # round 1 (O-1): a test could not be performed
     REPORT_WITHDRAWN = "REPORT_WITHDRAWN"      # round 2 (D-3): a report was withdrawn as entered in error
+    LATE_RESULT = "LATE_RESULT"                # round 3 (E-6): a result arrived after the order completed
 
 
 class ReleaseReason(enum.StrEnum):

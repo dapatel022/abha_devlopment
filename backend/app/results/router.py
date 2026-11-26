@@ -32,7 +32,7 @@ async def download_link(order_id: uuid.UUID, report_id: uuid.UUID, caller: Membe
     """A short-lived link to the report's PDF (``REPORT_LINK_TTL_SECONDS``), issued after the same visibility check as
     reading the order, and audited. Superseded reports stay downloadable (history)."""
     order = await orders.visible_order(db, caller, order_id)
-    report = await service.report_of(db, order.id, report_id)
+    report = await service.report_of(db, order.id, report_id, hide_withdrawn=True)   # ruling E-2
     url, expires = await service.issue_download_link(db, order, report, service.member_issuer(caller))
     return DownloadLink(url=url, expires_at=expires)
 
@@ -52,3 +52,21 @@ async def critical_alerts_needing_the_operator(caller: OperatorCaller, db: DbSes
     (``UNREACHED``) or keeps failing (``FAILING``). Order ids and times only; the operator phones the clinic or the
     lab, and never reads the order."""
     return {"items": await critical.operator_list(db)}
+
+
+@router.post("/orders/{order_id}/results/mark-reviewed")
+@write_roles("DOCTOR", "CLINIC_STAFF")
+async def mark_results_reviewed(order_id: uuid.UUID, caller: MemberCaller, db: DbSession):
+    """Ruling E-7 (round 3): a PERSON reviewed the results — "corrected", "withdrawn", "late result" and "not
+    performed" flags clear. A dashboard read does this by itself; an EHR (or the clinic's key) calls this route naming
+    the person (``X-Actor-Id``). Automatic API reads never clear flags. Audited."""
+    from app.audit.service import record_for
+    from app.errors import ApiError
+    order = await orders.visible_order(db, caller, order_id)
+    if caller.user_id is None and caller.actor_user_id is None:
+        raise ApiError(422, "ACTOR_REQUIRED", "Send X-Actor-Id naming the person who reviewed the results",
+                       "X-Actor-Id")
+    await service.mark_reviewed(db, order.id)
+    await record_for(db, caller, action="order.results_reviewed", subject_type="order", subject_id=order.id,
+                     member_id=caller.member_id, detail={"order_id": order.id})
+    return {"order_id": order.id, "reviewed": True}

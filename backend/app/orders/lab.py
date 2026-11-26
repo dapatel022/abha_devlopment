@@ -112,10 +112,12 @@ async def progress(db: AsyncSession, caller: Any, order_id: uuid.UUID, target: O
     """SAMPLE_COLLECTED / IN_TESTING: existing work — allowed to a suspended lab (R-01).
     Round 2 (ruling D-7): after a partial report a new sample was asked for (REPORT_READY stays, R4B-7); "sample
     collected" then records SAMPLE_RECOLLECTED without a status change — that is what answers the recollection flag."""
-    from app.orders.states import AFTER_SAMPLE, EventKind
+    from app.orders.states import AFTER_SAMPLE, EventKind, check_action
     from app.results.service import recompute_attention
     order, lab = await _locked(db, caller, order_id)
     actor = service.member_actor(caller)
+    # Round 3 (data C-2): the action's own from-states first — "in testing" never moves a reported order back.
+    check_action("sample-collected" if target == OrderStatus.SAMPLE_COLLECTED else "in-testing", order.status)
     if order.status == OrderStatus.REPORT_READY and target == OrderStatus.SAMPLE_COLLECTED:
         asked = (await db.execute(select(func.max(OrderEvent.seq)).where(
             OrderEvent.order_id == order.id, OrderEvent.kind == EventKind.RECOLLECTION_REQUESTED))).scalar_one()
@@ -195,7 +197,7 @@ async def recollection(db: AsyncSession, caller: Any, order_id: uuid.UUID, reaso
     if done >= get_settings().ORDER_MAX_RECOLLECTIONS:
         # Round 2: each one texts the patient; past the limit the lab reports, or the clinic and lab talk.
         raise ApiError(409, "RECOLLECTION_LIMIT_REACHED", "This order has had the most new samples allowed. Report "
-                       "what you can, or contact the clinic.", None)
+                       "what you can and mark the other tests not performed (they then close the order).", None)
     send = await service.current_send(db, order)
     send.recollection_reason = reason  # the latest; every one is also kept on its own event (round 2)
     send.recollection_note = note

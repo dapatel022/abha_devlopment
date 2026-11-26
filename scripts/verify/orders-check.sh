@@ -258,7 +258,13 @@ call POST /api/v1/orders "key:$APP_KEY" "$EHR_BODY" "Idempotency-Key: ehr-$RUN_I
 call POST /api/v1/orders "key:$APP_KEY" "$EHR_BODY"; expect 422
 [[ "$(field .detail.code)" == "IDEMPOTENCY_KEY_REQUIRED" ]] || fail "an order without Idempotency-Key"
 open_order "$P4" ORDER_LINK
-call GET "/api/v1/patient/order/labs?pincode=$PIN&limit=50" "patient:$PATIENT"; expect 200   # leftover test labs share the pincode (NB-011/012)
+# Leftover test labs share the pincode (NB-011/012/014): more than one page by now — read every page.
+ALL='[]'; OFF=0; TOTAL=1
+while (( OFF < TOTAL )); do
+  call GET "/api/v1/patient/order/labs?pincode=$PIN&limit=50&offset=$OFF" "patient:$PATIENT"; expect 200
+  ALL=$(jq -c --argjson a "$ALL" '$a + .items' <<<"$BODY"); TOTAL=$(field .total); OFF=$((OFF + 50))
+done
+BODY=$(jq -c --argjson a "$ALL" '.items = $a' <<<"$BODY")
 jq -e '[.items[] | has("doctor_shortlisted")] | any | not' <<<"$BODY" >/dev/null || fail "the patient's list carries doctor marks"
 jq -e --arg b "$LAB_B" '[.items[].lab_id] | index($b) != null' <<<"$BODY" >/dev/null || fail "lab B not listed"
 call POST /api/v1/patient/order/choose "patient:$PATIENT" "{\"lab_id\":\"$LAB_B\"}"; expect 200

@@ -206,6 +206,16 @@ async def _report_overdue(session, order: Order) -> None:
     await service.message_patient(session, order, MessageTemplate.RESULT_OVERDUE, lab=lab)
 
 
+async def _merged_result_text(session, order: Order) -> None:
+    """Round 3 (E-5): the ONE follow-up for result texts merged within the window — no new link (the earlier one opens
+    the current results)."""
+    order.result_text_due_at = None
+    order.result_texted_at = func.now()
+    await session.flush()
+    lab = await session.get(Member, order.lab_member_id) if order.lab_member_id else None
+    await service.message_patient(session, order, MessageTemplate.RESULT_UPDATED, lab=lab)
+
+
 async def sweep() -> dict[str, int]:
     s = get_settings()
     waiting = Order.status.in_(sorted(AWAITING))
@@ -235,6 +245,8 @@ async def sweep() -> dict[str, int]:
     report_overdue = await _each([Order.status.in_(sorted(REPORTABLE)), Order.stall_alerted_at.is_(None),
                                   waited_since <= _ago(s.ORDER_RESULT_STALL_AFTER_HOURS)],
                                  waited_since, _report_overdue)
+    result_texts = await _each([Order.result_text_due_at <= func.now()], Order.result_text_due_at,
+                               _merged_result_text)
     from app.messaging.service import redact_old_secret_bodies
     redacted = 0
     try:
@@ -243,7 +255,8 @@ async def sweep() -> dict[str, int]:
     except Exception as exc:
         logger.error("message redaction failed: %s", describe_exception(exc))
     result = {"expired": expired, "reminded": reminded, "returned": returned, "not_accepted": not_accepted,
-              "stalled": stalled, "escalated": escalated, "report_overdue": report_overdue, "redacted": redacted}
+              "stalled": stalled, "escalated": escalated, "report_overdue": report_overdue,
+              "result_texts": result_texts, "redacted": redacted}
     if any(result.values()):
         logger.info("order timers: %s", result)
     return result

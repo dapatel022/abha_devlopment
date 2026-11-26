@@ -216,8 +216,9 @@ class OrderReport(Base):
         CheckConstraint("(superseded_at IS NULL) = (superseded_by_report_id IS NULL)",
                         name="ck_order_reports_superseded"),
         CheckConstraint("critical OR NOT critical_ticked", name="ck_order_reports_critical"),
+        #: Round 3 (E-3): a superseded report may be withdrawn with its chain; who withdrew is required.
         CheckConstraint("(withdrawn_at IS NULL) = (withdrawal_reason IS NULL) AND (withdrawn_at IS NULL) = "
-                        "(withdrawn_by IS NULL) AND (withdrawn_at IS NULL OR superseded_at IS NULL)",
+                        "(withdrawn_by IS NULL) AND (withdrawn_at IS NULL) = (withdrawn_by_actor_type IS NULL)",
                         name="ck_order_reports_withdrawal"),
         Index("uq_order_reports_corrects", "corrects_report_id", unique=True,
               postgresql_where=text("corrects_report_id IS NOT NULL")),
@@ -409,7 +410,8 @@ class OrderTestNotPerformed(Base):
     __table_args__ = (
         ForeignKeyConstraint(["order_id", "test_id"], ["order_items.order_id", "order_items.test_id"],
                              name="fk_order_tests_not_performed_item", ondelete="RESTRICT"),
-        Index("uq_order_tests_not_performed_active", "order_id", "test_id", unique=True,
+        #: Round 3 (E-8): a mark belongs to the lab's send — one open mark per (order, send, test).
+        Index("uq_order_tests_not_performed_active", "order_id", "send_id", "test_id", unique=True,
               postgresql_where=text("cleared_at IS NULL")),
     )
 
@@ -422,6 +424,9 @@ class OrderReportRepeat(Base):
     report_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
     order_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
     test_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    #: Round 3 (E-4): the report that held the test when the repeat was checked — when the current holder is another
+    #: report (corrected, withdrawn, restored), the cumulative report is marked at read time.
+    matched_report_id: Mapped[uuid.UUID | None] = _fk("order_reports", nullable=True)
     created_at: Mapped[datetime] = _db_now()
 
     __table_args__ = (

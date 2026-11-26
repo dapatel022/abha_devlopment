@@ -136,7 +136,10 @@ async def test_a_reported_test_changes_only_by_a_correction(client, make_member_
     assert r["detail"]["code"] == "CORRECTION_REQUIRED"
 
 
-async def test_correction_supersedes_with_reason_and_tells_everyone(client, make_member_key, owner_conn):
+async def test_correction_supersedes_with_reason_and_tells_everyone(client, make_member_key, owner_conn,
+                                                                  monkeypatch):
+    from app.config import get_settings
+    monkeypatch.setattr(get_settings(), "RESULT_TEXT_MERGE_MINUTES", 0)   # round 3: merging is tested elsewhere
     phone = "+919812300431"
     w, order_id = await at_sample(client, make_member_key, owner_conn, phone=phone)
     first = await add_report(client, H(w.near), order_id, ["CBC", "HBA1C", "LIPID"])

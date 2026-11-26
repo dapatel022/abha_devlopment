@@ -189,6 +189,11 @@ class Settings(BaseSettings):
     #: Round 1 (security M-5): AUTOMATIC result texts (new report / correction) per order per 24 hours. Past it the
     #: report is stored and the doctor told as usual; the patient's link from the earlier text keeps working.
     RESULT_TEXTS_PER_ORDER_PER_DAY: int = 5
+    #: Round 3 (E-5): a lab's corrections + withdrawals per order per 24 hours; the next one gets 429.
+    REPORT_CHANGES_PER_ORDER_PER_DAY: int = 5
+    #: Round 3 (E-5): completion / correction / withdrawal texts within this many minutes of the last one are merged
+    #: into ONE later text that points to the current link.
+    RESULT_TEXT_MERGE_MINUTES: float = 10
     #: A patient's RESULT link lives this long (each opening still needs an OTP); the clinic can resend it.
     RESULT_LINK_TTL_HOURS: int = 720
     #: Design §4.2a: an unacknowledged critical result goes to the clinic's admins after this long.

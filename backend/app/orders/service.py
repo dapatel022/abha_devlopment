@@ -251,10 +251,14 @@ async def record_event(db: AsyncSession, order: Order, *, kind: EventKind, from_
 
 async def transition(db: AsyncSession, order: Order, target: OrderStatus, *, actor: OrderActor,
                      reason: EventReason | None = None, send_id: uuid.UUID | None = None,
-                     lab_id: uuid.UUID | None = None, **event_detail: Any) -> OrderEvent:
-    """THE status change (plan 04B's hook for REPORT_READY / COMPLETED). The order row must be locked."""
+                     lab_id: uuid.UUID | None = None, via: str | None = None, **event_detail: Any) -> OrderEvent:
+    """THE status change (plan 04B's hook for REPORT_READY / COMPLETED). The order row must be locked.
+    ``via``: round 3 — the backward moves (results → testing) are allowed only ``via=WITHDRAWAL``; the database trigger
+    checks the same through a transaction-local setting."""
+    from sqlalchemy import text as sql_text
     before = order.status
-    check_transition(before, target, order.order_kind or "LAB")
+    check_transition(before, target, order.order_kind or "LAB", via=via)
+    await db.execute(sql_text("SELECT set_config('order_network.transition_via', :v, true)"), {"v": via or ""})
     order.status = target
     order.attention = None                    # a new state answers the old flag; callers flag again after this
     order.reminded_at = None                  # timers start again in the new state
@@ -265,6 +269,8 @@ async def transition(db: AsyncSession, order: Order, target: OrderStatus, *, act
     if target != OrderStatus.AWAITING_PATIENT_CHOICE:
         order.code_digest = None              # a "decide later" code lives only while the patient decides
     await db.flush()
+    if via:
+        await db.execute(sql_text("SELECT set_config('order_network.transition_via', '', true)"))
     await db.refresh(order, attribute_names=["status_changed_at", "updated_at"])
     if lab_id is None and (target in AT_LAB or before in AT_LAB):
         lab_id = order.lab_member_id
@@ -370,14 +376,25 @@ async def message_patient(db: AsyncSession, order: Order, template: MessageTempl
     from app.orders.models import LinkPurpose
     from app.orders.patients import issue_link
     if template in (MessageTemplate.RESULT_READY, MessageTemplate.RESULT_CORRECTED, MessageTemplate.RESULT_OVERDUE,
-                    MessageTemplate.RESULT_WITHDRAWN, MessageTemplate.RESULT_NOT_PERFORMED):
+                    MessageTemplate.RESULT_WITHDRAWN, MessageTemplate.RESULT_NOT_PERFORMED,
+                    MessageTemplate.RESULT_UPDATED):
         lab_text = templates.lab_name(lab.legal_name if lab is not None else None)
+        has_doctor = order.doctor_id is not None
+        important = (template in (MessageTemplate.RESULT_CORRECTED, MessageTemplate.RESULT_WITHDRAWN)
+                     or (template == MessageTemplate.RESULT_READY and complete)) and not by_clinic
+        if important and await _merge_result_text(db, order):
+            return      # round 3 (E-5): folded into one later text; the current link keeps working
         if template == MessageTemplate.RESULT_OVERDUE:
             text = templates.result_overdue(lab_text)
         elif template == MessageTemplate.RESULT_WITHDRAWN:
-            text = templates.result_withdrawn(lab_text)
+            text = templates.result_withdrawn(lab_text, has_doctor=has_doctor)
         elif template == MessageTemplate.RESULT_NOT_PERFORMED:
-            text = templates.result_not_performed(lab_text)
+            text = templates.result_not_performed(lab_text, has_doctor=has_doctor)
+        elif template == MessageTemplate.RESULT_UPDATED:
+            text = templates.result_updated(lab_text)
+        elif by_clinic and order.status not in (OrderStatus.REPORT_READY, OrderStatus.COMPLETED):
+            url = await issue_link(db, order, LinkPurpose.RESULT, by_clinic=True)
+            text = templates.result_link(lab_text, url)       # round 3 (spec m-N5): nothing current to show yet
         else:
             # Ruling D-6 (round 2): completion and correction texts are ALWAYS sent; only PARTIAL-report texts are
             # throttled by the daily cap (the next text — partial or final — carries a new link anyway).
@@ -729,6 +746,25 @@ async def cancel(db: AsyncSession, order: Order, *, actor: OrderActor, reason: C
     return order
 
 
+async def _merge_result_text(db: AsyncSession, order: Order) -> bool:
+    """Ruling E-5 (round 3): completion, correction and withdrawal texts within RESULT_TEXT_MERGE_MINUTES of the last
+    one are not sent now: ONE follow-up (RESULT_UPDATED, pointing to the current link) is due when the window ends
+    (``timers``). Returns True when this text was merged; otherwise records that a text goes out now."""
+    minutes = get_settings().RESULT_TEXT_MERGE_MINUTES
+    recent = (await db.execute(select(Order.result_texted_at > func.now() - func.make_interval(
+        0, 0, 0, 0, 0, 0, minutes * 60)).where(Order.id == order.id))).scalar_one()
+    if recent:
+        if order.result_text_due_at is None:
+            order.result_text_due_at = (await db.execute(select(Order.result_texted_at + func.make_interval(
+                0, 0, 0, 0, 0, 0, minutes * 60)).where(Order.id == order.id))).scalar_one()
+        await db.flush()
+        return True
+    order.result_texted_at = func.now()
+    order.result_text_due_at = None
+    await db.flush()
+    return False
+
+
 def _counts_for_resend():
     """Links that use up the clinic's resend allowance: all except AUTOMATIC result links (round 1, M-5 — a busy lab's
     corrections must never stop the clinic resending)."""
@@ -754,10 +790,14 @@ async def resend_link(db: AsyncSession, caller: Any, order: Order, purpose: str 
     audited. A paused sender does not block a RESULT link (R-01: results continue). The order is locked."""
     from app.orders.models import LinkPurpose, PatientLink
     from app.orders.states import PATIENT_MAY_CHOOSE, WITH_RESULTS
-    wanted = LinkPurpose(purpose) if purpose else (LinkPurpose.RESULT if order.status in WITH_RESULTS
+    from app.results.models import OrderReport
+    had_reports = order.status == OrderStatus.IN_TESTING and (await db.execute(select(OrderReport.id).where(
+        OrderReport.order_id == order.id).limit(1))).first() is not None     # round 3 (spec m-N5): all withdrawn
+    result_states = WITH_RESULTS | ({OrderStatus.IN_TESTING} if had_reports else set())
+    wanted = LinkPurpose(purpose) if purpose else (LinkPurpose.RESULT if order.status in result_states
                                                   else LinkPurpose.CHOICE)
     if wanted == LinkPurpose.RESULT:
-        if order.status not in WITH_RESULTS:
+        if order.status not in result_states:
             raise ApiError(409, "ORDER_STATE_CONFLICT", "A result link is only for an order with results", None)
     else:
         if order.status not in PATIENT_MAY_CHOOSE:

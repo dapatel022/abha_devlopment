@@ -31,7 +31,8 @@ from app.orders.models import Order
 from app.results.models import AbhaAgreement, AbhaDecision, AgreementChannel, OrderReport, PublishStatus
 from app.results.schemas import AbhaOut
 
-QUESTION = "Add this report to your ABHA record?"
+#: Round 3 (spec m-N11): one answer covers every report of this order, later ones and corrections too.
+QUESTION = "Add the results of this order to your ABHA record?"
 
 
 async def latest(db: AsyncSession, order_id: uuid.UUID) -> AbhaAgreement | None:
@@ -116,7 +117,8 @@ async def record(db: AsyncSession, patient: Any, order: Order, agree: bool) -> A
                                   member_id=None, detail={"order_id": order.id, "decision": decision.value})
     if agree:
         current = list((await db.execute(select(OrderReport.id).where(
-            OrderReport.order_id == order.id, OrderReport.superseded_at.is_(None)).order_by(OrderReport.version))
+            OrderReport.order_id == order.id, OrderReport.superseded_at.is_(None),
+            OrderReport.withdrawn_at.is_(None)).order_by(OrderReport.version))   # round 3 (security M-1)
         ).scalars())
         await _queue(db, order, current)
     return await view(db, order)

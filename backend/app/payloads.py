@@ -430,11 +430,13 @@ register_event("lab.unavailable", LabUnavailableEvent)
 
 # =========================================================================== plan 04A: webhooks (what LEAVES the network)
 
-OrderStatusCode = Literal["AWAITING_PATIENT_CHOICE", "AWAITING_PATIENT_CONFIRMATION", "SENT", "ACCEPTED", "DECLINED",
-                          "SAMPLE_COLLECTED", "IN_TESTING", "REPORT_READY", "COMPLETED", "CANCELLED", "EXPIRED"]
-OrderReasonCode = Literal["LAB_DECLINED", "PATIENT_CHANGED_LAB", "LAB_UNAVAILABLE", "DECIDED_LATER",
-                          "CANCELLED_BY_SENDER", "CANCELLED_BY_PATIENT", "NO_CHOICE_IN_TIME", "NOT_ACCEPTED_IN_TIME",
-                          "LAB_RELEASED", "RECOLLECTION_NEEDED", "LAB_DID_NOT_RESPOND", "NO_REPORT_IN_TIME"]
+# Round 3 (data C-1): DERIVED from the one source of each list — a hand-written copy missed CLOSED_NOT_PERFORMED and
+# every EHR-connected order failed to close (500). tests/test_plan04b_round3.py enumerates every value.
+from app.orders.states import EventReason as _EventReason  # noqa: E402
+from app.orders.states import OrderStatus as _OrderStatus  # noqa: E402
+
+OrderStatusCode = Literal[tuple(s.value for s in _OrderStatus)]  # type: ignore[valid-type]
+OrderReasonCode = Literal[tuple(r.value for r in _EventReason)]  # type: ignore[valid-type]
 
 
 class WebhookOrderEvent(Payload):
@@ -510,6 +512,7 @@ class AbhaAgreementDetail(Payload):
 register_audit("report_file.uploaded", ReportFileUploadedDetail)
 register_audit("report.added", ReportAddedDetail)
 register_audit("order.results_viewed", OrderRefDetail)
+register_audit("order.results_reviewed", OrderRefDetail)   # round 3 (ruling E-7)
 register_audit("report.download_link_issued", ReportLinkDetail)
 register_audit("report.downloaded", ReportLinkDetail)
 register_audit("critical.acknowledged", CriticalAcknowledgedDetail)

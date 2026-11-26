@@ -150,8 +150,10 @@ async def acknowledge(db: AsyncSession, caller: Any, order_id: uuid.UUID) -> tup
         role = "API_KEY"
     await orders.lock_parties(db, order)
     order = await orders.lock_order(db, order.id)
+    from app.results.service import open_alert_conditions
+    # Round 3 (data m-2): a withdrawn report's alert is closed — never acknowledged or counted.
     open_alerts = list((await db.execute(select(CriticalAlert).where(
-        CriticalAlert.order_id == order.id, CriticalAlert.acknowledged_at.is_(None)).with_for_update())).scalars())
+        CriticalAlert.order_id == order.id, *open_alert_conditions()).with_for_update())).scalars())
     if not open_alerts:
         return 0, None
     await db.execute(update(CriticalAlert).where(CriticalAlert.id.in_([a.id for a in open_alerts])).values(
@@ -302,21 +304,24 @@ async def escalate(db: AsyncSession, order: Order) -> bool:
                                   to_status=order.status, actor=orders.SYSTEM_ACTOR, send_id=order.current_send_id,
                                   lab_id=order.lab_member_id, report_id=due[-1].report_id)
         return True
-    # ---- nobody besides the ordering doctor (ruling D-1)
-    kinds = [k for k, _u in done]
-    doctor_texts = kinds.count(ContactKind.DOCTOR) + kinds.count(ContactKind.DOCTOR_REMINDER)
-    if doctor_phone is not None and ContactKind.DOCTOR_REMINDER not in kinds and doctor_texts < MAX_DOCTOR_TEXTS:
-        async def remind():
-            await queue_message(db, template=MessageTemplate.CRITICAL_RESULT_DOCTOR_REMINDER, channel=Channel.SMS,
-                                destination=doctor_phone, body=templates.critical_doctor_reminder(
-                                    lab_text, _clinic_text(clinic), dashboard_url(order)))
-        await _text(db, due, ContactKind.DOCTOR_REMINDER, doctor.user_id, remind)
+    # ---- nobody besides the ordering doctor (ruling D-1) — bounded PER ALERT (round 3, data m-1)
     lab_phone = _clinic_contact_phone(lab)
-    if lab_phone is not None and ContactKind.LAB not in kinds:
-        async def tell_lab():
-            await queue_message(db, template=MessageTemplate.CRITICAL_UNREACHED_LAB, channel=Channel.SMS,
-                                destination=lab_phone, body=templates.critical_unreached_lab(_clinic_text(clinic)))
-        await _text(db, due, ContactKind.LAB, None, tell_lab)
+    for alert in due:
+        kinds = [k for k, _u in await _contacted(db, [alert.id])]
+        doctor_texts = kinds.count(ContactKind.DOCTOR) + kinds.count(ContactKind.DOCTOR_REMINDER)
+        if doctor_phone is not None and ContactKind.DOCTOR_REMINDER not in kinds and doctor_texts < MAX_DOCTOR_TEXTS:
+            async def remind():
+                await queue_message(db, template=MessageTemplate.CRITICAL_RESULT_DOCTOR_REMINDER,
+                                    channel=Channel.SMS, destination=doctor_phone,
+                                    body=templates.critical_doctor_reminder(lab_text, _clinic_text(clinic),
+                                                                            dashboard_url(order)))
+            await _text(db, [alert], ContactKind.DOCTOR_REMINDER, doctor.user_id, remind)
+        if lab_phone is not None and ContactKind.LAB not in kinds:
+            async def tell_lab():
+                await queue_message(db, template=MessageTemplate.CRITICAL_UNREACHED_LAB, channel=Channel.SMS,
+                                    destination=lab_phone,
+                                    body=templates.critical_unreached_lab(_clinic_text(clinic)))
+            await _text(db, [alert], ContactKind.LAB, None, tell_lab)
     first_time = [a for a in due if a.unreached_at is None]
     await db.execute(update(CriticalAlert).where(CriticalAlert.id.in_(ids)).values(unreached_at=func.now()))
     await recompute(db, order)

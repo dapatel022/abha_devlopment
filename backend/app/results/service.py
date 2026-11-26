@@ -36,6 +36,7 @@ from app.orders import service as orders
 from app.orders.models import Order, OrderEvent, OrderItem
 from app.orders.states import (
     REPORTABLE,
+    WITHDRAWAL,
     Attention,
     EventKind,
     EventReason,
@@ -205,10 +206,18 @@ async def current_coverage(db: AsyncSession, order_id: uuid.UUID) -> set[uuid.UU
         OrderReportTest.order_id == order_id, OrderReportTest.current.is_(True)))).scalars())
 
 
+def _marks_of_current_send(order_id: uuid.UUID) -> list:
+    """Round 3 (ruling E-8): a "not performed" mark belongs to the lab (send) that made it; a lab the order moves to
+    starts clean."""
+    return [OrderTestNotPerformed.order_id == order_id, OrderTestNotPerformed.cleared_at.is_(None),
+            OrderTestNotPerformed.send_id == select(Order.current_send_id).where(Order.id == order_id)
+            .scalar_subquery()]
+
+
 async def not_performed(db: AsyncSession, order_id: uuid.UUID) -> set[uuid.UUID]:
-    """Tests marked not performed and not since reported (ruling D-4 clears a mark)."""
+    """Tests marked not performed by the current lab and not since reported (ruling D-4 clears a mark)."""
     return set((await db.execute(select(OrderTestNotPerformed.test_id).where(
-        OrderTestNotPerformed.order_id == order_id, OrderTestNotPerformed.cleared_at.is_(None)))).scalars())
+        *_marks_of_current_send(order_id)))).scalars())
 
 
 async def _covered(db: AsyncSession, order_id: uuid.UUID, codes: list[str]) -> list[uuid.UUID]:
@@ -324,6 +333,7 @@ async def _write(db: AsyncSession, caller: Any, order: Order, file: ReportFile, 
                  clear_marks: set[uuid.UUID] = frozenset(), critical: bool | None = None) -> OrderReport:
     critical = (data.critical or any(v.data.flag in CRITICAL_FLAGS for v in values)) if critical is None else critical
     actor = orders.member_actor(caller)
+    holders = await current_holders(db, order.id) if repeated else {}
     report = OrderReport(order_id=order.id, send_id=order.current_send_id, lab_member_id=caller.member_id,
                          version=await _next_version(db, order.id), file_id=file.id, kind=kind,
                          corrects_report_id=corrects.id if corrects else None,
@@ -345,10 +355,11 @@ async def _write(db: AsyncSession, caller: Any, order: Order, file: ReportFile, 
     if clear_marks:
         # Ruling D-4: the test was marked not performed; this report clears the mark (once, by this report).
         await db.execute(update(OrderTestNotPerformed).where(
-            OrderTestNotPerformed.order_id == order.id, OrderTestNotPerformed.test_id.in_(clear_marks),
-            OrderTestNotPerformed.cleared_at.is_(None)).values(cleared_at=func.now(), cleared_by_report_id=report.id))
+            *_marks_of_current_send(order.id), OrderTestNotPerformed.test_id.in_(clear_marks))
+            .values(cleared_at=func.now(), cleared_by_report_id=report.id))
     db.add_all([OrderReportTest(report_id=report.id, order_id=order.id, test_id=t) for t in covered])
-    db.add_all([OrderReportRepeat(report_id=report.id, order_id=order.id, test_id=t) for t in repeated])
+    db.add_all([OrderReportRepeat(report_id=report.id, order_id=order.id, test_id=t,
+                                  matched_report_id=holders[t].id if t in holders else None) for t in repeated])
     await db.flush()
     db.add_all([ResultValue(report_id=report.id, covered_test_id=v.covered_test_id, test_id=v.test_id, position=i,
                             analyte=v.data.analyte, loinc_code=v.loinc_code, value_quantity=v.data.value_quantity,
@@ -388,37 +399,47 @@ def _restart_stall_clock(order: Order) -> None:
 
 #: The flags this module owns after the sample (ruling D-7). Others (04A's, before the sample) are left alone.
 RESULT_FLAGS = frozenset({Attention.CRITICAL_RESULT, Attention.REPORT_CORRECTED, Attention.REPORT_WITHDRAWN,
+                          Attention.LATE_RESULT,
                           Attention.TIMER_FAILED, Attention.REPORT_OVERDUE, Attention.RECOLLECTION_NEEDED,
                           Attention.TEST_NOT_PERFORMED})
 
 
 async def recompute_attention(db: AsyncSession, order: Order) -> None:
-    """Ruling D-7 (round 2): ONE attention slot, recomputed from the order's state — never cleared blindly.
-    Priority: CRITICAL (an open alert) → CORRECTED / WITHDRAWN (the later one; until the clinic reviews the results
-    or acknowledges) → TIMER_FAILED (while poisoned) → OVERDUE (stall alerted, status reportable) → RECOLLECTION (until
-    the new sample is collected) / NOT_PERFORMED (the later one; until reviewed, while a mark stands) → whatever
-    flag from before the sample was there (04A owns those) → none."""
+    """Ruling D-7, refined by E-6 / E-8 / data I-4 (round 3): ONE attention slot, recomputed from the order's state.
+    Priority: CRITICAL (an open alert) → CORRECTED / WITHDRAWN / LATE_RESULT (the latest; until a person reviews the
+    results or acknowledges) → TIMER_FAILED (while poisoned) → OVERDUE (stall alerted, status reportable) →
+    RECOLLECTION (until the new sample is collected, or the order completes or closes) / NOT_PERFORMED (until reviewed,
+    while a mark of the current lab stands) → whatever flag from before the sample was there (04A owns those) → none.
+    New-sample and not-performed events of an EARLIER lab's send never count (E-8); an unreviewed correction or
+    withdrawal by an earlier lab still does."""
     await db.flush()
-    await db.refresh(order, attribute_names=["stall_alerted_at", "timer_failures", "status", "results_reviewed_seq"])
+    await db.refresh(order, attribute_names=["stall_alerted_at", "timer_failures", "status", "results_reviewed_seq",
+                                             "current_send_id"])
     reviewed = order.results_reviewed_seq or 0
     if await has_open_alert(db, order.id):
         order.attention = Attention.CRITICAL_RESULT
         return
-    rows = (await db.execute(select(OrderEvent.kind, OrderEvent.reason, OrderEvent.to_status,
+    rows = (await db.execute(select(OrderEvent.kind, OrderEvent.reason, OrderEvent.to_status, OrderEvent.send_id,
                                     func.max(OrderEvent.seq)).where(OrderEvent.order_id == order.id)
-                             .group_by(OrderEvent.kind, OrderEvent.reason, OrderEvent.to_status))).all()
+                             .group_by(OrderEvent.kind, OrderEvent.reason, OrderEvent.to_status,
+                                       OrderEvent.send_id))).all()
     last: dict = {}
-    for kind, reason, to_status, seq in rows:
+    for kind, reason, to_status, send_id, seq in rows:
+        if send_id != order.current_send_id and kind not in (EventKind.REPORT_CORRECTED, EventKind.REPORT_WITHDRAWN):
+            continue        # E-8: new-sample and not-performed facts belong to the lab; unreviewed changes do not
         if kind == EventKind.RECOLLECTION_REQUESTED or reason == EventReason.RECOLLECTION_NEEDED:
             key = "RECOLLECTION"
         elif kind == EventKind.SAMPLE_RECOLLECTED or (kind == EventKind.STATUS_CHANGED
                                                       and to_status == OrderStatus.SAMPLE_COLLECTED):
             key = "SAMPLE"
+        elif kind == EventKind.NOT_PERFORMED_CLEARED and to_status == OrderStatus.COMPLETED:
+            key = "LATE"
         else:
             key = kind
         last[key] = max(last.get(key, 0), seq)
     reviewable = [(last[k], flag) for k, flag in ((EventKind.REPORT_CORRECTED, Attention.REPORT_CORRECTED),
-                                                  (EventKind.REPORT_WITHDRAWN, Attention.REPORT_WITHDRAWN))
+                                                  (EventKind.REPORT_WITHDRAWN, Attention.REPORT_WITHDRAWN),
+                                                  ("LATE", Attention.LATE_RESULT))
                   if last.get(k, 0) > reviewed]
     if reviewable:
         order.attention = max(reviewable)[1]
@@ -430,7 +451,8 @@ async def recompute_attention(db: AsyncSession, order: Order) -> None:
         order.attention = Attention.REPORT_OVERDUE
         return
     low = []
-    if last.get("RECOLLECTION", 0) > last.get("SAMPLE", 0):
+    finished = order.status in (OrderStatus.COMPLETED, OrderStatus.CLOSED_NOT_PERFORMED)
+    if last.get("RECOLLECTION", 0) > last.get("SAMPLE", 0) and not finished:
         low.append((last["RECOLLECTION"], Attention.RECOLLECTION_NEEDED))
     if last.get(EventKind.TEST_NOT_PERFORMED, 0) > reviewed and await not_performed(db, order.id):
         low.append((last[EventKind.TEST_NOT_PERFORMED], Attention.TEST_NOT_PERFORMED))
@@ -440,16 +462,24 @@ async def recompute_attention(db: AsyncSession, order: Order) -> None:
         order.attention = None
 
 
-async def mark_reviewed(db: AsyncSession, order_id: uuid.UUID) -> None:
-    """Ruling D-7: the clinic side read the results (or acknowledged): "corrected", "withdrawn" and "not performed"
-    flags are answered. Takes the order's row lock (the caller holds no other lock)."""
+async def mark_reviewed(db: AsyncSession, order_id: uuid.UUID) -> bool:
+    """Ruling D-7 / E-7: a PERSON reviewed the results (dashboard read, explicit mark-reviewed, acknowledgement):
+    "corrected", "withdrawn", "late result" and "not performed" flags are answered. Round 3 (security M-5, data m-7):
+    a read takes the order's row lock ONLY when something is left to answer; only orders after the sample (data m-4)."""
+    from app.orders.states import AFTER_SAMPLE
+    seen = (await db.execute(select(Order.results_reviewed_seq, Order.event_seq, Order.status).where(
+        Order.id == order_id))).one()
+    if (seen.results_reviewed_seq or 0) >= seen.event_seq or seen.status not in AFTER_SAMPLE:
+        return False
     order = await orders.lock_order(db, order_id)
-    await db.refresh(order, attribute_names=["event_seq"])
-    if (order.results_reviewed_seq or 0) < order.event_seq:
-        order.results_reviewed_seq = order.event_seq
-        await db.flush()
-        await recompute_attention(db, order)
-        await db.flush()
+    await db.refresh(order, attribute_names=["event_seq", "results_reviewed_seq"])
+    if (order.results_reviewed_seq or 0) >= order.event_seq:
+        return False
+    order.results_reviewed_seq = order.event_seq
+    await db.flush()
+    await recompute_attention(db, order)
+    await db.flush()
+    return True
 
 
 async def _after_report(db: AsyncSession, caller: Any, order: Order, lab: Member, report: OrderReport,
@@ -594,25 +624,65 @@ async def _report_for_change(db: AsyncSession, caller: Any, order: Order, report
     return old
 
 
+async def _changes_today(db: AsyncSession, order: Order, lab_id: uuid.UUID) -> None:
+    """Ruling E-5 (round 3): a lab's 6th correction or withdrawal on one order in one day is refused (each texts the
+    patient; a lab-software loop must not text without limit)."""
+    done = (await db.execute(select(func.count()).select_from(OrderEvent).where(
+        OrderEvent.order_id == order.id, OrderEvent.lab_member_id == lab_id,
+        OrderEvent.kind.in_([EventKind.REPORT_CORRECTED, EventKind.REPORT_WITHDRAWN]),
+        OrderEvent.created_at > func.now() - func.make_interval(0, 0, 0, 1)))).scalar_one()
+    if done >= get_settings().REPORT_CHANGES_PER_ORDER_PER_DAY:
+        raise ApiError(429, "TOO_MANY_CHANGES", "Too many corrections and withdrawals on this order today. Contact "
+                       "the clinic, or try again tomorrow.", None)
+
+
+async def current_holders(db: AsyncSession, order_id: uuid.UUID) -> dict[uuid.UUID, OrderReport]:
+    """Test id → the current report that holds it."""
+    return {test_id: report for test_id, report in (await db.execute(
+        select(OrderReportTest.test_id, OrderReport).join(OrderReport, OrderReport.id == OrderReportTest.report_id)
+        .where(OrderReportTest.order_id == order_id, OrderReportTest.current.is_(True)))).all()}
+
+
 async def correct_report(db: AsyncSession, caller: Any, order_id: uuid.UUID, report_id: uuid.UUID,
                          data: CorrectionIn) -> OrderReport:
+    """A corrected report replaces one current report: its own tests, a reason. Round 3 (data I-3, spec m-N7): a
+    correction of a CUMULATIVE report may also repeat the tests it printed that other reports hold — checked identical
+    like a report's repeats and recorded, so a later correction of those tests marks it."""
     orders.refuse_identifiers_in_text(data.comment, "comment")
     orders.refuse_identifiers_in_text(data.note, "note")
     order, lab = await _locked_at_lab(db, caller, order_id)
     if order.status not in (OrderStatus.REPORT_READY, OrderStatus.COMPLETED):
         raise ApiError(409, "ORDER_STATE_CONFLICT", "Only a reported order can have a corrected report", None)
     old = await _report_for_change(db, caller, order, report_id)
-    old_tests = list((await db.execute(select(OrderReportTest.test_id).where(OrderReportTest.report_id == old.id))
-                      ).scalars())
-    covered = await _covered(db, order.id, list(data.tests)) if data.tests else old_tests
-    if set(covered) != set(old_tests):
-        raise ApiError(422, "CORRECTION_MUST_COVER_SAME_TESTS", f"A corrected report covers the same tests as report "
-                       f"v{old.version}", "tests")
+    await _changes_today(db, order, lab.id)
+    items = await _items(db, order.id)
+    code_of = dict(items)
+    old_tests = [t for t, _c in items if t in set((await db.execute(select(OrderReportTest.test_id).where(
+        OrderReportTest.report_id == old.id))).scalars())]
+    requested = await _covered(db, order.id, list(data.tests)) if data.tests else old_tests
+    holders = await current_holders(db, order.id)
+    missing = [t for t in old_tests if t not in requested]
+    extra = [t for t in requested if t not in old_tests]
+    elsewhere = [t for t in extra if t in holders and holders[t].id != old.id]
+    if missing or set(extra) - set(elsewhere):
+        held = ", ".join(f"{code_of[t]} is in report v{holders[t].version}" for t in elsewhere) or ""
+        unreported = [code_of[t] for t in extra if t not in elsewhere]
+        parts = [f"A corrected report covers the tests of report v{old.version} "
+                 f"({', '.join(code_of[t] for t in old_tests)})"]
+        if missing:
+            parts.append(f"{', '.join(code_of[t] for t in missing)} is missing")
+        if unreported:
+            parts.append(f"{', '.join(unreported)} is not reported on this order")
+        if held:
+            parts.append(f"({held}: a repeat of it must match that report; to change it, correct that report)")
+        raise ApiError(422, "CORRECTION_MUST_COVER_SAME_TESTS", "; ".join(parts), "tests")
     file = await _claim_file(db, caller, order, data.file_id)
-    values = await _values(db, caller, data.values, covered)
-    report = await _write(db, caller, order, file, covered=covered, values=values, data=data,
+    values = await _values(db, caller, data.values, requested, required=old_tests)
+    await _check_repeats(db, order, elsewhere, values)
+    values = [v for v in values if v.covered_test_id not in set(elsewhere)]
+    report = await _write(db, caller, order, file, covered=old_tests, values=values, data=data,
                           kind=ReportKind.CORRECTION, completes=old.completes_order or
-                          order.status == OrderStatus.COMPLETED, corrects=old)
+                          order.status == OrderStatus.COMPLETED, corrects=old, repeated=elsewhere)
     await orders.record_event(db, order, kind=EventKind.REPORT_CORRECTED, from_status=order.status,
                               to_status=order.status, actor=orders.member_actor(caller),
                               send_id=order.current_send_id, lab_id=lab.id, report_id=report.id)
@@ -620,33 +690,75 @@ async def correct_report(db: AsyncSession, caller: Any, order_id: uuid.UUID, rep
     return report
 
 
+CHAIN_REASONS = frozenset({"WRONG_PATIENT", "WRONG_ORDER"})
+
+
 async def withdraw_report(db: AsyncSession, caller: Any, order_id: uuid.UUID, report_id: uuid.UUID, reason: Any,
                           note: str | None) -> Order:
-    """Ruling D-3 (round 2): "withdraw — entered in error". The report stays in the history for the clinic and the lab
-    (WITHDRAWN, with the reason), its tests go back to pending, the patient never sees it again and it is never
-    published to ABHA; the doctor and the sender get REPORT_WITHDRAWN. With no current report left the order goes back
-    to IN_TESTING; a completed order with tests pending again goes back to REPORT_READY (the transition table). Usage
-    stays the FIRST completion (``completed_orders``)."""
+    """Ruling D-3, extended by E-3 / E-4 (round 3): "withdraw — entered in error".
+    - WRONG_PATIENT / WRONG_ORDER: the whole correction CHAIN (this report and every report it superseded) is withdrawn;
+      their alerts close (R4B-31); its tests go back to pending.
+    - WRONG_FILE / DUPLICATE / OTHER on a CORRECTION: only the correction is withdrawn and the version it replaced is
+      CURRENT again (its alert, if any, stays for the doctor to acknowledge). On an original: its tests go to pending.
+    - Refused (409) while a test that would go back to pending is repeated in another current cumulative report: that
+      report prints the value — correct or withdraw it first.
+    Withdrawn reports stay in the history: the lab sees them whole, the clinic only a marker (E-2), the patient nothing.
+    The status follows the coverage (back to IN_TESTING / REPORT_READY only through ``via=WITHDRAWAL``); usage stays the
+    first completion (``completed_orders``)."""
     orders.refuse_identifiers_in_text(note, "note")
     order, lab = await _locked_at_lab(db, caller, order_id)
     if order.status not in (OrderStatus.REPORT_READY, OrderStatus.COMPLETED):
         raise ApiError(409, "ORDER_STATE_CONFLICT", "Only a reported order can have a report withdrawn", None)
     report = await _report_for_change(db, caller, order, report_id)
-    report.withdrawn_at = func.now()
-    report.withdrawal_reason = reason
-    report.withdrawal_note = note
-    report.withdrawn_by_actor_type = caller.actor_type
-    report.withdrawn_by = actor_handle(caller)
+    await _changes_today(db, order, lab.id)
+    chain = [report]
+    while chain[-1].corrects_report_id is not None:
+        chain.append((await db.execute(select(OrderReport).where(OrderReport.id == chain[-1].corrects_report_id)
+                                       .with_for_update())).scalar_one())
+    whole_chain = getattr(reason, "value", reason) in CHAIN_REASONS
+    restore = chain[1] if (not whole_chain and len(chain) > 1) else None
+    to_withdraw = chain if whole_chain else [report]
+    own_tests = list((await db.execute(select(OrderReportTest.test_id).where(
+        OrderReportTest.report_id == report.id, OrderReportTest.current.is_(True)))).scalars())
+    going_pending = [] if restore is not None else own_tests
+    if going_pending:
+        blocker = (await db.execute(
+            select(OrderReport.version, CatalogueTest.code)
+            .join(OrderReportRepeat, OrderReportRepeat.report_id == OrderReport.id)
+            .join(CatalogueTest, CatalogueTest.id == OrderReportRepeat.test_id)
+            .where(OrderReport.order_id == order.id, OrderReport.superseded_at.is_(None),
+                   OrderReport.withdrawn_at.is_(None), OrderReport.id.not_in([r.id for r in to_withdraw]),
+                   OrderReportRepeat.test_id.in_(going_pending)).order_by(OrderReport.version).limit(1))).first()
+        if blocker is not None:
+            raise ApiError(409, "REPEATED_BY_CURRENT_REPORT", f"{blocker.code} is also printed in report "
+                           f"v{blocker.version}. Correct or withdraw report v{blocker.version} first.", None)
+    for r in to_withdraw:
+        r.withdrawn_at = func.now()
+        r.withdrawal_reason = reason
+        r.withdrawal_note = note
+        r.withdrawn_by_actor_type = caller.actor_type
+        r.withdrawn_by = actor_handle(caller)
     await db.flush()
     await db.execute(update(OrderReportTest).where(OrderReportTest.report_id == report.id).values(current=False))
     await db.flush()
-    await record_for(db, caller, action="report.withdrawn", subject_type="order", subject_id=order.id,
-                     member_id=caller.member_id,
-                     detail={"order_id": order.id, "report_id": report.id, "reason": reason.value})
+    if restore is not None:
+        restore.superseded_at = None
+        restore.superseded_by_report_id = None
+        await db.flush()
+        await db.execute(update(OrderReportTest).where(OrderReportTest.report_id == restore.id).values(current=True))
+        await db.flush()
+    for r in to_withdraw:
+        await record_for(db, caller, action="report.withdrawn", subject_type="order", subject_id=order.id,
+                         member_id=caller.member_id,
+                         detail={"order_id": order.id, "report_id": r.id, "reason": getattr(reason, "value", reason)})
     actor = orders.member_actor(caller)
-    target = OrderStatus.REPORT_READY if await current_coverage(db, order.id) else OrderStatus.IN_TESTING
+    current = await current_coverage(db, order.id)
+    done = (current | await not_performed(db, order.id)) == {t for t, _c in await _items(db, order.id)}
+    target = OrderStatus.IN_TESTING if not current else (
+        OrderStatus.COMPLETED if done and order.status == OrderStatus.COMPLETED else OrderStatus.REPORT_READY)
     if order.status != target:
-        await orders.transition(db, order, target, actor=actor, lab_id=lab.id, report_id=report.id)
+        await orders.transition(db, order, target, actor=actor, lab_id=lab.id, report_id=report.id,
+                                via=WITHDRAWAL)
     else:
         _restart_stall_clock(order)
     await orders.record_event(db, order, kind=EventKind.REPORT_WITHDRAWN, from_status=order.status,
@@ -665,7 +777,9 @@ def _num(value) -> str | None:
     return None if value is None else format(value, "f")
 
 
-async def report_outs(db: AsyncSession, order_id: uuid.UUID) -> list[ReportOut]:
+async def report_outs(db: AsyncSession, order_id: uuid.UUID, *, for_lab: bool = True) -> list[ReportOut]:
+    """``for_lab``: the lab (and internal callers) see every report whole. Round 3 (ruling E-2): for the CLINIC side a
+    WITHDRAWN report is a marker only — version, tests, date, reason code — no values, file, comment or notes."""
     reports = list((await db.execute(select(OrderReport).where(OrderReport.order_id == order_id)
                                      .order_by(OrderReport.version))).scalars())
     if not reports:
@@ -694,44 +808,50 @@ async def report_outs(db: AsyncSession, order_id: uuid.UUID) -> list[ReportOut]:
     names = dict((await db.execute(select(Member.id, Member.legal_name).where(
         Member.id.in_({r.lab_member_id for r in reports})))).all())
     repeats: dict = {i: [] for i in ids}
+    matched = {(r.report_id, r.test_id): r.matched_report_id for r in (await db.execute(
+        select(OrderReportRepeat.report_id, OrderReportRepeat.test_id, OrderReportRepeat.matched_report_id).where(
+            OrderReportRepeat.report_id.in_(ids)))).all()}
     for report_id, test_id, code in (await db.execute(
             select(OrderReportRepeat.report_id, OrderReportRepeat.test_id, CatalogueTest.code)
             .join(CatalogueTest, CatalogueTest.id == OrderReportRepeat.test_id)
             .join(OrderItem, (OrderItem.order_id == OrderReportRepeat.order_id)
                   & (OrderItem.test_id == OrderReportRepeat.test_id))
             .where(OrderReportRepeat.report_id.in_(ids)).order_by(OrderItem.position))).all():
-        repeats[report_id].append((test_id, code))
-    # Round 2 (data N-2): corrections of a test, newest version first (withdrawn ones never count).
-    corrections: dict = {}
-    by_id = {r.id: r for r in reports}
-    for report_id, test_id in (await db.execute(select(OrderReportTest.report_id, OrderReportTest.test_id).where(
-            OrderReportTest.report_id.in_([r.id for r in reports if r.kind == ReportKind.CORRECTION
-                                           and r.withdrawn_at is None])))).all():
-        corrections.setdefault(test_id, []).append(by_id[report_id])
+        repeats[report_id].append((test_id, code, matched.get((report_id, test_id))))
+    # Round 3 (ruling E-4, data I-3): the mark is COMPUTED AT READ TIME — a repeated test whose current holder is no
+    # longer the report the repeat was checked against (corrected, withdrawn, or restored) marks the cumulative report.
+    holders = await current_holders(db, order_id)
 
     def marks(r: OrderReport) -> list[CorrectedMark]:
         out = []
-        for test_id, code in repeats[r.id]:
-            later = [c for c in corrections.get(test_id, []) if c.version > r.version]
-            if later:
-                newest = max(later, key=lambda c: c.version)
-                out.append(CorrectedMark(test=code, corrected_on=newest.created_at, correction_report_id=newest.id))
+        for test_id, code, was in repeats[r.id]:
+            holder = holders.get(test_id)
+            if holder is None:
+                out.append(CorrectedMark(test=code, corrected_on=None, correction_report_id=None, change="WITHDRAWN"))
+            elif (holder.id != was) if was is not None else holder.version > r.version:
+                out.append(CorrectedMark(test=code, corrected_on=holder.created_at, correction_report_id=holder.id,
+                                         change="CORRECTED"))
         return out
 
     def status(r: OrderReport) -> str:
         return "WITHDRAWN" if r.withdrawn_at is not None else "SUPERSEDED" if r.superseded_at is not None \
             else "CURRENT"
     from app.orders.schemas import LabRef
-    return [ReportOut(id=r.id, version=r.version, kind=r.kind, status=status(r), tests=tests[r.id],
-                      file_id=r.file_id, size_bytes=sizes[r.file_id], critical=r.critical,
-                      critical_ticked=r.critical_ticked, completes_order=r.completes_order, comment=r.comment,
-                      corrects_report_id=r.corrects_report_id, correction_reason=r.correction_reason,
-                      correction_note=r.correction_note, superseded_at=r.superseded_at,
-                      superseded_by_report_id=r.superseded_by_report_id,
-                      lab=LabRef(id=r.lab_member_id, name=names.get(r.lab_member_id, "")), created_at=r.created_at,
-                      values=values[r.id], repeated_tests=[c for _t, c in repeats[r.id]],
-                      corrected_later=marks(r) if status(r) == "CURRENT" else [], withdrawn_at=r.withdrawn_at,
-                      withdrawal_reason=r.withdrawal_reason, withdrawal_note=r.withdrawal_note) for r in reports]
+    out = []
+    for r in reports:
+        masked = not for_lab and r.withdrawn_at is not None
+        out.append(ReportOut(
+            id=r.id, version=r.version, kind=r.kind, status=status(r), tests=tests[r.id],
+            file_id=None if masked else r.file_id, size_bytes=None if masked else sizes[r.file_id],
+            critical=r.critical, critical_ticked=r.critical_ticked, completes_order=r.completes_order,
+            comment=None if masked else r.comment, corrects_report_id=r.corrects_report_id,
+            correction_reason=r.correction_reason, correction_note=None if masked else r.correction_note,
+            superseded_at=r.superseded_at, superseded_by_report_id=r.superseded_by_report_id,
+            lab=LabRef(id=r.lab_member_id, name=names.get(r.lab_member_id, "")), created_at=r.created_at,
+            values=[] if masked else values[r.id], repeated_tests=[c for _t, c, _m in repeats[r.id]],
+            corrected_later=marks(r) if status(r) == "CURRENT" else [], withdrawn_at=r.withdrawn_at,
+            withdrawal_reason=r.withdrawal_reason, withdrawal_note=None if masked else r.withdrawal_note))
+    return out
 
 
 async def coverage_codes(db: AsyncSession, order_id: uuid.UUID) -> tuple[list[str], list[str]]:
@@ -747,39 +867,45 @@ async def not_performed_out(db: AsyncSession, order_id: uuid.UUID) -> list[NotPe
     return [NotPerformedOut(code=code, reason=row.reason, note=row.note, at=row.created_at) for row, code in (
         await db.execute(select(OrderTestNotPerformed, CatalogueTest.code)
                          .join(CatalogueTest, CatalogueTest.id == OrderTestNotPerformed.test_id)
-                         .where(OrderTestNotPerformed.order_id == order_id,
-                                OrderTestNotPerformed.cleared_at.is_(None))
+                         .where(*_marks_of_current_send(order_id))
                          .order_by(OrderTestNotPerformed.created_at))).all()]
 
 
-def alert_out(a: CriticalAlert) -> CriticalAlertOut:
+def alert_out(a: CriticalAlert, withdrawn: bool = False) -> CriticalAlertOut:
+    open_ = a.acknowledged_at is None and not withdrawn
     return CriticalAlertOut(id=a.id, report_id=a.report_id, raised_at=a.raised_at, escalate_due_at=a.escalate_due_at,
                             escalated_at=a.escalated_at, acknowledged_at=a.acknowledged_at,
                             acknowledged_role=a.acknowledged_role, escalated_to=a.escalated_to,
                             escalation_reached_nobody=a.unreached_at is not None and a.escalated_at is None
-                            and a.acknowledged_at is None)
+                            and open_, closed_reason="WITHDRAWN" if withdrawn else None)
 
 
-async def alerts_of(db: AsyncSession, order_id: uuid.UUID) -> list[CriticalAlert]:
-    return list((await db.execute(select(CriticalAlert).where(CriticalAlert.order_id == order_id)
-                                  .order_by(CriticalAlert.raised_at, CriticalAlert.id))).scalars())
+async def alerts_of(db: AsyncSession, order_id: uuid.UUID) -> list[tuple[CriticalAlert, bool]]:
+    """Every alert of the order with whether its report was withdrawn (round 3: closed)."""
+    return [(a, w) for a, w in (await db.execute(
+        select(CriticalAlert, OrderReport.withdrawn_at.is_not(None)).join(
+            OrderReport, OrderReport.id == CriticalAlert.report_id).where(CriticalAlert.order_id == order_id)
+        .order_by(CriticalAlert.raised_at, CriticalAlert.id))).all()]
 
 
 async def latest_alert(db: AsyncSession, order_id: uuid.UUID) -> CriticalAlertOut | None:
-    """The newest alert, but an UNACKNOWLEDGED one first (the lab must see "not yet acknowledged")."""
+    """The newest alert, but an OPEN one first (the lab must see "not yet acknowledged"); a withdrawn report's alert is
+    shown closed (round 3, data m-2)."""
     alerts = await alerts_of(db, order_id)
     if not alerts:
         return None
-    open_ = [a for a in alerts if a.acknowledged_at is None]
-    return alert_out((open_ or alerts)[-1])
+    open_ = [(a, w) for a, w in alerts if a.acknowledged_at is None and not w]
+    a, w = (open_ or alerts)[-1]
+    return alert_out(a, w)
 
 
-async def results_out(db: AsyncSession, order: Order) -> ResultsOut:
+async def results_out(db: AsyncSession, order: Order, *, for_lab: bool = False) -> ResultsOut:
     reported, pending = await coverage_codes(db, order.id)
     return ResultsOut(order_id=order.id, status=order.status, tests_reported=reported, tests_pending=pending,
                       tests_not_performed=await not_performed_out(db, order.id),
-                      complete=order.status == OrderStatus.COMPLETED, reports=await report_outs(db, order.id),
-                      critical_alerts=[alert_out(a) for a in await alerts_of(db, order.id)])
+                      complete=order.status == OrderStatus.COMPLETED,
+                      reports=await report_outs(db, order.id, for_lab=for_lab),
+                      critical_alerts=[alert_out(a, w) for a, w in await alerts_of(db, order.id)])
 
 
 SEEK_CARE = "If you feel unwell, seek care now."
@@ -818,10 +944,14 @@ async def patient_results_out(db: AsyncSession, order: Order) -> PatientResultsO
     critical; never superseded files, never the clinic's alert timeline."""
     reported, pending = await coverage_codes(db, order.id)
     current = [r for r in await report_outs(db, order.id) if r.status == "CURRENT"]
+    from app.results.schemas import CORRECTION_TEXT
     reports = [PatientReportOut(
-        id=r.id, version=r.version, tests=r.tests, critical=r.critical, comment=r.comment, created_at=r.created_at,
-        values=r.values, correction=PatientCorrectionOut(corrected_on=r.created_at, reason=r.correction_reason,
-                                                         note=r.correction_note)
+        id=r.id, version=r.version, tests=r.tests, critical=r.critical, created_at=r.created_at,
+        values=[v.model_copy(update={"comment": None}) for v in r.values],      # E-1: no lab free text
+        correction=PatientCorrectionOut(corrected_on=r.created_at, reason=r.correction_reason,
+                                        text=CORRECTION_TEXT.get(getattr(r.correction_reason, "value",
+                                                                         r.correction_reason) or "OTHER",
+                                                                 CORRECTION_TEXT["OTHER"]))
         if r.corrects_report_id is not None else None, corrected_later=r.corrected_later) for r in current]
     notice = None
     if any(r.critical for r in current) or await has_open_alert(db, order.id):
@@ -855,16 +985,20 @@ async def record_results_view(db: AsyncSession, caller: Any, order: Order) -> No
         actor_key_id=caller.key_id, actor_type=caller.actor_type, actor_user_id=caller.actor_user_id,
         action="order.results_viewed", subject_type="order", subject_id=str(order.id), member_id=caller.member_id,
         detail={"order_id": order.id})
-    if caller.member_id is not None and caller.member_id != order.lab_member_id:
+    # Ruling E-7 (round 3): only a PERSON on the clinic side (a dashboard session) answers the flags by reading; an
+    # automatic API read never does (the EHR calls mark-reviewed naming the person).
+    if caller.user_id is not None and caller.member_id is not None and caller.member_id != order.lab_member_id:
         await mark_reviewed(db, order.id)
 
 
-async def report_of(db: AsyncSession, order_id: uuid.UUID, report_id: uuid.UUID, *, current_only: bool = False
-                    ) -> OrderReport:
-    """``current_only``: the patient never gets a superseded file (ruling O-2)."""
+async def report_of(db: AsyncSession, order_id: uuid.UUID, report_id: uuid.UUID, *, current_only: bool = False,
+                    hide_withdrawn: bool = False) -> OrderReport:
+    """``current_only``: the patient never gets a superseded file (ruling O-2). ``hide_withdrawn``: the clinic side
+    never gets a withdrawn report's file (ruling E-2)."""
     report = (await db.execute(select(OrderReport).where(OrderReport.id == report_id,
                                                          OrderReport.order_id == order_id))).scalar_one_or_none()
-    if report is None or (current_only and (report.superseded_at is not None or report.withdrawn_at is not None)):
+    if report is None or (current_only and (report.superseded_at is not None or report.withdrawn_at is not None)) \
+            or (hide_withdrawn and report.withdrawn_at is not None):
         raise ApiError(404, "REPORT_NOT_FOUND", "No report with this id on this order", "report_id")
     return report
 
@@ -993,7 +1127,8 @@ async def _issuer_still_allowed(db: AsyncSession, link: FileLink, report: OrderR
                 await orders.visible_order(db, caller, link.order_id)
         except ApiError:
             return False
-        return True
+        # Round 3 (ruling E-2): a withdrawn report's file is the lab's only (and the operator's under legal hold).
+        return caller.member_kind == MemberKind.LAB or report.withdrawn_at is None
     if link.patient_session_id is not None:
         alive = (await db.execute(
             select(PatientSession.id).join(PatientLink, PatientLink.id == PatientSession.link_id)
@@ -1044,13 +1179,22 @@ async def count_download(db: AsyncSession, link_id: uuid.UUID) -> None:
 
 async def completed_orders(db: AsyncSession, lab_id: uuid.UUID, since: datetime | None = None,
                            until: datetime | None = None) -> list:
-    """ORDER_COMPLETED usage events for one lab (design §9.3, ruling R4B-13): the FIRST STATUS_CHANGED event to
-    COMPLETED per order — round 2 (ruling D-3): a withdrawal can reopen a completed order and a later report completes
-    it again; it is still counted once. Corrections never count; CLOSED_NOT_PERFORMED never counts (D-5); billing of a
-    completion with tests not performed is plan 07's (D-8, carry-forward)."""
-    first = (select(OrderEvent.order_id, func.min(OrderEvent.created_at).label("created_at")).where(
-        OrderEvent.lab_member_id == lab_id, OrderEvent.kind == EventKind.STATUS_CHANGED,
-        OrderEvent.to_status == OrderStatus.COMPLETED).group_by(OrderEvent.order_id).subquery())
+    """ORDER_COMPLETED usage for one lab (design §9.3; rulings R4B-13, D-3, D-5, D-8, E-9): an order is billable ONCE,
+    to the lab whose reports completed it FIRST — even if a withdrawal later reopens it and another lab completes it —
+    and never when it ends CANCELLED, EXPIRED or CLOSED_NOT_PERFORMED (including complete → withdraw → closed).
+    Corrections never count. A first completion always has at least one reported test (D-8). Plan 07 bills from
+    this (carry-forward)."""
+    # Round 3 (ruling E-9, data I-1): the order's FIRST completion, whichever lab made it — billed to that lab only — and
+    # never an order that ended cancelled, expired or closed (not performed).
+    firsts = (select(OrderEvent.order_id, OrderEvent.lab_member_id, OrderEvent.created_at,
+                     func.row_number().over(partition_by=OrderEvent.order_id,
+                                            order_by=(OrderEvent.created_at, OrderEvent.seq)).label("n"))
+              .where(OrderEvent.kind == EventKind.STATUS_CHANGED, OrderEvent.to_status == OrderStatus.COMPLETED)
+              .subquery())
+    first = (select(firsts.c.order_id, firsts.c.created_at).join(Order, Order.id == firsts.c.order_id)
+             .where(firsts.c.n == 1, firsts.c.lab_member_id == lab_id,
+                    Order.status.not_in([OrderStatus.CANCELLED, OrderStatus.EXPIRED,
+                                         OrderStatus.CLOSED_NOT_PERFORMED])).subquery())
     query = select(first.c.order_id, first.c.created_at).order_by(first.c.created_at)
     if since is not None:
         query = query.where(first.c.created_at >= since)

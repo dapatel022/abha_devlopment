@@ -25,7 +25,7 @@ from tests.orders_helpers import (
     staff_session,
     world,
 )
-from tests.results_helpers import PDF, H, add_report, at_sample, correct, upload, values_for
+from tests.results_helpers import PDF, H, add_report, at_sample, correct, move_alert_clock, upload, values_for
 from tests.test_critical_alerts import DOCTOR_PHONE, _backdate_alert, _critical_order, _sweep
 from tests.test_patient_links import open_order
 from tests.test_people import make_user, sign_in
@@ -266,15 +266,15 @@ async def test_a_solo_clinic_doctor_is_reminded_the_lab_told_and_the_operator_fl
     flagged = (await client.get("/api/v1/admin/critical-alerts", headers=OP(operator_key))).json()
     assert [i["order_id"] for i in flagged["items"]] == [order_id] and flagged["items"][0]["reason"] == "UNREACHED"
     # The hourly retry texts nobody twice …
-    await owner_conn.execute(text("UPDATE critical_alerts SET unreached_at = now() - interval '61 minutes' "
-                                  "WHERE order_id = :o"), {"o": order_id})
+    await move_alert_clock(owner_conn, "UPDATE critical_alerts SET unreached_at = now() - interval '61 minutes' "
+                                  "WHERE order_id = :o", {"o": order_id})
     assert (await _sweep())["escalated"] == 0
     assert await _templates("+91" + DOCTOR_PHONE) == doctor_texts
     assert await _templates("+919000085101") == ["CRITICAL_UNREACHED_LAB"]
     # … but reaches an admin who appears later, once.
     await make_user(w.clinic.member_id, role="CLINIC_ADMIN", phone="+919000085102", full_name="New Admin Test")
-    await owner_conn.execute(text("UPDATE critical_alerts SET unreached_at = now() - interval '61 minutes' "
-                                  "WHERE order_id = :o"), {"o": order_id})
+    await move_alert_clock(owner_conn, "UPDATE critical_alerts SET unreached_at = now() - interval '61 minutes' "
+                                  "WHERE order_id = :o", {"o": order_id})
     assert (await _sweep())["escalated"] == 1
     assert await _templates("+919000085102") == ["CRITICAL_RESULT_ESCALATION"]
     assert (await _q(owner_conn, "SELECT count(*) AS n FROM critical_alert_contacts c JOIN critical_alerts a ON "
@@ -309,8 +309,8 @@ async def test_unreached_is_recorded_once_per_alert_and_retried_only_hourly(clie
     assert (await _sweep())["escalated"] == 0                       # inside the hour: not selected again
     assert (await _q(owner_conn, "SELECT unreached_at FROM critical_alerts WHERE order_id = :o",
                      o=order_id)).unreached_at == first.unreached_at
-    await owner_conn.execute(text("UPDATE critical_alerts SET unreached_at = now() - interval '61 minutes' "
-                                  "WHERE order_id = :o"), {"o": order_id})
+    await move_alert_clock(owner_conn, "UPDATE critical_alerts SET unreached_at = now() - interval '61 minutes' "
+                                  "WHERE order_id = :o", {"o": order_id})
     await add_report(client, H(w.near), order_id, ["HBA1C"], critical=True)   # a second critical result
     await _backdate_alert(owner_conn, order_id)
     assert (await _sweep())["escalated"] == 0
@@ -400,7 +400,9 @@ async def test_a_lab_withdraws_a_report_entered_in_error(client, make_member_key
     clinic = (await client.get(f"/api/v1/orders/{order_id}/results", headers=key_headers(w.clinic))).json()
     withdrawn = clinic["reports"][0]
     assert (withdrawn["status"], withdrawn["withdrawal_reason"], withdrawn["withdrawal_note"]) == (
-        "WITHDRAWN", "WRONG_PATIENT", "Another patient's report")
+        "WITHDRAWN", "WRONG_PATIENT", None)                              # round 3 (E-2): a marker for the clinic
+    lab_view = (await client.get(f"/api/v1/lab/orders/{order_id}/results", headers=lab)).json()
+    assert lab_view["reports"][0]["withdrawal_note"] == "Another patient's report"
     assert (await _withdraw(client, lab, order_id, rep["id"])).status_code == 409
     r = await client.post(f"/api/v1/lab/orders/{order_id}/reports/{rep['id']}/correction", headers=lab,
                           json={"file_id": (await upload(client, lab, order_id))["file_id"], "reason": "OTHER",
@@ -534,6 +536,7 @@ async def test_completion_correction_and_withdrawal_texts_are_always_sent(client
                                                                          monkeypatch):
     from app.config import get_settings
     monkeypatch.setattr(get_settings(), "RESULT_TEXTS_PER_ORDER_PER_DAY", 1)
+    monkeypatch.setattr(get_settings(), "RESULT_TEXT_MERGE_MINUTES", 0)   # round 3: merging tested in round 3's file
     phone = "+919812302801"
     w, order_id = await at_sample(client, make_member_key, owner_conn, phone=phone)
     lab = H(w.near)
@@ -563,7 +566,11 @@ async def test_a_correction_outranks_overdue_and_clears_when_the_clinic_reads_it
     # The lab reading its own order does not clear it; the clinic reading the results does.
     await client.get(f"/api/v1/lab/orders/{order_id}/results", headers=H(w.near))
     assert await _attention(owner_conn, order_id) == "REPORT_CORRECTED"
+    # Round 3 (ruling E-7): an automatic API read clears nothing; a PERSON on the dashboard does.
     assert (await client.get(f"/api/v1/orders/{order_id}/results", headers=key_headers(w.clinic))).status_code == 200
+    assert await _attention(owner_conn, order_id) == "REPORT_CORRECTED"
+    staff = await staff_session(client, w.clinic.member_id)
+    assert (await client.get(f"/api/v1/orders/{order_id}/results", headers=B(staff))).status_code == 200
     assert await _attention(owner_conn, order_id) == "REPORT_OVERDUE"            # the next cause, still unresolved
 
 
@@ -572,11 +579,13 @@ async def test_not_performed_and_withdrawn_flags_clear_on_review(client, make_me
     rep = await add_report(client, H(w.near), order_id, ["CBC"])
     await _np(client, H(w.near), order_id, "HBA1C")
     assert await _attention(owner_conn, order_id) == "TEST_NOT_PERFORMED"
-    await client.get(f"/api/v1/orders/{order_id}/results", headers=key_headers(w.clinic))
+    staff = await staff_session(client, w.clinic.member_id)             # round 3 (E-7): a person reviews
+    await client.get(f"/api/v1/orders/{order_id}/results", headers=B(staff))
     assert await _attention(owner_conn, order_id) is None
     await _withdraw(client, H(w.near), order_id, rep["id"])
     assert await _attention(owner_conn, order_id) == "REPORT_WITHDRAWN"
-    await client.get(f"/api/v1/orders/{order_id}/results", headers=key_headers(w.clinic))
+    r = await client.post(f"/api/v1/orders/{order_id}/results/mark-reviewed", headers=key_headers(w.clinic))
+    assert r.status_code == 200, r.text                                  # … or the EHR, naming the person
     assert await _attention(owner_conn, order_id) is None
 
 

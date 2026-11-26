@@ -339,7 +339,9 @@ async def test_the_patient_sees_only_current_reports_with_a_correction_line(clie
     out = (await client.get("/api/v1/patient/order/results", headers=patient)).json()
     assert [r["id"] for r in out["reports"]] == [fixed["id"]]
     assert out["reports"][0]["correction"]["reason"] == "TRANSCRIPTION_ERROR"
-    assert out["reports"][0]["correction"]["note"] == "Unit typed wrong" and out["reports"][0]["correction"]["corrected_on"]
+    # Round 3 (ruling E-1): a fixed sentence per reason, never the lab's note.
+    assert out["reports"][0]["correction"]["text"] == "A typing error was corrected." and \
+        out["reports"][0]["correction"]["corrected_on"] and "Unit typed wrong" not in str(out)
     # The clinic's alert workflow is never shown; a plain line instead.
     assert "critical_alerts" not in out and "escalate_due_at" not in str(out)
     # Round 2 (ruling D-2): nobody was alerted here (no doctor login, no software, no admin) — the plain notice.
@@ -502,6 +504,7 @@ async def test_automatic_result_texts_are_capped_and_never_use_the_clinics_resen
                                                                                      owner_conn, monkeypatch):
     from app.config import get_settings
     monkeypatch.setattr(get_settings(), "RESULT_TEXTS_PER_ORDER_PER_DAY", 2)
+    monkeypatch.setattr(get_settings(), "RESULT_TEXT_MERGE_MINUTES", 0)   # round 3: merging tested in round 3's file
     phone = "+919812301071"
     w, order_id = await at_sample(client, make_member_key, owner_conn, phone=phone)
     rep = await add_report(client, H(w.near), order_id, ["CBC"])

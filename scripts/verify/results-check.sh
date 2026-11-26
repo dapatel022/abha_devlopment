@@ -59,9 +59,11 @@ remember() { printf '%s\n' "$1" >> "$SECRETS"; }
 rnd() { printf '%04d' $(( (RANDOM * 32768 + RANDOM) % 10000 )); }
 phone() { printf '+91%s%s%s' "$1" "$(rnd)" "$(rnd | cut -c1-3)"; }
 LAB_A_PHONE=$(phone 951); LAB_B_PHONE=$(phone 952); CLINIC_PHONE=$(phone 953); APP_PHONE=$(phone 955)
-DOCTOR2_PHONE=$(phone 956); P1=$(phone 941); P2=$(phone 942)
+DOCTOR2_PHONE=$(phone 956); P1=$(phone 941); P2=$(phone 942); P3=$(phone 943)
 for p in "$LAB_A_PHONE" "$LAB_B_PHONE" "$CLINIC_PHONE" "$APP_PHONE" "$DOCTOR2_PHONE" "$P1" "$P2"; do remember "${p#+91}"; done
-PATIENT_NAMES=("Tara Resultcheck" "Uma Resultcheck")
+PATIENT_NAMES=("Tara Resultcheck" "Uma Resultcheck" "Vani Resultcheck")
+OTHER_PATIENT="Sunil Resultcheck"   # named in a lab note: must never reach the patient or the clinic (E-1, E-2)
+remember "$OTHER_PATIENT"
 for n in "${PATIENT_NAMES[@]}"; do remember "$n"; done
 # Values that must never leave the result tables (logs, audit, outbox, events, webhooks). Chosen so they cannot occur
 # by chance inside a timestamp ("…:28.207116" once matched a bare "20711") or a UUID:
@@ -273,7 +275,7 @@ download "$LINK_URL" "$WORK/got1.pdf"; [[ "$STATUS" == "200" && "$(sha "$WORK/go
 
 step "the patient answers the ABHA question: recorded with time and channel; ABDM is off, so it waits (nothing sent)"
 call GET /api/v1/patient/order/abha "patient:$PATIENT"; expect 200
-[[ "$(field .can_add)|$(field .question)|$(field .abha_mask)" == "true|Add this report to your ABHA record?|XXXX-XXXX-XX-8812" ]] || fail "ABHA question"
+[[ "$(field .can_add)|$(field .question)|$(field .abha_mask)" == "true|Add the results of this order to your ABHA record?|XXXX-XXXX-XX-8812" ]] || fail "ABHA question"
 call POST /api/v1/patient/order/abha "patient:$PATIENT" '{"agree":true}'; expect 200
 [[ "$(field .decision)|$(field .publish_status)" == "AGREED|WAITING_FOR_ABDM" ]] || fail "ABHA answer"
 grep -q "when the connection is available" <<<"$(field .message)" || fail "the patient is not told honestly"
@@ -328,6 +330,9 @@ call GET "/api/v1/orders?critical=true" "bearer:$DOCTOR2_TOKEN"; expect 200; [[ 
 [[ "$(owner_sql "SELECT acknowledged_role FROM critical_alerts WHERE order_id = '$O1'")" == "DOCTOR" ]] || fail "acknowledged role"
 
 step "lab A corrects the final report (reason): the old one is kept, superseded; patient, clinic and EHR told; ABHA replacement queued"
+# Ruling E-5: a correction within 10 minutes of the completion text is merged into one later text; this step tests the
+# correction text itself, so the completion text is moved 11 minutes into the past (the merge is tested on order 2).
+owner_sql "UPDATE orders SET result_texted_at = now() - interval '11 minutes' WHERE id = '$O1'" >/dev/null
 upload "$O1" "bearer:$LAB_A_TOKEN" "$PDF3"; F3="$FILE_ID"
 call POST "/api/v1/lab/orders/$O1/reports/$R2/correction" "bearer:$LAB_A_TOKEN" "{\"file_id\":\"$F3\",\"reason\":\"TRANSCRIPTION_ERROR\",\"note\":\"Triglyceride unit typed wrong\",\"values\":[{\"test_code\":\"HBA1C\",\"value_quantity\":\"6.2468\",\"unit\":\"%\",\"flag\":\"HIGH\"},{\"test_code\":\"TG\",\"value_quantity\":\"187.346\",\"unit\":\"mg/dL\",\"flag\":\"HIGH\"}]}"
 expect 201; R3=$(field .id)
@@ -346,7 +351,9 @@ download "$LINK_URL" "$WORK/got3.pdf"; [[ "$(sha "$WORK/got3.pdf")" == "$(sha "$
 step "the patient opens the new link: only CURRENT reports, a 'corrected on' line, no alert times; the superseded file is not theirs"
 open_order "$P1" RESULT_CORRECTED
 call GET /api/v1/patient/order/results "patient:$PATIENT"; expect 200
-[[ "$(field '[.reports[].id]|join(",")')|$(field '.reports[1].correction.reason')|$(field '.reports[1].correction.note')" == "$R1,$R3|TRANSCRIPTION_ERROR|Triglyceride unit typed wrong" ]] || fail "patient view after the correction"
+[[ "$(field '[.reports[].id]|join(",")')|$(field '.reports[1].correction.reason')|$(field '.reports[1].correction.text')" == "$R1,$R3|TRANSCRIPTION_ERROR|A typing error was corrected." ]] || fail "patient view after the correction"
+grep -q "Triglyceride unit typed wrong" <<<"$BODY" && fail "the lab's correction note reached the patient (E-1)"
+[[ "$(field '.reports[1] | has("comment")')|$(field '.reports[1].correction | has("note")')" == "false|false" ]] || fail "lab free text fields in the patient view"
 [[ "$(field 'has("critical_alerts")')|$(field '.reports[1].correction.corrected_on != null')" == "false|true" ]] || fail "patient view shape"
 call POST "/api/v1/patient/order/results/$R2/download-link" "patient:$PATIENT"; expect 404
 
@@ -383,10 +390,14 @@ expect 201; S2=$(field .id)
 [[ "$(owner_sql "SELECT count(*) FROM critical_alerts WHERE order_id = '$O2'")" == "1" ]] || fail "a repeated critical value raised a second alert"
 latest_message_text "$P2" RESULT_READY | grep -q "Some tests could not be done" || fail "the completion text does not say a test was not done"
 
-step "lab A WITHDRAWS the final report as entered in error → REPORT_READY again; the patient and the EHR are told; the doctor is flagged"
+step "lab A WITHDRAWS the final report as entered in error → REPORT_READY again; the patient's texts are MERGED (E-5); the EHR is told"
 call POST "/api/v1/lab/orders/$O2/reports/$S2/withdraw" "bearer:$LAB_A_TOKEN" '{"reason":"WRONG_FILE","note":"Uploaded the wrong PDF"}'
 expect 200; [[ "$(field .status)|$(field '.tests_pending|join(",")')" == "REPORT_READY|LIPID" ]] || fail "withdrawal"
-latest_message_text "$P2" RESULT_WITHDRAWN | grep -q "withdrawn a lab report" || fail "the patient was not told"
+[[ "$(owner_sql "SELECT result_text_due_at IS NOT NULL FROM orders WHERE id = '$O2'")" == "t" ]] || fail "the withdrawal text was not merged (within 10 minutes of the completion text)"
+owner_sql "UPDATE orders SET result_text_due_at = now() - interval '1 second' WHERE id = '$O2'" >/dev/null   # end the 10-minute window
+UPDATED=$(latest_message_text "$P2" RESULT_UPDATED); grep -q "Open the link in our earlier message" <<<"$UPDATED" || fail "no merged follow-up"
+grep -q "onp_" <<<"$UPDATED" && fail "the merged follow-up carries a new link"
+[[ "$(owner_sql "SELECT result_text_due_at IS NULL FROM orders WHERE id = '$O2'")" == "t" ]] || fail "the follow-up is still due"
 call GET "/api/v1/orders/$O2/results" "keyactor:$APP_KEY"; expect 200
 [[ "$(field '[.reports[] | "\(.version):\(.status)"]|join(",")')" == "1:CURRENT,2:WITHDRAWN" ]] || fail "history after withdrawal"
 [[ "$(owner_sql "SELECT count(*) FROM order_events WHERE order_id = '$O2' AND kind = 'STATUS_CHANGED' AND to_status = 'COMPLETED'")" == "1" ]] || fail "completed once"
@@ -407,6 +418,57 @@ call GET /api/v1/admin/critical-alerts op; expect 200
 call POST "/api/v1/orders/$O2/critical-alerts/acknowledge" "bearer:$CLINIC_TOKEN"; expect 200
 call GET /api/v1/admin/critical-alerts op; expect 200
 [[ "$(field "[.items[] | select(.order_id == \"$O2\")] | length")" == "0" ]] || fail "still on the operator list"
+
+# --------------------------------------------------------------------------------------------- round 3 rulings
+step "lab A withdraws order 1's CORRECTION as WRONG PATIENT: the whole chain (v2 + v3) is withdrawn; the clinic sees a MARKER only; the patient sees nothing of it (E-1, E-2, E-3)"
+call POST "/api/v1/lab/orders/$O1/reports/$R3/withdraw" "bearer:$LAB_A_TOKEN" "{\"reason\":\"WRONG_PATIENT\",\"note\":\"Report belonged to $OTHER_PATIENT\"}"
+expect 200; [[ "$(field .status)|$(field '.tests_pending|join(",")')" == "REPORT_READY|HBA1C,LIPID" ]] || fail "chain withdrawal"
+[[ "$(owner_sql "SELECT string_agg(version || ':' || coalesce(withdrawal_reason::text, '-'), ',' ORDER BY version) FROM order_reports WHERE order_id = '$O1'")" == "1:-,2:WRONG_PATIENT,3:WRONG_PATIENT" ]] || fail "the chain was not withdrawn"
+call GET "/api/v1/orders/$O1/results" "bearer:$CLINIC_TOKEN"; expect 200
+[[ "$(field '[.reports[] | "\(.version):\(.status):\(.withdrawal_reason // "-")"]|join(",")')" == "1:CURRENT:-,2:WITHDRAWN:WRONG_PATIENT,3:WITHDRAWN:WRONG_PATIENT" ]] || fail "clinic history"
+[[ "$(field '[.reports[] | select(.status == "WITHDRAWN") | "\(.values|length):\(.file_id):\(.withdrawal_note):\(.comment):\(.correction_note)"]|join(",")')" == "0:null:null:null:null,0:null:null:null:null" ]] || fail "the clinic sees more than a marker"
+[[ "$(field '[.reports[] | select(.status == "WITHDRAWN") | .tests|join("+")]|join(",")')" == "HBA1C+LIPID,HBA1C+LIPID" ]] || fail "the marker does not name the tests"
+grep -q "Sunil" <<<"$BODY" && fail "the lab's withdrawal note reached the clinic"
+call POST "/api/v1/orders/$O1/results/$R3/download-link" "bearer:$CLINIC_TOKEN"; expect 404
+call GET "/api/v1/orders/$O1/results" "keyactor:$APP_KEY"; expect 200
+grep -q "Sunil" <<<"$BODY" && fail "the lab's withdrawal note reached the EHR"
+call GET "/api/v1/lab/orders/$O1/results" "bearer:$LAB_A_TOKEN"; expect 200   # the lab keeps everything
+[[ "$(field '[.reports[] | select(.version == 3) | .withdrawal_note][0]' | mask)" == "Report belonged to …(patient)" ]] || fail "the lab lost its note"
+call GET /api/v1/patient/order/results "patient:$PATIENT"; expect 200
+[[ "$(field '[.reports[].id]|join(",")')|$(field '.tests_pending|join(",")')" == "$R1|HBA1C,LIPID" ]] || fail "patient view after the chain withdrawal"
+grep -qE "Sunil|withdrawal_note|belonged" <<<"$BODY" && fail "lab text reached the patient"
+[[ "$(owner_sql "SELECT count(*) FROM order_events WHERE order_id = '$O1' AND kind = 'STATUS_CHANGED' AND to_status = 'COMPLETED'")" == "1" ]] || fail "completed once"
+
+step "lab A cannot move a reported order back with 'in testing' (C-2): 409, status unchanged"
+call POST "/api/v1/lab/orders/$O1/in-testing" "bearer:$LAB_A_TOKEN"; expect 409
+call GET "/api/v1/lab/orders/$O1" "bearer:$LAB_A_TOKEN"; expect 200; [[ "$(field .status)" == "REPORT_READY" ]] || fail "status moved"
+
+step "a third EHR order where NO test can be done → CLOSED_NOT_PERFORMED (not a 500), the EHR's signed webhook says so, the patient is told, never billable (C-1, E-9)"
+call POST /api/v1/orders "keyactor:$APP_KEY" "$(order_body "$P3" "${PATIENT_NAMES[2]}" "$LAB_A" "$CLINIC_ID" "$DOCTOR2_ID")" "Idempotency-Key: rc-$RUN_ID-3"
+expect 201; O3=$(field .id)
+for s in accept sample-collected; do call POST "/api/v1/lab/orders/$O3/$s" "bearer:$LAB_A_TOKEN"; expect 200; done
+for t in CBC HBA1C LIPID; do
+  call POST "/api/v1/lab/orders/$O3/tests/$t/not-performed" "bearer:$LAB_A_TOKEN" '{"reason":"SAMPLE_UNSUITABLE"}'; expect 200
+done
+[[ "$(field .status)" == "CLOSED_NOT_PERFORMED" ]] || fail "not closed"
+latest_message_text "$P3" RESULT_NOT_PERFORMED | grep -q "could not perform the tests" || fail "the patient was not told"
+for _ in $(seq 1 40); do
+  [[ "$(owner_sql "SELECT count(*) FROM webhook_deliveries WHERE order_id = '$O3' AND payload->>'status' = 'CLOSED_NOT_PERFORMED' AND status = 'DELIVERED'")" -ge 1 ]] && break; sleep 0.5
+done
+[[ "$(owner_sql "SELECT count(*) FROM webhook_deliveries WHERE order_id = '$O3' AND payload->>'status' = 'CLOSED_NOT_PERFORMED' AND status = 'DELIVERED'")" -ge 1 ]] || fail "no delivered CLOSED_NOT_PERFORMED webhook"
+jq -r 'select(.path == "/ehr") | .body | fromjson | select(.order_id == "'"$O3"'") | .status' "$HOOKS" | grep -qx CLOSED_NOT_PERFORMED || fail "the EHR's receiver did not get the closed status"
+(cd "$BACKEND" && .venv/bin/python - "$LAB_A" "$O1" "$O3" <<'PY'
+import asyncio, sys, uuid
+from app.db import SessionLocal
+from app.results.service import completed_orders
+async def main():
+    async with SessionLocal() as s:
+        ids = {str(u.order_id) for u in await completed_orders(s, uuid.UUID(sys.argv[1]))}
+    print(f"→ billable: order 1 {sys.argv[2] in ids}, order 3 {sys.argv[3] in ids}")
+    assert sys.argv[2] in ids and sys.argv[3] not in ids
+asyncio.run(main())
+PY
+) || fail "usage"
 
 step "the EHR's webhooks are SIGNED and say which report, its version and flags — never a value"
 for _ in $(seq 1 40); do

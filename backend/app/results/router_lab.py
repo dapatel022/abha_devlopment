@@ -133,7 +133,7 @@ async def lab_results(order_id: uuid.UUID, caller: MemberCaller, db: DbSession):
     lab_orders.require_lab(caller)
     order = await lab_orders.lab_order(db, caller.member_id, order_id)
     await service.record_results_view(db, caller, order)
-    return await service.results_out(db, order)
+    return await service.results_out(db, order, for_lab=True)   # the lab sees its withdrawn reports whole
 
 
 @router.post("/orders/{order_id}/results/{report_id}/download-link", response_model=DownloadLink)
