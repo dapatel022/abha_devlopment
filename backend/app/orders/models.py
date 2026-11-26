@@ -21,6 +21,7 @@ from datetime import date, datetime, timezone
 from sqlalchemy import (
     Boolean,
     CheckConstraint,
+    Computed,
     Date,
     DateTime,
     ForeignKey,
@@ -46,6 +47,7 @@ from app.orders.states import (
     ChoiceEvidence,
     ChoiceMode,
     ChosenBy,
+    ConsentBasis,
     DeclineReason,
     Door,
     EventKind,
@@ -54,6 +56,7 @@ from app.orders.states import (
     OrderStatus,
     Pregnancy,
     RecollectionReason,
+    Relationship,
     ReleaseReason,
     SendEnd,
     Sex,
@@ -68,6 +71,31 @@ NOTE_MAX = 2000
 
 def _now() -> datetime:
     return datetime.now(timezone.utc)
+
+
+#: Plan 05 (P5-6): whose record space a patient (and an order's patient) belongs to — the clinic, or the family app's
+#: account. Stored, generated, NOT NULL on both tables; ``fk_orders_patient_owner`` includes it, so a clinic-less order
+#: can never point at a clinic's record or at another account's record (the MATCH SIMPLE gap of plan 04A round 3).
+PATIENT_SCOPE_SQL = "COALESCE(clinic_member_id::text, 'acct:' || family_account_ref)"
+
+
+def patient_scope_of(clinic_id: uuid.UUID | None, account_ref: str | None) -> str:
+    return str(clinic_id) if clinic_id is not None else f"acct:{account_ref}"
+
+
+#: Plan 05 (P5-3, P5-4): a family order is exactly "an APP order with no clinic"; it carries every family fact and no
+#: clinical note or urgency; a minor's order rests on a parent's or guardian's consent; SELF means the account holder.
+FAMILY_SHAPE_SQL = (
+    "((sender_kind = 'APP' AND clinic_member_id IS NULL) = (family_account_ref IS NOT NULL)) "
+    "AND (family_account_ref IS NULL) = (family_relationship IS NULL) "
+    "AND (family_account_ref IS NULL) = (patient_is_minor IS NULL) "
+    "AND (family_account_ref IS NULL) = (consent_basis IS NULL) "
+    "AND (family_account_ref IS NULL) = (consent_recorded_at IS NULL) "
+    "AND (family_account_ref IS NULL) = (consent_text_version IS NULL) "
+    "AND (family_account_ref IS NULL OR (urgency = 'ROUTINE' AND clinical_note IS NULL "
+    "AND patient_is_minor = (consent_basis = 'PARENT_OR_GUARDIAN_OF_MINOR') "
+    "AND (consent_basis = 'SELF') = (family_relationship = 'SELF')))"
+)
 
 
 def _id() -> Mapped[uuid.UUID]:
@@ -95,6 +123,9 @@ class Patient(Base):
     #: Round 1 (C1): the clinic the record belongs to — the owner itself for a clinic; for an EHR/EMR app, the clinic
     #: it ordered for (an app's "MRN-77" at clinic A and at clinic B are two people); NULL for a family app (plan 05).
     clinic_member_id: Mapped[uuid.UUID | None] = _member_fk(nullable=True)
+    #: Plan 05: the family app's account the record belongs to (exactly one of this and ``clinic_member_id``).
+    family_account_ref: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    patient_scope: Mapped[str] = mapped_column(Text, Computed(PATIENT_SCOPE_SQL, persisted=True), nullable=False)
     #: The sender's own patient reference (optional). Refused if it looks like a phone, ABHA or Aadhaar number.
     sender_ref: Mapped[str | None] = mapped_column(String(64), nullable=True)
     full_name: Mapped[str] = mapped_column(String(120), nullable=False)
@@ -117,8 +148,10 @@ class Patient(Base):
                                                  onupdate=_now, server_default=text("now()"))
 
     __table_args__ = (
-        #: Round 2: the target of ``fk_orders_patient_owner`` (an order's patient belongs to its sender and clinic).
-        UniqueConstraint("id", "owner_member_id", "clinic_member_id", name="uq_patients_id_owner_clinic"),
+        #: The target of ``fk_orders_patient_owner``: an order's patient belongs to its sender AND its scope (the clinic,
+        #: or the family app's account — plan 05, P5-6).
+        UniqueConstraint("id", "owner_member_id", "patient_scope", name="uq_patients_id_owner_scope"),
+        CheckConstraint("(clinic_member_id IS NULL) <> (family_account_ref IS NULL)", name="ck_patients_scope_source"),
         CheckConstraint("(birth_date IS NULL) <> (age_years IS NULL)", name="ck_patients_birth_date_or_age"),
         CheckConstraint("age_years IS NULL OR age_years BETWEEN 0 AND 130", name="ck_patients_age_range"),
         CheckConstraint("(abha_digest IS NULL) = (abha_encrypted IS NULL) AND (abha_digest IS NULL) = "
@@ -126,8 +159,8 @@ class Patient(Base):
                         name="ck_patients_abha_complete"),
         CheckConstraint("abha_digest IS NULL OR (hmac_key_fp IS NOT NULL AND enc_key_fp IS NOT NULL)",
                         name="ck_patients_protected_fp"),
-        Index("uq_patients_owner_clinic_ref", "owner_member_id", "clinic_member_id", "sender_ref", unique=True,
-              postgresql_where=text("sender_ref IS NOT NULL"), postgresql_nulls_not_distinct=True),
+        Index("uq_patients_owner_clinic_ref", "owner_member_id", "patient_scope", "sender_ref", unique=True,
+              postgresql_where=text("sender_ref IS NOT NULL")),
         Index("ix_patients_owner", "owner_member_id"),
         Index("ix_patients_abha_digest", "abha_digest"),
     )
@@ -151,6 +184,17 @@ class Order(Base):
                                                         nullable=True)
     patient_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("patients.id", ondelete="RESTRICT"),
                                                   nullable=False)
+    # ---- plan 05: a family order (a PHR app, no clinic). Set at creation, never updated; never logged or in a payload.
+    #: The app's own account id of the account holder who ordered.
+    family_account_ref: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    #: The patient's relationship to the account holder (attested by the app, P5-4).
+    family_relationship: Mapped[Relationship | None] = _enum(Relationship, "order_family_relationship", nullable=True)
+    #: Under 18 on India's date when the order was placed (worked out here, never taken from the app).
+    patient_is_minor: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    consent_basis: Mapped[ConsentBasis | None] = _enum(ConsentBasis, "order_consent_basis", nullable=True)
+    consent_recorded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    consent_text_version: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    patient_scope: Mapped[str] = mapped_column(Text, Computed(PATIENT_SCOPE_SQL, persisted=True), nullable=False)
     door: Mapped[Door] = _enum(Door, "order_door")
     entered_by_actor_type: Mapped[str] = mapped_column(String(16), nullable=False)
     #: Signed-in user id, the API key's declared actor, or ``key:<id>`` (audit.actor_handle).
@@ -227,9 +271,10 @@ class Order(Base):
                                                  onupdate=_now, server_default=text("now()"))
 
     __table_args__ = (
-        ForeignKeyConstraint(["patient_id", "sender_member_id", "clinic_member_id"],
-                             ["patients.id", "patients.owner_member_id", "patients.clinic_member_id"],
+        ForeignKeyConstraint(["patient_id", "sender_member_id", "patient_scope"],
+                             ["patients.id", "patients.owner_member_id", "patients.patient_scope"],
                              name="fk_orders_patient_owner", ondelete="RESTRICT"),
+        CheckConstraint(FAMILY_SHAPE_SQL, name="ck_orders_family_shape"),
         CheckConstraint("sender_kind IN ('CLINIC', 'APP')", name="ck_orders_sender_kind"),
         CheckConstraint("sender_kind <> 'CLINIC' OR (clinic_member_id = sender_member_id AND doctor_id IS NOT NULL)",
                         name="ck_orders_clinic_has_doctor"),

@@ -7,7 +7,15 @@ import uuid
 from datetime import date, datetime, timezone
 from typing import Annotated, Literal
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StringConstraints, model_validator
+from pydantic import (
+    AfterValidator,
+    AwareDatetime,
+    BaseModel,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    model_validator,
+)
 
 from app.catalogue.schemas import TestCode
 from app.orders.models import NOTE_MAX
@@ -17,6 +25,7 @@ from app.orders.states import (
     ChoiceEvidence,
     ChoiceMode,
     ChosenBy,
+    ConsentBasis,
     DeclineReason,
     Door,
     EventKind,
@@ -25,6 +34,7 @@ from app.orders.states import (
     OrderStatus,
     Pregnancy,
     RecollectionReason,
+    Relationship,
     ReleaseReason,
     SendEnd,
     Sex,
@@ -82,21 +92,46 @@ class PatientIn(_In):
         return self
 
 
+#: Plan 05 (P5-9): the modes a family (PHR) app uses; clinics and EHR/EMR apps use the others.
+FAMILY_MODES = frozenset({"CHOSEN_IN_APP", "DECIDE_LATER"})
+#: Modes in which the patient has not chosen yet: no lab is named.
+_NO_LAB_MODES = frozenset({"ASK_PATIENT", "DECIDE_LATER"})
+
+
 class LabChoiceIn(_In):
-    mode: Literal["PATIENT_CHOSE_IN_CLINIC", "DOCTOR_PRESELECTED", "ASK_PATIENT"]
+    mode: Literal["PATIENT_CHOSE_IN_CLINIC", "DOCTOR_PRESELECTED", "ASK_PATIENT", "CHOSEN_IN_APP", "DECIDE_LATER"]
     lab_id: uuid.UUID | None = None
     #: ②a: staff ticked "the patient agreed in the clinic". Only with DOCTOR_PRESELECTED.
     patient_agreed: bool = False
 
     @model_validator(mode="after")
     def _shape(self) -> LabChoiceIn:
-        if self.mode == "ASK_PATIENT" and self.lab_id is not None:
-            raise ValueError("ASK_PATIENT names no lab: the patient chooses")
-        if self.mode != "ASK_PATIENT" and self.lab_id is None:
+        if self.mode in _NO_LAB_MODES and self.lab_id is not None:
+            raise ValueError(f"{self.mode} names no lab: the patient chooses")
+        if self.mode not in _NO_LAB_MODES and self.lab_id is None:
             raise ValueError("this mode needs lab_id")
         if self.patient_agreed and self.mode != "DOCTOR_PRESELECTED":
             raise ValueError("patient_agreed is only for DOCTOR_PRESELECTED")
         return self
+
+
+#: Plan 05: the version of the consent wording the family app showed its user (the lawyer writes it, OD-2).
+ConsentTextVersion = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9._-]{1,32}$")]
+
+
+class ConsentIn(_In):
+    """Plan 05 (P5-4): the account holder's consent as the family app recorded it — the app attests it (design §7.5)."""
+    basis: ConsentBasis
+    recorded_at: AwareDatetime
+    text_version: ConsentTextVersion
+
+
+class FamilyIn(_In):
+    """Plan 05 (P5-4): who orders (the app's account) and for whom. Never in a log, payload or webhook."""
+    #: The family app's own account id (its account holder). Refused if it looks like a phone, ABHA or Aadhaar number.
+    account_ref: PatientRef
+    relationship: Relationship
+    consent: ConsentIn
 
 
 class OrderCreate(_In):
@@ -115,6 +150,8 @@ class OrderCreate(_In):
     pregnancy: Pregnancy | None = None
     lmp_date: date | None = None
     lab_choice: LabChoiceIn
+    #: Plan 05: REQUIRED from a family (PHR) app, refused from anyone else.
+    family: FamilyIn | None = None
 
     @model_validator(mode="after")
     def _lmp_is_plausible(self) -> OrderCreate:
@@ -152,6 +189,9 @@ class OrderCreated(BaseModel):
     lab_id: uuid.UUID | None
     suggested_lab_id: uuid.UUID | None
     created_at: datetime
+    #: Plan 05 (P5-9): DECIDE_LATER only — the code went by text to the order's phone ("ORDER_PHONE"); the code itself
+    #: is never in an answer, and no phone digits are (ruling O-6: nothing about the patient in the idempotency table).
+    code_sent_to: Literal["ORDER_PHONE"] | None = None
 
 
 class LabRef(BaseModel):

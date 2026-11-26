@@ -112,7 +112,9 @@ def test_every_prefixed_handle_in_the_code_is_known():
     """Every ``f"<prefix>:{...}"`` in app/ is either a server-made handle the guard exempts, or not written to a
     guarded field (a lock key, an HMAC input) — a new prefix must be added here deliberately."""
     from app.security.identifiers import GENERATED_HANDLE_PREFIXES
-    not_handles = {"invites", "otp", "uploads"}          # advisory-lock keys; OTP HMAC input
+    # advisory-lock keys; OTP HMAC input; plan 05: "acct:" is a family patient's SCOPE key (patients.patient_scope,
+    # orders.patient_scope) — never written to a guarded field.
+    not_handles = {"invites", "otp", "uploads", "acct"}
     found = set()
     for path in (BACKEND / "app").rglob("*.py"):
         found |= set(re.findall(r'f"([a-z_]+):\{', path.read_text()))

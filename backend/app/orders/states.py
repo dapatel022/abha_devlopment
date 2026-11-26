@@ -156,6 +156,8 @@ class ChoiceEvidence(enum.StrEnum):
     CLINIC_RECORDED_PATIENT_AGREEMENT = "CLINIC_RECORDED_PATIENT_AGREEMENT"  # ②a the "patient agreed" tick
     PATIENT_LINK_OTP = "PATIENT_LINK_OTP"                                    # ②b/③ the patient, link + OTP
     LAB_CODE_OTP = "LAB_CODE_OTP"                                            # code + the patient's OTP at the lab
+    #: Plan 05 (P5-9): the patient side chose in its family app; the app's declared actor is the evidence.
+    APP_RECORDED_PATIENT_CHOICE = "APP_RECORDED_PATIENT_CHOICE"
 
 
 #: (choice mode, chosen by, evidence) combinations a send may have — the database CHECK ``ck_order_sends_choice``.
@@ -167,6 +169,8 @@ ALLOWED_CHOICES = frozenset({
     (ChoiceMode.DOCTOR_PRESELECTED, ChosenBy.PATIENT, ChoiceEvidence.PATIENT_LINK_OTP),
     (ChoiceMode.ASK_PATIENT, ChosenBy.PATIENT, ChoiceEvidence.PATIENT_LINK_OTP),
     (ChoiceMode.PATIENT_CODE_AT_LAB, ChosenBy.PATIENT_AT_LAB_WITH_CODE, ChoiceEvidence.LAB_CODE_OTP),
+    # Plan 05 (P5-9): ③ chosen in the family app — design §4.2 "lab choice is always ③".
+    (ChoiceMode.ASK_PATIENT, ChosenBy.PATIENT, ChoiceEvidence.APP_RECORDED_PATIENT_CHOICE),
 })
 
 
@@ -174,6 +178,26 @@ def choice_check_sql() -> str:
     rows = " OR ".join(f"(choice_mode = '{m.value}' AND chosen_by = '{b.value}' AND evidence = '{e.value}')"
                        for m, b, e in sorted(ALLOWED_CHOICES))
     return (f"({rows}) AND ((evidence IN ('PATIENT_LINK_OTP', 'LAB_CODE_OTP')) = (evidence_ref IS NOT NULL))")
+
+
+class Relationship(enum.StrEnum):
+    """Plan 05 (P5-4): the patient's relationship to the family app's account holder (the app attests it)."""
+    SELF = "SELF"
+    CHILD = "CHILD"
+    PARENT = "PARENT"
+    SPOUSE = "SPOUSE"
+    SIBLING = "SIBLING"
+    GRANDPARENT = "GRANDPARENT"
+    GRANDCHILD = "GRANDCHILD"
+    OTHER_FAMILY = "OTHER_FAMILY"
+
+
+class ConsentBasis(enum.StrEnum):
+    """Plan 05 (P5-4, DPDP s.9): on what basis the account holder orders for the patient (the app attests it)."""
+    SELF = "SELF"
+    PARENT_OR_GUARDIAN_OF_MINOR = "PARENT_OR_GUARDIAN_OF_MINOR"
+    ADULT_PATIENT_AGREED = "ADULT_PATIENT_AGREED"
+    LAWFUL_GUARDIAN_OF_ADULT = "LAWFUL_GUARDIAN_OF_ADULT"
 
 
 class Urgency(enum.StrEnum):

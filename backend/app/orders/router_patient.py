@@ -12,13 +12,12 @@
 from __future__ import annotations
 
 import uuid
-from datetime import datetime, timedelta
+from datetime import datetime
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Header, Query, Request
 from pydantic import BaseModel, ConfigDict, StringConstraints
 from sqlalchemy import func, select
-from sqlalchemy.exc import IntegrityError
 
 from app.auth.deps import open_to_every_role
 from app.catalogue import lab_list as ll
@@ -27,10 +26,8 @@ from app.config import get_settings
 from app.db import DbSession
 from app.errors import ApiError, raise_if_nul
 from app.india import LATITUDE_RANGE, LONGITUDE_RANGE
-from app.members.models import Channel, Doctor, Member
+from app.members.models import Doctor, Member
 from app.messaging import templates
-from app.messaging.models import MessageTemplate
-from app.messaging.service import queue_message
 from app.orders import patients, service
 from app.orders.models import Order, OrderItem
 from app.orders.schemas import PriceOut, TestRef
@@ -42,11 +39,9 @@ from app.orders.states import (
     ChoiceEvidence,
     ChoiceMode,
     ChosenBy,
-    EventKind,
     EventReason,
     OrderStatus,
 )
-from app.security import crypto
 
 router = APIRouter(prefix="/api/v1", tags=["patient"])
 
@@ -326,26 +321,7 @@ async def decide_later(patient: PatientDep, db: DbSession):
     if order.status == OrderStatus.AWAITING_PATIENT_CONFIRMATION:
         await service.transition(db, order, OrderStatus.AWAITING_PATIENT_CHOICE, actor=actor,
                                  reason=EventReason.DECIDED_LATER)
-    for _ in range(5):  # a 40-bit code colliding with a live one is very unlikely; try again if it happens
-        code = patients.new_code()
-        try:
-            async with db.begin_nested():
-                order.code_digest = patients.code_digest(code)
-                order.code_issued_at = func.now()  # the DATABASE clock: the code's 7 days are timed from it
-                await db.flush()
-            break
-        except IntegrityError:
-            continue
-    else:
-        raise ApiError(503, "TRY_AGAIN", "Please try again", None)
-    await service.record_event(db, order, kind=EventKind.CODE_ISSUED, from_status=order.status,
-                               to_status=order.status, actor=actor)
-    shown = patients.display_code(code)
-    await db.refresh(order, attribute_names=["code_issued_at"])
-    until = order.code_issued_at + timedelta(hours=get_settings().ORDER_EXPIRE_AFTER_HOURS)
-    await queue_message(db, template=MessageTemplate.ORDER_CODE, channel=Channel.SMS,
-                        destination=crypto.decrypt(order.phone_encrypted),
-                        body=templates.order_code(shown, templates.india_date(until)))
+    shown = await service.issue_code(db, order, actor)
     return CodeOut(order_code=shown, status=order.status)
 
 

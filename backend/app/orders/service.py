@@ -173,8 +173,6 @@ async def require_sendable(db: AsyncSession, order_or_none: Order | None, *, sen
                            clinic_id: uuid.UUID | None, doctor_id: uuid.UUID | None, at_send: bool) -> None:
     """Design §7.2, checked at creation AND at every send (carry-forward)."""
     from app.members.eligibility import sendability
-    if sender.kind == MemberKind.APP and clinic_id is None and sender.app_kind == AppKind.PHR:
-        raise ApiError(403, "FAMILY_ORDERS_NOT_YET", "Family orders arrive with plan 05", None)
     result = await sendability(db, sender=sender, clinic_id=clinic_id if sender.kind == MemberKind.APP else None,
                                doctor_id=doctor_id)
     if result.ok:
@@ -321,6 +319,8 @@ async def send_to_lab(db: AsyncSession, order: Order, lab: Member | None, choice
     await require_sendable(db, order, sender=sender, clinic_id=order.clinic_member_id, doctor_id=order.doctor_id,
                            at_send=True)
     test_ids = await order_test_ids(db, order.id)
+    if order.family_account_ref is not None:
+        await _recheck_family_tests(db, order, test_ids)
     prices = await lab_prices(db, lab, test_ids)
     if order.status == OrderStatus.SENT and not created:
         if order.lab_member_id == lab.id:
@@ -359,6 +359,17 @@ async def send_to_lab(db: AsyncSession, order: Order, lab: Member | None, choice
         # The patient was not on the page: tell them where their tests went, with a link to see or cancel.
         await message_patient(db, order, MessageTemplate.ORDER_SENT, lab=lab)
     return send
+
+
+async def _recheck_family_tests(db: AsyncSession, order: Order, test_ids: list[uuid.UUID]) -> None:
+    """Plan 05 (P5-2): a family order's tests are checked again at every send — the catalogue rule may have changed
+    since the order was placed (then 409: the order exists, it just cannot go to a lab)."""
+    from app.catalogue.family import check_family_tests
+    tests = list((await db.execute(select(CatalogueTest).where(CatalogueTest.id.in_(test_ids)))).scalars())
+    try:
+        check_family_tests(tests, minor=bool(order.patient_is_minor))
+    except ApiError as refused:
+        raise ApiError(409, refused.code, refused.message, refused.field) from None
 
 
 # =========================================================================== messages
@@ -453,11 +464,31 @@ async def message_patient(db: AsyncSession, order: Order, template: MessageTempl
 class _Sender:
     clinic_id: uuid.UUID | None
     doctor_id: uuid.UUID | None
+    #: Plan 05: a family (PHR) app's order — no clinic, no doctor; the minor rule decided on India's date.
+    family: bool = False
+    minor: bool = False
 
 
 async def _sender_context(db: AsyncSession, caller: Any, body: OrderCreate) -> _Sender:
-    """Whose order this is and in which doctor's name (R3-3)."""
+    """Whose order this is and in which doctor's name (R3-3). Plan 05: a family app's order has neither."""
     from app.members.service import doctor_for_caller
+    from app.orders import family
+    from app.orders.schemas import FAMILY_MODES
+    if caller.member_kind not in (MemberKind.CLINIC, MemberKind.APP):
+        raise ApiError(403, "KIND_NOT_ALLOWED", "Only clinics and their software place orders", None)
+    app = await db.get(Member, caller.member_id) if caller.member_kind == MemberKind.APP else None
+    if app is not None and app.app_kind == AppKind.PHR:
+        family.check_family_shape(body, caller)
+        minor = family.is_minor(body.patient.birth_date, body.patient.age_years,
+                                today_ist=await family.india_today(db))
+        family.check_family_consent(body, minor=minor)
+        await family.check_consent_time(db, body)
+        return _Sender(None, None, family=True, minor=minor)
+    if body.family is not None:
+        raise ApiError(422, "FAMILY_ONLY_FOR_FAMILY_APPS", "Only a family (PHR) app sends a family block", "family")
+    if body.lab_choice.mode in FAMILY_MODES:
+        raise ApiError(422, "MODE_NOT_FOR_THIS_SENDER", "CHOSEN_IN_APP and DECIDE_LATER are for family apps",
+                       "lab_choice.mode")
     if caller.member_kind == MemberKind.CLINIC:
         if body.clinic_id is not None and body.clinic_id != caller.member_id:
             raise ApiError(403, "NOT_YOUR_CLINIC", "A clinic orders only for itself", "clinic_id")
@@ -476,10 +507,7 @@ async def _sender_context(db: AsyncSession, caller: Any, body: OrderCreate) -> _
         if doctor_id is None:
             raise ApiError(422, "DOCTOR_REQUIRED", "Name the doctor the order is in the name of", "doctor_id")
         return _Sender(caller.member_id, doctor_id)
-    if caller.member_kind == MemberKind.APP:
-        app = await db.get(Member, caller.member_id)
-        if app.app_kind == AppKind.PHR:
-            raise ApiError(403, "FAMILY_ORDERS_NOT_YET", "Family orders arrive with plan 05", None)
+    if app is not None:
         if body.clinic_id is None or body.doctor_id is None:
             raise ApiError(422, "DOCTOR_REQUIRED", "An EHR/EMR app names the clinic and the doctor", "doctor_id")
         return _Sender(body.clinic_id, body.doctor_id)
@@ -509,10 +537,13 @@ def _fill_patient(patient: Patient, data: PatientIn) -> None:
         patient.abha_verified_at = None
 
 
-async def _patient_for(db: AsyncSession, owner_id: uuid.UUID, clinic_id: uuid.UUID | None, data: PatientIn) -> Patient:
+async def _patient_for(db: AsyncSession, owner_id: uuid.UUID, clinic_id: uuid.UUID | None, data: PatientIn,
+                       account_ref: str | None = None) -> Patient:
     """The sender's own record, found by ITS reference only (never by phone or name — design §7.5), and per clinic:
-    an EHR's "MRN-77" at clinic A and at clinic B are two people (round 1, C1). An ABHA number that differs from the
-    one already on the record is refused (409 ABHA_MISMATCH): the reference points at someone else."""
+    an EHR's "MRN-77" at clinic A and at clinic B are two people (round 1, C1). Plan 05 (P5-6): a family app's record
+    is per (app, account, ref) — the same scope column the order's foreign key checks. An ABHA number that differs from
+    the one already on the record is refused (409 ABHA_MISMATCH): the reference points at someone else."""
+    from app.orders.models import patient_scope_of
     from app.security.identifiers import looks_like_identifier
     if data.ref is not None and looks_like_identifier(data.ref, allow_generated=False):
         raise ApiError(422, "PATIENT_REF_LOOKS_LIKE_IDENTIFIER",
@@ -523,7 +554,7 @@ async def _patient_for(db: AsyncSession, owner_id: uuid.UUID, clinic_id: uuid.UU
         digits = verhoeff.normalise(data.abha_number)
     if data.ref is not None:
         existing = (await db.execute(select(Patient).where(
-            Patient.owner_member_id == owner_id, Patient.clinic_member_id.is_not_distinct_from(clinic_id),
+            Patient.owner_member_id == owner_id, Patient.patient_scope == patient_scope_of(clinic_id, account_ref),
             Patient.sender_ref == data.ref).with_for_update())).scalar_one_or_none()
         if existing is not None:
             if (digits is not None and existing.abha_digest is not None
@@ -533,7 +564,8 @@ async def _patient_for(db: AsyncSession, owner_id: uuid.UUID, clinic_id: uuid.UU
             _fill_patient(existing, data)
             await db.flush()
             return existing
-    patient = Patient(owner_member_id=owner_id, clinic_member_id=clinic_id, sender_ref=data.ref)
+    patient = Patient(owner_member_id=owner_id, clinic_member_id=clinic_id, sender_ref=data.ref,
+                      family_account_ref=account_ref if clinic_id is None else None)
     _fill_patient(patient, data)
     try:
         async with db.begin_nested():
@@ -542,7 +574,7 @@ async def _patient_for(db: AsyncSession, owner_id: uuid.UUID, clinic_id: uuid.UU
     except IntegrityError:  # the same reference created concurrently (DONT-DO #27): use that record
         if data.ref is None:
             raise
-        return await _patient_for(db, owner_id, clinic_id, data)
+        return await _patient_for(db, owner_id, clinic_id, data, account_ref)
     return patient
 
 
@@ -640,12 +672,18 @@ def refuse_identifiers_in_text(value: str | None, field: str) -> None:
 
 
 async def create_order(db: AsyncSession, caller: Any, body: OrderCreate) -> Order:
+    from app.catalogue.family import check_family_tests
     from app.catalogue.lab_list import resolve_codes
     ctx = await _sender_context(db, caller, body)
     choice = body.lab_choice
-    mode = ChoiceMode(choice.mode)
-    send_now = mode == ChoiceMode.PATIENT_CHOSE_IN_CLINIC or (mode == ChoiceMode.DOCTOR_PRESELECTED
-                                                              and choice.patient_agreed)
+    if ctx.family:
+        # Plan 05 (P5-9): every family mode is ③, the patient side's own choice (design §4.2).
+        mode = ChoiceMode.ASK_PATIENT
+        send_now = choice.mode == "CHOSEN_IN_APP"
+    else:
+        mode = ChoiceMode(choice.mode)
+        send_now = mode == ChoiceMode.PATIENT_CHOSE_IN_CLINIC or (mode == ChoiceMode.DOCTOR_PRESELECTED
+                                                                  and choice.patient_agreed)
     if send_now and caller.key_id is not None and caller.actor_user_id is None:
         # Someone recorded the patient's choice or agreement: the record must name them (design §4.4).
         raise ApiError(422, "ACTOR_REQUIRED", "Send X-Actor-Id naming the person who recorded the patient's choice",
@@ -658,6 +696,8 @@ async def create_order(db: AsyncSession, caller: Any, body: OrderCreate) -> Orde
     refuse_identifiers_in_text(body.patient.full_name, "patient.full_name")
     refuse_identifiers_in_text(body.clinical_note, "clinical_note")
     tests = await resolve_codes(db, list(body.tests))
+    if ctx.family:
+        check_family_tests(tests, minor=ctx.minor)   # P5-2: checked again at every send
     # Locks: sender → clinic → lab (members) → doctor.
     sender = await share_member(db, caller.member_id)
     if ctx.clinic_id not in (None, sender.id):
@@ -665,9 +705,11 @@ async def create_order(db: AsyncSession, caller: Any, body: OrderCreate) -> Orde
     lab = await share_member(db, choice.lab_id)
     await share_doctor(db, ctx.doctor_id)
     await require_sendable(db, None, sender=sender, clinic_id=ctx.clinic_id, doctor_id=ctx.doctor_id, at_send=False)
-    if mode != ChoiceMode.ASK_PATIENT:
+    if choice.lab_id is not None:
         await lab_prices(db, lab, [t.id for t in tests])  # the lab named or suggested can take this order now
-    patient = await _patient_for(db, sender.id, ctx.clinic_id, body.patient)
+    family = body.family if ctx.family else None
+    patient = await _patient_for(db, sender.id, ctx.clinic_id, body.patient,
+                                 family.account_ref if family is not None else None)
     protected = contacts.protect_phone(phone)
     hf, ef = contacts.current_fingerprints()
     actor = member_actor(caller)
@@ -684,12 +726,26 @@ async def create_order(db: AsyncSession, caller: Any, body: OrderCreate) -> Orde
                   suggested_lab_member_id=lab.id if mode == ChoiceMode.DOCTOR_PRESELECTED else None,
                   order_kind=OrderKind(body.order_kind), fasting=body.fasting, pregnancy=body.pregnancy,
                   lmp_date=body.lmp_date)
+    if family is not None:
+        order.family_account_ref = family.account_ref
+        order.family_relationship = family.relationship
+        order.patient_is_minor = ctx.minor
+        order.consent_basis = family.consent.basis
+        order.consent_recorded_at = family.consent.recorded_at
+        order.consent_text_version = family.consent.text_version
     _snapshot(order, body.patient)
     db.add(order)
     await db.flush()
     db.add_all([OrderItem(order_id=order.id, test_id=t.id, position=i) for i, t in enumerate(tests)])
     await db.flush()
-    if send_now:
+    if send_now and ctx.family:
+        # P5-9: the patient side chose in the app; the app's declared person is the evidence. No ORDER_SENT text:
+        # the app shows it (and receives the webhook).
+        await send_to_lab(db, order, lab, Choice(
+            mode=ChoiceMode.ASK_PATIENT, chosen_by=ChosenBy.PATIENT,
+            evidence=ChoiceEvidence.APP_RECORDED_PATIENT_CHOICE, evidence_actor_type=caller.actor_type,
+            evidence_actor=actor_handle(caller)), actor=actor, created=True)
+    elif send_now:
         agreed = mode == ChoiceMode.DOCTOR_PRESELECTED
         await send_to_lab(db, order, lab, Choice(
             mode=mode,
@@ -701,20 +757,54 @@ async def create_order(db: AsyncSession, caller: Any, body: OrderCreate) -> Orde
         await db.refresh(order, attribute_names=["status_changed_at", "created_at"])
         await record_event(db, order, kind=EventKind.STATUS_CHANGED, from_status=None, to_status=order.status,
                            actor=actor)
-        await message_patient(db, order, MessageTemplate.ORDER_LINK,
-                              lab=lab if mode == ChoiceMode.DOCTOR_PRESELECTED else None)
+        if choice.mode == "DECIDE_LATER":
+            await issue_code(db, order, actor)      # P5-9: the code goes to the order's phone only
+        else:
+            await message_patient(db, order, MessageTemplate.ORDER_LINK,
+                                  lab=lab if mode == ChoiceMode.DOCTOR_PRESELECTED else None)
     await record_for(db, caller, action="order.created", subject_type="order", subject_id=order.id,
                      member_id=ctx.clinic_id or sender.id,
                      detail={"order_id": order.id, "choice_mode": mode.value, "test_count": len(tests),
-                             "urgency": body.urgency.value, "door": actor.door.value})
+                             "urgency": body.urgency.value, "door": actor.door.value, "family": ctx.family})
     return order
+
+
+async def issue_code(db: AsyncSession, order: Order, actor: OrderActor) -> str:
+    """A "decide later" code for the order (design §4.1 ③): only its SHA-256 is stored, and it is texted to the order's
+    phone with its end date. Returns the code for the PATIENT's own page (``/patient/order/decide-later``); order
+    creation by a family app never returns it (P5-9). The order row is locked and AWAITING_PATIENT_CHOICE."""
+    from datetime import timedelta
+
+    from app.orders import patients
+    for _ in range(5):  # a 40-bit code colliding with a live one is very unlikely; try again if it happens
+        code = patients.new_code()
+        try:
+            async with db.begin_nested():
+                order.code_digest = patients.code_digest(code)
+                order.code_issued_at = func.now()  # the DATABASE clock: the code's 7 days are timed from it
+                await db.flush()
+            break
+        except IntegrityError:
+            continue
+    else:
+        raise ApiError(503, "TRY_AGAIN", "Please try again", None)
+    await record_event(db, order, kind=EventKind.CODE_ISSUED, from_status=order.status, to_status=order.status,
+                       actor=actor)
+    shown = patients.display_code(code)
+    await db.refresh(order, attribute_names=["code_issued_at"])
+    until = order.code_issued_at + timedelta(hours=get_settings().ORDER_EXPIRE_AFTER_HOURS)
+    await queue_message(db, template=MessageTemplate.ORDER_CODE, channel=Channel.SMS,
+                        destination=crypto.decrypt(order.phone_encrypted),
+                        body=templates.order_code(shown, templates.india_date(until)))
+    return shown
 
 
 def created_out(order: Order) -> OrderCreated:
     return OrderCreated(id=order.id, order_kind=order.order_kind, status=order.status, choice_mode=order.choice_mode,
                         chosen_by=order.chosen_by,
                         lab_id=order.lab_member_id if order.status in AT_LAB else None,
-                        suggested_lab_id=order.suggested_lab_member_id, created_at=order.created_at)
+                        suggested_lab_id=order.suggested_lab_member_id, created_at=order.created_at,
+                        code_sent_to="ORDER_PHONE" if order.code_digest is not None else None)
 
 
 # =========================================================================== cancelling

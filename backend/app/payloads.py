@@ -387,12 +387,20 @@ register_audit("shortlist.removed", ShortlistRemovedDetail)
 # =========================================================================== plan 04A: orders
 
 
+from app.orders.states import ChoiceMode as _ChoiceMode  # noqa: E402
+from app.orders.states import Door as _Door  # noqa: E402
+from app.orders.states import Urgency as _Urgency  # noqa: E402
+
+
 class OrderCreatedDetail(Payload):
+    """Plan 05: the Literals are DERIVED from their enums (DONT-DO #56); ``family`` — placed by a family app. The
+    family facts themselves (account, relationship, consent) never enter an audit row."""
     order_id: uuid.UUID
-    choice_mode: Literal["PATIENT_CHOSE_IN_CLINIC", "DOCTOR_PRESELECTED", "ASK_PATIENT"]
+    choice_mode: Literal[tuple(m.value for m in _ChoiceMode)]  # type: ignore[valid-type]
     test_count: Count
-    urgency: Literal["ROUTINE", "URGENT"]
-    door: Literal["API", "DASHBOARD"]
+    urgency: Literal[tuple(u.value for u in _Urgency)]  # type: ignore[valid-type]
+    door: Literal[tuple(d.value for d in _Door)]  # type: ignore[valid-type]
+    family: bool = False
 
 
 class OrderRefDetail(Payload):

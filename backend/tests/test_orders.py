@@ -178,12 +178,12 @@ async def test_who_may_create_and_in_whose_name(client, make_member_key, owner_c
     r = await place(client, key_headers(w.clinic, actor=None), body(w.doctor_id, "PATIENT_CHOSE_IN_CLINIC", w.near),
                     expect=422)
     assert r["detail"]["code"] == "ACTOR_REQUIRED"
-    # Labs never place orders; a family app's orders are plan 05.
+    # Labs never place orders; a family app's order needs its family block (plan 05, tests/test_family_orders.py).
     r = await place(client, H(w.near), body(w.doctor_id), expect=403)
     assert r["detail"]["code"] == "KIND_NOT_ALLOWED"
     phr = await approved_app(make_member_key, owner_conn, "PHR", "Family App – TEST ONLY")
-    r = await place(client, H(phr), body(), expect=403)
-    assert r["detail"]["code"] == "FAMILY_ORDERS_NOT_YET"
+    r = await place(client, H(phr), body(), expect=422)
+    assert r["detail"]["code"] == "FAMILY_REQUIRED"
     # An EHR app only for a clinic that authorised it, naming that clinic's doctor.
     ehr = await approved_app(make_member_key, owner_conn, "EHR", "EHR – TEST ONLY")
     as_ehr = {**body(w.doctor_id), "clinic_id": str(w.clinic.member_id)}

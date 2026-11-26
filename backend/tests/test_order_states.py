@@ -2,6 +2,7 @@
 
 import itertools
 import uuid
+from datetime import datetime, timezone
 
 import pytest
 from sqlalchemy import text
@@ -137,18 +138,23 @@ async def test_doctor_required_for_clinic_orders_and_family_shape_allowed(owner_
         "INSERT INTO members (kind, legal_name, app_kind) VALUES ('APP', 'App – TEST ONLY', 'PHR') RETURNING id"))
     ).scalar_one()
     patient = (await owner_conn.execute(text(
-        "INSERT INTO patients (owner_member_id, full_name, age_years, sex) VALUES (:m, 'Family Member', 9, 'MALE') "
-        "RETURNING id"), {"m": app})).scalar_one()
+        "INSERT INTO patients (owner_member_id, family_account_ref, full_name, age_years, sex) "
+        "VALUES (:m, 'acct-1', 'Family Member', 9, 'MALE') RETURNING id"), {"m": app})).scalar_one()
     insert = ("INSERT INTO orders (sender_member_id, sender_kind, clinic_member_id, doctor_id, patient_id, door, "
               "entered_by_actor_type, entered_by, urgency, phone_digest, phone_encrypted, phone_mask, hmac_key_fp, "
-              "enc_key_fp, status, choice_mode, patient_name, patient_sex, patient_age_years) VALUES (:a, 'APP', :c, "
-              "NULL, :p, 'API', 'API_KEY', 'x', 'ROUTINE', 'd', 'e', '******0000', 'kf', 'kf', "
-              "'AWAITING_PATIENT_CHOICE', :mode, 'Family Member', 'MALE', 9)")
-    await owner_conn.execute(text(insert), {"a": app, "c": None, "p": patient, "mode": "ASK_PATIENT"})  # family shape
-    for clinic_id, mode, check in ((clinic, "ASK_PATIENT", "ck_orders_app_clinic_and_doctor"),
-                                   (None, "DOCTOR_PRESELECTED", "ck_orders_preselection")):
+              "enc_key_fp, status, choice_mode, patient_name, patient_sex, patient_age_years, family_account_ref, "
+              "family_relationship, patient_is_minor, consent_basis, consent_recorded_at, consent_text_version) "
+              "VALUES (:a, 'APP', :c, NULL, :p, 'API', 'API_KEY', 'x', 'ROUTINE', 'd', 'e', '******0000', 'kf', 'kf', "
+              "'AWAITING_PATIENT_CHOICE', :mode, 'Family Member', 'MALE', 9, :acct, :rel, :minor, :basis, :at, :v)")
+    family = {"acct": "acct-1", "rel": "CHILD", "minor": True, "basis": "PARENT_OR_GUARDIAN_OF_MINOR",
+              "at": datetime.now(timezone.utc), "v": "v1"}
+    no_family = dict.fromkeys(family)
+    await owner_conn.execute(text(insert), {"a": app, "c": None, "p": patient, "mode": "ASK_PATIENT",
+                                            **family})  # family shape (plan 05: with its family facts)
+    for clinic_id, mode, facts, check in ((clinic, "ASK_PATIENT", no_family, "ck_orders_app_clinic_and_doctor"),
+                                          (None, "DOCTOR_PRESELECTED", family, "ck_orders_preselection")):
         with pytest.raises(Exception, match=check):
-            await owner_conn.execute(text(insert), {"a": app, "c": clinic_id, "p": patient, "mode": mode})
+            await owner_conn.execute(text(insert), {"a": app, "c": clinic_id, "p": patient, "mode": mode, **facts})
 
 
 async def test_a_pre_selection_never_sends_without_agreement_evidence(owner_conn):

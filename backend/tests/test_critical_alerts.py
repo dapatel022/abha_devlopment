@@ -211,14 +211,16 @@ async def test_a_family_order_gets_the_plain_message_with_the_labs_phone(client,
         "INSERT INTO members (kind, legal_name, verification_status, app_kind) VALUES ('APP', 'Family App – TEST ONLY', "
         "'APPROVED', 'PHR') RETURNING id"))).scalar_one()
     patient = (await owner_conn.execute(text(
-        "INSERT INTO patients (owner_member_id, full_name, age_years, sex) VALUES (:a, 'Family Test', 9, 'MALE') "
-        "RETURNING id"), {"a": app_id})).scalar_one()
+        "INSERT INTO patients (owner_member_id, family_account_ref, full_name, age_years, sex) "
+        "VALUES (:a, 'acct-1', 'Family Test', 9, 'MALE') RETURNING id"), {"a": app_id})).scalar_one()
     order_phone = contacts.protect_phone(phone)
     order_id = (await owner_conn.execute(text(
         "INSERT INTO orders (sender_member_id, sender_kind, patient_id, door, entered_by_actor_type, entered_by, "
         "urgency, phone_digest, phone_encrypted, phone_mask, hmac_key_fp, enc_key_fp, status, choice_mode, patient_name, "
-        "patient_sex, patient_age_years) VALUES (:a, 'APP', :p, 'API', 'API_KEY', 'x', 'ROUTINE', :d, :e, :m, :hf, :ef, "
-        "'AWAITING_PATIENT_CHOICE', 'ASK_PATIENT', 'Family Test', 'MALE', 9) RETURNING id"),
+        "patient_sex, patient_age_years, family_account_ref, family_relationship, patient_is_minor, consent_basis, "
+        "consent_recorded_at, consent_text_version) VALUES (:a, 'APP', :p, 'API', 'API_KEY', 'x', 'ROUTINE', :d, :e, "
+        ":m, :hf, :ef, 'AWAITING_PATIENT_CHOICE', 'ASK_PATIENT', 'Family Test', 'MALE', 9, 'acct-1', 'CHILD', true, "
+        "'PARENT_OR_GUARDIAN_OF_MINOR', now(), 'v1') RETURNING id"),
         {"a": app_id, "p": patient, "d": order_phone.digest, "e": order_phone.encrypted, "m": order_phone.mask,
          "hf": hf, "ef": ef})).scalar_one()
     for position, code in enumerate(("CBC", "HBA1C", "LIPID")):

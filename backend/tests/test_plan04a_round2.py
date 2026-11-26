@@ -572,7 +572,10 @@ async def test_m2_an_orders_patient_belongs_to_its_sender_and_clinic(client, mak
         for sql in mig.REPAIR:
             await owner_conn.execute(text(sql))
     finally:
-        await owner_conn.execute(text(mig.ADD_PATIENT_FK))
+        # Plan 05 (migration 0043): the constraint now keys on the patient SCOPE (clinic, or a family app's account).
+        await owner_conn.execute(text(
+            "ALTER TABLE orders ADD CONSTRAINT fk_orders_patient_owner FOREIGN KEY (patient_id, sender_member_id, "
+            "patient_scope) REFERENCES patients (id, owner_member_id, patient_scope) ON DELETE RESTRICT"))
     rows = (await owner_conn.execute(text(
         "SELECT o.id, p.clinic_member_id, p.sender_ref, o.abha_mask IS NOT NULL FROM orders o "
         "JOIN patients p ON p.id = o.patient_id WHERE o.id IN (:a, :b) ORDER BY o.created_at"),
