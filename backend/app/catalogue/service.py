@@ -36,7 +36,7 @@ async def components_by_panel(db: AsyncSession, panel_ids: list[uuid.UUID] | Non
 def to_out(test: CatalogueTest, components: list[str]) -> CatalogueTestOut:
     return CatalogueTestOut(id=test.id, code=test.code, name=test.name, specimen=test.specimen,
                             loinc_code=test.loinc_code, is_panel=test.is_panel, components=components,
-                            retired=test.retired_at is not None)
+                            retired=test.retired_at is not None, family_rule=test.family_rule)
 
 
 async def list_tests(db: AsyncSession, *, include_retired: bool) -> list[CatalogueTestOut]:

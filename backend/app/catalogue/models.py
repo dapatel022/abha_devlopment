@@ -54,6 +54,17 @@ class CatalogueSource(enum.StrEnum):
     OPERATOR = "OPERATOR"    # added by the operator (the loader never touches it)
 
 
+class FamilyRule(enum.StrEnum):
+    """Plan 05 (P5-2, owner decision OD-1): may a family app order this test with no doctor?"""
+    ALLOWED = "ALLOWED"
+    ADULTS_ONLY = "ADULTS_ONLY"      # refused for a patient under 18 (India's date)
+    NOT_ALLOWED = "NOT_ALLOWED"      # needs a doctor; the default for every entry the operator adds
+
+
+#: Strictness order: a panel is never looser than any of its components.
+FAMILY_RULE_RANK = {FamilyRule.ALLOWED: 0, FamilyRule.ADULTS_ONLY: 1, FamilyRule.NOT_ALLOWED: 2}
+
+
 CODE_PATTERN = r"^[A-Z][A-Z0-9_]{0,19}$"
 LOINC_PATTERN = r"^[0-9]{1,7}-[0-9]$"
 
@@ -73,6 +84,10 @@ class CatalogueTest(Base):
     is_panel: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=text("false"))
     source: Mapped[CatalogueSource] = mapped_column(SAEnum(CatalogueSource, name="catalogue_source"), nullable=False)
     seed_version: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    #: Plan 05: set by the seed for SEED entries; NOT_ALLOWED (the database default) for everything else.
+    family_rule: Mapped[FamilyRule] = mapped_column(SAEnum(FamilyRule, name="family_order_rule"), nullable=False,
+                                                    default=FamilyRule.NOT_ALLOWED,
+                                                    server_default=text("'NOT_ALLOWED'"))
     retired_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     retired_by: Mapped[str | None] = mapped_column(String(128), nullable=True)
     created_by: Mapped[str] = mapped_column(String(128), nullable=False)

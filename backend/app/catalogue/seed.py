@@ -17,11 +17,18 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.audit.service import AuditService
-from app.catalogue.models import CataloguePanelItem, CatalogueSource, CatalogueTest, Specimen
+from app.catalogue.models import (
+    FAMILY_RULE_RANK,
+    CataloguePanelItem,
+    CatalogueSource,
+    CatalogueTest,
+    FamilyRule,
+    Specimen,
+)
 
 SEED_DIR = Path(__file__).resolve().parent / "data"
 #: The current seed. Older files stay in the repository as history; loading one over a newer database is refused.
-SEED_FILE = SEED_DIR / "catalogue_v2.json"
+SEED_FILE = SEED_DIR / "catalogue_v3.json"
 
 
 class SeedError(Exception):
@@ -34,11 +41,20 @@ def read_seed(path: Path = SEED_FILE) -> dict:
     if len(codes) != len(set(codes)):
         raise SeedError("duplicate code in the seed")
     singles = {t["code"] for t in doc["tests"] if not t.get("components")}
+    rules: dict[str, FamilyRule] = {}
     for t in doc["tests"]:
         Specimen(t["specimen"])
+        # Plan 05 (P5-2): every seed entry states its family rule; a missing or unknown rule is refused.
+        try:
+            rules[t["code"]] = FamilyRule(t["family_rule"])
+        except (KeyError, ValueError):
+            raise SeedError(f"{t['code']} has no valid family_rule") from None
+    for t in doc["tests"]:
         for component in t.get("components", []):
             if component not in singles:
                 raise SeedError(f"panel {t['code']} names {component}, which is not a single test in the seed")
+            if FAMILY_RULE_RANK[rules[t["code"]]] < FAMILY_RULE_RANK[rules[component]]:
+                raise SeedError(f"panel {t['code']} is looser for families than its component {component}")
     return doc
 
 
@@ -59,13 +75,15 @@ async def load_catalogue(db: AsyncSession, actor: Any, path: Path = SEED_FILE) -
         if row is None:
             row = CatalogueTest(code=entry["code"], name=entry["name"], specimen=specimen,
                                 loinc_code=entry["loinc_code"], is_panel=is_panel, source=CatalogueSource.SEED,
-                                seed_version=version, created_by=_handle(actor))
+                                seed_version=version, created_by=_handle(actor),
+                                family_rule=FamilyRule(entry["family_rule"]))
             db.add(row)
             created += 1
         elif row.source == CatalogueSource.SEED:
             if row.is_panel != is_panel:
                 raise SeedError(f"{entry['code']} would change between a test and a panel; use a new code")
-            changes = {"name": entry["name"], "specimen": specimen, "loinc_code": entry["loinc_code"]}
+            changes = {"name": entry["name"], "specimen": specimen, "loinc_code": entry["loinc_code"],
+                       "family_rule": FamilyRule(entry["family_rule"])}
             if any(getattr(row, k) != v for k, v in changes.items()):
                 for k, v in changes.items():
                     setattr(row, k, v)

@@ -8,7 +8,7 @@ from typing import Annotated
 from fastapi import Path
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
-from app.catalogue.models import CODE_PATTERN, LOINC_PATTERN, Specimen
+from app.catalogue.models import CODE_PATTERN, LOINC_PATTERN, FamilyRule, Specimen
 from app.members.profile import PersonName
 
 TestCode = Annotated[str, StringConstraints(pattern=CODE_PATTERN)]
@@ -41,6 +41,8 @@ class CatalogueTestOut(BaseModel):
     is_panel: bool
     components: list[str]
     retired: bool
+    #: Plan 05: may a family app order it with no doctor (ALLOWED / ADULTS_ONLY / NOT_ALLOWED).
+    family_rule: FamilyRule
 
 
 class CataloguePage(BaseModel):
