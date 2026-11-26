@@ -178,7 +178,7 @@ Design: `docs/superpowers/specs/2026-11-23-lab-order-network-design.md`.
   the clinic's attention: `GET /orders?attention=true`. Captured message bodies with a live link/code/OTP are redacted
   after 24 h (and at once by any real provider).
 
-## What exists (plan 04B, results — built, awaiting review)
+## What exists (plan 04B, results — DONE: 3 review rounds, verification, final check)
 - **Report files** live in MinIO (S3-compatible; container `order-network-minio`, S3 API on `127.0.0.1:9450`, console
   `127.0.0.1:9451`). The API encrypts every PDF before it leaves the process (a random 256-bit key per file,
   AES-256-GCM in 64 KiB segments, the key wrapped with `PII_ENCRYPTION_KEY` and re-wrapped by `rotate-pii-keys`); MinIO

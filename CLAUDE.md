@@ -71,7 +71,7 @@ doctor and the patient, and — if the patient agrees — into the patient's ABH
   built), family orders (plan 05), a real SMS provider, real HTTPS webhook receivers on the internet, timers firing in
   the live worker (tested in the suite with rows moved into the past), load beyond the suite's race tests. **Before
   plan 04B, read** the "Added by plan 04A" section of `plan-01-carry-forward.md`.
-- **2026-11-26: Plan 04B (results) — 3 review rounds, the verification and the final check fixed; AWAITING FINAL CONFIRMATION (not DONE until the coordinator confirms)** — plan
+- **2026-11-26: Plan 04B (results) DONE — 3 review rounds (3 reviewers each), a focused verification and a final check, all fixed; confirmed by the coordinator's own full run (1239 passed, ruff clean)** — plan
   `docs/superpowers/plans/2026-11-26-plan-04b-results.md` (rulings R4B-1..R4B-50 and owner rulings O/D/E in the ledger
   `.superpowers/sdd/2026-11-26-plan-04b-results/progress.md`, ALL also listed for the owner in the amendments note).
   Report PDFs in MinIO (own container, 127.0.0.1:9450/9451, restricted users, buckets VERSIONED; `docker compose up -d
