@@ -183,11 +183,28 @@ async def require_sendable(db: AsyncSession, order_or_none: Order | None, *, sen
     if "DOCTOR_NOT_IN_CLINIC" in result.reasons:
         raise ApiError(422, "DOCTOR_NOT_FOUND", "No doctor with this id in this clinic", "doctor_id")
     if at_send:  # the patient may be the one asking: say it plainly (round 1, O-3)
-        raise ApiError(409, "SENDER_NOT_SENDABLE", PAUSED_NOTICE, None)
+        family = order_or_none is not None and order_or_none.family_account_ref is not None
+        raise ApiError(409, "SENDER_NOT_SENDABLE", paused_notice(templates.Orderer(app="your health app") if family
+                                                                 else templates.Orderer()), None)
     raise ApiError(403, "SENDER_NOT_SENDABLE", "This order cannot be sent now: " + ", ".join(result.reasons), None)
 
 
 PAUSED_NOTICE = "This order can't be sent right now. Please contact your clinic."
+
+
+def paused_notice(orderer: templates.Orderer) -> str:
+    """Round 1 (O-3) / plan 05 (P5-21): what the patient is told while the sender cannot send."""
+    return templates.paused_notice(orderer)
+
+
+async def orderer_for(db: AsyncSession, order: Order) -> templates.Orderer:
+    """Plan 05 (P5-15): the doctor for a clinic's order; the family app's name (or "your health app") for a family
+    order — never a doctor or a clinic that does not exist."""
+    if order.family_account_ref is not None:
+        from app.orders.family import app_display
+        return templates.Orderer(app=app_display(await db.get(Member, order.sender_member_id)))
+    doctor = await db.get(Doctor, order.doctor_id) if order.doctor_id else None
+    return templates.Orderer(doctor=templates.doctor_name(doctor.full_name if doctor else None))
 
 
 async def sender_can_send(db: AsyncSession, order: Order) -> bool:
@@ -395,7 +412,7 @@ async def message_patient(db: AsyncSession, order: Order, template: MessageTempl
         if important and await _merge_result_text(db, order):
             return      # round 3 (E-5): folded into one later text; the current link keeps working
         if template == MessageTemplate.RESULT_OVERDUE:
-            text = templates.result_overdue(lab_text)
+            text = templates.result_overdue(lab_text, await orderer_for(db, order))
         elif template == MessageTemplate.RESULT_WITHDRAWN:
             text = templates.result_withdrawn(lab_text, has_doctor=has_doctor)
         elif template == MessageTemplate.RESULT_NOT_PERFORMED:
@@ -421,16 +438,17 @@ async def message_patient(db: AsyncSession, order: Order, template: MessageTempl
     paused_why = None
     if template == MessageTemplate.ORDER_CHOOSE_AGAIN and not await sender_can_send(db, order):
         template, paused_why = MessageTemplate.ORDER_PAUSED, why
-    doctor = templates.doctor_name((await db.get(Doctor, order.doctor_id)).full_name if order.doctor_id else None)
+    orderer = await orderer_for(db, order)
+    doctor = orderer.doctor or "Your doctor"
     lab_text = templates.lab_name(lab.legal_name if lab is not None else None)
     url = await issue_link(db, order) if template in (MessageTemplate.ORDER_LINK, MessageTemplate.ORDER_SENT,
                                                       MessageTemplate.ORDER_REMINDER,
                                                       MessageTemplate.ORDER_CHOOSE_AGAIN) else None
     if template == MessageTemplate.ORDER_LINK:
         text = (templates.order_link_suggested(doctor, lab_text, url) if lab is not None
-                else templates.order_link_choose(doctor, url))
+                else templates.order_link_choose(orderer, url))
     elif template == MessageTemplate.ORDER_SENT:
-        text = templates.order_sent(doctor, lab_text, url)
+        text = templates.order_sent(orderer, lab_text, url)
     elif template == MessageTemplate.ORDER_REMINDER:
         text = templates.order_reminder(url)
     elif template == MessageTemplate.ORDER_CHOOSE_AGAIN:
@@ -438,20 +456,20 @@ async def message_patient(db: AsyncSession, order: Order, template: MessageTempl
     elif template == MessageTemplate.ORDER_RECOLLECTION:
         text = templates.order_recollection(lab_text)
     elif template == MessageTemplate.ORDER_STALLED:
-        text = templates.order_stalled(lab_text)
+        text = templates.order_stalled(lab_text, orderer)
     elif template == MessageTemplate.ORDER_CANCELLED:
-        text = templates.order_cancelled(doctor)
+        text = templates.order_cancelled(orderer)
     elif template == MessageTemplate.ORDER_EXPIRED:
-        text = templates.order_expired(templates.india_date(order.created_at))
+        text = templates.order_expired(templates.india_date(order.created_at), orderer)
     elif template == MessageTemplate.ORDER_PAUSED:
         # Round 3: words that fit where the order is — still at a lab that has not answered, at a lab that cannot take
         # it, or back with the patient.
         if paused_why == "not_accepted":
-            text = templates.order_paused_not_accepted(lab_text)
+            text = templates.order_paused_not_accepted(lab_text, orderer)
         elif paused_why == "unavailable":
-            text = templates.order_paused_lab_cannot(lab_text)
+            text = templates.order_paused_lab_cannot(lab_text, orderer)
         else:
-            text = templates.order_paused(doctor)
+            text = templates.order_paused(orderer)
     else:
         raise ValueError(f"not an order template: {template}")
     await queue_message(db, template=template, channel=Channel.SMS, destination=crypto.decrypt(order.phone_encrypted),
@@ -900,7 +918,7 @@ async def resend_link(db: AsyncSession, caller: Any, order: Order, purpose: str 
             raise ApiError(409, "ORDER_STATE_CONFLICT", "The patient's link is only for an order still waiting for "
                            "its lab", None)
         if not await sender_can_send(db, order):
-            raise ApiError(409, "SENDER_NOT_SENDABLE", PAUSED_NOTICE, None)
+            raise ApiError(409, "SENDER_NOT_SENDABLE", paused_notice(await orderer_for(db, order)), None)
     issued = (await db.execute(select(func.count()).select_from(PatientLink).where(
         PatientLink.order_id == order.id, PatientLink.created_at > func.now() - func.make_interval(0, 0, 0, 1),
         _counts_for_resend()))).scalar_one()

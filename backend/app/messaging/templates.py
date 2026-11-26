@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import unicodedata
+from dataclasses import dataclass
 
 from app.messaging.models import MessageTemplate
 
@@ -52,8 +53,27 @@ def lab_name(legal_name: str | None) -> str:
     return _safe(legal_name) or "the lab"
 
 
-def order_link_choose(doctor: str, url: str) -> str:
-    return f"{doctor} has ordered lab tests for you. Open this link to choose a lab near you: {url}"
+@dataclass(frozen=True)
+class Orderer:
+    """Plan 05 (P5-15): who the patient is told ordered the tests — the doctor ("Dr. X", or "Your doctor" when the name
+    is not safe to text) for a clinic's order, the family app's name for a family order (no doctor)."""
+    doctor: str | None = None
+    app: str | None = None
+
+
+def ordered_by(o: Orderer) -> str:
+    return o.app if o.app is not None else (o.doctor or "Your doctor")
+
+
+def ask_about(o: Orderer) -> str:
+    """Whom the patient asks about the order: never "your clinic" when there is none."""
+    return "the app you ordered through" if o.app is not None else "your clinic"
+
+
+def order_link_choose(o: Orderer, url: str) -> str:
+    if o.app is not None:
+        return f"Your lab order through {o.app} is ready. Open this link to choose a lab near you: {url}"
+    return f"{ordered_by(o)} has ordered lab tests for you. Open this link to choose a lab near you: {url}"
 
 
 def order_link_suggested(doctor: str, lab: str, url: str) -> str:
@@ -61,8 +81,10 @@ def order_link_suggested(doctor: str, lab: str, url: str) -> str:
             f"another lab: {url}")
 
 
-def order_sent(doctor: str, lab: str, url: str) -> str:
-    return f"Your lab tests ordered by {doctor} were sent to {lab}. To see or cancel the order: {url}"
+def order_sent(o: Orderer, lab: str, url: str) -> str:
+    if o.app is not None:
+        return f"Your lab order through {o.app} was sent to {lab}. To see or cancel it: {url}"
+    return f"Your lab tests ordered by {ordered_by(o)} were sent to {lab}. To see or cancel the order: {url}"
 
 
 def order_reminder(url: str) -> str:
@@ -84,9 +106,9 @@ def order_recollection(lab: str) -> str:
     return f"{lab} needs to take your sample again for your lab tests. Please visit or contact {lab} soon."
 
 
-def order_stalled(lab: str) -> str:
+def order_stalled(lab: str, o: Orderer = Orderer()) -> str:
     return (f"{lab} accepted your lab order. If you have not given your sample yet, please visit {lab} "
-            "or contact your clinic.")
+            f"or contact {ask_about(o)}.")
 
 
 def india_date(moment) -> str:
@@ -102,29 +124,39 @@ def order_code(code: str, until: str) -> str:
             "will send a code to this phone to confirm it is you. Do not share it otherwise.")
 
 
-def order_cancelled(doctor: str) -> str:
-    return f"Your lab order from {doctor} was cancelled by the clinic."
+def order_cancelled(o: Orderer) -> str:
+    if o.app is not None:
+        return f"Your lab order was cancelled through {o.app}."
+    return f"Your lab order from {ordered_by(o)} was cancelled by the clinic."
 
 
-def order_expired(created_on: str) -> str:
+def order_expired(created_on: str, o: Orderer = Orderer()) -> str:
     """``created_on``: the order's real date (round 2) — true whichever limit closed it."""
+    ask = "Ask your clinic" if o.app is None else f"Ask {ask_about(o)}"
     return (f"Your lab order of {created_on} was closed because no lab was chosen in time. "
-            "Ask your clinic if you still need the tests.")
+            f"{ask} if you still need the tests.")
 
 
-def order_paused_not_accepted(lab: str) -> str:
+def order_paused_not_accepted(lab: str, o: Orderer = Orderer()) -> str:
     """Round 3: the order is still at the lab; the clinic cannot send now, so no "choose another lab"."""
-    return f"{lab} has not accepted your lab order yet. Please contact your clinic."
+    return f"{lab} has not accepted your lab order yet. Please contact {ask_about(o)}."
 
 
-def order_paused_lab_cannot(lab: str) -> str:
+def order_paused_lab_cannot(lab: str, o: Orderer = Orderer()) -> str:
     """Round 3: the lab cannot take the order (suspended) and the clinic cannot send now."""
-    return f"{lab} can't take your lab order right now. Please contact your clinic."
+    return f"{lab} can't take your lab order right now. Please contact {ask_about(o)}."
 
 
-def order_paused(doctor: str) -> str:
+def order_paused(o: Orderer) -> str:
     """Round 2 (O-3): the sender cannot send right now — never "choose another lab", no link."""
-    return (f"Your lab order from {doctor} can't be sent right now. Please contact your clinic.")
+    if o.app is not None:
+        return f"Your lab order through {o.app} can't be sent right now. Please contact {ask_about(o)}."
+    return (f"Your lab order from {ordered_by(o)} can't be sent right now. Please contact your clinic.")
+
+
+def paused_notice(o: Orderer) -> str:
+    """Round 1 (O-3), plan 05 (P5-21): the patient page's notice while the sender cannot send."""
+    return f"This order can't be sent right now. Please contact {ask_about(o)}."
 
 
 def order_access_otp(code: str, minutes: int) -> str:
@@ -153,8 +185,8 @@ def result_corrected(lab: str, url: str) -> str:
     return f"{lab} has issued a corrected lab report for you. Open this link to see it: {url}"
 
 
-def result_overdue(lab: str) -> str:
-    return (f"Your lab results from {lab} are taking longer than expected. Please contact {lab} or your clinic "
+def result_overdue(lab: str, o: Orderer = Orderer()) -> str:
+    return (f"Your lab results from {lab} are taking longer than expected. Please contact {lab} or {ask_about(o)} "
             "if you have questions.")
 
 

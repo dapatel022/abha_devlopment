@@ -118,6 +118,8 @@ class PatientOrderOut(BaseModel):
     code_active: bool
     #: A plain sentence for the patient when the order cannot move right now (round 1, O-3), else null.
     notice: str | None = None
+    #: Plan 05 (P5-15): the family app the order came through (no doctor), else null.
+    ordered_through: str | None = None
     #: Plan 04B: results exist (see ``/patient/order/results`` with a RESULT link).
     results_available: bool = False
 
@@ -211,8 +213,9 @@ async def _view(db, order: Order) -> PatientOrderOut:
         send = (await service.sends_of(db, order.id))[-1]   # the latest send: this lab, its prices at that moment
         prices, total = send.prices, send.total_price_rupees
     paused = order.status in PATIENT_MAY_CHOOSE and not await service.sender_can_send(db, order)
+    orderer = await service.orderer_for(db, order)
     return PatientOrderOut(
-        notice=service.PAUSED_NOTICE if paused else None,
+        notice=service.paused_notice(orderer) if paused else None, ordered_through=orderer.app,
         id=order.id, status=order.status, tests=await service.tests_of(db, order.id), doctor_name=doctor_text,
         clinic_name=clinic.legal_name if clinic else None, choice_mode=order.choice_mode, chosen_by=order.chosen_by,
         suggestion=suggestion, lab=lab, total_price_rupees=total, prices=prices,
@@ -313,10 +316,11 @@ async def decide_later(patient: PatientDep, db: DbSession):
     if order.status not in (OrderStatus.AWAITING_PATIENT_CHOICE, OrderStatus.AWAITING_PATIENT_CONFIRMATION):
         raise ApiError(409, "ORDER_STATE_CONFLICT", "A code is only for an order still waiting for its lab", None)
     if not await service.sender_can_send(db, order):  # round 2 (O-3): nothing can be sent while paused
-        raise ApiError(409, "SENDER_NOT_SENDABLE", service.PAUSED_NOTICE, None)
+        raise ApiError(409, "SENDER_NOT_SENDABLE", service.paused_notice(await service.orderer_for(db, order)), None)
     if await _too_old_for_code(db, order):
-        raise ApiError(409, "ORDER_TOO_OLD_FOR_CODE", "This order is too old for a new code. Choose a lab now, or ask "
-                       "your clinic.", None)
+        ask = templates.ask_about(await service.orderer_for(db, order))
+        raise ApiError(409, "ORDER_TOO_OLD_FOR_CODE", f"This order is too old for a new code. Choose a lab now, or ask "
+                       f"{ask}.", None)
     actor = service.patient_actor(patient.link_id)
     if order.status == OrderStatus.AWAITING_PATIENT_CONFIRMATION:
         await service.transition(db, order, OrderStatus.AWAITING_PATIENT_CHOICE, actor=actor,
