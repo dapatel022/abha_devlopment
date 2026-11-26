@@ -286,6 +286,8 @@ class CriticalAlertOut(BaseModel):
     escalation_reached_nobody: bool = False
     #: Round 3 (data m-2, spec m-N3): WITHDRAWN when its report was withdrawn — closed, never counted or escalated.
     closed_reason: str | None = None
+    #: Plan 05 (P5-13): an order with no doctor — the lab phones the PATIENT and records "patient contacted".
+    no_doctor: bool = False
 
 
 class ResultsSummary(BaseModel):

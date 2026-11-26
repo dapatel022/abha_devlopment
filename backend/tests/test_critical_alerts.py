@@ -196,7 +196,8 @@ async def test_the_escalation_timer_skips_locked_orders_and_survives_failures(cl
 
 
 async def test_a_family_order_gets_the_plain_message_with_the_labs_phone(client, make_member_key, owner_conn):
-    """Design §4.2a for orders without a doctor (plan 05 enables them; the hook is built now, R4B-15)."""
+    """Design §4.2a for orders without a doctor (R4B-15; plan 05 P5-13 adds the NO_DOCTOR alert and the lab's text —
+    tests/test_family_critical.py)."""
     from app.security import contacts
     w = await world(client, make_member_key, owner_conn)
     phone = "+919812300711"
@@ -240,7 +241,10 @@ async def test_a_family_order_gets_the_plain_message_with_the_labs_phone(client,
     assert [t for t, _b in sent][-2:] == ["CRITICAL_RESULT_PATIENT", "RESULT_READY"]   # and the result link itself
     sms = next(b for t, b in sent if t == "CRITICAL_RESULT_PATIENT")
     assert "needs a doctor's attention soon" in sms and "8040001234" in sms and "Near - TEST ONLY" in sms
-    assert await count(owner_conn, "SELECT count(*) FROM critical_alerts") == 0   # no clinic: nothing to escalate
+    # Plan 05 (P5-13): a NO_DOCTOR alert — the lab is asked to phone the patient; nothing escalates to a clinic.
+    assert sms.endswith("If you feel unwell, seek care now.")
+    row = (await owner_conn.execute(text("SELECT kind::text, doctor_id, escalated_at FROM critical_alerts"))).one()
+    assert tuple(row) == ("NO_DOCTOR", None, None)
     kinds = (await owner_conn.execute(text("SELECT kind FROM order_events WHERE order_id = :o ORDER BY seq"),
                                       {"o": order_id})).scalars().all()
     assert kinds[-1] == "CRITICAL_RESULT"

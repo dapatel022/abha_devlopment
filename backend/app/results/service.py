@@ -893,7 +893,8 @@ def alert_out(a: CriticalAlert, withdrawn: bool = False) -> CriticalAlertOut:
                             escalated_at=a.escalated_at, acknowledged_at=a.acknowledged_at,
                             acknowledged_role=a.acknowledged_role, escalated_to=a.escalated_to,
                             escalation_reached_nobody=a.unreached_at is not None and a.escalated_at is None
-                            and open_, closed_reason="WITHDRAWN" if withdrawn else None)
+                            and open_, closed_reason="WITHDRAWN" if withdrawn else None,
+                            no_doctor=a.kind == CriticalAlertKind.NO_DOCTOR)
 
 
 async def alerts_of(db: AsyncSession, order_id: uuid.UUID, *, lab_id: uuid.UUID | None = None
@@ -930,6 +931,8 @@ async def results_out(db: AsyncSession, order: Order, *, viewer_lab_id: uuid.UUI
                                                                                   lab_id=viewer_lab_id)])
 
 
+from app.results.models import CriticalAlertKind  # noqa: E402
+
 SEEK_CARE = "If you feel unwell, seek care now."
 CRITICAL_NOTICE_DOCTOR = "Your doctor has been alerted about a result that needs attention. " + SEEK_CARE
 
@@ -957,7 +960,9 @@ async def _critical_notice(db: AsyncSession, order: Order) -> str:
             and lab.contact_channel.is_phone:
         phone = crypto.decrypt(lab.contact_phone_encrypted)
     call = f" You can call {lab_name} on {phone}." if phone else ""
-    return f"One result needs a doctor's attention soon. Please contact your doctor today.{call} {SEEK_CARE}"
+    # Plan 05 (P5-13): an order with no doctor never says "your doctor".
+    whom = "your doctor" if order.doctor_id is not None else "a doctor"
+    return f"One result needs a doctor's attention soon. Please contact {whom} today.{call} {SEEK_CARE}"
 
 
 async def patient_results_out(db: AsyncSession, order: Order) -> PatientResultsOut:

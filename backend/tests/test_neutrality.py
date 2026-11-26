@@ -288,8 +288,8 @@ async def test_neutrality_property_related_rows(owner_conn):
                 "critical, created_by_actor_type, created_by, door) VALUES (:o, :s, :l, 1, :f, 'ORIGINAL', true, true, "
                 "'API_KEY', 'x', 'API') RETURNING id"), {"o": order_id, "s": send_id, "l": lab_id, "f": file_id})
             ).scalar_one()
-            await owner_conn.execute(text("INSERT INTO critical_alerts (order_id, report_id, escalate_due_at) "
-                                          "VALUES (:o, :r, now())"), {"o": order_id, "r": report_id})
+            await owner_conn.execute(text("INSERT INTO critical_alerts (order_id, report_id, escalate_due_at, doctor_id) "
+                                          "VALUES (:o, :r, now(), :d)"), {"o": order_id, "r": report_id, "d": doctor})
     # "order count" stand-in until plan 04 adds orders: heavy audit and outbox activity for a few labs.
     async with SessionLocal() as s:
         for lab_id in chosen[:3]:

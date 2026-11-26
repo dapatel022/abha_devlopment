@@ -54,6 +54,9 @@ class MessageTemplate(enum.StrEnum):
     CRITICAL_RESULT_DOCTOR_REMINDER = "CRITICAL_RESULT_DOCTOR_REMINDER"  # D-1: still not acknowledged, nobody else
     CRITICAL_UNREACHED_LAB = "CRITICAL_UNREACHED_LAB"          # D-1: "please phone the clinic"
     RESULT_UPDATED = "RESULT_UPDATED"                          # E-5: merged follow-up, points to the earlier link
+    #: Plan 05 (P5-13): to the LAB of an order with no doctor — "phone the patient now", then one reminder.
+    CRITICAL_NO_DOCTOR_LAB = "CRITICAL_NO_DOCTOR_LAB"
+    CRITICAL_NO_DOCTOR_LAB_REMINDER = "CRITICAL_NO_DOCTOR_LAB_REMINDER"
 
 
 class MessageStatus(enum.StrEnum):

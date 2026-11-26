@@ -14,8 +14,10 @@
 ★ WHO ACKNOWLEDGES: the ordering doctor (R3-3, ``doctor_for_caller``), a CLINIC_ADMIN of the order's clinic, or the
   clinic's key / an authorised EHR naming the person (``X-Actor-Id``, recorded as declared). A suspended clinic still
   can (R-01).
-★ FAMILY ORDERS (no doctor; plan 05 enables them): the patient gets the lab's plain message with the lab's phone, and
-  the family app the webhook. No alert row: there is no clinic to escalate to.
+★ ORDERS WITH NO DOCTOR (plan 05, P5-13): the patient gets the lab's plain message with the lab's phone and "seek care
+  now", the family app the webhook, and the LAB a text asking it to phone the patient. A NO_DOCTOR alert row closes
+  when the lab records "patient contacted" or the app acknowledges naming the person; past the window the lab is
+  reminded ONCE and the operator lists it. It is never "escalated" and never pages a clinic admin.
 ★ NEVER LIMITED BY A PLAN (design §9.2): nothing on this path reads a lab's plan (plan 07 must keep it so).
 ★ Texts never carry the patient's name, a test, a value or a flag (R4B-9).
 """
@@ -40,7 +42,15 @@ from app.messaging.service import queue_message
 from app.orders import service as orders
 from app.orders.models import Order
 from app.orders.states import Attention, EventKind
-from app.results.models import ContactKind, ContactOutcome, CriticalAlert, CriticalAlertContact, OrderReport
+from app.results.models import (
+    AcknowledgedRole,
+    ContactKind,
+    ContactOutcome,
+    CriticalAlert,
+    CriticalAlertContact,
+    CriticalAlertKind,
+    OrderReport,
+)
 from app.security import crypto
 
 logger = logging.getLogger("app.results")
@@ -88,8 +98,7 @@ async def raise_alert(db: AsyncSession, order: Order, report: OrderReport, *, la
                               report_id=report.id)
     lab_text = templates.lab_name(lab.legal_name)
     if order.doctor_id is None:
-        await notify_family(db, order, lab)
-        return None
+        return await _raise_no_doctor(db, order, report, lab)
     doctor = await db.get(Doctor, order.doctor_id)
     phone = await _phone_of_user(db, doctor.user_id if doctor and doctor.is_active else None)
     if phone is not None:
@@ -122,6 +131,111 @@ async def notify_family(db: AsyncSession, order: Order, lab: Member) -> None:
                         body=templates.critical_patient(templates.lab_name(lab.legal_name), lab_phone))
 
 
+async def _app_text(db: AsyncSession, order: Order) -> str:
+    from app.orders.family import app_display
+    return app_display(await db.get(Member, order.sender_member_id))
+
+
+async def _raise_no_doctor(db: AsyncSession, order: Order, report: OrderReport, lab: Member) -> CriticalAlert:
+    """Plan 05 (P5-13, OD-3): no doctor to page, and the network never picks one. At once: the patient's plain text,
+    the app's webhook (the event above), and a text asking the LAB to phone the patient. With no lab phone the order
+    goes on the operator's list at once. Never "escalated": it stays open until the lab or the app records that the
+    patient was contacted."""
+    await notify_family(db, order, lab)
+    hears = await _sender_or_clinic_hears(db, order)
+    minutes = get_settings().CRITICAL_ESCALATE_AFTER_MINUTES
+    alert = CriticalAlert(order_id=order.id, report_id=report.id, doctor_id=None, kind=CriticalAlertKind.NO_DOCTOR,
+                          escalate_due_at=func.now() + func.make_interval(0, 0, 0, 0, 0, 0, minutes * 60),
+                          doctor_texted=False, webhook_notified=hears)
+    db.add(alert)
+    await db.flush()
+    db.add(CriticalAlertContact(alert_id=alert.id, kind=ContactKind.PATIENT, user_id=None,
+                                outcome=ContactOutcome.QUEUED))
+    lab_phone = _clinic_contact_phone(lab)
+    reached = False
+    if lab_phone is not None:
+        app = await _app_text(db, order)
+
+        async def tell_lab():
+            await queue_message(db, template=MessageTemplate.CRITICAL_NO_DOCTOR_LAB, channel=Channel.SMS,
+                                destination=lab_phone, body=templates.critical_no_doctor_lab(app))
+        reached = await _text(db, [alert], ContactKind.LAB, None, tell_lab)
+    order.attention = Attention.CRITICAL_RESULT
+    await db.flush()
+    if not reached:     # nobody can be asked to phone the patient: the operator's list, at once (DONT-DO #48)
+        await db.execute(update(CriticalAlert).where(CriticalAlert.id == alert.id).values(unreached_at=func.now()))
+        await db.flush()
+        await orders.record_event(db, order, kind=EventKind.CRITICAL_UNREACHED, from_status=order.status,
+                                  to_status=order.status, actor=orders.SYSTEM_ACTOR, send_id=order.current_send_id,
+                                  lab_id=order.lab_member_id, report_id=report.id)
+    return alert
+
+
+async def _escalate_no_doctor(db: AsyncSession, order: Order, due: list[CriticalAlert]) -> bool:
+    """Plan 05 (P5-13): the window passed and nobody recorded "patient contacted": ONE reminder to the lab per alert,
+    ever; the order goes on the operator's list (``unreached_at``). ``escalated_at`` is never set — no clinician was
+    reached — so it stays listed until the lab or the app acknowledges. No clinic admin is ever paged."""
+    lab = await db.get(Member, order.lab_member_id) if order.lab_member_id else None
+    lab_phone = _clinic_contact_phone(lab)
+    app = await _app_text(db, order)
+    for alert in due:
+        kinds = [k for k, _u in await _contacted(db, [alert.id])]
+        if lab_phone is not None and ContactKind.LAB_REMINDER not in kinds:
+            async def remind():
+                await queue_message(db, template=MessageTemplate.CRITICAL_NO_DOCTOR_LAB_REMINDER, channel=Channel.SMS,
+                                    destination=lab_phone, body=templates.critical_no_doctor_lab_reminder(app))
+            await _text(db, [alert], ContactKind.LAB_REMINDER, None, remind)
+    first_time = [a for a in due if a.unreached_at is None]
+    await db.execute(update(CriticalAlert).where(CriticalAlert.id.in_([a.id for a in due])).values(
+        unreached_at=func.now()))
+    await recompute(db, order)
+    await db.flush()
+    for alert in first_time:
+        await orders.record_event(db, order, kind=EventKind.CRITICAL_UNREACHED, from_status=order.status,
+                                  to_status=order.status, actor=orders.SYSTEM_ACTOR, send_id=order.current_send_id,
+                                  lab_id=order.lab_member_id, report_id=alert.report_id)
+    return False
+
+
+async def lab_patient_contacted(db: AsyncSession, caller: Any, order_id: uuid.UUID) -> tuple[int, datetime | None]:
+    """Plan 05 (P5-13): the lab the order is at records that it phoned the patient about the critical result of an
+    order with no doctor. Closes the alert (role LAB). Never clears the app's other flags (a lab read never does)."""
+    from app.orders.lab import lab_order, require_lab
+    from app.results.service import open_alert_conditions
+    require_lab(caller)
+    order = await lab_order(db, caller.member_id, order_id)
+    if caller.user_id is None and caller.actor_user_id is None:
+        raise ApiError(422, "ACTOR_REQUIRED", "Send X-Actor-Id naming the person who phoned the patient", "X-Actor-Id")
+    await orders.lock_parties(db, order, caller.member_id)
+    order = await orders.lock_order(db, order.id)
+    open_alerts = list((await db.execute(select(CriticalAlert).where(
+        CriticalAlert.order_id == order.id, CriticalAlert.kind == CriticalAlertKind.NO_DOCTOR,
+        *open_alert_conditions()).with_for_update())).scalars())
+    if not open_alerts:
+        done = (await db.execute(select(CriticalAlert.id).where(
+            CriticalAlert.order_id == order.id, CriticalAlert.kind == CriticalAlertKind.NO_DOCTOR,
+            CriticalAlert.acknowledged_at.is_not(None)).limit(1))).first()
+        if done is not None:
+            raise ApiError(409, "ALREADY_ACKNOWLEDGED", "The patient contact was already recorded", None)
+        raise ApiError(409, "NO_OPEN_CRITICAL_ALERT", "This order has no critical result waiting for a patient call",
+                       None)
+    await db.execute(update(CriticalAlert).where(CriticalAlert.id.in_([a.id for a in open_alerts])).values(
+        acknowledged_at=func.now(), acknowledged_by_actor_type=caller.actor_type,
+        acknowledged_by=actor_handle(caller), acknowledged_role=AcknowledgedRole.LAB.value))
+    await db.flush()
+    await orders.record_event(db, order, kind=EventKind.CRITICAL_ACKNOWLEDGED, from_status=order.status,
+                              to_status=order.status, actor=orders.member_actor(caller), send_id=order.current_send_id,
+                              lab_id=order.lab_member_id, report_id=open_alerts[-1].report_id)
+    await recompute(db, order)
+    await db.flush()
+    await record_for(db, caller, action="critical.acknowledged", subject_type="order", subject_id=order.id,
+                     member_id=caller.member_id,
+                     detail={"order_id": order.id, "alert_count": len(open_alerts), "role": AcknowledgedRole.LAB.value})
+    at = (await db.execute(select(CriticalAlert.acknowledged_at).where(CriticalAlert.id == open_alerts[0].id))
+          ).scalar_one()
+    return len(open_alerts), at
+
+
 # =========================================================================== acknowledging
 
 
@@ -147,7 +261,8 @@ async def acknowledge(db: AsyncSession, caller: Any, order_id: uuid.UUID) -> tup
         if caller.actor_user_id is None:
             raise ApiError(422, "ACTOR_REQUIRED", "Send X-Actor-Id naming the person who acknowledged the result",
                            "X-Actor-Id")
-        role = "API_KEY"
+        # Plan 05: the family app that placed an order with no doctor, naming its user.
+        role = "APP_USER" if order.family_account_ref is not None else "API_KEY"
     await orders.lock_parties(db, order)
     order = await orders.lock_order(db, order.id)
     from app.results.service import open_alert_conditions
@@ -251,6 +366,8 @@ async def escalate(db: AsyncSession, order: Order) -> bool:
         CriticalAlert.order_id == order.id, *_due_conditions()).with_for_update())).scalars())
     if not due:
         return False
+    if order.doctor_id is None:
+        return await _escalate_no_doctor(db, order, due)
     ids = [a.id for a in due]
     done = await _contacted(db, ids)
     texted_users = {u for _k, u in done if u is not None}

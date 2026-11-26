@@ -509,9 +509,11 @@ class ReportLinkDetail(Payload):
 class CriticalAcknowledgedDetail(Payload):
     order_id: uuid.UUID
     alert_count: Count
-    role: Literal["DOCTOR", "CLINIC_ADMIN", "API_KEY"]
+    #: Plan 05: DERIVED from the enum (DONT-DO #56) — LAB and APP_USER join for orders with no doctor.
+    role: Literal[tuple(r.value for r in _AcknowledgedRole)]  # type: ignore[valid-type]
 
 
+from app.results.models import AcknowledgedRole as _AcknowledgedRole  # noqa: E402
 from app.results.models import AgreementChannel as _AgreementChannel  # noqa: E402
 
 

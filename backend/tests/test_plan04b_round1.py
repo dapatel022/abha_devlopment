@@ -234,8 +234,8 @@ async def test_the_database_ties_a_reports_file_tests_and_alerts_to_its_order(cl
         await owner_conn.execute(text("INSERT INTO order_report_tests (report_id, order_id, test_id) "
                                       "VALUES (:r, :o, :t)"), {"r": rep["id"], "o": o["id"], "t": test_id})
     with pytest.raises(Exception, match="fk_critical_alerts_report_order"):
-        await owner_conn.execute(text("INSERT INTO critical_alerts (order_id, report_id, escalate_due_at) "
-                                      "VALUES (:o, :r, now())"), {"o": o["id"], "r": rep["id"]})
+        await owner_conn.execute(text("INSERT INTO critical_alerts (order_id, report_id, escalate_due_at, doctor_id) "
+                                      "VALUES (:o, :r, now(), :d)"), {"o": o["id"], "r": rep["id"], "d": w.doctor_id})
 
 
 # =========================================================================== I-5 — column-level grants

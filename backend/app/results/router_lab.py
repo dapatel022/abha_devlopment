@@ -17,6 +17,7 @@ from app.orders import lab as lab_orders
 from app.orders.router_lab import LabOrderOut
 from app.results import service
 from app.results.schemas import (
+    Acknowledged,
     CorrectionIn,
     DownloadLink,
     FileUploaded,
@@ -94,6 +95,17 @@ async def _replayed(db, order_id: uuid.UUID, replay, caller) -> ReportOut:
     out = await _report_out(db, order_id, ref.id, caller.member_id)
     out.repeated_tests = ref.repeated_tests
     return out
+
+
+@router.post("/orders/{order_id}/critical-alerts/patient-contacted", response_model=Acknowledged)
+@write_roles("LAB_STAFF")
+async def patient_contacted(order_id: uuid.UUID, caller: MemberCaller, db: DbSession):
+    """Plan 05 (P5-13): on an order with NO doctor, the lab records that it phoned the patient about the critical
+    result (``X-Actor-Id`` names the person for a key). Closes the alert; the operator's list drops it. 409
+    ``ALREADY_ACKNOWLEDGED`` when it was already recorded. Only the lab the order is at (404 otherwise)."""
+    from app.results import critical
+    count, at = await critical.lab_patient_contacted(db, caller, order_id)
+    return Acknowledged(acknowledged=count, at=at)
 
 
 @router.post("/orders/{order_id}/reports", status_code=201, response_model=ReportOut)

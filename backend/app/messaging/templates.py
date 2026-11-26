@@ -249,4 +249,18 @@ def critical_escalation(lab: str, minutes: int, url: str, *, at_once: bool = Fal
 def critical_patient(lab: str, lab_phone: str | None) -> str:
     """Design §4.2a, family orders (no doctor): the lab's plain message, with the lab's phone number."""
     call = f" You can call {lab} on {lab_phone}." if lab_phone else ""
-    return f"One result from {lab} needs a doctor's attention soon. Please contact a doctor today.{call}"
+    return (f"One result from {lab} needs a doctor's attention soon. Please contact a doctor today.{call} "
+            "If you feel unwell, seek care now.")
+
+
+def critical_no_doctor_lab(app: str) -> str:
+    """Plan 05 (P5-13): to the lab, at once — no patient, test or value (R4B-9)."""
+    return (f"URGENT: a critical result you reported is on an order with no doctor (ordered through {app}). The "
+            "patient was texted to contact a doctor today. Please phone the patient now; your dashboard shows the "
+            "number.")
+
+
+def critical_no_doctor_lab_reminder(app: str) -> str:
+    """Plan 05 (P5-13): ONE reminder when nobody recorded "patient contacted" in time."""
+    return (f"REMINDER: the critical result you reported on an order with no doctor (ordered through {app}) is not "
+            "yet marked \"patient contacted\". Please phone the patient now and mark it on your dashboard.")

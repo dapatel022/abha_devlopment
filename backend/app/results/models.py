@@ -106,7 +106,25 @@ class ContactKind(enum.StrEnum):
     DOCTOR_REMINDER = "DOCTOR_REMINDER"  # D-1: no one else could be reached
     ADMIN = "ADMIN"
     CLINIC_CONTACT = "CLINIC_CONTACT"
-    LAB = "LAB"                          # D-1: "the doctor could not be reached, please phone the clinic"
+    #: D-1: "the doctor could not be reached, please phone the clinic"; plan 05 (no doctor): "phone the patient now".
+    LAB = "LAB"
+    PATIENT = "PATIENT"                  # plan 05: the patient's own text (an order with no doctor)
+    LAB_REMINDER = "LAB_REMINDER"        # plan 05: ONE reminder to the lab when nobody recorded "patient contacted"
+
+
+class CriticalAlertKind(enum.StrEnum):
+    """Plan 05 (P5-13): a doctor's order (escalates to the clinic) or an order with no doctor (never escalates: the lab
+    phones the patient; the operator sees it until the lab or the app records that the patient was contacted)."""
+    DOCTOR_ORDER = "DOCTOR_ORDER"
+    NO_DOCTOR = "NO_DOCTOR"
+
+
+class AcknowledgedRole(enum.StrEnum):
+    DOCTOR = "DOCTOR"              # the ordering doctor
+    CLINIC_ADMIN = "CLINIC_ADMIN"
+    API_KEY = "API_KEY"            # the clinic's key or its EHR, naming the person
+    LAB = "LAB"                    # plan 05: the lab recorded "patient contacted" (no doctor)
+    APP_USER = "APP_USER"          # plan 05: the family app, naming the person
 
 
 class ContactOutcome(enum.StrEnum):
@@ -300,6 +318,10 @@ class CriticalAlert(Base):
                                                                                 ondelete="RESTRICT"),
                                                  nullable=False, unique=True)
     doctor_id: Mapped[uuid.UUID | None] = _fk("doctors", nullable=True)
+    #: Plan 05: DOCTOR_ORDER (a doctor was paged) or NO_DOCTOR (a family order: the lab phones the patient).
+    kind: Mapped[CriticalAlertKind] = mapped_column(SAEnum(CriticalAlertKind, name="critical_alert_kind"),
+                                                    nullable=False, default=CriticalAlertKind.DOCTOR_ORDER,
+                                                    server_default="DOCTOR_ORDER")
     raised_at: Mapped[datetime] = _db_now()
     #: DATABASE clock: raise + CRITICAL_ESCALATE_AFTER_MINUTES, or the raise itself when nothing reached the doctor.
     escalate_due_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
@@ -332,8 +354,9 @@ class CriticalAlert(Base):
                              name="fk_critical_alerts_report_order", ondelete="RESTRICT"),
         CheckConstraint("(acknowledged_at IS NULL) = (acknowledged_by IS NULL) AND "
                         "(acknowledged_at IS NULL) = (acknowledged_role IS NULL)", name="ck_critical_alerts_ack"),
-        CheckConstraint("acknowledged_role IS NULL OR acknowledged_role IN ('DOCTOR', 'CLINIC_ADMIN', 'API_KEY')",
-                        name="ck_critical_alerts_role"),
+        CheckConstraint("acknowledged_role IS NULL OR acknowledged_role IN ('DOCTOR', 'CLINIC_ADMIN', 'API_KEY', "
+                        "'LAB', 'APP_USER')", name="ck_critical_alerts_role"),
+        CheckConstraint("(kind = 'NO_DOCTOR') = (doctor_id IS NULL)", name="ck_critical_alerts_kind"),
         Index("ix_critical_alerts_order", "order_id"),
         Index("ix_critical_alerts_due", "escalate_due_at",
               postgresql_where=text("acknowledged_at IS NULL AND escalated_at IS NULL")),
