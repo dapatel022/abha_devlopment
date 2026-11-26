@@ -254,9 +254,17 @@ async def sweep() -> dict[str, int]:
             redacted = await redact_old_secret_bodies(session, s.MESSAGE_SECRET_RETENTION_HOURS)
     except Exception as exc:
         logger.error("message redaction failed: %s", describe_exception(exc))
+    # Plan 05 (P5-19): yesterday's held routine texts → ONE summary per phone, from PHONE_SUMMARY_HOUR_IST (India).
+    from app.messaging.ceiling import send_morning_summaries
+    summaries = 0
+    try:
+        async with SessionLocal() as session, session.begin():
+            summaries = await send_morning_summaries(session)
+    except Exception as exc:
+        logger.error("phone summaries failed: %s", describe_exception(exc))
     result = {"expired": expired, "reminded": reminded, "returned": returned, "not_accepted": not_accepted,
               "stalled": stalled, "escalated": escalated, "report_overdue": report_overdue,
-              "result_texts": result_texts, "redacted": redacted}
+              "result_texts": result_texts, "redacted": redacted, "summaries": summaries}
     if any(result.values()):
         logger.info("order timers: %s", result)
     return result

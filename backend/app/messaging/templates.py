@@ -253,6 +253,12 @@ def critical_patient(lab: str, lab_phone: str | None) -> str:
             "If you feel unwell, seek care now.")
 
 
+def phone_daily_summary() -> str:
+    """Plan 05 (P5-19): the morning summary — no link, no order, no lab (it may cover several orders)."""
+    return ("You had more updates about your lab orders yesterday than we text in one day. Open the latest link we "
+            "sent you, or ask your clinic or the app you ordered through.")
+
+
 def critical_no_doctor_lab(app: str) -> str:
     """Plan 05 (P5-13): to the lab, at once — no patient, test or value (R4B-9)."""
     return (f"URGENT: a critical result you reported is on an order with no doctor (ordered through {app}). The "

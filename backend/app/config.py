@@ -154,6 +154,13 @@ class Settings(BaseSettings):
     ORDER_LINKS_PER_ORDER_PER_DAY: int = 5
     #: Round 3: patient-link texts to one phone per 24 hours across ALL its orders (the resend route refuses past it).
     PATIENT_LINKS_PER_PHONE_PER_DAY: int = 10
+    #: Plan 05 (P5-18, OD-4): orders to one phone in a rolling 24 hours, across ALL senders (429 above it).
+    ORDERS_PER_PHONE_PER_DAY: int = 10
+    #: Plan 05 (P5-19, OD-4, NB-017): ROUTINE patient texts to one phone in a rolling 24 hours; above it they are
+    #: held and summed up in one text the next morning. ESSENTIAL texts are always sent (and counted).
+    PATIENT_TEXTS_PER_PHONE_PER_DAY: int = 10
+    #: Plan 05: the hour (India time, 0–24) from which the morning summary of yesterday's held texts goes out.
+    PHONE_SUMMARY_HOUR_IST: int = 9
     #: Round 2: a receiver answering 4xx (other than 408/429) is refused for good after this many attempts.
     WEBHOOK_MAX_ATTEMPTS_CLIENT_ERROR: int = 3
     #: On stop, the webhook dispatcher waits this long for deliveries in flight, then cancels them (round 1, C2).

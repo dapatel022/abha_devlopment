@@ -192,6 +192,17 @@ async def _report_object_check(file_id: str) -> list[tuple[str, str]] | None:
             ("decrypts_to_the_uploaded_file", "yes" if hashlib.sha256(plain).hexdigest() == row.sha256 else "no")]
 
 
+async def _phone_text_status() -> list:
+    """Plan 05 (P5-19): the operator sees COUNTS per phone digest (never a number) — held texts and the summary."""
+    from sqlalchemy import select
+
+    from app.messaging.models import PhoneTextHold
+    async with SessionLocal() as session:
+        return [(r.phone_digest, r.held_on, r.held_count, r.summary_sent_at is not None) for r in (await session.execute(
+            select(PhoneTextHold).order_by(PhoneTextHold.held_on.desc(), PhoneTextHold.phone_digest).limit(200)
+        )).scalars()]
+
+
 async def _run(coro):
     try:
         return await coro
@@ -240,6 +251,7 @@ def main(argv: list[str] | None = None) -> int:
     pins.add_argument("--force", action="store_true",
                       help="with --replace-all: accept withdrawing more than 10%% of the active pincodes")
     pins.add_argument("--dry-run", action="store_true", help="print the counts and change nothing")
+    sub.add_parser("phone-text-status", help="routine texts held by the per-phone ceiling (phone digests only)")
     sub.add_parser("storage-check", help="report storage: reachable, ciphertext at rest, private (verdicts only)")
     obj = sub.add_parser("report-object-check", help="one report file as stored: not the PDF, decrypts to it")
     obj.add_argument("file_id")
@@ -341,6 +353,12 @@ def main(argv: list[str] | None = None) -> int:
         print(f"failing\t{len(failing)}")
         for order_id in failing:
             print(order_id)
+        return 0
+    if args.command == "phone-text-status":
+        rows = asyncio.run(_run(_phone_text_status()))
+        print(f"phones\t{len(rows)}")
+        for digest, held_on, held, sent in rows:
+            print(f"{digest[:12]}\t{held_on}\theld {held}\t{'summary sent' if sent else 'summary pending'}")
         return 0
     if args.command == "storage-check":
         lines = asyncio.run(_run(_storage_check()))

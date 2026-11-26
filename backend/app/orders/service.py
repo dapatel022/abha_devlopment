@@ -411,6 +411,12 @@ async def message_patient(db: AsyncSession, order: Order, template: MessageTempl
                      or (template == MessageTemplate.RESULT_READY and complete)) and not by_clinic
         if important and await _merge_result_text(db, order):
             return      # round 3 (E-5): folded into one later text; the current link keeps working
+        partial = template == MessageTemplate.RESULT_READY and not complete
+        if partial and not by_clinic and await _automatic_result_links_today(db, order) >= \
+                get_settings().RESULT_TEXTS_PER_ORDER_PER_DAY:
+            return      # throttled: the earlier link keeps working and shows the new report
+        if await _held(db, order, template, complete=complete or by_clinic):
+            return      # P5-19: a ROUTINE text above the phone's ceiling — no message, no new link
         if template == MessageTemplate.RESULT_OVERDUE:
             text = templates.result_overdue(lab_text, await orderer_for(db, order))
         elif template == MessageTemplate.RESULT_WITHDRAWN:
@@ -425,10 +431,6 @@ async def message_patient(db: AsyncSession, order: Order, template: MessageTempl
         else:
             # Ruling D-6 (round 2): completion and correction texts are ALWAYS sent; only PARTIAL-report texts are
             # throttled by the daily cap (the next text — partial or final — carries a new link anyway).
-            partial = template == MessageTemplate.RESULT_READY and not complete
-            if partial and not by_clinic and await _automatic_result_links_today(db, order) >= \
-                    get_settings().RESULT_TEXTS_PER_ORDER_PER_DAY:
-                return      # throttled: the earlier link keeps working and shows the new report
             url = await issue_link(db, order, LinkPurpose.RESULT, by_clinic=by_clinic)
             text = (templates.result_ready(lab_text, url, complete=complete, some_not_done=some_not_done)
                     if template == MessageTemplate.RESULT_READY else templates.result_corrected(lab_text, url))
@@ -438,6 +440,8 @@ async def message_patient(db: AsyncSession, order: Order, template: MessageTempl
     paused_why = None
     if template == MessageTemplate.ORDER_CHOOSE_AGAIN and not await sender_can_send(db, order):
         template, paused_why = MessageTemplate.ORDER_PAUSED, why
+    if await _held(db, order, template, why=why):
+        return          # P5-19: a ROUTINE text above the phone's ceiling — no message, and NO new link
     orderer = await orderer_for(db, order)
     doctor = orderer.doctor or "Your doctor"
     lab_text = templates.lab_name(lab.legal_name if lab is not None else None)
@@ -726,6 +730,8 @@ async def create_order(db: AsyncSession, caller: Any, body: OrderCreate) -> Orde
     await require_sendable(db, None, sender=sender, clinic_id=ctx.clinic_id, doctor_id=ctx.doctor_id, at_send=False)
     if choice.lab_id is not None:
         await lab_prices(db, lab, [t.id for t in tests])  # the lab named or suggested can take this order now
+    from app.messaging.ceiling import check_order_ceiling
+    await check_order_ceiling(db, phone)                  # P5-18: across ALL senders, before anything is written
     family = body.family if ctx.family else None
     patient = await _patient_for(db, sender.id, ctx.clinic_id, body.patient,
                                  family.account_ref if family is not None else None)
@@ -851,6 +857,16 @@ async def cancel(db: AsyncSession, order: Order, *, actor: OrderActor, reason: C
     if not by_patient:
         await message_patient(db, order, MessageTemplate.ORDER_CANCELLED)
     return order
+
+
+async def _held(db: AsyncSession, order: Order, template: MessageTemplate, *, complete: bool = True,
+                why: str | None = None) -> bool:
+    """Plan 05 (P5-19, NB-017): rank first, then cap (DONT-DO #52) — only a ROUTINE text is ever held, and only above
+    the phone's daily ceiling. Asked BEFORE any link is issued, so a held text never replaces the patient's link."""
+    from app.messaging import ceiling
+    if ceiling.text_class(template, complete=complete, why=why) != ceiling.TextClass.ROUTINE:
+        return False
+    return not await ceiling.allow_routine(db, crypto.decrypt(order.phone_encrypted))
 
 
 async def _merge_result_text(db: AsyncSession, order: Order) -> bool:

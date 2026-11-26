@@ -12,9 +12,9 @@ from __future__ import annotations
 
 import enum
 import uuid
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 
-from sqlalchemy import DateTime, Index, String, Text, text
+from sqlalchemy import CheckConstraint, Date, DateTime, Index, Integer, String, Text, UniqueConstraint, text
 from sqlalchemy import Enum as SAEnum
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column
@@ -57,6 +57,8 @@ class MessageTemplate(enum.StrEnum):
     #: Plan 05 (P5-13): to the LAB of an order with no doctor — "phone the patient now", then one reminder.
     CRITICAL_NO_DOCTOR_LAB = "CRITICAL_NO_DOCTOR_LAB"
     CRITICAL_NO_DOCTOR_LAB_REMINDER = "CRITICAL_NO_DOCTOR_LAB_REMINDER"
+    #: Plan 05 (P5-19): ONE morning text per phone about yesterday's held routine texts (no link).
+    PHONE_DAILY_SUMMARY = "PHONE_DAILY_SUMMARY"
 
 
 class MessageStatus(enum.StrEnum):
@@ -90,3 +92,28 @@ class OutgoingMessage(Base):
                                                  server_default=text("now()"))
 
     __table_args__ = (Index("ix_outgoing_messages_destination", "destination_digest", "created_at"),)
+
+
+class PhoneTextHold(Base):
+    """Plan 05 (P5-19, NB-017): ROUTINE patient texts HELD for one phone on one India date (the per-phone ceiling),
+    and when its morning summary went out. The phone is protected like every other (digest + Fernet + mask + key
+    fingerprints, covered by key rotation). No DELETE grant; only the counts, the summary stamp and key rotation's
+    columns may change."""
+    __tablename__ = "phone_text_holds"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4,
+                                          server_default=text("gen_random_uuid()"))
+    phone_digest: Mapped[str] = mapped_column(String(64), nullable=False)
+    phone_encrypted: Mapped[str] = mapped_column(Text, nullable=False)
+    phone_mask: Mapped[str] = mapped_column(String(16), nullable=False)
+    hmac_key_fp: Mapped[str] = mapped_column(String(16), nullable=False)
+    enc_key_fp: Mapped[str] = mapped_column(String(16), nullable=False)
+    #: The India date (database clock) the texts were held on.
+    held_on: Mapped[date] = mapped_column(Date, nullable=False)
+    held_count: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default=text("1"))
+    summary_sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=text("now()"))
+
+    __table_args__ = (UniqueConstraint("phone_digest", "held_on", name="uq_phone_text_holds_phone_day"),
+                      CheckConstraint("held_count >= 1", name="ck_phone_text_holds_count"),
+                      Index("ix_phone_text_holds_pending", "held_on", postgresql_where=text("summary_sent_at IS NULL")))

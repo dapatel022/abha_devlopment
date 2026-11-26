@@ -3,7 +3,6 @@ The patient is told at once to contact a doctor today (and to seek care if unwel
 to phone the patient; nobody pages a doctor. Until the lab or the app records that the patient was contacted, the lab
 is reminded ONCE and the operator sees the order. Never "escalated" — no clinician was reached."""
 
-import pytest
 from sqlalchemy import text
 
 from tests.family_helpers import FAMILY_PHONE, fam_headers, family_body, family_world, place_family
@@ -193,15 +192,13 @@ async def test_patient_notice_for_family_critical(client, make_member_key, owner
     assert "your doctor" not in view["critical_notice"].lower()
 
 
-@pytest.mark.xfail(strict=True, reason="the per-phone ceiling arrives in task 7")
 async def test_critical_text_is_never_held_by_the_ceiling(client, make_member_key, owner_conn, monkeypatch):
     from app.config import get_settings
     monkeypatch.setattr(get_settings(), "PATIENT_TEXTS_PER_PHONE_PER_DAY", 0)
     f = await _world(client, make_member_key, owner_conn)
     await _critical(client, f)
     assert [t for t, _b in await messages_to(FAMILY_PHONE)].count("CRITICAL_RESULT_PATIENT") == 1
-    from app.messaging.ceiling import texts_today
-
     from app.db import SessionLocal
+    from app.messaging.ceiling import texts_today
     async with SessionLocal() as s:
         assert await texts_today(s, FAMILY_PHONE) >= 1
