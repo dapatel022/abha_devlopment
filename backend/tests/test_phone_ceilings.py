@@ -20,9 +20,8 @@ PHONE = "+919812300801"
 
 
 async def _texts_today(phone):
-    from app.messaging.ceiling import texts_today
-
     from app.db import SessionLocal
+    from app.messaging.ceiling import texts_today
     async with SessionLocal() as s:
         return await texts_today(s, phone)
 
@@ -166,7 +165,6 @@ async def test_nothing_resets_the_phone_ceiling(client, make_member_key, owner_c
 
 def test_every_patient_template_is_classified():
     from app.messaging.ceiling import PATIENT_TEMPLATES, TextClass, text_class
-
     from app.messaging.models import MessageTemplate
     from tests.test_family_wording import DRIVEN
     assert {t.value for t in PATIENT_TEMPLATES} >= DRIVEN | {"PHONE_DAILY_SUMMARY"}
@@ -174,7 +172,8 @@ def test_every_patient_template_is_classified():
     assert not any(t.value.startswith(("CRITICAL_RESULT_DOCTOR", "CRITICAL_NO_DOCTOR_LAB", "CRITICAL_UNREACHED"))
                    for t in PATIENT_TEMPLATES)
     routine = {t for t in PATIENT_TEMPLATES if text_class(t) == TextClass.ROUTINE}
-    assert {t.value for t in routine} == {"ORDER_REMINDER", "ORDER_STALLED", "RESULT_OVERDUE", "RESULT_UPDATED"}
+    assert {t.value for t in routine} == {"ORDER_REMINDER", "ORDER_STALLED", "RESULT_OVERDUE"}
+    assert text_class(MessageTemplate.RESULT_UPDATED) == TextClass.ESSENTIAL   # final review, Important 1
     assert text_class(MessageTemplate.RESULT_READY, complete=False) == TextClass.ROUTINE
     assert text_class(MessageTemplate.RESULT_READY, complete=True) == TextClass.ESSENTIAL
     assert text_class(MessageTemplate.ORDER_CHOOSE_AGAIN, why="not_accepted") == TextClass.ROUTINE

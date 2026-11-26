@@ -114,6 +114,14 @@ async def record_by_app(db: AsyncSession, caller: Any, order: Order, agree: bool
     person). Same rules as the link: the latest answer wins across both, nothing is pushed while ABDM is off."""
     if caller.actor_user_id is None:
         raise ApiError(422, "ACTOR_REQUIRED", "Send X-Actor-Id naming the person who answered", "X-Actor-Id")
+    from app.orders.states import ConsentBasis
+    if order.consent_basis == ConsentBasis.ADULT_PATIENT_AGREED:
+        # Final review (Important 2, product rule 8): an adult relative who answered through their OWN link + OTP has
+        # decided; the account holder's app no longer answers for them (the patient may still change their mind).
+        row = await latest(db, order.id)
+        if row is not None and row.channel == AgreementChannel.PATIENT_LINK:
+            raise ApiError(409, "ABHA_PATIENT_DECIDED", "The patient answered this question themselves; only they can "
+                           "change it, through their own link", None)
     return await _record(db, order, agree, channel=AgreementChannel.FAMILY_APP,
                          evidence={"api_key_id": caller.key_id, "declared_actor": caller.actor_user_id},
                          audit={"actor_key_id": caller.key_id, "actor_type": caller.actor_type,

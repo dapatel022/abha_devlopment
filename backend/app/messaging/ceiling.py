@@ -43,14 +43,16 @@ PATIENT_TEMPLATES: frozenset[MessageTemplate] = frozenset({
     M.RESULT_OVERDUE, M.RESULT_WITHDRAWN, M.RESULT_NOT_PERFORMED, M.RESULT_UPDATED, M.CRITICAL_RESULT_PATIENT,
     M.PHONE_DAILY_SUMMARY,
 })
-_ALWAYS_ROUTINE = frozenset({M.ORDER_REMINDER, M.ORDER_STALLED, M.RESULT_OVERDUE, M.RESULT_UPDATED})
+#: Final review (Important 1): RESULT_UPDATED is NOT routine — it is the merged completion/correction notice (E-5), and on
+#: an order with no doctor the patient is its only reader; holding it overnight would lose a correction.
+_ALWAYS_ROUTINE = frozenset({M.ORDER_REMINDER, M.ORDER_STALLED, M.RESULT_OVERDUE})
 
 
 def text_class(template: MessageTemplate, *, complete: bool = True, why: str | None = None) -> TextClass:
-    """ROUTINE: reminder, stall, overdue, merged update, a PARTIAL result, "not accepted yet". Everything else a patient
+    """ROUTINE: reminder, stall, overdue, a PARTIAL result, "not accepted yet". Everything else a patient
     is texted is ESSENTIAL (order link, sent, code, choose again after a decline / release / no response /
     unavailable, cancelled, expired, recollection, paused, results complete, corrected, withdrawn, not performed,
-    critical, the summary itself)."""
+    critical, the merged result update, the summary itself)."""
     if template in _ALWAYS_ROUTINE:
         return TextClass.ROUTINE
     if template == M.RESULT_READY and not complete:
