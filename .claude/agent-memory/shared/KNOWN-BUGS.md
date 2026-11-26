@@ -164,3 +164,8 @@ refused by the permission system and was not done. NB-009 class (two clocks). Be
 failure on this machine, compare `date -u` with `docker exec order-network-minio-1 date -u`. Hosting: NTP on every
 host. Open question: storage calls under such a skew hung a test run instead of failing — a client timeout on every
 storage call should be checked (not proven which call hung).
+Final check (NEW-F): the storage client already times out every call (30 s, `STORAGE_TIMEOUT_SECONDS`) and fails
+fast on a skew 403; the likely hang was a TEST wait with no limit (`test_plan04b_round2.py`, an `asyncio.Event`
+wait). That wait and the dispatcher waits in `test_webhooks.py` are now bounded by `asyncio.wait_for`, and every
+test has a hard limit (`tests/conftest.py` `_hang_guard`, standard-library faulthandler, `TEST_HANG_SECONDS`
+default 300): a hang prints every stack and ends the run instead of stalling it.

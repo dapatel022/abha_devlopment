@@ -150,7 +150,7 @@ async def test_abha_the_answer_that_commits_last_wins(client, make_member_key, o
     async def record(db, patient_, order, agree):
         if not agree:
             await db.execute(text("SELECT 1"))          # the DECLINE transaction has started (now() is fixed)
-            await agreed_done.wait()
+            await asyncio.wait_for(agreed_done.wait(), 10)   # NB-020 / final check NEW-F: a failed agree() fails fast
         return await real_record(db, patient_, order, agree)
 
     monkeypatch.setattr(abha, "record", record)

@@ -14,6 +14,7 @@ that tested nothing is worse than a red one.
 
 from __future__ import annotations
 
+import faulthandler
 import os
 from pathlib import Path
 
@@ -254,3 +255,15 @@ def _register_test_payloads() -> None:
 
 
 _register_test_payloads()
+
+
+#: Final check (NEW-F, NB-020): no test may hang the suite. Each test gets a hard limit (no new package: the standard
+#: library's faulthandler prints every thread's stack and ENDS the run when the limit passes — a failure, not a stall).
+TEST_HANG_SECONDS = float(os.environ.get("TEST_HANG_SECONDS", "300"))
+
+
+@pytest.fixture(autouse=True)
+def _hang_guard():
+    faulthandler.dump_traceback_later(TEST_HANG_SECONDS, exit=True)
+    yield
+    faulthandler.cancel_dump_traceback_later()

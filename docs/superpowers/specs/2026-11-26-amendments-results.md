@@ -169,8 +169,9 @@ Round 3 rulings:
     comment, notes, file) is visible only to the lab that WROTE it (and the operator under legal hold). Every other
     lab — including the next lab when the order moves — sees the marker only and cannot download it. The writing lab
     keeps its own reports by their id (`GET /api/v1/lab/reports/{id}`, `POST …/{id}/download-link`) even after the
-    order moved away; nothing else of the order. **Cost:** none for patients; a lab's software must keep its report
-    ids. (Before this fix the next lab saw everything and the writing lab lost access — security NEW-1.)
+    order moved away; nothing else of the order. Reading it is audited by report (`report.viewed`) and never answers
+    the clinic's flags — no lab read does (final check). A link stops working if the lab is rejected. **Cost:** none
+    for patients; a lab's software must keep its report ids. (Before this fix the next lab saw everything and the writing lab lost access — security NEW-1.)
   - **F-1:** a wrong-patient / wrong-order withdrawal is never refused by the daily cap; it still counts for the
     lab's other changes. **Cost:** none that matters — it removes a whole chain and cannot repeat without new reports.
   - **F-2:** a withdrawal always sends its own "issued in error" text at once (never merged). **Cost:** at most 1 more

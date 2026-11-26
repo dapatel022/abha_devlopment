@@ -513,6 +513,15 @@ register_audit("report_file.uploaded", ReportFileUploadedDetail)
 register_audit("report.added", ReportAddedDetail)
 register_audit("order.results_viewed", OrderRefDetail)
 register_audit("order.results_reviewed", OrderRefDetail)   # round 3 (ruling E-7)
+
+
+class ReportRefDetail(Payload):
+    """Final check (NEW-C): a lab read its own report by id (ruling F-4) — which order, which report."""
+    order_id: uuid.UUID
+    report_id: uuid.UUID
+
+
+register_audit("report.viewed", ReportRefDetail)
 register_audit("report.download_link_issued", ReportLinkDetail)
 register_audit("report.downloaded", ReportLinkDetail)
 register_audit("critical.acknowledged", CriticalAcknowledgedDetail)

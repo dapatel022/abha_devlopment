@@ -925,7 +925,9 @@ async def results_out(db: AsyncSession, order: Order, *, viewer_lab_id: uuid.UUI
                       tests_not_performed=await not_performed_out(db, order.id),
                       complete=order.status == OrderStatus.COMPLETED,
                       reports=await report_outs(db, order.id, viewer_lab_id=viewer_lab_id),
-                      critical_alerts=[alert_out(a, w) for a, w in await alerts_of(db, order.id)])
+                      # Final check NEW-B: a lab sees only the alerts of its own reports; the clinic sees all.
+                      critical_alerts=[alert_out(a, w) for a, w in await alerts_of(db, order.id,
+                                                                                  lab_id=viewer_lab_id)])
 
 
 SEEK_CARE = "If you feel unwell, seek care now."
@@ -1007,8 +1009,19 @@ async def record_results_view(db: AsyncSession, caller: Any, order: Order) -> No
         detail={"order_id": order.id})
     # Ruling E-7 (round 3): only a PERSON on the clinic side (a dashboard session) answers the flags by reading; an
     # automatic API read never does (the EHR calls mark-reviewed naming the person).
-    if caller.user_id is not None and caller.member_id is not None and caller.member_id != order.lab_member_id:
+    # Final check (NEW-A): never a LAB — not the holding lab, not a former lab reading its own report.
+    from app.members.models import MemberKind
+    if caller.user_id is not None and caller.member_id is not None and caller.member_kind != MemberKind.LAB \
+            and caller.member_id != order.lab_member_id:
         await mark_reviewed(db, order.id)
+
+
+async def record_own_report_view(db: AsyncSession, caller: Any, report: OrderReport) -> None:
+    """Ruling F-4 read (final check NEW-A / NEW-C): a read audit naming the report — and nothing else (no flags)."""
+    await AuditService(db).record_read(
+        actor_key_id=caller.key_id, actor_type=caller.actor_type, actor_user_id=caller.actor_user_id,
+        action="report.viewed", subject_type="order", subject_id=str(report.order_id), member_id=caller.member_id,
+        detail={"order_id": report.order_id, "report_id": report.id})
 
 
 async def own_report(db: AsyncSession, caller: Any, report_id: uuid.UUID) -> tuple[OrderReport, Order]:
@@ -1112,10 +1125,11 @@ async def _member_caller_now(db: AsyncSession, link: FileLink) -> Any | None:
     dashboard session still signed in with its membership live and the person active. None: no longer allowed."""
     from app.auth.deps import Caller
     from app.auth.models import ApiKey
+    from app.members.models import VerificationStatus
     from app.people.models import Membership, User, UserSession
     member = await db.get(Member, link.issued_member_id)
-    if member is None:
-        return None
+    if member is None or member.verification_status == VerificationStatus.REJECTED:
+        return None       # final check NEW-D: the same rule as sign-in (a rejected member is refused everywhere)
     if link.issued_key_id is not None:
         key = await db.get(ApiKey, link.issued_key_id)
         if key is None or not key.is_active or key.member_id != member.id:

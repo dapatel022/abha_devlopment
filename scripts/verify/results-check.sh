@@ -469,6 +469,16 @@ call POST "/api/v1/lab/reports/$W1/download-link" "bearer:$LAB_A_TOKEN"; expect 
 LINK_URL=$(field .url); remember "${LINK_URL##*/}"
 download "$LINK_URL" "$WORK/own.pdf"; [[ "$STATUS" == "200" && "$(sha "$WORK/own.pdf")" == "$(sha "$PDF1")" ]] || fail "lab A's own download"
 
+step "NEW-A: after the move, lab A's staff reads its own report and lab B reads the order — the clinic's REPORT_WITHDRAWN flag survives (only the clinic side clears flags, E-7)"
+FLAG=$(owner_sql "SELECT attention FROM orders WHERE id = '$O4'"); echo "→ flag before: $FLAG"; [[ "$FLAG" == "REPORT_WITHDRAWN" ]] || fail "no flag to protect"
+call GET "/api/v1/lab/reports/$W1" "bearer:$LAB_A_TOKEN"; expect 200
+for path in "/api/v1/lab/orders/$O4/results" "/api/v1/lab/orders/$O4" "/api/v1/lab/orders"; do call GET "$path" "bearer:$LAB_B_TOKEN"; expect 200; done
+FLAG=$(owner_sql "SELECT attention FROM orders WHERE id = '$O4'"); echo "→ flag after the lab reads: $FLAG"
+[[ "$FLAG" == "REPORT_WITHDRAWN" ]] || fail "a lab read cleared the clinic's flag"
+[[ "$(owner_sql "SELECT count(*) FROM audit_events WHERE action = 'report.viewed' AND detail->>'report_id' = '$W1'")" -ge 2 ]] || fail "the own-report reads are not audited by report"
+call GET "/api/v1/orders/$O4/results" "bearer:$CLINIC_TOKEN"; expect 200       # a person on the clinic side
+[[ "$(owner_sql "SELECT coalesce(attention::text, 'none') FROM orders WHERE id = '$O4'")" == "none" ]] || fail "the clinic's own read did not answer the flag"
+
 step "a third EHR order where NO test can be done → CLOSED_NOT_PERFORMED (not a 500), the EHR's signed webhook says so, the patient is told, never billable (C-1, E-9)"
 call POST /api/v1/orders "keyactor:$APP_KEY" "$(order_body "$P3" "${PATIENT_NAMES[2]}" "$LAB_A" "$CLINIC_ID" "$DOCTOR2_ID")" "Idempotency-Key: rc-$RUN_ID-3"
 expect 201; O3=$(field .id)

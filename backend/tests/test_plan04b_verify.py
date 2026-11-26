@@ -246,3 +246,97 @@ def test_abha_texts_speak_of_the_orders_results():
     texts = [abha.QUESTION, *abha._NOT_POSSIBLE.values(), *(abha._message(d) for d in (None, *abha.AbhaDecision))]
     assert not [t for t in texts if "this report" in t or "Your report" in t], texts
     assert "this report" not in (abha.__doc__ or "")
+
+
+# =========================================================================== final check (NEW-A..F, survivors)
+
+
+async def _attention(owner_conn, order_id):
+    return (await owner_conn.execute(text("SELECT attention FROM orders WHERE id = :o"), {"o": order_id})).scalar_one()
+
+
+async def test_no_lab_read_ever_clears_the_clinics_flags(client, make_member_key, owner_conn):
+    """NEW-A (E-7): only a person on the CLINIC side answers flags. Every lab read path — the former lab's own report
+    by id (key and staff session), the current lab's results, order view and order list — leaves them alone."""
+    from tests.results_helpers import lab_staff
+    phone = "+919812306501"
+    w, order_id = await at_sample(client, make_member_key, owner_conn, phone=phone)
+    rep = await add_report(client, H(w.near), order_id, ["CBC"])
+    await _withdraw(client, H(w.near), order_id, rep["id"])
+    await _move_to_mid(client, w, order_id, phone)
+    assert await _attention(owner_conn, order_id) == "REPORT_WITHDRAWN"
+    staff_a = await lab_staff(client, w.near.member_id)
+    staff_b = await lab_staff(client, w.mid.member_id)
+    for headers in (H(w.near), staff_a):
+        assert (await client.get(f"/api/v1/lab/reports/{rep['id']}", headers=headers)).status_code == 200
+        assert await _attention(owner_conn, order_id) == "REPORT_WITHDRAWN", "the former lab's read cleared the flag"
+    mid = await add_report(client, H(w.mid), order_id, ["CBC"])
+    await correct(client, H(w.mid), order_id, mid["id"], tests=["CBC"])
+    assert await _attention(owner_conn, order_id) == "REPORT_CORRECTED"
+    for headers in (H(w.near), staff_a):
+        await client.get(f"/api/v1/lab/reports/{rep['id']}", headers=headers)
+    for headers in (H(w.mid), staff_b):
+        for path in (f"/api/v1/lab/orders/{order_id}/results", f"/api/v1/lab/orders/{order_id}", "/api/v1/lab/orders"):
+            assert (await client.get(path, headers=headers)).status_code == 200, path
+            assert await _attention(owner_conn, order_id) == "REPORT_CORRECTED", path
+
+
+async def test_the_own_report_read_is_audited_naming_the_report(client, make_member_key, owner_conn):
+    """NEW-C and the F4-own-route-audit survivor."""
+    w, order_id = await at_sample(client, make_member_key, owner_conn)
+    rep = await add_report(client, H(w.near), order_id, ["CBC"])
+    assert (await client.get(f"/api/v1/lab/reports/{rep['id']}", headers=H(w.near))).status_code == 200
+    rows = (await owner_conn.execute(text(
+        "SELECT detail->>'report_id', detail->>'order_id', member_id::text FROM audit_events WHERE action = "
+        "'report.viewed'"))).all()
+    assert rows == [(rep["id"], order_id, str(w.near.member_id))], rows
+
+
+async def test_the_lab_views_list_only_that_labs_critical_alerts(client, make_member_key, owner_conn):
+    """NEW-B and the B1-alert-filter survivor: lab A's report is CRITICAL."""
+    phone = "+919812306601"
+    w, order_id = await at_sample(client, make_member_key, owner_conn, phone=phone)
+    rep = await add_report(client, H(w.near), order_id, ["CBC"], critical=True)
+    await _withdraw(client, H(w.near), order_id, rep["id"])
+    await _move_to_mid(client, w, order_id, phone)
+    view = (await client.get(f"/api/v1/lab/orders/{order_id}", headers=H(w.mid))).json()
+    assert view["critical_alert"] is None, view["critical_alert"]
+    results = (await client.get(f"/api/v1/lab/orders/{order_id}/results", headers=H(w.mid))).json()
+    assert results["critical_alerts"] == [], results["critical_alerts"]
+    clinic = (await client.get(f"/api/v1/orders/{order_id}/results", headers=key_headers(w.clinic))).json()
+    assert [a["report_id"] for a in clinic["critical_alerts"]] == [rep["id"]]     # the clinic still sees the history
+
+
+async def test_another_labs_link_stops_when_the_report_is_withdrawn(client, make_member_key, owner_conn):
+    """The B1-issuer-others survivor: the download re-check itself refuses another lab's withdrawn report."""
+    w, order_id = await at_sample(client, make_member_key, owner_conn)
+    rep = await add_report(client, H(w.near), order_id, ["CBC"])
+    await owner_conn.execute(text("UPDATE orders SET lab_member_id = :b WHERE id = :o"),
+                             {"b": w.mid.member_id, "o": order_id})
+    r = await client.post(f"/api/v1/lab/orders/{order_id}/results/{rep['id']}/download-link", headers=H(w.mid))
+    assert r.status_code == 200, r.text
+    url = r.json()["url"]
+    await owner_conn.execute(text(
+        "UPDATE order_reports SET withdrawn_at = now(), withdrawal_reason = 'WRONG_PATIENT', withdrawn_by = 'test', "
+        "withdrawn_by_actor_type = 'API_KEY' WHERE id = :r"), {"r": rep["id"]})
+    assert (await client.get(url)).status_code == 404
+
+
+async def test_a_rejected_labs_link_stops_working(client, make_member_key, owner_conn):
+    """NEW-D: the re-check refuses a lab that is no longer approved, even for its own report."""
+    w, order_id = await at_sample(client, make_member_key, owner_conn)
+    rep = await add_report(client, H(w.near), order_id, ["CBC"])
+    url = (await client.post(f"/api/v1/lab/reports/{rep['id']}/download-link", headers=H(w.near))).json()["url"]
+    await owner_conn.execute(text("UPDATE members SET verification_status = 'REJECTED' WHERE id = :m"),
+                             {"m": w.near.member_id})
+    assert (await client.get(url)).status_code == 404
+
+
+async def test_report_tests_are_written_only_with_their_new_report(client, make_member_key, owner_conn, db_session):
+    """NEW-E: the service role cannot add a test row to a report written in an earlier transaction."""
+    w, order_id = await at_sample(client, make_member_key, owner_conn)
+    await _np(client, H(w.near), order_id, "LIPID")
+    rep = await add_report(client, H(w.near), order_id, ["CBC"])
+    lipid = (await owner_conn.execute(text("SELECT id FROM catalogue_tests WHERE code = 'LIPID'"))).scalar_one()
+    await _as_app_refused(db_session, "INSERT INTO order_report_tests (report_id, order_id, test_id, current) VALUES "
+                          "(:r, :o, :t, false)", {"r": rep["id"], "o": order_id, "t": lipid}, "same transaction")

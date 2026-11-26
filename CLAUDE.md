@@ -71,7 +71,7 @@ doctor and the patient, and — if the patient agrees — into the patient's ABH
   built), family orders (plan 05), a real SMS provider, real HTTPS webhook receivers on the internet, timers firing in
   the live worker (tested in the suite with rows moved into the past), load beyond the suite's race tests. **Before
   plan 04B, read** the "Added by plan 04A" section of `plan-01-carry-forward.md`.
-- **2026-11-26: Plan 04B (results) — 3 review rounds fixed; round-3 VERIFICATION FIXES IN PROGRESS (not DONE until the coordinator confirms)** — plan
+- **2026-11-26: Plan 04B (results) — 3 review rounds, the verification and the final check fixed; AWAITING FINAL CONFIRMATION (not DONE until the coordinator confirms)** — plan
   `docs/superpowers/plans/2026-11-26-plan-04b-results.md` (rulings R4B-1..R4B-50 and owner rulings O/D/E in the ledger
   `.superpowers/sdd/2026-11-26-plan-04b-results/progress.md`, ALL also listed for the owner in the amendments note).
   Report PDFs in MinIO (own container, 127.0.0.1:9450/9451, restricted users, buckets VERSIONED; `docker compose up -d
@@ -86,18 +86,18 @@ doctor and the patient, and — if the patient agrees — into the patient's ABH
   5-minute download links re-checked at download; RESULT patient links; the ABHA agreement per order (the answer
   recorded last wins, nothing sent — ABDM off); critical alerts (doctor texted at once, admins after 30 min, else the
   clinic's phone; a solo-doctor clinic gets one doctor reminder + one lab text + the operator's list); usage billed once
-  to the first completing lab, never closed/cancelled orders. Migrations to 0040.
+  to the first completing lab, never closed/cancelled orders. Migrations to 0041.
   **Behaviour beyond the approved design, with costs and failure cases, is listed for the owner in
   `docs/superpowers/specs/2026-11-26-amendments-results.md` (PROPOSED — a short box at the top lists five decisions).**
   **Blocks real patients: the patient cannot get a fresh result link themselves (O-5, web plan). Owner decision before
   real labs: a daily text ceiling per phone across orders (NB-017).**
-  **Tested:** 1233 automated tests (real PostgreSQL + real MinIO), two clean full runs, ruff clean; round-3 mutations
-  43 of 44 killed (the survivor proven equivalent); a migration round trip through 0040 in the suite; live
-  `results-check.sh` (27 steps: incl. an order moved to lab B that sees lab A's withdrawn report as a marker only while
+  **Tested:** 1239 automated tests (real PostgreSQL + real MinIO), two clean full runs (every test has a hang limit), ruff clean; round-3 mutations
+  43 of 44 killed (the survivor proven equivalent); a migration round trip through 0041 in the suite; live
+  `results-check.sh` (28 steps: incl. lab reads never clearing the clinic's flags, an order moved to lab B that sees lab A's withdrawn report as a marker only while
   lab A keeps it by id, incl. merged texts, a wrong-patient chain withdrawal seen as a marker by the clinic and not at all by the
   patient, "in testing" refused on a reported order, an EHR order closed NOT PERFORMED with its webhook delivered and
-  not billable) + orders 25 + catalogue 16 + members-join 26 + foundation 14 PASSED on a fresh API + worker (0040 also
-  applied to existing dev rows). **Suite-only (no live step):** the EHR's mark-reviewed call, the 429 change cap,
+  not billable) + orders 25 + catalogue 16 + members-join 26 + foundation 14 PASSED on a fresh API + worker (0041 also
+  applied to existing dev rows; results re-run alone after the final check). **Suite-only (no live step):** the EHR's mark-reviewed call, the 429 change cap,
   the WRONG_FILE restore of a correction (and correcting it again), the E-4 refusal, the reset of marks when the order
   moves lab. **NOT tested:** the result-stall timer, the AT-ONCE escalation path and late results in
   a live worker (suite only, rows moved into the past); MinIO versioning proven by hand once (not in the suite); real

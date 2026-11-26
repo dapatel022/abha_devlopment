@@ -61,7 +61,7 @@ async def drain(seconds=3.0):
     task = asyncio.create_task(run(stop, idle=0.05))
     await asyncio.sleep(seconds)
     stop.set()
-    await task
+    await asyncio.wait_for(task, 30)          # NB-020: a stuck dispatcher fails the test instead of stalling the suite
 
 
 def verify(secret: str, headers: dict, raw: bytes, *, window=300) -> dict:
@@ -157,7 +157,7 @@ async def test_one_slow_member_does_not_delay_another(client, make_member_key, o
         assert delivered.get(w.clinic.member_id, 0) == 0
         assert len(slow.requests) == 1                # at most ONE in flight per member
         stop.set()
-        await task
+        await asyncio.wait_for(task, 30)      # NB-020: never an unbounded wait
 
 
 async def _deliver_to(owner_conn, client, w, url, monkeypatch, addresses):

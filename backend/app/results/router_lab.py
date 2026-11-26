@@ -38,10 +38,11 @@ async def _report_out(db, order_id: uuid.UUID, report_id: uuid.UUID, lab_id: uui
 @router.get("/reports/{report_id}", response_model=ReportOut)
 async def own_report(report_id: uuid.UUID, caller: MemberCaller, db: DbSession):
     """Ruling F-4: a report THIS lab wrote, by its id — whole (values, comment, notes), withdrawn or not, even after the
-    order moved to another lab. Audited as a read of the order's results."""
+    order moved to another lab. Audited as a read of that report (``report.viewed``); it never touches the clinic's
+    flags."""
     lab_orders.require_lab(caller)
     report, order = await service.own_report(db, caller, report_id)
-    await service.record_results_view(db, caller, order)
+    await service.record_own_report_view(db, caller, report)      # a read audit only: a lab never clears flags
     return await _report_out(db, order.id, report.id, caller.member_id)
 
 
