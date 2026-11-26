@@ -104,6 +104,35 @@ doctor and the patient, and — if the patient agrees — into the patient's ABH
   SMS delivery; uploads over a slow network; MinIO with TLS or a KMS; production hosting/proxy; ABDM publishing (plan
   06); family orders end to end (plan 05); the web pages; the per-phone text ceiling (not built, NB-017). Before plan 05
   read the 04B section of `plan-01-carry-forward.md` and KNOWN-BUGS NB-004/NB-014/NB-015/NB-017/NB-018.
+- **2026-11-27: Plan 05 (family-ordered tests) BUILT, AWAITING REVIEW** — plan
+  `docs/superpowers/plans/2026-11-27-plan-05-family-orders.md` (rulings P5-1..P5-23; builder rulings in the ledger
+  `.superpowers/sdd/2026-11-27-plan-05-family-orders/progress.md`). An approved family (PHR) app orders through the same
+  public door with no doctor and no clinic: family block (account, relationship, consent basis/time/wording version),
+  `X-Actor-Id`, the minor rule on India's date (database clock), catalogue `family_rule` (seed v3), the three family
+  lab-choice modes (chosen in the app / ask the patient / decide later — code texted only), re-choosing from the app,
+  records keyed per (app, account, ref) with the database refusing cross-account or clinic records, family wording in
+  every patient text and page, the patient's view of results for the app, the app's ABHA answer, critical results with
+  no doctor (patient + app + "phone the patient" text to the lab; one lab reminder and the operator's list; never a
+  clinic admin), and per-phone ceilings for orders and routine texts (NB-017 closed). Migrations 0042–0046.
+  **Owner decisions OD-1..OD-5 pending — built with the recommended answers, listed in
+  `docs/superpowers/specs/2026-11-27-amendments-family.md` (PROPOSED, short box at the top). The seed v3 family-test
+  list is for TEST labs only; no real family order before a lawyer agrees it.**
+  A fresh whole-branch reviewer found 0 Critical, 2 Important (both fixed test-first: a merged correction notice could be
+  held overnight by the ceiling; the app could overturn an adult relative's own ABHA "no"), 8 Minor (deferred, listed in
+  the carry-forward). A security-review finding relayed by the coordinator (the "patient decided" ABHA check ran before
+  the order lock) was fixed test-first (DONT-DO #61). **Tested:** 1305 automated tests (real PostgreSQL + MinIO), two
+  full runs at the final commit both 1305 passed with host and MinIO clocks equal at start and end (earlier pairs: 1300
+  ×2 before the review fixes, 1303 ×2 between them), ruff clean; a migration round trip through 0046 in the suite; live `family-check.sh` (21 steps,
+  incl. the database refusing a cross-account order as the service role, a critical result reminding the lab once after
+  ≥ 30 s and listing it for the operator, 28 signed app webhooks verified, the 5th order to a phone refused, a suspended
+  app's existing order still delivered) + results 28 + orders 25 + catalogue 16 + members-join 26 + foundation 14 PASSED
+  on fresh API + worker processes (0042–0046 also applied to existing dev rows; the live checks ran at commit 20ad040,
+  the three review fixes after them are suite-tested). **Suite-only:** the morning summary (09:00
+  India time) and holding routine texts above the ceiling, the birthday boundary, the patient-link cancel of a family
+  order, the app's cancel/resend, timers on family orders. **NOT tested:** a real SMS provider; the real family app
+  (R-04: the owner's step); the lawyer's test list (OD-1) and consent wording (OD-2); ABHA verification (plan 06); the
+  web pages; production proxy rate limits per app key. **Before plan 06/07/WEB read** the plan-05 section of
+  `plan-01-carry-forward.md` and KNOWN-BUGS NB-021.
 - **No ABDM sandbox access yet** — the owner's company applies for it. Steps that need ABDM wait for it.
 - Copying from `../online-clinic/abha-identity-service` and `pharmacy-network-service` is now allowed **as the
   approved design lists** (read only there; copy, never link).

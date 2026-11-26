@@ -411,3 +411,53 @@ derivable (ORDER_COMPLETED once). Ledger: `.superpowers/sdd/2026-11-26-plan-04b-
   deletion, and the bucket in India (design §10). The service keeps using a restricted user.
 - A malware scan of uploaded PDFs is not done (the network only stores and serves them; viewers open them). Decide
   before real labs.
+
+
+### Added by plan 05 (2026-11-27, family orders — built, awaiting review)
+Plan 05 met every "plan 05" item above: clinic-less APP orders enabled (`FAMILY_ORDERS_NOT_YET` removed); the order's
+phone is per order; choice in the app = `APP_RECORDED_PATIENT_CHOICE` in `ALLOWED_CHOICES` AND `ck_order_sends_choice`
+(migration 0043); `app_still_authorised_clause` lets family orders depend on the app alone (tested); the MATCH SIMPLE
+gap is closed (`patient_scope` in `fk_orders_patient_owner`); no "your doctor"/"your clinic" in any family text or page
+(`templates.Orderer`, a test over every patient template); `notify_family` wording + seek-care line (R4B-15, P5-13);
+ABHA channel `FAMILY_APP` with the key and the person; result webhooks to the family app; m-N8 proven end to end;
+NB-017 per-phone ceilings. Owner note: `docs/superpowers/specs/2026-11-27-amendments-family.md` (PROPOSED, OD-1..OD-5).
+Ledger: `.superpowers/sdd/2026-11-27-plan-05-family-orders/progress.md`.
+
+#### Web plan inherits
+- Patient page: show `ordered_through` ("ordered through <app>") instead of a doctor, and the family paused notice.
+- Lab dashboard: on an order with `no_doctor`, "No doctor on this order — phone the patient" with the full phone once
+  accepted, the critical box's `no_doctor` flag and a **"Patient contacted"** button
+  (`POST /api/v1/lab/orders/{id}/critical-alerts/patient-contacted`); `ordered_through` and `patient_is_minor`.
+- Operator: the critical-alerts list (`GET /api/v1/admin/critical-alerts`) now includes NO_DOCTOR alerts (UNREACHED);
+  `phone-text-status` (held texts per phone digest) belongs on the operator dashboard.
+- Family-app developer docs (for any PHR app): the family block, `X-Actor-Id` on every write, the three family modes,
+  `/lab-choice`, `/patient-results`, `/abha`, `critical-alerts/acknowledge`, the 422/409/429 codes.
+
+#### Plan 06 (ABDM) inherits
+- A family order's ABHA number stays unverified; the app's "yes" for an ADULT relative is the account holder's word —
+  the OTP to the ABHA's own mobile must be the gate before anything is published (P5-16).
+- Family and clinic records of one person join ONLY through a verified ABHA (never phone or name).
+
+#### Plan 07 (money) inherits
+- Family orders are billed exactly like doctor orders (`completed_orders`, E-9; P5-17); no fee may depend on the
+  sender's kind. If billing reads more tables, add them (and `phone_text_holds`) to the neutrality related-rows test.
+
+#### Hosting / before real use
+- A per-KEY rate limit for PHR apps at the proxy: the per-phone ceiling does not stop an app spraying orders to many
+  phones (P5-4 limits).
+- Retention of `phone_text_holds` (NB-004).
+- DLT registration of the new fixed texts (family wording, the lab's "phone the patient", the reminder, the morning
+  summary).
+- Secret settings as `SecretStr` (NB-021, DONT-DO #59); the name identifier check for lab/clinic names in texts (#60).
+- No real family order before the lawyer confirms the test list (OD-1) and the consent wording (OD-2); OD-5 checklist
+  before any third-party PHR app.
+
+#### Plan 05 final review — deferred minors (for the next review round or a later plan)
+- The morning summary text says "your clinic or the app you ordered through" and "yesterday" (it may cover several days);
+  add PHONE_DAILY_SUMMARY to the family wording check. One undecryptable hold row fails every summary sweep (one
+  transaction, no LIMIT): one transaction per phone. No trigger on phone_text_holds' granted columns (DONT-DO #53).
+- Index `orders(phone_digest, created_at)` for the order ceiling's count.
+- Birthday-boundary test: factor `india_date_at(moment)` and test 19:00 UTC → the next India date.
+- A FAILED lab reminder (no-doctor critical) counts as the one reminder; count only QUEUED.
+- Lab-facing ORDER_CLOSED / TOO_MANY_CHANGES messages say "the clinic" on family orders.
+- `ck_abha_agreements_evidence`: a PATIENT_LINK row may still carry `api_key_id` alone — tighten to "only its own".

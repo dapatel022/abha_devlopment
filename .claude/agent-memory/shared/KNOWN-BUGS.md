@@ -128,15 +128,6 @@ and ABHA answer through such a link failed for the link's whole life, and the su
 server-made handle shapes by provenance (`GENERATED_HANDLE_PREFIXES`), with a property test over 20,000 UUIDs per
 prefix, a pinned bad id through the real routes, and a test that lists every prefixed handle in the code.
 
-## NB-017 — No ceiling on texts per phone number across orders (2026-11-26, plan 04B review round 3, ruling E-5) — OWNER DECISION before real labs
-Per ORDER the texts are bounded: partial-report texts 5 a day, a lab's corrections + withdrawals 5 a day (429 after),
-completion/correction/withdrawal texts within 10 minutes merged into one. Across ORDERS there is no ceiling: a clinic
-placing many orders for one phone, or labs changing reports on several orders of one patient, texts that phone without
-a daily limit (cost; a nuisance; the SMS provider may block the sender). Security scan finding (data m-6, spec m-N9).
-**Owner to decide before go-live:** a daily ceiling per phone (recommended about 10 texts a day, OTP texts counted
-separately as today), what happens above it (hold and send one summary next morning), and who is told. Recorded in
-`release-1-progress.md` as a go-live blocker.
-
 ## NB-018 — Plan 04B round 3 leftovers (2026-11-26)
 - A withdrawal of a CORRECTION as WRONG_FILE/DUPLICATE restores the previous version; that version's earlier patient
   link texts are not re-sent (the patient sees it on the current link). By design (E-3); noted.
@@ -169,3 +160,31 @@ fast on a skew 403; the likely hang was a TEST wait with no limit (`test_plan04b
 wait). That wait and the dispatcher waits in `test_webhooks.py` are now bounded by `asyncio.wait_for`, and every
 test has a hard limit (`tests/conftest.py` `_hang_guard`, standard-library faulthandler, `TEST_HANG_SECONDS`
 default 300): a hang prints every stack and ends the run instead of stalling it.
+
+## NB-017 — CLOSED 2026-11-27 by plan 05 (built, awaiting review)
+Per-phone ceilings now exist: `ORDERS_PER_PHONE_PER_DAY` (10, all senders, 429) and `PATIENT_TEXTS_PER_PHONE_PER_DAY`
+(10 routine texts; essential ones always go; held ones summed up in one morning text at 09:00 India time). The owner
+still confirms the values (OD-4, `docs/superpowers/specs/2026-11-27-amendments-family.md`).
+
+## NB-021 — Plan 05 leftovers (2026-11-27)
+- **Settings print their secrets in a traceback.** A test that read a setting before it existed made pytest print the
+  whole `Settings` object, with the test database password, the PII keys and the test storage keys (local test values,
+  never committed). Any `repr(settings)` in a log would do the same in production. Fix later: `SecretStr` for the
+  secret settings (and a test that `repr(get_settings())` shows none of them).
+- **A member name can carry a phone number into a text.** `templates._safe` accepted "Call 98765 43210" (the plan-02
+  name rule checks one shape only). Family app names are now also checked with the order-text identifier rule
+  (`orders.family.app_display` → "your health app"); LAB and CLINIC names in texts still use `_safe` only. Members
+  type their own names at joining; low risk, fix by reusing the same check.
+- **Key rotation and a held-text row on the same day.** A hold written under the old HMAC key and a new hold for the
+  same phone on the same India day under the new key are two rows; rotating the old one onto the new digest would hit
+  `uq_phone_text_holds_phone_day`. Summaries still go once per phone (grouped by the decrypted phone). Rotate outside
+  busy hours; merge the rows in the rotation if it ever happens.
+- **The order ceiling's 24-hour window uses `orders.created_at`, which the ORM stamps from the HOST clock** (the column
+  has a database default, but the model's Python default wins). A Docker VM clock minutes behind the host (NB-020)
+  shifts the window by those minutes. Harmless at a 24-hour scale; make `created_at` database-stamped if it matters.
+- **The morning summary in the live worker** is tested in the suite only (the live check cannot wait for 09:00 India
+  time).
+- **Dev database leftovers from plan 05's live checks:** members "Family Check App/Lab A/Lab B – TEST ONLY" from five
+  `family-check.sh` runs (three stopped early on script issues — global counts, list paging past 20 labs, an OTP read
+  race — fixed in the script), their family orders and patients. Every key the runs created
+  was revoked through the API (200, then 401; the operator keys last). Reset the dev volume before real data.

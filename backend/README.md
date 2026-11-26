@@ -112,8 +112,8 @@ Design: `docs/superpowers/specs/2026-11-23-lab-order-network-design.md`.
 ## What exists (plan 04A, orders and lab choice — DONE after 3 review rounds)
 - **Orders** `POST /api/v1/orders` (**Idempotency-Key required**; the answer holds ids and states only) by a clinic
   (DOCTOR — own name only —, CLINIC_STAFF and CLINIC_ADMIN sessions naming `doctor_id`, the clinic's key) or an EHR/EMR
-  app for a clinic that authorised it (`clinic_id` + `doctor_id`). Family (PHR) orders: plan 05 (403
-  `FAMILY_ORDERS_NOT_YET`). Sendability is checked at creation AND at every send. Tests go through the lab list's own
+  app for a clinic that authorised it (`clinic_id` + `doctor_id`). Family (PHR) apps order too since plan 05 (below).
+  Sendability is checked at creation AND at every send. Tests go through the lab list's own
   checks (`TEST_UNKNOWN`, `TEST_RETIRED`, `COMPONENT_IN_PANEL`, `PANELS_OVERLAP`); urgency; a clinical note (line
   breaks allowed, 2,000 characters; phone and Aadhaar-shaped numbers refused with `IDENTIFIER_IN_TEXT`), optional
   `fasting` (YES/NO/UNKNOWN), `pregnancy` (YES/NO/UNKNOWN/NOT_APPLICABLE), `lmp_date`; `order_kind` ("LAB", the only kind
@@ -259,10 +259,55 @@ Design: `docs/superpowers/specs/2026-11-23-lab-order-network-design.md`.
 - **Operator checks:** `python -m app.cli storage-check` (reachable, ciphertext at rest, anonymous read and listing
   refused) and `python -m app.cli report-object-check FILE_ID` (the stored object is not the PDF and decrypts to it).
 
-**Not built yet:** the web app dashboards (plan WEB), family orders (plan 05; the critical-result hook for them
-exists), ABDM publishing (plan 06; agreements wait as `WAITING_FOR_ABDM`), billing (plan 07); a real
+**Not built yet:** the web app dashboards (plan WEB), ABDM publishing (plan 06; agreements wait as `WAITING_FOR_ABDM`), billing (plan 07); a real
 SMS/WhatsApp/email provider; retention jobs (KNOWN-BUGS NB-004); editing a doctor's registration (add a new record and
 deactivate the old one).
+
+## What exists (plan 05, family orders — built, awaiting review)
+Owner note (PROPOSED, decisions OD-1..OD-5 pending): `docs/superpowers/specs/2026-11-27-amendments-family.md`.
+- **Who:** an APPROVED, channel-confirmed, not-suspended `APP` member with `app_kind = PHR`, through the same
+  `POST /api/v1/orders` (Idempotency-Key required). No code names a particular app (separation rule 2; a test scans
+  for it). A family order has NO clinic, NO doctor, NO clinical note and urgency ROUTINE (422 `NOT_FOR_FAMILY_ORDERS`
+  naming the field); fasting/pregnancy/LMP stay allowed.
+- **Shape:** `family: {account_ref, relationship, consent: {basis, recorded_at, text_version}}` (422 `FAMILY_REQUIRED`),
+  `patient.ref` (422 `PATIENT_REF_REQUIRED`) and `X-Actor-Id` (the account holder; 422 `ACTOR_REQUIRED`). Relationship:
+  SELF, CHILD, PARENT, SPOUSE, SIBLING, GRANDPARENT, GRANDCHILD, OTHER_FAMILY. Basis: SELF,
+  PARENT_OR_GUARDIAN_OF_MINOR, ADULT_PATIENT_AGREED, LAWFUL_GUARDIAN_OF_ADULT. A MINOR (under 18 on India's date, by
+  the database clock — never taken from the app) needs PARENT_OR_GUARDIAN_OF_MINOR (`MINOR_NEEDS_GUARDIAN`,
+  `CONSENT_BASIS_MISMATCH`); SELF ⇔ relationship SELF; consent time not in the future (`CONSENT_TIME_INVALID`). The app
+  attests; the network records (the facts are frozen on the order). Only clinics/EHRs send a family block
+  (`FAMILY_ONLY_FOR_FAMILY_APPS`).
+- **Tests a family may order:** catalogue `family_rule` (seed v3): ALLOWED / ADULTS_ONLY / NOT_ALLOWED (operator entries
+  default to NOT_ALLOWED; a panel is never looser than a component). 422 `TEST_NEEDS_A_DOCTOR` / `TEST_NOT_FOR_MINORS`
+  at creation, 409 at a later send. A POLICY list for the test ecosystem; a lawyer confirms it before real use (OD-1).
+- **Lab choice (always ③):** `CHOSEN_IN_APP` (+ `lab_id`) → SENT at once, evidence `APP_RECORDED_PATIENT_CHOICE`, no
+  ORDER_SENT text; `ASK_PATIENT` → the link text names the app; `DECIDE_LATER` → the code is texted to the order's phone
+  only (`code_sent_to: "ORDER_PHONE"`, never the code). Clinic modes are refused for apps and family modes for clinics
+  (`MODE_NOT_FOR_THIS_SENDER`). `POST /orders/{id}/lab-choice {lab_id}` (the app that placed it, `X-Actor-Id`) while
+  the order waits for a lab or sits unaccepted (403 `FAMILY_APPS_ONLY` for others). The patient's link works too.
+- **Keying:** a family patient record is per (app, `account_ref`, `ref`); `patient_scope` (clinic id or
+  `acct:<ref>`) is on patients and orders, and `fk_orders_patient_owner` checks (patient, sender, scope) — a family
+  order can never point at a clinic's or another account's record.
+- **Reading:** the order detail shows `family` (relationship, minor, basis, text version) and never the critical-alert
+  timeline. Results: `GET /orders/{id}/patient-results` (the patient's view, E-1); `/results` → 403
+  `FAMILY_APP_PATIENT_VIEW`; downloads are current reports only; `mark-reviewed` with `X-Actor-Id`. The lab sees
+  `ordered_through`, `no_doctor`, `patient_is_minor` — never the account, relationship or consent.
+- **ABHA:** `GET|POST /orders/{id}/abha` for the app (`X-Actor-Id`); channel FAMILY_APP with the key and the person; the
+  latest answer wins across app and link — except that once an adult relative (basis ADULT_PATIENT_AGREED) answered
+  through their own link, the app gets 409 `ABHA_PATIENT_DECIDED`; nothing is pushed while ABDM is off.
+- **Critical results with no doctor:** the patient is texted the lab's message with its phone and "If you feel unwell,
+  seek care now."; the app gets `order.critical_result`; the LAB is texted "phone the patient now". The NO_DOCTOR alert
+  closes when the lab calls `POST /lab/orders/{id}/critical-alerts/patient-contacted` (or the app acknowledges, role
+  APP_USER). Past `CRITICAL_ESCALATE_AFTER_MINUTES`: ONE reminder to the lab and the operator's list; never "escalated",
+  never a clinic admin. A lab without a phone contact → the operator's list at once.
+- **Wording:** no patient text or page of an order without a doctor says "your doctor", "Dr." or "your clinic"; it
+  names the app ("your health app" when the name is not safe to text).
+- **Per-phone ceilings (NB-017, OD-4):** `ORDERS_PER_PHONE_PER_DAY` (10, all senders, 429
+  `TOO_MANY_ORDERS_FOR_PHONE`); `PATIENT_TEXTS_PER_PHONE_PER_DAY` (10): ESSENTIAL texts always go; ROUTINE ones
+  (reminder, stall, overdue, partial result, "not accepted yet") above it are held without a new link
+  and summed up in ONE morning text per phone from `PHONE_SUMMARY_HOUR_IST` (9, India time). Operator:
+  `python -m app.cli phone-text-status` (digests and counts only).
+- Migrations 0042–0046.
 
 ## Public endpoints and the proxy
 These routes have no authentication and **must** be rate-limited by the reverse proxy, per client address as
@@ -345,6 +390,8 @@ OPERATOR_KEY=... API_LOG=api.log WORKER_LOG=worker.log ../scripts/verify/orders-
 # results: start the API with CRITICAL_ESCALATE_AFTER_MINUTES=0.5 and the worker with TIMER_SWEEP_SECONDS=5
 # (environment variables of those two processes only) so the escalation step completes within a minute:
 OPERATOR_KEY=... API_LOG=api.log WORKER_LOG=worker.log ../scripts/verify/results-check.sh
+# family orders: the API also with ORDERS_PER_PHONE_PER_DAY=4, the worker also with CRITICAL_ESCALATE_AFTER_MINUTES=0.5:
+OPERATOR_KEY=... API_LOG=api.log WORKER_LOG=worker.log ../scripts/verify/family-check.sh
 ```
 The suite also needs the local MinIO (`docker compose up -d minio` + `minio-init`): report files go to the real test
 bucket, never to mocks.
