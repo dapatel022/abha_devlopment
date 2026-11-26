@@ -390,3 +390,10 @@ of the generated SQL, before it shipped)
   path only (backward moves: withdrawal) need that path named (`transition(via=WITHDRAWAL)`), and the database trigger
   checks the same through a transaction-local setting. Keep a property test: every action endpoint × every state —
   only the listed moves succeed, everything else is a 4xx and changes nothing.
+
+## 58. Deleting the operator key file in the same command that revokes the other keys (2026-11-26, verification; repeat of round 1)
+- **What:** the cleanup loop printed no status codes (the API was being stopped in the same command), and the key file
+  was removed before anything was confirmed: four live-check keys and the operator key stayed active, and a new
+  operator key had to be issued to clean up.
+- **Instead:** revoke in one command, read every status code, prove the operator key gives 401, and only then delete
+  its file and stop the API — in separate steps.

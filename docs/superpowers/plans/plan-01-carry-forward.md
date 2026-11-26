@@ -390,6 +390,14 @@ derivable (ORDER_COMPLETED once). Ledger: `.superpowers/sdd/2026-11-26-plan-04b-
     link also opens an order whose reports were all withdrawn (shows "no results yet") or that closed with nothing
     performed.
   - Texts: the merged follow-up RESULT_UPDATED (no new link) within 10 minutes (E-5).
+- **Added by the verification after round 3:**
+  - Lab form and API docs: **a written value (40 characters) and a written range (60) are SHOWN TO THE PATIENT —
+    never a name** (F-3, NB-019).
+  - Lab: its own reports by id — `GET /api/v1/lab/reports/{id}` and `POST /api/v1/lab/reports/{id}/download-link` —
+    also after the order moved to another lab (F-4); another lab's withdrawn reports appear as markers only and
+    cannot be downloaded (B-1). Lab software must keep the report ids it receives.
+  - A withdrawal text is always sent at once (F-2); a wrong-patient / wrong-order withdrawal is never refused by the
+    daily cap (F-1); a version restored by a wrong-file withdrawal can be corrected again (B-2).
 - **Hosting (round 2, security N-3):** turn on bucket VERSIONING or OBJECT LOCK for the reports bucket — the service
   user's PUT is create-only only in our client; the storage must stop overwrite and deletion itself (KNOWN-BUGS NB-015).
   **Round 3 (security M-4):** with versioning on, the retention job must delete EVERY stored version (and delete

@@ -144,3 +144,23 @@ separately as today), what happens above it (hold and send one summary next morn
   up to the sweep interval after the 10-minute window ends.
 - E-2 masks withdrawn reports for the clinic side; the OPERATOR's access to a withdrawn report on a legal request is
   through the owner role and the audit (no operator results route yet — plan 07/ops).
+
+## NB-019 — A short name can still be typed into a result value (2026-11-26, verification after round 3, ruling F-3) — ACCEPTED RISK
+The patient never sees lab comments or notes (E-1), but sees result VALUES and RANGES, which may be written text.
+Names cannot be detected reliably, so a written value is capped at 40 characters and a written range at 60, both still
+checked for phone and Aadhaar numbers, and the API documentation and the lab's form warn that they reach the patient.
+A lab can still type a short name ("Ramesh K sample") into a value. Owner accepted the risk (reversible); revisit if a
+lab is seen doing it (the operator can read values under legal hold).
+
+## NB-020 — The Docker Desktop VM clock falls up to 15 minutes behind the host (2026-11-26, verification after round 3)
+Seen during the verification runs on a heavily loaded host (load average 9–44; a 20-second sleep took about 2
+minutes): `docker exec order-network-minio-1 date` was 15 min 1 s behind the host (the host was right, checked against
+a public server's Date header). MinIO then refuses the API's signed requests (allowed skew 15 min): downloads 503
+FILE_UNAVAILABLE, uploads 503 FILE_STORAGE_UNAVAILABLE, 37 storage tests failed in one full run, and the next full run
+hung (no database activity; killed). A smaller skew (2–3 min) made one live webhook check fail (the receiver accepts
+signatures within 300 s). The VM clock caught up on its own within about an hour; the runs were repeated with the
+clocks equal (recorded at the start and end of each run). Resyncing the VM clock by hand (a privileged container) was
+refused by the permission system and was not done. NB-009 class (two clocks). Before trusting a storage or webhook
+failure on this machine, compare `date -u` with `docker exec order-network-minio-1 date -u`. Hosting: NTP on every
+host. Open question: storage calls under such a skew hung a test run instead of failing — a client timeout on every
+storage call should be checked (not proven which call hung).

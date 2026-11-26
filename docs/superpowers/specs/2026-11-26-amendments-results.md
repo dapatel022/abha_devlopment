@@ -3,29 +3,43 @@
 **Status: PROPOSED — for the owner to confirm.** Written 2026-11-26 after plan 04B's review rounds 1, 2 and 3.
 
 > **THE SHORT VERSION (read this; the detail is below)**
-> **Text messages (paid by the network, per order):** the patient gets 1 text when results are complete, 1 per partial
-> report (at most 5 a day), 1 per correction or withdrawal — but texts within **10 minutes** of the last one are merged
-> into **one** follow-up. A lab can make at most **5** corrections + withdrawals per order per day. Each new link the
-> patient opens costs 1 one-time-code text. A critical result: 1 text to the doctor; after 30 minutes 1 per clinic
-> administrator; in a one-doctor clinic 1 reminder to the doctor + 1 to the lab.
-> **What is billed:** each order **once**, to the lab whose reports first completed it. Never: cancelled or expired
-> orders, orders closed with nothing performed (even after a withdrawn completion), the second lab after the first
-> lab's completion was withdrawn, corrections, withdrawals.
+>
+> **Text messages (paid by the network; the patient's phone unless said):**
+> - results complete: 1; each partial report: 1 (at most 5 a day per order); each correction: 1 — but completion and
+>   correction texts within **10 minutes** of the last one become **one** follow-up;
+> - a withdrawn report: 1 "issued in error" text, always sent on its own (never merged, F-2);
+> - a new sample needed: 1 per request (at most 3 per lab); results overdue after 7 days: 1; "no test could be done": 1;
+> - each new link the patient opens: 1 one-time-code text;
+> - a critical result: 1 to the doctor; after 30 minutes 1 per clinic administrator; a one-doctor clinic: 1 reminder to
+>   the doctor + 1 to the lab;
+> - a lab may make at most **5** corrections + withdrawals per order per day — the cap is **per lab**; a wrong-patient
+>   or wrong-order withdrawal is never refused (F-1).
+>
+> **What is billed:** nothing is charged yet (design §9.3: the ledger counts, the switch stays off until the lawyer).
+> When it is on, the **lab pays the network** a flat fee per completed order; doctors, clinics and patients never pay
+> the network for an order. Each order counts **once**, to the lab whose reports first completed it — if that
+> completion is withdrawn and the order moves, the second lab is not billed. Never billed: cancelled, expired or
+> "nothing could be done" orders, corrections, withdrawals.
+>
 > **Blockers before real patients and labs:** (1) the patient cannot get a fresh link themselves yet (O-5);
 > (2) no daily ceiling of texts **per phone number across orders** yet — owner decision (KNOWN-BUGS NB-017);
 > (3) clinical-establishment registration of the network's role; (4) a healthcare lawyer on billing, the critical-result
 > wording and what labs may write.
-> **Five decisions to confirm (my recommendation in brackets):**
-> 1. *Privacy of lab text* — the patient never sees the lab's free text; withdrawn reports are a marker only for the
->    clinic (E-1, E-2). [Yes: a lab note can name another patient.]
+>
+> **Five decisions to confirm (my recommendation in brackets).** Confirming these five also confirms every other
+> **[confirm]** item below (items 2, 4–11, 13, 15–20) as written, unless you mark one.
+> 1. *Privacy of lab text* — the patient never sees the lab's free text (short values and ranges are an accepted risk,
+>    F-3); a withdrawn report is a marker for everyone except the lab that wrote it (E-1, E-2, F-4). [Yes.]
 > 2. *Withdrawals* — wrong patient/order withdraws the whole correction chain; wrong file/duplicate restores the
->    previous version; refused while a cumulative report still prints the value (E-3, E-4). [Yes.]
-> 3. *Text limits* — 5 changes per order per day, 10-minute merge, per-phone ceiling decided before go-live (E-5).
->    [Yes; ceiling about 10 texts per phone per day.]
+>    previous version, which can be corrected again; refused while a cumulative report still prints the value (E-3,
+>    E-4). [Yes.]
+> 3. *Text limits* — 5 changes per order per lab per day, 10-minute merge (not for withdrawals), per-phone ceiling
+>    decided before go-live (E-5, F-1, F-2). [Yes; ceiling about 10 texts per phone per day.]
 > 4. *Flags* — only a person clears them (dashboard, or the EHR naming the person); late results are flagged (E-6,
 >    E-7). [Yes; EHRs make one extra call.]
 > 5. *Billing* — once, first completing lab, never closed/cancelled orders; marks and new-sample counts reset when the
 >    order moves lab (E-8, E-9). [Yes, subject to the lawyer.]
+
 **Amends:** `2026-11-23-lab-order-network-design.md`, mostly §4.2 (results), §4.2a (critical results), §4.2b
 (corrected reports) and §4.3 (timers). Everything below is built and tested. Each item can be changed or reversed;
 where it is a setting, the setting is named.
@@ -38,13 +52,13 @@ coordinator on the owner's behalf. They change what doctors, clinic staff, labs 
 
 Each item says **what happens**, **what it costs**, and **when it fails** (the case it does not cover). Items are marked
 **[confirm]** (the owner is asked to decide) or **[for information]** (technical, or follows from the design or the
-law). Section F lists every builder ruling R4B-1..R4B-50 in one line each; round 3's owner rulings are E-1..E-9.
+law). Section F lists every builder ruling R4B-1..R4B-50 in one line each; round 3's owner rulings are E-1..E-9, the verification's F-1..F-4.
 
 ## At a glance: the costs
 - **Text messages per order, paid by the network** (local capture today; a real SMS provider later):
   - the patient: 1 text per report or correction, but partial-report texts are capped at **5 per order per day**
-    (`RESULT_TEXTS_PER_ORDER_PER_DAY`). "All results ready", "corrected" and "withdrawn" texts sent within **10
-    minutes** of the previous one are merged into ONE follow-up ("your results have been updated", no new link;
+    (`RESULT_TEXTS_PER_ORDER_PER_DAY`). "All results ready" and "corrected" texts sent within **10 minutes** of the
+    previous one are merged into ONE follow-up (a "withdrawn" text is always sent on its own, F-2) ("your results have been updated", no new link;
     `RESULT_TEXT_MERGE_MINUTES`, ruling E-5). A lab's 6th correction or withdrawal on one order in a day is refused
     (`REPORT_CHANGES_PER_ORDER_PER_DAY` = 5). Each time the patient opens a new link: **1 one-time-code text**.
     No ceiling per phone number across orders yet (owner decision before go-live, NB-017).
@@ -150,10 +164,22 @@ Round 3 rulings:
 - **E-3 — the correction chain:** "wrong patient" or "wrong order" on a corrected report withdraws **the original and
   every correction**, and stops all their alerts. "Wrong file" or "duplicate" on a correction withdraws only that
   correction and makes the **previous version current again**; its alert (if any) stays for the doctor to acknowledge.
+- **Verification rulings (after round 3):**
+  - **F-4 — the writing lab keeps its own reports; no other lab sees them.** A withdrawn report's content (values,
+    comment, notes, file) is visible only to the lab that WROTE it (and the operator under legal hold). Every other
+    lab — including the next lab when the order moves — sees the marker only and cannot download it. The writing lab
+    keeps its own reports by their id (`GET /api/v1/lab/reports/{id}`, `POST …/{id}/download-link`) even after the
+    order moved away; nothing else of the order. **Cost:** none for patients; a lab's software must keep its report
+    ids. (Before this fix the next lab saw everything and the writing lab lost access — security NEW-1.)
+  - **F-1:** a wrong-patient / wrong-order withdrawal is never refused by the daily cap; it still counts for the
+    lab's other changes. **Cost:** none that matters — it removes a whole chain and cannot repeat without new reports.
+  - **F-2:** a withdrawal always sends its own "issued in error" text at once (never merged). **Cost:** at most 1 more
+    text per withdrawal.
+  - A version made current again by a wrong-file withdrawal can be corrected again (was a server error, B-2).
 - **E-4 — refused while repeated:** a withdrawal that would put a test back to pending is refused (409) while another
   current cumulative report prints that test; the message names that report: correct or withdraw it first.
-- **E-5 — limits:** at most 5 corrections + withdrawals per order per lab per day (429 after); texts merged within 10
-  minutes.
+- **E-5 — limits:** at most 5 corrections + withdrawals per order per lab per day (429 after; wrong patient / wrong
+  order never refused, F-1); completion and correction texts merged within 10 minutes (withdrawals never, F-2).
 - **What is billed:** the order counts once, to the lab that first completed it — but **not at all** if it ends "closed
   — not performed" or cancelled (E-9). A second lab never bills an order the first lab completed.
 - **When it fails:** the report's PDF was already downloaded by whoever opened it before the withdrawal.
@@ -210,6 +236,10 @@ PDF and the fixed sentences. Older versions and withdrawn reports are never show
 - **Cost:** the patient misses the lab's interpretive comment unless the lab prints it in the PDF. The lab's form and
   the documentation will warn labs that comments reach doctors (web plan, carry-forward).
 - **When it fails:** the PDF itself is the lab's document — whatever the lab printed there, the patient sees.
+- **Accepted risk (ruling F-3):** a written VALUE and a written RANGE are result fields the patient sees. Names
+  cannot be detected reliably, so they are kept short — **40 characters** for a written value, **60** for a written
+  range — and still checked for phone and Aadhaar numbers; the API documentation and the lab's form warn that they
+  reach the patient. **Cost:** a lab can still type a short name into a value (KNOWN-BUGS NB-019).
 
 ### 16. The critical notice says "your doctor has been alerted" only if someone was (O-6, D-2) **[confirm]**
 When a result is critical, the patient sees the lab's flags and one line. "Your doctor has been alerted about a result
@@ -220,8 +250,8 @@ alert's times. (Wording to be checked by a clinician and the lawyer.)
 
 ### 17. A result link is texted with each report (R4B-10, R4B-25, D-6) **[confirm]**
 Each new report and correction texts a new link (it works 30 days; each opening needs a one-time code). Only the
-newest link works. Completion, correction and withdrawal texts are merged when they come within 10 minutes of each
-other (one follow-up that reuses the current link); "nothing could be done" texts are always sent; partial-report
+newest link works. Completion and correction texts are merged when they come within 10 minutes of each other (one
+follow-up that reuses the current link); withdrawal texts are always sent on their own (F-2); "nothing could be done" texts are always sent; partial-report
 texts are capped at 5 per order per day. These automatic texts never use up the clinic's own "resend link" allowance.
 After the only report is withdrawn the clinic can still resend the link; the patient then sees "no results yet" and
 the pending tests (round 3, spec m-N5).
