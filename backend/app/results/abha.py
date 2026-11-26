@@ -91,15 +91,37 @@ async def publishable(db: AsyncSession, order_id: uuid.UUID) -> bool:
 async def view(db: AsyncSession, order: Order) -> AbhaOut:
     reason = await why_not(db, order)
     row = await latest(db, order.id)
+    basis = order.consent_basis.value if order.consent_basis is not None else None
     if reason is not None:
         return AbhaOut(can_add=False, reason=reason, question=None, message=_NOT_POSSIBLE[reason], decision=None,
-                       recorded_at=None, publish_status=None, abha_mask=order.abha_mask)
+                       recorded_at=None, publish_status=None, abha_mask=order.abha_mask, consent_basis=basis)
     return AbhaOut(can_add=True, reason=None, question=QUESTION, message=_message(row.decision if row else None),
                    decision=row.decision.value if row else None, recorded_at=row.recorded_at if row else None,
-                   publish_status=_status(row.decision if row else None), abha_mask=order.abha_mask)
+                   publish_status=_status(row.decision if row else None), abha_mask=order.abha_mask,
+                   consent_basis=basis)
 
 
 async def record(db: AsyncSession, patient: Any, order: Order, agree: bool) -> AbhaOut:
+    """The patient's answer through the result link (+ OTP)."""
+    return await _record(db, order, agree, channel=AgreementChannel.PATIENT_LINK,
+                         evidence={"patient_link_id": patient.link_id, "patient_session_id": patient.session_id},
+                         audit={"actor_key_id": None, "actor_type": "LINK",
+                                "actor_user_id": f"patient_link:{patient.link_id}", "member_id": None})
+
+
+async def record_by_app(db: AsyncSession, caller: Any, order: Order, agree: bool) -> AbhaOut:
+    """Plan 05 (P5-16): the family app records its user's answer (channel FAMILY_APP, its key and the declared
+    person). Same rules as the link: the latest answer wins across both, nothing is pushed while ABDM is off."""
+    if caller.actor_user_id is None:
+        raise ApiError(422, "ACTOR_REQUIRED", "Send X-Actor-Id naming the person who answered", "X-Actor-Id")
+    return await _record(db, order, agree, channel=AgreementChannel.FAMILY_APP,
+                         evidence={"api_key_id": caller.key_id, "declared_actor": caller.actor_user_id},
+                         audit={"actor_key_id": caller.key_id, "actor_type": caller.actor_type,
+                                "actor_user_id": caller.actor_user_id, "member_id": caller.member_id})
+
+
+async def _record(db: AsyncSession, order: Order, agree: bool, *, channel: AgreementChannel, evidence: dict,
+                  audit: dict) -> AbhaOut:
     from app.orders import service as orders
     await orders.lock_parties(db, order)
     order = await orders.lock_order(db, order.id)   # a report arriving at the same moment waits for us (or we for it)
@@ -107,14 +129,12 @@ async def record(db: AsyncSession, patient: Any, order: Order, agree: bool) -> A
     if reason is not None:
         raise ApiError(409, "ABHA_NOT_POSSIBLE", _NOT_POSSIBLE[reason], None)
     decision = AbhaDecision.AGREED if agree else AbhaDecision.DECLINED
-    row = AbhaAgreement(order_id=order.id, decision=decision, channel=AgreementChannel.PATIENT_LINK,
-                        patient_link_id=patient.link_id, patient_session_id=patient.session_id)
+    row = AbhaAgreement(order_id=order.id, decision=decision, channel=channel, **evidence)
     db.add(row)
     await db.flush()
-    handle = f"patient_link:{patient.link_id}"
-    await AuditService(db).record(actor_key_id=None, actor_type="LINK", actor_user_id=handle,
-                                  action="abha.agreement_recorded", subject_type="order", subject_id=str(order.id),
-                                  member_id=None, detail={"order_id": order.id, "decision": decision.value})
+    await AuditService(db).record(**audit, action="abha.agreement_recorded", subject_type="order",
+                                  subject_id=str(order.id),
+                                  detail={"order_id": order.id, "decision": decision.value, "channel": channel.value})
     if agree:
         current = list((await db.execute(select(OrderReport.id).where(
             OrderReport.order_id == order.id, OrderReport.superseded_at.is_(None),

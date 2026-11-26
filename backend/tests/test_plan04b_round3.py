@@ -491,9 +491,11 @@ async def test_an_abha_answer_cannot_pin_itself_as_latest(client, make_member_ke
     phone = "+919812304701"
     w, order_id = await _abha_order(client, make_member_key, owner_conn, phone)
     await add_report(client, H(w.near), order_id, ["CBC", "HBA1C", "LIPID"])
+    # Plan 05: every row carries its channel's evidence (ck_abha_agreements_evidence) — a FAMILY_APP-shaped row here.
     await db_session.execute(text(
-        "INSERT INTO abha_agreements (order_id, decision, channel, seq) OVERRIDING SYSTEM VALUE "
-        "VALUES (:o, 'AGREED', 'PATIENT_LINK', 9000000000000000000)"), {"o": order_id})
+        "INSERT INTO abha_agreements (order_id, decision, channel, api_key_id, declared_actor, seq) OVERRIDING "
+        "SYSTEM VALUE VALUES (:o, 'AGREED', 'FAMILY_APP', :k, 'x', 9000000000000000000)"),
+        {"o": order_id, "k": w.near.id})
     await db_session.commit()
     patient = await open_order(client, phone)
     r = await client.post("/api/v1/patient/order/abha", json={"agree": False}, headers=patient)

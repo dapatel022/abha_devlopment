@@ -512,9 +512,14 @@ class CriticalAcknowledgedDetail(Payload):
     role: Literal["DOCTOR", "CLINIC_ADMIN", "API_KEY"]
 
 
+from app.results.models import AgreementChannel as _AgreementChannel  # noqa: E402
+
+
 class AbhaAgreementDetail(Payload):
     order_id: uuid.UUID
     decision: Literal["AGREED", "DECLINED"]
+    #: Plan 05: which door the answer came through (DERIVED from the enum, DONT-DO #56).
+    channel: Literal[tuple(c.value for c in _AgreementChannel)] | None = None  # type: ignore[valid-type]
 
 
 register_audit("report_file.uploaded", ReportFileUploadedDetail)

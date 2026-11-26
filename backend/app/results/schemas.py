@@ -273,3 +273,5 @@ class AbhaOut(BaseModel):
     publish_status: Literal["WAITING_FOR_ABDM", "NOT_REQUESTED"] | None
     #: Round 1 (spec M-11): which ABHA number the clinic gave (masked), so a wrong one is noticed.
     abha_mask: str | None = None
+    #: Plan 05 (P5-16): on a family order, the consent basis the app recorded (whose "yes" this would be).
+    consent_basis: str | None = None

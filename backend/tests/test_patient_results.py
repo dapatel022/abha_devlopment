@@ -138,10 +138,11 @@ async def test_abha_agreement_is_recorded_with_time_and_channel(client, make_mem
     assert r.json()["decision"] == "DECLINED" and r.json()["publish_status"] == "NOT_REQUESTED"
     assert (await client.get("/api/v1/patient/order/abha", headers=patient)).json()["decision"] == "DECLINED"
     assert await count(owner_conn, "SELECT count(*) FROM abha_agreements WHERE order_id = :o", o=order_id) == 2
-    # Audit: ids and the decision only.
+    # Audit: ids, the decision and (plan 05) the channel only.
     detail = (await owner_conn.execute(text("SELECT detail FROM audit_events WHERE action = "
                                             "'abha.agreement_recorded' ORDER BY occurred_at"))).scalars().all()
-    assert detail == [{"order_id": order_id, "decision": "AGREED"}, {"order_id": order_id, "decision": "DECLINED"}]
+    assert detail == [{"order_id": order_id, "decision": "AGREED", "channel": "PATIENT_LINK"},
+                      {"order_id": order_id, "decision": "DECLINED", "channel": "PATIENT_LINK"}]
 
 
 async def test_a_correction_of_an_agreed_order_queues_its_replacement(client, make_member_key, owner_conn):

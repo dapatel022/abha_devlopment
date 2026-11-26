@@ -340,6 +340,11 @@ class CriticalAlert(Base):
     )
 
 
+#: Plan 05: each channel carries its own evidence, and only its own.
+ABHA_EVIDENCE_SQL = ("(channel = 'PATIENT_LINK') = (patient_link_id IS NOT NULL AND patient_session_id IS NOT NULL) "
+                     "AND (channel = 'FAMILY_APP') = (api_key_id IS NOT NULL AND declared_actor IS NOT NULL)")
+
+
 class AbhaAgreement(Base):
     """The patient's answer to "Add this report to your ABHA record?" for one order (design §8.2). Append-only: a
     change of mind is a new row; the latest wins."""
@@ -352,6 +357,10 @@ class AbhaAgreement(Base):
                                                       nullable=False)
     patient_link_id: Mapped[uuid.UUID | None] = _fk("patient_links", nullable=True)
     patient_session_id: Mapped[uuid.UUID | None] = _fk("patient_sessions", nullable=True)
+    #: Plan 05 (P5-16): the family app's answer — its key, and the person it declared (``X-Actor-Id``). A CHECK makes
+    #: each channel carry its own evidence (link + session, or key + person).
+    api_key_id: Mapped[uuid.UUID | None] = _fk("api_keys", nullable=True)
+    declared_actor: Mapped[str | None] = mapped_column(String(128), nullable=True)
     #: Round 2 (security N-4): stamped when the row is written, AFTER the order lock — so the answer that commits last
     #: has the highest ``seq`` (the decision is the row with the highest seq), and ``recorded_at`` is that moment.
     recorded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False,
@@ -359,7 +368,8 @@ class AbhaAgreement(Base):
     seq: Mapped[int] = mapped_column(BigInteger, Identity(always=True), nullable=False)
 
     __table_args__ = (Index("ix_abha_agreements_order", "order_id", "recorded_at"),
-                      Index("ix_abha_agreements_order_seq", "order_id", "seq"))
+                      Index("ix_abha_agreements_order_seq", "order_id", "seq"),
+                      CheckConstraint(ABHA_EVIDENCE_SQL, name="ck_abha_agreements_evidence"))
 
 
 class FileLink(Base):

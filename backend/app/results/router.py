@@ -10,9 +10,10 @@ from fastapi import APIRouter
 
 from app.auth.deps import MemberCaller, OperatorCaller, write_roles
 from app.db import DbSession
+from app.errors import ApiError
 from app.orders import service as orders
 from app.results import critical, service
-from app.results.schemas import Acknowledged, DownloadLink, ResultsOut
+from app.results.schemas import AbhaIn, AbhaOut, Acknowledged, DownloadLink, PatientResultsOut, ResultsOut
 
 router = APIRouter(prefix="/api/v1", tags=["results"])
 
@@ -20,10 +21,51 @@ router = APIRouter(prefix="/api/v1", tags=["results"])
 @router.get("/orders/{order_id}/results", response_model=ResultsOut)
 async def order_results(order_id: uuid.UUID, caller: MemberCaller, db: DbSession):
     """Every report of the order (current and superseded, with the correction reason), its values, the critical
-    alerts. Audited (``order.results_viewed``)."""
+    alerts. Audited (``order.results_viewed``). A family app reads the PATIENT's view instead (plan 05, P5-12):
+    403 ``FAMILY_APP_PATIENT_VIEW`` — use ``/orders/{order_id}/patient-results``."""
     order = await orders.visible_order(db, caller, order_id)
+    if order.family_account_ref is not None:
+        raise ApiError(403, "FAMILY_APP_PATIENT_VIEW", "A family app reads the patient's view of the results: "
+                       "GET /api/v1/orders/{order_id}/patient-results", None)
     await service.record_results_view(db, caller, order)
     return await service.results_out(db, order)
+
+
+def _family_order_only(order) -> None:
+    if order.family_account_ref is None:
+        raise ApiError(403, "FAMILY_APPS_ONLY", "This view is for the family app that placed the order", None)
+
+
+@router.get("/orders/{order_id}/patient-results", response_model=PatientResultsOut)
+async def family_patient_results(order_id: uuid.UUID, caller: MemberCaller, db: DbSession):
+    """Plan 05 (P5-12): the family app's view of its order's results — exactly what the patient sees through the
+    result link (ruling E-1): current reports only, fixed correction sentences, the plain critical notice; never the
+    lab's comments or notes, superseded files or alert times. Audited (``order.results_viewed``)."""
+    order = await orders.visible_order(db, caller, order_id)
+    _family_order_only(order)
+    await service.record_results_view(db, caller, order)
+    return await service.patient_results_out(db, order)
+
+
+@router.get("/orders/{order_id}/abha", response_model=AbhaOut)
+async def family_abha_question(order_id: uuid.UUID, caller: MemberCaller, db: DbSession):
+    """Plan 05 (P5-16): the ABHA question for a family order ("Add the results of this order to your ABHA record?"),
+    with the order's consent basis."""
+    from app.results import abha
+    order = await orders.visible_order(db, caller, order_id)
+    _family_order_only(order)
+    return await abha.view(db, order)
+
+
+@router.post("/orders/{order_id}/abha", response_model=AbhaOut)
+async def family_abha_answer(order_id: uuid.UUID, body: AbhaIn, caller: MemberCaller, db: DbSession):
+    """Plan 05 (P5-16): the family app records its user's answer (``X-Actor-Id`` names the person). Recorded with
+    channel FAMILY_APP; the latest answer wins across the app and the patient's link; nothing is pushed while ABDM is
+    off (R-03). 409 ``ABHA_NOT_POSSIBLE`` when the lab has no HFR id or the order no ABHA number."""
+    from app.results import abha
+    order = await orders.visible_order(db, caller, order_id)
+    _family_order_only(order)
+    return await abha.record_by_app(db, caller, order, body.agree)
 
 
 @router.post("/orders/{order_id}/results/{report_id}/download-link", response_model=DownloadLink)
@@ -32,7 +74,9 @@ async def download_link(order_id: uuid.UUID, report_id: uuid.UUID, caller: Membe
     """A short-lived link to the report's PDF (``REPORT_LINK_TTL_SECONDS``), issued after the same visibility check as
     reading the order, and audited. Superseded reports stay downloadable (history)."""
     order = await orders.visible_order(db, caller, order_id)
-    report = await service.report_of(db, order.id, report_id, hide_withdrawn=True)   # ruling E-2
+    # Ruling E-2; plan 05 (P5-12): a family app downloads CURRENT reports only, like the patient.
+    report = await service.report_of(db, order.id, report_id, hide_withdrawn=True,
+                                     current_only=order.family_account_ref is not None)
     url, expires = await service.issue_download_link(db, order, report, service.member_issuer(caller))
     return DownloadLink(url=url, expires_at=expires)
 
