@@ -383,17 +383,17 @@ async def test_the_record_of_sent_texts_cannot_be_rewritten_by_the_service_role(
         with pytest.raises(DBAPIError):
             async with db_session.begin_nested():
                 await db_session.execute(text(sql), params)
-    # Legal: redaction (a new body WITH its stamp, once), then a rotation to a REGISTERED key.
+    # Legal: redaction (round 3, security M-1: the body BLANKED with its stamp, once), then a rotation to a REGISTERED key.
     async with db_session.begin_nested():
-        await db_session.execute(text("UPDATE outgoing_messages SET body_encrypted = :b, redacted_at = now() "
+        await db_session.execute(text("UPDATE outgoing_messages SET body_encrypted = NULL, redacted_at = now() "
                                       "WHERE id = :i"), params)
     with pytest.raises(DBAPIError):
         async with db_session.begin_nested():
             await db_session.execute(text("UPDATE outgoing_messages SET redacted_at = NULL WHERE id = :i"), params)
     await _register_fingerprint(owner_conn, "kf_rotated00000", "ENCRYPTION")
     async with db_session.begin_nested():
-        await db_session.execute(text("UPDATE outgoing_messages SET body_encrypted = :b, enc_key_fp = 'kf_rotated00000' "
-                                      "WHERE id = :i"), params)
+        await db_session.execute(text("UPDATE outgoing_messages SET enc_key_fp = 'kf_rotated00000' "
+                                      "WHERE id = :i"), params)        # a blank body stays blank (round 3)
 
 
 async def test_the_service_role_may_update_only_the_columns_the_code_writes(owner_conn):
@@ -600,13 +600,31 @@ async def test_the_morning_summary_never_points_at_a_dead_link(client, make_memb
         assert await ceiling.send_morning_summaries(s) == 1
     [summary] = [b for t, b in await messages_to(VICTIM) if t == "PHONE_DAILY_SUMMARY"]
     assert "latest link" not in summary and "link we sent" not in summary, summary
-    assert "new link" in summary and "the app you ordered through" in summary, summary
+    # Review round 3 (J-3): the test passed for the wrong reason — it asserted "new link" in exactly the state where the
+    # API refuses one. Now it FOLLOWS the instruction the summary gives for this order's state.
+    if case == "never_had_a_link":            # at the lab: the lab is named, no link is promised (the resend is a 409)
+        assert "new link" not in summary and "please visit" in summary, summary
+        r = await client.post(f"/api/v1/orders/{order_id}/resend-link", json={}, headers=fam_headers(f.app))
+        assert r.status_code == 409, r.text
+    elif case == "expired_choice_link":       # waiting for a lab: the account holder gets a new link from the app
+        assert "open Family App - TEST ONLY to get a new link" in summary, summary
+        r = await client.post(f"/api/v1/orders/{order_id}/resend-link", json={}, headers=fam_headers(f.app))
+        assert r.status_code == 202, r.text
+    else:                                     # results, link expired: a new RESULTS link, which the app can send
+        assert "open Family App - TEST ONLY to get a new results link" in summary, summary
+        r = await client.post(f"/api/v1/orders/{order_id}/resend-link", json={"purpose": "RESULT"},
+                              headers=fam_headers(f.app))
+        assert r.status_code == 202, r.text
 
 
 def test_the_clinic_summary_makes_no_link_promise_either():
+    """H-8, as replaced by round 3 (J-3): held texts with no order recorded (older rows) get an instruction that works in
+    every state — contact the lab or whoever ordered — and never a link promise."""
     from app.messaging import templates
-    clinic = templates.phone_daily_summary(family=False)
-    assert "latest link" not in clinic and "your clinic" in clinic and "new link" in clinic
+    clinic = templates.phone_daily_summary([])
+    family = templates.phone_daily_summary([], app="Family App - TEST ONLY")
+    assert "latest link" not in clinic and "new link" not in clinic and "contact the lab or your clinic" in clinic
+    assert "new link" not in family and "the person who ordered the tests through Family App - TEST ONLY" in family
 
 
 # =========================================================================== H-9: the operator's closure, worded truthfully
@@ -827,7 +845,10 @@ async def test_one_failing_summary_group_never_stops_the_others(client, make_mem
     _set(monkeypatch, PHONE_SUMMARY_HOUR_IST=0)
     assert (await sweep())["summaries"] == 2
     assert await count(owner_conn, "SELECT count(*) FROM outgoing_messages WHERE template = 'PHONE_DAILY_SUMMARY'") == 2
-    assert "RuntimeError" in caplog.text and "8400" not in caplog.text
+    # Review round 3 (data M-6): "8400" alone also occurs by chance in the logged row UUIDs (a flaky failure); the
+    # phone's full digits and its mask are what must never be logged.
+    assert "RuntimeError" in caplog.text
+    assert "9812378400" not in caplog.text and "******8400" not in caplog.text and "+91981237" not in caplog.text
 
 
 async def test_rotation_skips_and_reports_unreadable_held_rows_and_converts_the_rest(client, make_member_key,
