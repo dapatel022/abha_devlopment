@@ -103,6 +103,17 @@ async def live_link(db: AsyncSession, raw: str) -> tuple[PatientLink, Order]:
         .where(PatientLink.token_hash == hash_token(raw), PatientLink.revoked_at.is_(None),
                PatientLink.expires_at > func.now(), link_opens()))).first()
     if row is None:
+        # Review round 3 (J-1): a link that is still valid in itself (not revoked, not expired) for an order that was
+        # CANCELLED says so plainly — the holder's page shows the order as cancelled (the family app's cancel at its
+        # text budget sends no "cancelled" text). No detail of the order; unknown, expired and revoked links keep the
+        # one uniform answer.
+        cancelled = (await db.execute(
+            select(PatientLink.id).join(Order, Order.id == PatientLink.order_id)
+            .where(PatientLink.token_hash == hash_token(raw), PatientLink.revoked_at.is_(None),
+                   PatientLink.expires_at > func.now(), Order.status == OrderStatus.CANCELLED))).first()
+        if cancelled is not None:
+            raise ApiError(410, "ORDER_CANCELLED", "This lab order was cancelled. Nothing more will happen with it.",
+                           None)
         raise _link_not_found()
     return row[0], row[1]
 

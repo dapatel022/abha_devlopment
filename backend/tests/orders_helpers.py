@@ -76,14 +76,14 @@ async def messages_to(phone: str) -> list[tuple[str, str]]:
     from app.db import SessionLocal
     from app.messaging.models import OutgoingMessage
     from app.outbox.worker import run_once
-    from app.security import contacts, crypto
+    from app.security import contacts
     while await run_once():
         pass
     async with SessionLocal() as s:
         rows = (await s.execute(select(OutgoingMessage).where(
             OutgoingMessage.destination_digest.in_(contacts.phone_digests(phone)))
             .order_by(OutgoingMessage.created_at, OutgoingMessage.id))).scalars().all()
-        return [(m.template.value, crypto.decrypt(m.body_encrypted)) for m in rows]
+        return [(m.template.value, m.body_text()) for m in rows]
 
 
 def link_token(message_body: str) -> str:

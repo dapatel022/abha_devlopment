@@ -7,6 +7,8 @@
                                                         a person who signs in to the operator dashboard
     python -m app.cli messages-list [--to PHONE|EMAIL] [--limit N]   the local capture inbox (masks only)
     python -m app.cli messages-show ID                  one captured message's text (local/test only)
+    python -m app.cli clear-unreadable-holds (--id ID ... | --key-fingerprint FP) --actor A
+                                                        OWNER credentials: later summary sweeps retry those rows
     python -m app.cli rotate-pii-keys [--dry-run|--verify] [--batch-size N]
                                                         convert protected values to the current PII keys
                                                         (procedure: app/security/rotation.py)
@@ -112,11 +114,10 @@ async def _message_text(message_id: str) -> str | None:
     import uuid
 
     from app.messaging.models import OutgoingMessage
-    from app.security import crypto
 
     async with SessionLocal() as session:
         message = await session.get(OutgoingMessage, uuid.UUID(message_id))
-        return crypto.decrypt(message.body_encrypted) if message else None
+        return message.body_text() if message else None
 
 
 async def _load_catalogue(actor: str) -> dict:
@@ -223,6 +224,64 @@ async def _unreadable_hold_count() -> int:
     async with SessionLocal() as session:
         return (await session.execute(select(func.count()).select_from(PhoneTextHold).where(
             PhoneTextHold.unreadable_at.is_not(None)))).scalar_one()
+
+
+async def _key_not_loaded_hold_count() -> int:
+    """Review round 3 (J-8): pending held-text rows on an encryption key THIS process has not loaded — the sweep leaves
+    them alone (never stamps them) until the key is configured."""
+    from sqlalchemy import func, select
+
+    from app.messaging.ceiling import loaded_encryption_fingerprints
+    from app.messaging.models import PhoneTextHold
+    async with SessionLocal() as session:
+        return (await session.execute(select(func.count()).select_from(PhoneTextHold).where(
+            PhoneTextHold.unreadable_at.is_(None), PhoneTextHold.summary_sent_at.is_(None),
+            PhoneTextHold.enc_key_fp.not_in(sorted(loaded_encryption_fingerprints()))))).scalar_one()
+
+
+def _owner_engine_for_service_database():
+    """The OWNER role's engine (``MIGRATION_DATABASE_URL``), refused when it names another database than the service's."""
+    from sqlalchemy.engine import make_url
+    from sqlalchemy.ext.asyncio import create_async_engine
+
+    from app.config import get_settings
+    from app.migration_guard import migration_setting
+    owner_url = migration_setting("MIGRATION_DATABASE_URL")
+    if not owner_url:
+        raise SystemExit("MIGRATION_DATABASE_URL (the owner role) is needed for this command")
+    owner, service = make_url(owner_url), make_url(get_settings().DATABASE_URL)
+    if (owner.host, owner.port, owner.database) != (service.host, service.port, service.database):
+        raise SystemExit("MIGRATION_DATABASE_URL and DATABASE_URL name different databases; refusing")
+    return create_async_engine(owner_url, hide_parameters=True)
+
+
+async def _clear_unreadable_holds(*, ids: list[str] | None, fingerprint: str | None, actor: str) -> int:
+    """Review round 3 (J-8, DONT-DO #41 — the way back): clear the unreadable stamp (and the failed-attempt count) of the
+    chosen held-text rows, or of every stamped row on one encryption-key fingerprint, with the OWNER credentials — the
+    database lets only the owner clear a stamp. Audited in the same transaction. Later sweeps try the rows again."""
+    import uuid as _uuid
+
+    from sqlalchemy import update
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    from app.messaging.models import PhoneTextHold
+    if (ids is None) == (fingerprint is None):
+        raise SystemExit("give --id (one or more) or --key-fingerprint, not both")
+    where = [PhoneTextHold.unreadable_at.is_not(None)]
+    where.append(PhoneTextHold.id.in_([_uuid.UUID(i) for i in ids]) if ids is not None
+                 else PhoneTextHold.enc_key_fp == fingerprint)
+    engine = _owner_engine_for_service_database()
+    try:
+        async with AsyncSession(engine) as session, session.begin():
+            cleared = len((await session.execute(update(PhoneTextHold).where(*where).values(
+                unreadable_at=None, summary_attempts=0).returning(PhoneTextHold.id))).all())
+            await AuditService(session).record(
+                actor_key_id=None, actor_type="CLI", actor_user_id=actor, action="held_texts.unreadable_cleared",
+                subject_type="phone_text_holds", subject_id="phone_text_holds",
+                detail={"count": cleared, "selected_by": "ids" if ids is not None else "key_fingerprint"})
+    finally:
+        await engine.dispose()
+    return cleared
 
 
 async def _register_key_fingerprints() -> list[tuple[str, str, str]]:
@@ -332,6 +391,11 @@ def main(argv: list[str] | None = None) -> int:
     pins.add_argument("--force", action="store_true",
                       help="with --replace-all: accept withdrawing more than 10%% of the active pincodes")
     pins.add_argument("--dry-run", action="store_true", help="print the counts and change nothing")
+    clear = sub.add_parser("clear-unreadable-holds", help="OWNER credentials: clear the unreadable stamp of held-text "
+                           "rows so later summary sweeps try them again (audited)")
+    clear.add_argument("--id", action="append", dest="ids", help="a held-text row id (repeatable)")
+    clear.add_argument("--key-fingerprint", dest="fingerprint", help="every stamped row on this encryption key")
+    clear.add_argument("--actor", required=True)
     sub.add_parser("phone-text-status", help="routine texts held by the per-(sender, phone) ceiling (phone digests "
                    "only; rows the summary sweep could not read are marked unreadable)")
     cancelled = sub.add_parser("cancelled-order-status", help="orders cancelled before any lab acted, per (sender, phone "
@@ -452,8 +516,21 @@ def main(argv: list[str] | None = None) -> int:
         for order_id in failing:
             print(order_id)
         return 0
+    if args.command == "clear-unreadable-holds":
+        if not _ACTOR.match(args.actor):
+            parser.error("--actor must be 1-128 characters of A-Z a-z 0-9 . _ : / -")
+        if args.fingerprint is not None and not re.fullmatch(r"[0-9a-f]{16}", args.fingerprint):
+            parser.error("--key-fingerprint is 16 lowercase hex characters (as phone-text-status shows it)")
+        try:
+            for row_id in args.ids or []:
+                __import__("uuid").UUID(row_id)
+        except ValueError:
+            parser.error("--id must be a UUID")
+        print(f"cleared\t{asyncio.run(_run(_clear_unreadable_holds(ids=args.ids, fingerprint=args.fingerprint, actor=args.actor)))}")
+        return 0
     if args.command == "phone-text-status":
         print(f"unreadable\t{asyncio.run(_run(_unreadable_hold_count()))}")      # round 2 (data I-2): first, always
+        print(f"key_not_available\t{asyncio.run(_run(_key_not_loaded_hold_count()))}")   # round 3 (J-8): retried
         rows = asyncio.run(_run(_phone_text_status()))
         print(f"rows\t{len(rows)}")
         for digest, sender, clinic, held_on, held, state in rows:

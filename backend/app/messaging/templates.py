@@ -82,9 +82,11 @@ def lab_name(legal_name: str | None) -> str:
 @dataclass(frozen=True)
 class Orderer:
     """Plan 05 (P5-15): who the patient is told ordered the tests — the doctor ("Dr. X", or "Your doctor" when the name
-    is not safe to text) for a clinic's order, the family app's name for a family order (no doctor)."""
+    is not safe to text) for a clinic's order, the family app's name for a family order (no doctor). Review round 3
+    (J-4): ``relative`` — an ADULT relative's family order: the person reading the phone may have ordered nothing."""
     doctor: str | None = None
     app: str | None = None
+    relative: bool = False
 
 
 def ordered_by(o: Orderer) -> str:
@@ -92,8 +94,23 @@ def ordered_by(o: Orderer) -> str:
 
 
 def ask_about(o: Orderer) -> str:
-    """Whom the patient asks about the order: never "your clinic" when there is none."""
-    return "the app you ordered through" if o.app is not None else "your clinic"
+    """Whom the patient asks about the order: never "your clinic" when there is none; never "the app you ordered
+    through" to an adult relative, who ordered nothing (review round 3, J-4)."""
+    if o.app is None:
+        return "your clinic"
+    if o.relative:
+        return f"the family member who ordered this for you through {o.app}"
+    return "the app you ordered through"
+
+
+def get_new_link(o: Orderer, what: str = "link") -> str:
+    """Review round 3 (J-3): who sends THIS person a new link — an instruction the API honours (the clinic's or the app's
+    resend). "Open <app>" only for the account holder (J-3); an adult relative asks the family member who ordered."""
+    if o.app is None:
+        return f"ask your clinic for a new {what}"
+    if o.relative:
+        return f"ask {ask_about(o)} for a new {what}"
+    return f"open {o.app} to get a new {what}"
 
 
 def order_link_choose(o: Orderer, url: str) -> str:
@@ -282,31 +299,88 @@ def critical_patient(lab: str, lab_phone: str | None, ref: str, url: str, *, cor
     (G-5): the order's short reference (a family sharing one phone can tell which order) and its RESULT link — no name,
     relationship, test or value. Review round 2 (H-6): it is that report's results text, so it says what kind of report
     it is in the words the normal texts use — corrected; all ready (some tests could not be done); or some ready, the
-    rest will follow."""
-    call = f" You can call {lab} on {lab_phone}." if lab_phone else ""
+    rest will follow. Review round 3 (J-6): at most 3 SMS segments (GSM-7) in every state with the longest allowed lab
+    name — measured by ``tests/test_plan05_round3.py``; the lab is named once and the page says which tests."""
+    call = f" Call the lab on {lab_phone}." if lab_phone else ""      # round 3 (J-6): the lab is named once already
     if corrected:
         lead = f"{lab} has corrected a lab report on lab order {ref}, and one result needs a doctor's attention soon."
     else:
         lead = f"One result from {lab} on lab order {ref} needs a doctor's attention soon."
     if complete:
         state = " All your lab results on this order are ready." + (
-            " Some tests could not be done; the page says which." if some_not_done else "")
+            " Some tests could not be done." if some_not_done else "")
     else:
         state = " Some of your lab results on this order are ready; the rest will follow."
     see = "See the corrected report here" if corrected else "See it here"
     return f"{lead} Please contact a doctor today.{state} {see}: {url}{call} If you feel unwell, seek care now."
 
 
-def phone_daily_summary(*, family: bool) -> str:
-    """Plan 05 (P5-19), review round 1 (G-1/G-2, spec M-1): ONE morning text per (sender, phone) — no link (it may
-    cover several orders), no order, no lab; "since our last message" (it may cover several days); the app or the
-    clinic, never both. Review round 2 (H-8): no "open the latest link" promise — that link may have expired (30 days
-    for results, 8 days for a choice) or never existed (an app-chosen order); it says who sends a new one."""
-    if family:
-        return ("Since our last message you had more updates about your lab orders than we text in one day. To see "
-                "them, open the app you ordered through, or ask it to send you a new link.")
-    return ("Since our last message you had more updates about your lab orders than we text in one day. To see them, "
-            "ask your clinic to send you a new link.")
+SUMMARY_HEAD = "Since our last message you had more updates about your lab orders than we text in one day."
+
+
+def summary_line(kind: str, ref: str, o: Orderer, lab: str | None = None, *, live_link: bool = False) -> str:
+    """Review round 3 (J-3, DONT-DO #70): ONE order of the morning summary, worded for the order's state AT SUMMARY TIME
+    with an instruction the system honours in that state (each proven through the API by a test):
+    ``choose`` (waiting for a lab: a new link, which the clinic or app can send), ``not_accepted`` (at a lab that has not
+    accepted: a new link to choose another), ``paused`` (the sender cannot send), ``accepted`` (visit the lab — what the
+    held "stalled" text said), ``testing`` (contact the lab), ``results`` / ``results_partial`` (the results link we
+    sent, while it works; otherwise a new results link), ``closed``; anything else: whom to ask."""
+    head = f"Lab order {ref}"
+    if kind == "choose":
+        return f"{head}: to choose a lab, {get_new_link(o)}."
+    if kind == "not_accepted":
+        return f"{head} is waiting for {lab} to accept it; to choose another lab, {get_new_link(o)}."
+    if kind == "paused":
+        return f"{head} can't be sent right now; please contact {ask_about(o)}."
+    if kind == "accepted":
+        return f"{head} is at {lab}; if you have not given your sample yet, please visit {lab}."
+    if kind == "testing":
+        return f"{head} is being tested at {lab}; contact {lab} if you have questions."
+    if kind in ("results", "results_partial"):
+        ready = ("some results from {lab} are ready, the rest will follow" if kind == "results_partial"
+                 else "results from {lab} are ready").format(lab=lab)
+        how = "use the results link we sent you" if live_link else get_new_link(o, "results link")
+        return f"{head}: {ready}; {how}."
+    if kind == "closed":
+        return f"{head} is closed."
+    return f"{head}: please contact {ask_about(o)}."
+
+
+def summary_more(n: int, o: Orderer) -> str:
+    """Orders past the ones listed by name (the text stays short)."""
+    orders = f"{n} more lab order{'s' if n != 1 else ''}"
+    if o.app is None:
+        return f"Ask your clinic about {orders}."
+    if o.relative:
+        return f"Ask the family member who ordered them through {o.app} about {orders}."
+    return f"Open {o.app} to see {orders}."
+
+
+def phone_daily_summary(lines: list[str], *, more: str | None = None, app: str | None = None) -> str:
+    """Plan 05 (P5-19), review round 1 (G-1/G-2, spec M-1): ONE morning text per (sender, clinic, phone) — no link;
+    "since our last message" (it may cover several days); the app or the clinic, never both. Review round 2 (H-8): no
+    "open the latest link" promise. Review round 3 (J-3): each order it covers by its short reference, with an
+    instruction that works in that order's state (``summary_line``). ``lines`` empty (held texts recorded before their
+    orders were): an instruction that works whatever the state — contact the lab, or whoever ordered."""
+    if not lines:
+        who = "your clinic" if app is None else f"the person who ordered the tests through {app}"
+        return f"{SUMMARY_HEAD} To see them, contact the lab or {who}."
+    return " ".join([SUMMARY_HEAD, *lines, *([more] if more else [])])
+
+
+#: Review round 3 (J-6): GSM 03.38 — the basic set (one septet each) and the extension set (two septets each).
+_GSM_BASIC = frozenset("@£$¥èéùìòÇ\nØø\rÅåΔ_ΦΓΛΩΠΨΣΘΞÆæßÉ !\"#¤%&'()*+,-./0123456789:;<=>?¡ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+                       "ÄÖÑÜ§¿abcdefghijklmnopqrstuvwxyzäöñüà")
+_GSM_EXTENSION = frozenset("^{}\\[~]|€\f")
+
+
+def sms_segments(text: str) -> tuple[str, int, int]:
+    """(encoding, length in units, SMS segments): GSM-7 160 for one segment, 153 per segment when longer; UCS-2 (any
+    character outside GSM-7, e.g. a Hindi lab name) 70, then 67 per segment."""
+    if all(ch in _GSM_BASIC or ch in _GSM_EXTENSION for ch in text):
+        units = sum(2 if ch in _GSM_EXTENSION else 1 for ch in text)
+        return "GSM-7", units, 1 if units <= 160 else -(-units // 153)
+    return "UCS-2", len(text), 1 if len(text) <= 70 else -(-len(text) // 67)
 
 
 def critical_no_doctor_lab(app: str) -> str:

@@ -133,6 +133,12 @@ class OutboxRequeuedDetail(Payload):
     count: Count
 
 
+class UnreadableHoldsClearedDetail(Payload):
+    """Review round 3 (J-8): the owner cleared unreadable stamps from held-text rows (later sweeps try them again)."""
+    count: Count
+    selected_by: Literal["ids", "key_fingerprint"]
+
+
 class ChangedFieldsDetail(Payload):
     changed_fields: list[FieldCode] = Field(max_length=20)
 
@@ -300,6 +306,7 @@ register_audit("evidence.added", EvidenceAddedDetail)
 register_audit("api_key.created", ApiKeyCreatedDetail)
 register_audit("api_key.revoked", ApiKeyRevokedDetail)
 register_audit("outbox.requeued", OutboxRequeuedDetail)
+register_audit("held_texts.unreadable_cleared", UnreadableHoldsClearedDetail)
 
 
 # =========================================================================== outbox events
@@ -454,7 +461,8 @@ class WebhookOrderEvent(Payload):
                   "order.stall_alert", "order.report_added", "order.report_corrected", "order.critical_result",
                   "order.critical_acknowledged", "order.critical_escalated", "order.recollection_requested",
                   "order.test_not_performed", "order.critical_unreached", "order.report_withdrawn",
-                  "order.test_not_performed_cleared", "order.sample_recollected", "order.reminder_held"]
+                  "order.test_not_performed_cleared", "order.sample_recollected", "order.reminder_held",
+                  "order.text_suppressed"]
     order_kind: Literal["LAB"]
     order_id: uuid.UUID
     seq: Count

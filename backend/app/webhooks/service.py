@@ -57,6 +57,8 @@ EVENT_TYPES = {
     EventKind.SAMPLE_RECOLLECTED: "order.sample_recollected",
     # ---- plan 05 review round 1 (data M-1): the reminder was HELD by the per-phone ceiling (no text went)
     EventKind.REMINDER_HELD: "order.reminder_held",
+    # ---- review round 3 (J-1): the app's cancel at its text budget went through without the "cancelled" text
+    EventKind.TEXT_SUPPRESSED: "order.text_suppressed",
 }
 
 
