@@ -27,7 +27,7 @@
 
 set -euo pipefail
 
-FRONTEND_DIR="/Users/pateld73/Documents/APP/online-clinic/frontend"
+FRONTEND_DIR="${EHR_ROOT:-$HOME/Documents/APP/online-clinic}/frontend"
 FULL_BUILD=false
 AUTO_FIX=false
 

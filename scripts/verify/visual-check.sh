@@ -48,7 +48,7 @@ for arg in "$@"; do
 done
 
 FRONTEND_PORT=3000
-FRONTEND_DIR="/Users/pateld73/Documents/APP/online-clinic/frontend"
+FRONTEND_DIR="${EHR_ROOT:-$HOME/Documents/APP/online-clinic}/frontend"
 
 RED='\033[0;31m'
 GREEN='\033[0;32m'

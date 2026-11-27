@@ -35,7 +35,7 @@ set -euo pipefail
 
 FEATURE="${1:-}"
 SERVICE_PORT="${2:-}"
-PROJECT_ROOT="/Users/pateld73/Documents/APP/online-clinic"
+PROJECT_ROOT="${EHR_ROOT:-$HOME/Documents/APP/online-clinic}"
 FRONTEND_DIR="$PROJECT_ROOT/frontend"
 
 RED='\033[0;31m'
