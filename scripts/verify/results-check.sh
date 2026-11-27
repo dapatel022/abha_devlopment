@@ -101,7 +101,9 @@ field() { jq -r "$1" <<<"$BODY"; }
 latest_message_text() {  # latest_message_text PHONE TEMPLATE [NOT_ID] — the newest DELIVERED one (not NOT_ID)
   local id=""
   for _ in $(seq 1 40); do
-    id=$(cli messages-list --to "$1" --limit 10 | awk -F'\t' -v t="$2" -v n="${3:-}" '$3 == t && $6 == "DELIVERED" && $1 != n {print $1; exit}')
+    # The NEWEST text of this template (not NOT_ID) — and only once it is DELIVERED: reading "the newest delivered" while
+    # a newer one is still queued returned the previous text (two live-check races, plan 05 review round 1).
+    id=$(cli messages-list --to "$1" --limit 10 | awk -F'\t' -v t="$2" -v n="${3:-}" '$3 == t && $1 != n {if ($6 == "DELIVERED") print $1; exit}')
     [[ -n "$id" ]] && break; sleep 0.5
   done
   [[ -n "$id" ]] || fail "no DELIVERED $2 message to …${1: -4} (is the worker running?)"
@@ -283,7 +285,7 @@ call POST /api/v1/patient/order/abha "patient:$PATIENT" '{"agree":true}'; expect
 [[ "$(field .decision)|$(field .publish_status)" == "AGREED|WAITING_FOR_ABDM" ]] || fail "ABHA answer"
 grep -q "when the connection is available" <<<"$(field .message)" || fail "the patient is not told honestly"
 ROW=$(owner_sql "SELECT decision || '|' || channel || '|' || (patient_link_id IS NOT NULL) || '|' || (patient_session_id IS NOT NULL) || '|' || (recorded_at IS NOT NULL) FROM abha_agreements WHERE order_id = '$O1'")
-echo "→ abha_agreements: $ROW"; [[ "$ROW" == "AGREED|PATIENT_LINK|true|true|true" ]] || fail "stored agreement"   # latest answer wins; no stored publish state
+echo "→ abha_agreements: $ROW"; [[ "$ROW" == "AGREED|ORDER_PHONE_LINK|true|true|true" ]] || fail "stored agreement"   # latest answer wins; no stored publish state
 for _ in $(seq 1 40); do
   [[ "$(owner_sql "SELECT count(*) FROM outbox_events WHERE event_type = 'abha.publish_requested' AND payload->>'order_id' = '$O1' AND status = 'DONE'")" == "1" ]] && break; sleep 0.5
 done

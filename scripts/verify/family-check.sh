@@ -17,7 +17,14 @@
 #   - a correction (no "doctor" in the text), a withdrawal on order 2 ("contact <lab> or a doctor");
 #   - the app answers ABHA "yes" (FAMILY_APP row, key + actor), then the patient's link says "no" → latest DECLINED;
 #   - the app's download of the current report (same SHA-256), the superseded one 404; billing counts order 1 once;
-#   - the 5th order to the shared phone in a day → 429 (ORDERS_PER_PHONE_PER_DAY=4), nothing created;
+#   - the 5th order from the app to the shared phone in a day → 429 (ORDERS_PER_PHONE_PER_DAY=4), nothing created;
+#   - review round 1 (G-1): a SECOND family app's order to that full phone → 201; a clinic's URGENT order to it → 201 and
+#     the clinic's resend of its link → 202 (ceilings are per sender; a doctor's order is never refused);
+#   - G-3: the app cannot move order 3 away from the lab the phone holder redeemed (409 PHONE_HOLDER_DECIDED); an app
+#     lab choice on another adult relative's order texts that order's phone (ORDER_SENT with a link);
+#   - G-4: URINE_PREG is SELF_ONLY (refused for a child and for a parent); G-5: the critical text names the order's
+#     short reference and carries a working results link; G-6: the app's acknowledgement is "seen in the app" (the
+#     alert stays open, the lab is still reminded, the operator still lists it); the OPERATOR closes it with a reason;
 #   - the operator suspends the app → new order 403; order 3 still readable, its webhook still delivered; the patient
 #     page says "contact the app you ordered through";
 #   - signed webhooks (clinic_id / doctor_id null); no name, phone, value, OTP, token, account ref or consent detail in
@@ -56,10 +63,13 @@ remember() { printf '%s\n' "$1" >> "$SECRETS"; }
 
 rnd() { printf '%04d' $(( (RANDOM * 32768 + RANDOM) % 10000 )); }
 phone() { printf '+91%s%s%s' "$1" "$(rnd)" "$(rnd | cut -c1-3)"; }
-LAB_A_PHONE=$(phone 961); LAB_B_PHONE=$(phone 962); APP_PHONE=$(phone 965)
+LAB_A_PHONE=$(phone 961); LAB_B_PHONE=$(phone 962); APP_PHONE=$(phone 965); APP_B_PHONE=$(phone 966)
+CLINIC_PHONE=$(phone 967)
 SHARED=$(phone 971); OTHER=$(phone 972)          # the account holder's phone; another account's phone
-for p in "$LAB_A_PHONE" "$LAB_B_PHONE" "$APP_PHONE" "$SHARED" "$OTHER"; do remember "${p#+91}"; done
-NAMES=("Gita Familycheck" "Hari Familycheck" "Indu Familycheck" "Jaya Familycheck")
+RELATIVE=$(phone 973)                            # an adult relative's own phone (G-3)
+for p in "$LAB_A_PHONE" "$LAB_B_PHONE" "$APP_PHONE" "$APP_B_PHONE" "$CLINIC_PHONE" "$SHARED" "$OTHER" "$RELATIVE"; do
+  remember "${p#+91}"; done
+NAMES=("Gita Familycheck" "Hari Familycheck" "Indu Familycheck" "Jaya Familycheck" "Kiran Familycheck")
 for n in "${NAMES[@]}"; do remember "$n"; done
 RUN_ID="$(rnd)$(rnd)"
 ACCOUNT="fc-acct-$RUN_ID"; OTHER_ACCOUNT="fc-other-$RUN_ID"; remember "$ACCOUNT"; remember "$OTHER_ACCOUNT"
@@ -99,7 +109,9 @@ field() { jq -r "$1" <<<"$BODY"; }
 latest_message_text() {  # latest_message_text PHONE TEMPLATE [NOT_ID] — the newest DELIVERED one (not NOT_ID)
   local id=""
   for _ in $(seq 1 40); do
-    id=$(cli messages-list --to "$1" --limit 20 | awk -F'\t' -v t="$2" -v n="${3:-}" '$3 == t && $6 == "DELIVERED" && $1 != n {print $1; exit}')
+    # The NEWEST text of this template (not NOT_ID) — and only once it is DELIVERED: reading "the newest delivered" while
+    # a newer one is still queued returned the previous text (two live-check races, plan 05 review round 1).
+    id=$(cli messages-list --to "$1" --limit 20 | awk -F'\t' -v t="$2" -v n="${3:-}" '$3 == t && $1 != n {if ($6 == "DELIVERED") print $1; exit}')
     [[ -n "$id" ]] && break; sleep 0.5
   done
   [[ -n "$id" ]] || fail "no DELIVERED $2 message to …${1: -4} (is the worker running?)"
@@ -211,37 +223,43 @@ LAB_A="$LAB_ID"; LAB_A_TOKEN="$LAB_TOKEN"
 join_lab "Family Check Lab B – TEST ONLY" "$LAB_B_PHONE" 12.9121 77.6446
 LAB_B="$LAB_ID"; LAB_B_TOKEN="$LAB_TOKEN"
 
+join_app() {  # join_app NAME PHONE HOOK_PATH → APP_ID APP_KEY APP_KEY_ID APP_SECRET
+  call POST /api/v1/admin/invites op "{\"kind\":\"APP\",\"legal_name\":\"$1\",\"channel\":\"SMS\",\"destination\":\"$2\"}"
+  expect 201; APP_ID=$(field .member_id)
+  local link; link=$(latest_message_text "$2" MEMBER_INVITE | grep -oE 'oni_[A-Za-z0-9_-]+' | head -1); remember "$link"
+  call POST "/api/v1/public/invites/$link" none "{\"kind\":\"APP\",\"legal_name\":\"$1\",\"app_kind\":\"PHR\",\"webhook_url\":\"http://127.0.0.1:$HOOK_PORT/$3\"}"
+  expect 200
+  call POST "/api/v1/admin/members/$APP_ID/evidence" op '{"kind":"COMPANY_REGISTRATION","document_name":"mca.pdf","content_type":"application/pdf","size_bytes":100}'
+  expect 201; local evidence; evidence=$(field .id)
+  call POST "/api/v1/admin/members/$APP_ID/verification" op "{\"decision\":\"APPROVE\",\"note\":\"Checked\",\"evidence_ids\":[\"$evidence\"],\"profile_version\":$(version_of "$APP_ID")}"
+  expect 200
+  call POST "/api/v1/admin/members/$APP_ID/api-keys" op '{"name":"family"}'; expect 201
+  local claim; claim=$(latest_message_text "$2" KEY_CLAIM | grep -oE 'oni_[A-Za-z0-9_-]+' | head -1); remember "$claim"
+  call POST "/api/v1/public/api-key-claims/$claim" none '{"claim":true}'; expect 201
+  APP_KEY=$(field .key); APP_KEY_ID=$(field .id); remember "$APP_KEY"
+  call POST /api/v1/members/me/webhook-secret "key:$APP_KEY"; expect 201
+  APP_SECRET=$(field .secret); remember "$APP_SECRET"
+  [[ "$(owner_sql "SELECT app_kind FROM members WHERE id = '$APP_ID'")" == "PHR" ]] || fail "not a PHR app"
+}
+
 step "the PHR app joins by invite, is approved, claims its key (link to its contact), sets a webhook and a secret"
-call POST /api/v1/admin/invites op "{\"kind\":\"APP\",\"legal_name\":\"$APP_NAME\",\"channel\":\"SMS\",\"destination\":\"$APP_PHONE\"}"
-expect 201; APP_ID=$(field .member_id)
-APP_LINK=$(latest_message_text "$APP_PHONE" MEMBER_INVITE | grep -oE 'oni_[A-Za-z0-9_-]+' | head -1); remember "$APP_LINK"
-call POST "/api/v1/public/invites/$APP_LINK" none "{\"kind\":\"APP\",\"legal_name\":\"$APP_NAME\",\"app_kind\":\"PHR\",\"webhook_url\":\"http://127.0.0.1:$HOOK_PORT/family\"}"
-expect 200
-call POST "/api/v1/admin/members/$APP_ID/evidence" op '{"kind":"COMPANY_REGISTRATION","document_name":"mca.pdf","content_type":"application/pdf","size_bytes":100}'
-expect 201; APP_EVIDENCE=$(field .id)
-call POST "/api/v1/admin/members/$APP_ID/verification" op "{\"decision\":\"APPROVE\",\"note\":\"Checked\",\"evidence_ids\":[\"$APP_EVIDENCE\"],\"profile_version\":$(version_of "$APP_ID")}"
-expect 200
-call POST "/api/v1/admin/members/$APP_ID/api-keys" op '{"name":"family"}'; expect 201
-CLAIM=$(latest_message_text "$APP_PHONE" KEY_CLAIM | grep -oE 'oni_[A-Za-z0-9_-]+' | head -1); remember "$CLAIM"
-call POST "/api/v1/public/api-key-claims/$CLAIM" none '{"claim":true}'; expect 201
-APP_KEY=$(field .key); APP_KEY_ID=$(field .id); remember "$APP_KEY"
-call POST /api/v1/members/me/webhook-secret "key:$APP_KEY"; expect 201
-APP_SECRET=$(field .secret); remember "$APP_SECRET"
-[[ "$(owner_sql "SELECT app_kind FROM members WHERE id = '$APP_ID'")" == "PHR" ]] || fail "not a PHR app"
+join_app "$APP_NAME" "$APP_PHONE" family
 
 step "the catalogue shows family_rule; the app's lab list for 560034 [CBC, HBA1C] is the neutral list without doctor marks"
 call GET /api/v1/catalogue/tests "key:$APP_KEY"; expect 200
-[[ "$(field '[.items[] | select(.code == "HIV_SCREEN" or .code == "URINE_PREG" or .code == "CBC") | .code + "=" + .family_rule] | join(",")')" == "CBC=ALLOWED,HIV_SCREEN=NOT_ALLOWED,URINE_PREG=ADULTS_ONLY" ]] || fail "family rules"
+[[ "$(field '[.items[] | select(.code == "HIV_SCREEN" or .code == "URINE_PREG" or .code == "CBC") | .code + "=" + .family_rule] | join(",")')" == "CBC=ALLOWED,HIV_SCREEN=NOT_ALLOWED,URINE_PREG=SELF_ONLY" ]] || fail "family rules (seed v4)"
 call GET "/api/v1/lab-list?tests=CBC&tests=HBA1C&pincode=560034&name=Family%20Check%20Lab" "key:$APP_KEY"; expect 200   # the dev database holds earlier checks' labs
 [[ "$(field '[.items[].lab_id] | index("'"$LAB_A"'") != null')" == "true" ]] || fail "lab A not listed"
 [[ "$(field '[.items[] | select(.doctor_shortlisted == true)] | length')" == "0" ]] || fail "doctor marks for an app"
 
-step "refusals: HIV_SCREEN, URINE_PREG for a child of 8, a clinic_id, no X-Actor-Id, no Idempotency-Key, URGENT — nothing stored"
+step "refusals: HIV_SCREEN, URINE_PREG for a child of 8 and for a parent (SELF_ONLY), a clinic_id, no X-Actor-Id, no Idempotency-Key, URGENT — nothing stored"
 BEFORE=$(counts)
 call POST /api/v1/orders "app:$APP_KEY" "$(family_body "$SHARED" "${NAMES[0]}" m-self "$ACCOUNT" SELF SELF 41 ASK_PATIENT "" '["HIV_SCREEN"]')" "Idempotency-Key: fc-$RUN_ID-r1"
 expect 422; [[ "$(field .detail.code)" == "TEST_NEEDS_A_DOCTOR" ]] || fail "HIV_SCREEN"
 call POST /api/v1/orders "app:$APP_KEY" "$(family_body "$SHARED" "${NAMES[1]}" m-child "$ACCOUNT" CHILD PARENT_OR_GUARDIAN_OF_MINOR 8 ASK_PATIENT "" '["URINE_PREG"]')" "Idempotency-Key: fc-$RUN_ID-r2"
-expect 422; [[ "$(field .detail.code)" == "TEST_NOT_FOR_MINORS" ]] || fail "URINE_PREG for a child"
+expect 422; [[ "$(field .detail.code)" == "TEST_ONLY_FOR_SELF" ]] || fail "URINE_PREG for a child"
+call POST /api/v1/orders "app:$APP_KEY" "$(family_body "$SHARED" "${NAMES[2]}" m-parent "$ACCOUNT" PARENT ADULT_PATIENT_AGREED 70 ASK_PATIENT "" '["URINE_PREG"]')" "Idempotency-Key: fc-$RUN_ID-r6"
+expect 422; [[ "$(field .detail.code)" == "TEST_ONLY_FOR_SELF" ]] || fail "URINE_PREG for a parent (G-4)"
 WITH_CLINIC=$(family_body "$SHARED" "${NAMES[0]}" m-self "$ACCOUNT" SELF SELF 41 ASK_PATIENT | jq -c '. + {clinic_id: "'"$LAB_A"'"}')
 call POST /api/v1/orders "app:$APP_KEY" "$WITH_CLINIC" "Idempotency-Key: fc-$RUN_ID-r3"
 expect 422; [[ "$(field .detail.code)|$(field .detail.field)" == "NOT_FOR_FAMILY_ORDERS|clinic_id" ]] || fail "clinic_id"
@@ -293,6 +311,8 @@ OTP=$(newest_otp "$SHARED" | grep -oE '\b[0-9]{6}\b' | head -1); remember "$OTP"
 call POST /api/v1/lab/order-codes/redeem "bearer:$LAB_A_TOKEN" "{\"code\":\"$CODE\",\"challenge_id\":\"$CH\",\"otp\":\"$OTP\"}"; expect 200
 [[ "$(field .id)|$(field .status)|$(field .no_doctor)|$(field .ordered_through.name)" == "$O3|SENT|true|$APP_NAME" ]] || fail "redeem"
 [[ "$(owner_sql "SELECT evidence FROM order_sends WHERE order_id = '$O3'")" == "LAB_CODE_OTP" ]] || fail "code evidence"
+call POST "/api/v1/orders/$O3/lab-choice" "app:$APP_KEY" "{\"lab_id\":\"$LAB_B\"}"; expect 409
+[[ "$(field .detail.code)" == "PHONE_HOLDER_DECIDED" ]] || fail "the app moved an order the phone holder redeemed (G-3)"
 
 step "keying: the same (account, ref) → the same record; the same ref under another account → a new record; a cross-account INSERT is refused"
 call POST /api/v1/orders "app:$APP_KEY" "$(family_body "$SHARED" "${NAMES[0]}" m-self "$ACCOUNT" SELF SELF 41 ASK_PATIENT '' '["TSH"]')" "Idempotency-Key: fc-$RUN_ID-4"
@@ -336,6 +356,12 @@ expect 201; R2=$(field .id); [[ "$(field .critical)|$(field .completes_order)" =
 TEXT=$(latest_message_text "$SHARED" CRITICAL_RESULT_PATIENT); echo "→ patient: $(mask <<<"$TEXT")"
 grep -q "Please contact a doctor today" <<<"$TEXT" && grep -q "If you feel unwell, seek care now." <<<"$TEXT" || fail "patient critical text"
 grep -q "${LAB_A_PHONE#+91}" <<<"$TEXT" || fail "no lab phone in the patient's text"
+call GET "/api/v1/orders/$O1" "app:$APP_KEY"; expect 200; O1_REF=$(field .short_ref)
+grep -qF "lab order $O1_REF" <<<"$TEXT" || fail "the critical text does not name the order's reference $O1_REF (G-5)"
+CRIT_LINK=$(grep -oE 'onp_[A-Za-z0-9_-]+' <<<"$TEXT" | head -1); [[ -n "$CRIT_LINK" ]] || fail "no results link in the critical text"
+remember "$CRIT_LINK"
+call POST /api/v1/patient-links/peek none "{\"token\":\"$CRIT_LINK\"}"; expect 200
+grep -qE "Familycheck|1942|6.3579|TG|Lipid" <<<"$TEXT" && fail "the patient's critical text carries a name, test or value"
 LAB_TEXT=$(latest_message_text "$LAB_A_PHONE" CRITICAL_NO_DOCTOR_LAB); echo "→ lab: $(mask <<<"$LAB_TEXT")"
 grep -q "Please phone the patient now" <<<"$LAB_TEXT" && grep -q "$APP_TEXT" <<<"$LAB_TEXT" || fail "lab text"
 grep -qE "Familycheck|1942|6.3579|TG" <<<"$LAB_TEXT" && fail "the lab's text carries patient data"
@@ -346,7 +372,10 @@ call GET "/api/v1/lab/orders/$O1" "bearer:$LAB_A_TOKEN"; expect 200
 for _ in $(seq 1 40); do grep -q "order.critical_result" "$HOOKS" && break; sleep 0.5; done
 grep -q "order.critical_result" "$HOOKS" || fail "no order.critical_result webhook"
 
-step "nobody acknowledges: after the shortened window (≥ 30 s) the lab is reminded ONCE; the operator lists it; never escalated; 'patient contacted' closes it"
+step "the app acknowledges → 'seen in the app' (closes nothing); after the window (≥ 30 s) the lab is reminded ONCE; the operator lists it; the OPERATOR records the contact with a reason"
+call POST "/api/v1/orders/$O1/critical-alerts/acknowledge" "app:$APP_KEY"; expect 200
+[[ "$(field .acknowledged)|$(field .recorded_as)" == "0|SEEN_IN_APP" ]] || fail "the app's acknowledgement closed the alert (G-6)"
+[[ "$(owner_sql "SELECT (acknowledged_at IS NULL) || '|' || seen_in_app_by FROM critical_alerts WHERE order_id = '$O1'")" == "true|fc-holder-1" ]] || fail "seen in the app"
 for _ in $(seq 1 90); do
   [[ "$(owner_sql "SELECT count(*) FROM critical_alerts WHERE order_id = '$O1' AND unreached_at IS NOT NULL")" == "1" ]] && break; sleep 2
 done
@@ -355,10 +384,16 @@ echo "→ seconds before the reminder | never escalated: $WAITED"; [[ "${WAITED#
 latest_message_text "$LAB_A_PHONE" CRITICAL_NO_DOCTOR_LAB_REMINDER >/dev/null
 call GET /api/v1/admin/critical-alerts op; expect 200
 [[ "$(field '[.items[].order_id] | index("'"$O1"'") != null')" == "true" ]] || fail "not on the operator's list"
+SINCE=$(field '.items[] | select(.order_id == "'"$O1"'") | .since')
+[[ "$(owner_sql "SELECT raised_at = '$SINCE'::timestamptz FROM critical_alerts WHERE order_id = '$O1'")" == "t" ]] || fail "'since' is not the raise time"
 sleep 12; [[ "$(count_messages "$LAB_A_PHONE" CRITICAL_NO_DOCTOR_LAB_REMINDER)" == "1" ]] || fail "more than one reminder"
-call POST "/api/v1/lab/orders/$O1/critical-alerts/patient-contacted" "bearer:$LAB_A_TOKEN"; expect 200
-[[ "$(field .acknowledged)" == "1" ]] || fail "patient contacted"
-[[ "$(owner_sql "SELECT acknowledged_role || '|' || (escalated_at IS NULL) FROM critical_alerts WHERE order_id = '$O1'")" == "LAB|true" ]] || fail "closed by the lab"
+call POST "/api/v1/admin/critical-alerts/$O1/patient-contacted" op '{}'; expect 422
+call POST "/api/v1/admin/critical-alerts/$O1/patient-contacted" op '{"reason":"OPERATOR_PHONED_PATIENT"}'; expect 200
+[[ "$(field .acknowledged)" == "1" ]] || fail "operator: patient contacted"
+[[ "$(owner_sql "SELECT acknowledged_role || '|' || acknowledged_by || '|' || (escalated_at IS NULL) FROM critical_alerts WHERE order_id = '$O1'")" == "OPERATOR|$ACTOR|true" ]] || fail "closed by the operator"
+[[ "$(owner_sql "SELECT detail->>'reason' FROM audit_events WHERE action = 'critical.acknowledged' AND subject_id = '$O1'")" == "OPERATOR_PHONED_PATIENT" ]] || fail "operator closure not audited"
+call POST "/api/v1/lab/orders/$O1/critical-alerts/patient-contacted" "bearer:$LAB_A_TOKEN"; expect 409
+[[ "$(field .detail.code)" == "ALREADY_ACKNOWLEDGED" ]] || fail "lab after the operator"
 call GET /api/v1/admin/critical-alerts op; expect 200
 [[ "$(field '[.items[].order_id] | index("'"$O1"'") == null')" == "true" ]] || fail "still on the operator's list"
 
@@ -385,7 +420,7 @@ ROW=$(owner_sql "SELECT channel || '|' || (api_key_id = '$APP_KEY_ID') || '|' ||
 echo "→ stored: $ROW"; [[ "$ROW" == "FAMILY_APP|true|fc-holder-1" ]] || fail "stored app answer"
 open_order "$SHARED" RESULT_CORRECTED
 call POST /api/v1/patient/order/abha "patient:$PATIENT" '{"agree":false}'; expect 200
-[[ "$(owner_sql "SELECT decision || '|' || channel FROM abha_agreements WHERE order_id = '$O1' ORDER BY seq DESC LIMIT 1")" == "DECLINED|PATIENT_LINK" ]] || fail "latest answer"
+[[ "$(owner_sql "SELECT decision || '|' || channel FROM abha_agreements WHERE order_id = '$O1' ORDER BY seq DESC LIMIT 1")" == "DECLINED|ORDER_PHONE_LINK" ]] || fail "latest answer (recorded as the order phone's holder, G-3)"
 call GET /api/v1/patient/order "patient:$PATIENT"; expect 200; no_doctor_words "$BODY"
 
 step "the app downloads the CURRENT report (same SHA-256); the superseded one → 404; billing counts order 1 once"
@@ -406,11 +441,49 @@ asyncio.run(main())
 PY
 ) || fail "billing"
 
-step "orders per phone: the 5th order to the shared phone within the day → 429; nothing created"
+step "orders per phone: the app's 5th order to the shared phone within the day → 429; nothing created"
 BEFORE=$(counts)
 call POST /api/v1/orders "app:$APP_KEY" "$(family_body "$SHARED" "${NAMES[0]}" m-self "$ACCOUNT" SELF SELF 41 ASK_PATIENT '' '["TSH"]')" "Idempotency-Key: fc-$RUN_ID-6"
 expect 429; [[ "$(field .detail.code)" == "TOO_MANY_ORDERS_FOR_PHONE" ]] || fail "ceiling"
 [[ "$(counts)" == "$BEFORE" ]] || fail "the refused order stored something"
+
+step "G-1: a SECOND family app orders to that full phone → 201; a clinic's URGENT order to it → 201; the clinic resends its link → 202"
+APP_A_ID="$APP_ID"; APP_A_KEY="$APP_KEY"; APP_A_KEY_ID="$APP_KEY_ID"; APP_A_SECRET="$APP_SECRET"
+join_app "Family Check App B – TEST ONLY" "$APP_B_PHONE" family-b
+APP_B_ID="$APP_ID"; APP_B_KEY="$APP_KEY"; APP_B_KEY_ID="$APP_KEY_ID"
+APP_ID="$APP_A_ID"; APP_KEY="$APP_A_KEY"; APP_KEY_ID="$APP_A_KEY_ID"; APP_SECRET="$APP_A_SECRET"
+call POST /api/v1/orders "app:$APP_B_KEY" "$(family_body "$SHARED" "${NAMES[4]}" b-self "fc-b-$RUN_ID" SELF SELF 39 ASK_PATIENT '' '["TSH"]')" "Idempotency-Key: fc-$RUN_ID-b1"
+expect 201; OB=$(field .id)
+call POST /api/v1/public/sign-up none "{\"kind\":\"CLINIC\",\"legal_name\":\"Family Check Clinic – TEST ONLY\",\"channel\":\"SMS\",\"destination\":\"$CLINIC_PHONE\"}"
+expect 202
+LINK=$(latest_message_text "$CLINIC_PHONE" MEMBER_INVITE | grep -oE 'oni_[A-Za-z0-9_-]+' | head -1); remember "$LINK"
+call POST "/api/v1/public/invites/$LINK" none "{\"kind\":\"CLINIC\",\"legal_name\":\"Family Check Clinic – TEST ONLY\",\"address\":{\"line1\":\"9 Test Lane\",\"city\":\"Bengaluru\",\"state\":\"KA\",\"pincode\":\"560034\"},\"doctors\":[{\"full_name\":\"Dr. Family Check\",\"council\":\"SMC-KA\",\"registration_number\":\"KA/FAM/$(rnd)\"}],\"admin\":{\"full_name\":\"Dr. Family Check\",\"phone\":\"$CLINIC_PHONE\",\"doctor_index\":0}}"
+expect 200; CLINIC_ID=$(field .member_id)
+sign_in "$CLINIC_PHONE"; CLINIC_TOKEN="$SESSION"
+approve "$CLINIC_ID" "bearer:$CLINIC_TOKEN" OTHER
+call GET /api/v1/members/me/doctors "bearer:$CLINIC_TOKEN"; expect 200; DOCTOR_ID=$(field '.items[0].id')
+call POST "/api/v1/admin/members/$CLINIC_ID/evidence" op "{\"kind\":\"HPR_LOOKUP\",\"doctor_id\":\"$DOCTOR_ID\",\"document_name\":\"council-lookup.pdf\",\"content_type\":\"application/pdf\",\"size_bytes\":100}"
+expect 201; LOOKUP=$(field .id)
+call POST "/api/v1/admin/members/$CLINIC_ID/doctors/$DOCTOR_ID/verification" op "{\"decision\":\"APPROVE\",\"note\":\"Council register checked\",\"evidence_ids\":[\"$LOOKUP\"],\"profile_version\":$(version_of "$CLINIC_ID")}"
+expect 200
+call POST /api/v1/orders "bearer:$CLINIC_TOKEN" "{\"patient\":{\"full_name\":\"${NAMES[0]}\",\"phone\":\"$SHARED\",\"age_years\":41,\"sex\":\"FEMALE\"},\"tests\":[\"TSH\"],\"urgency\":\"URGENT\",\"lab_choice\":{\"mode\":\"ASK_PATIENT\"}}" "Idempotency-Key: fc-$RUN_ID-c1"
+expect 201; OC=$(field .id)
+call POST "/api/v1/orders/$OC/resend-link" "bearer:$CLINIC_TOKEN" '{}'; expect 202
+[[ "$(owner_sql "SELECT count(*) FROM phone_text_holds WHERE sender_member_id IN ('$APP_B_ID', '$CLINIC_ID')")" == "0" ]] || fail "another sender's texts were held"
+
+step "G-3: the app chooses, then re-chooses, a lab for an adult relative's order (their own phone) → each time that phone gets ORDER_SENT with a link"
+call POST /api/v1/orders "app:$APP_KEY" "$(family_body "$RELATIVE" "${NAMES[3]}" m-father "$ACCOUNT" PARENT ADULT_PATIENT_AGREED 72 DECIDE_LATER '' '["TSH"]')" "Idempotency-Key: fc-$RUN_ID-r7"
+expect 201; O6=$(field .id)
+call POST "/api/v1/orders/$O6/lab-choice" "app:$APP_KEY" "{\"lab_id\":\"$LAB_B\"}"; expect 200
+TEXT=$(latest_message_text "$RELATIVE" ORDER_SENT); echo "→ text: $(mask <<<"$TEXT")"
+grep -q "Your lab order through $APP_TEXT was sent to Family Check Lab B - TEST ONLY" <<<"$TEXT" || fail "the relative was not told of the app's choice"
+grep -qE 'onp_[A-Za-z0-9_-]+' <<<"$TEXT" || fail "no link to change it"; no_doctor_words "$TEXT"
+remember "$(grep -oE 'onp_[A-Za-z0-9_-]+' <<<"$TEXT" | head -1)"
+call POST "/api/v1/orders/$O6/lab-choice" "app:$APP_KEY" "{\"lab_id\":\"$LAB_A\"}"; expect 200   # a re-choice: told again
+[[ "$(count_messages "$RELATIVE" ORDER_SENT)" == "2" ]] || fail "the re-choice queued no second text"
+TEXT=$(latest_message_text "$RELATIVE" ORDER_SENT); echo "→ text: $(mask <<<"$TEXT")"
+grep -q "was sent to Family Check Lab A - TEST ONLY" <<<"$TEXT" || fail "the relative was not told of the app's re-choice"
+remember "$(grep -oE 'onp_[A-Za-z0-9_-]+' <<<"$TEXT" | head -1)"
 
 step "the operator suspends the app → a new order 403; order 3 still readable and its webhooks still delivered; the paused notice names the app"
 call GET "/api/v1/orders/$O5" "app:$APP_KEY"; expect 200
@@ -452,10 +525,12 @@ done < "$SECRETS"
 [[ "$HITS" == "0" ]] || fail "$HITS leaks"
 echo "→ none found"
 
-step "the check's keys revoked (401 after), lab sessions signed out"
+step "the check's keys revoked (401 after), lab and clinic sessions signed out"
 call POST "/api/v1/admin/api-keys/$APP_KEY_ID/revoke" op; expect 200
 call GET "/api/v1/orders/$O1" "app:$APP_KEY"; expect 401
-for t in "$LAB_A_TOKEN" "$LAB_B_TOKEN"; do call POST /api/v1/auth/sign-out "bearer:$t" >/dev/null; done
+call POST "/api/v1/admin/api-keys/$APP_B_KEY_ID/revoke" op; expect 200
+call GET "/api/v1/orders/$OB" "app:$APP_B_KEY"; expect 401
+for t in "$LAB_A_TOKEN" "$LAB_B_TOKEN" "$CLINIC_TOKEN"; do call POST /api/v1/auth/sign-out "bearer:$t" >/dev/null; done
 
 step "the API and worker logs from this run contain no phone, name, value, OTP, link, key, account ref or secret"
 RUN_LOGS="$WORK/run.log"
