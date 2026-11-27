@@ -300,6 +300,8 @@ class Order(Base):
         Index("ix_orders_lab_status", "lab_member_id", "status"),
         Index("ix_orders_status_changed", "status", "status_changed_at"),
         Index("ix_orders_patient", "patient_id"),
+        #: Plan 05 review round 1 (G-8): the per-(app, phone) order ceiling and the per-(sender, phone) resend count.
+        Index("ix_orders_sender_phone_created", "sender_member_id", "phone_digest", "created_at"),
     )
 
 

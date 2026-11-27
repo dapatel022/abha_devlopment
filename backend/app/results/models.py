@@ -82,7 +82,10 @@ class AbhaDecision(enum.StrEnum):
 
 
 class AgreementChannel(enum.StrEnum):
-    PATIENT_LINK = "PATIENT_LINK"   # the patient's result link (+ OTP)
+    #: The order's RESULT link + an OTP to the order's phone. Review round 1 (G-3): this proves who holds the ORDER'S
+    #: PHONE — not that the patient answered (on a family order that phone is often the account holder's). Renamed from
+    #: PATIENT_LINK by migration 0047 (stored rows follow the rename).
+    ORDER_PHONE_LINK = "ORDER_PHONE_LINK"
     FAMILY_APP = "FAMILY_APP"       # plan 05: the family app records it for its user
 
 
@@ -124,7 +127,10 @@ class AcknowledgedRole(enum.StrEnum):
     CLINIC_ADMIN = "CLINIC_ADMIN"
     API_KEY = "API_KEY"            # the clinic's key or its EHR, naming the person
     LAB = "LAB"                    # plan 05: the lab recorded "patient contacted" (no doctor)
-    APP_USER = "APP_USER"          # plan 05: the family app, naming the person
+    #: Plan 05: the family app, naming the person. Review round 1 (G-6): no longer CLOSES a NO_DOCTOR alert (the app's
+    #: acknowledgement is "seen in the app"); kept for rows written before migration 0047.
+    APP_USER = "APP_USER"
+    OPERATOR = "OPERATOR"          # review round 1 (G-6): the operator recorded "patient contacted" (no doctor)
 
 
 class ContactOutcome(enum.StrEnum):
@@ -348,6 +354,9 @@ class CriticalAlert(Base):
     #: Round 2 (D-2): the sender's or the clinic's software was told at raise (a webhook was queued).
     webhook_notified: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False,
                                                    server_default=text("false"))
+    #: Review round 1 (G-6): the family app's acknowledgement — recorded once (who, when); it closes nothing.
+    seen_in_app_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    seen_in_app_by: Mapped[str | None] = mapped_column(String(128), nullable=True)
 
     __table_args__ = (
         ForeignKeyConstraint(["report_id", "order_id"], ["order_reports.id", "order_reports.order_id"],
@@ -355,7 +364,13 @@ class CriticalAlert(Base):
         CheckConstraint("(acknowledged_at IS NULL) = (acknowledged_by IS NULL) AND "
                         "(acknowledged_at IS NULL) = (acknowledged_role IS NULL)", name="ck_critical_alerts_ack"),
         CheckConstraint("acknowledged_role IS NULL OR acknowledged_role IN ('DOCTOR', 'CLINIC_ADMIN', 'API_KEY', "
-                        "'LAB', 'APP_USER')", name="ck_critical_alerts_role"),
+                        "'LAB', 'APP_USER', 'OPERATOR')", name="ck_critical_alerts_role"),
+        CheckConstraint("(seen_in_app_at IS NULL) = (seen_in_app_by IS NULL)", name="ck_critical_alerts_seen"),
+        # Review round 1 (G-6): only the LAB or the OPERATOR closes a NO_DOCTOR alert, and they close nothing else.
+        # NOT VALID in the database (migration 0047): closures written before it are not checked (NB-024).
+        CheckConstraint("(acknowledged_role IS NULL OR acknowledged_role NOT IN ('LAB', 'OPERATOR') OR kind = 'NO_DOCTOR') "
+                        "AND (kind <> 'NO_DOCTOR' OR acknowledged_role IS NULL OR acknowledged_role IN ('LAB', 'OPERATOR'))",
+                        name="ck_critical_alerts_role_kind"),
         CheckConstraint("(kind = 'NO_DOCTOR') = (doctor_id IS NULL)", name="ck_critical_alerts_kind"),
         Index("ix_critical_alerts_order", "order_id"),
         Index("ix_critical_alerts_due", "escalate_due_at",
@@ -364,7 +379,7 @@ class CriticalAlert(Base):
 
 
 #: Plan 05: each channel carries its own evidence, and only its own.
-ABHA_EVIDENCE_SQL = ("(channel = 'PATIENT_LINK') = (patient_link_id IS NOT NULL AND patient_session_id IS NOT NULL) "
+ABHA_EVIDENCE_SQL = ("(channel = 'ORDER_PHONE_LINK') = (patient_link_id IS NOT NULL AND patient_session_id IS NOT NULL) "
                      "AND (channel = 'FAMILY_APP') = (api_key_id IS NOT NULL AND declared_actor IS NOT NULL)")
 
 

@@ -58,11 +58,15 @@ class FamilyRule(enum.StrEnum):
     """Plan 05 (P5-2, owner decision OD-1): may a family app order this test with no doctor?"""
     ALLOWED = "ALLOWED"
     ADULTS_ONLY = "ADULTS_ONLY"      # refused for a patient under 18 (India's date)
+    #: Review round 1 (ruling G-4): only the account holder ordering for THEMSELF (relationship SELF, an adult) —
+    #: sensitive tests (pregnancy, PSA) are never ordered for a relative on the account holder's word.
+    SELF_ONLY = "SELF_ONLY"
     NOT_ALLOWED = "NOT_ALLOWED"      # needs a doctor; the default for every entry the operator adds
 
 
 #: Strictness order: a panel is never looser than any of its components.
-FAMILY_RULE_RANK = {FamilyRule.ALLOWED: 0, FamilyRule.ADULTS_ONLY: 1, FamilyRule.NOT_ALLOWED: 2}
+FAMILY_RULE_RANK = {FamilyRule.ALLOWED: 0, FamilyRule.ADULTS_ONLY: 1, FamilyRule.SELF_ONLY: 2,
+                    FamilyRule.NOT_ALLOWED: 3}
 
 
 CODE_PATTERN = r"^[A-Z][A-Z0-9_]{0,19}$"

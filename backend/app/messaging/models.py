@@ -14,7 +14,18 @@ import enum
 import uuid
 from datetime import date, datetime, timezone
 
-from sqlalchemy import CheckConstraint, Date, DateTime, Index, Integer, String, Text, UniqueConstraint, text
+from sqlalchemy import (
+    CheckConstraint,
+    Date,
+    DateTime,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+    text,
+)
 from sqlalchemy import Enum as SAEnum
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column
@@ -90,15 +101,22 @@ class OutgoingMessage(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False,
                                                  default=lambda: datetime.now(timezone.utc),
                                                  server_default=text("now()"))
+    #: Plan 05 review round 1 (G-1): whose order caused a patient order/result text — the per-(sender, phone) budget.
+    #: Required on every NEW patient text (trigger ``trg_outgoing_messages_patient_sender``, migration 0048 — a CHECK,
+    #: even NOT VALID, also blocked redacting and delivering older rows); null for the rest.
+    sender_member_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("members.id",
+                                                               ondelete="RESTRICT"), nullable=True)
 
-    __table_args__ = (Index("ix_outgoing_messages_destination", "destination_digest", "created_at"),)
+    __table_args__ = (Index("ix_outgoing_messages_destination", "destination_digest", "created_at"),
+                      Index("ix_outgoing_messages_dest_sender", "destination_digest", "sender_member_id", "created_at"))
 
 
 class PhoneTextHold(Base):
-    """Plan 05 (P5-19, NB-017): ROUTINE patient texts HELD for one phone on one India date (the per-phone ceiling),
-    and when its morning summary went out. The phone is protected like every other (digest + Fernet + mask + key
-    fingerprints, covered by key rotation). No DELETE grant; only the counts, the summary stamp and key rotation's
-    columns may change."""
+    """Plan 05 (P5-19, NB-017): ROUTINE patient texts HELD for one (sender, phone) on one India date (the ceiling, per
+    sender since review round 1, G-1), and when its morning summary went out. The phone is protected like every other
+    (digest + Fernet + mask + key fingerprints, covered by key rotation). No DELETE grant; the legal changes are a
+    trigger (G-7, migration 0047): the count only grows, the summary and unreadable stamps are set once, the protected
+    phone changes only with a key rotation."""
     __tablename__ = "phone_text_holds"
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4,
@@ -113,7 +131,13 @@ class PhoneTextHold(Base):
     held_count: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default=text("1"))
     summary_sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=text("now()"))
+    #: Review round 1 (G-1): whose orders' texts were held (null only on rows from before migration 0047).
+    sender_member_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("members.id",
+                                                               ondelete="RESTRICT"), nullable=True)
+    #: Review round 1 (G-9): the summary sweep could not read this row — skipped from then on, shown to the operator.
+    unreadable_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
-    __table_args__ = (UniqueConstraint("phone_digest", "held_on", name="uq_phone_text_holds_phone_day"),
+    __table_args__ = (UniqueConstraint("sender_member_id", "phone_digest", "held_on",
+                                       name="uq_phone_text_holds_sender_phone_day"),
                       CheckConstraint("held_count >= 1", name="ck_phone_text_holds_count"),
                       Index("ix_phone_text_holds_pending", "held_on", postgresql_where=text("summary_sent_at IS NULL")))
