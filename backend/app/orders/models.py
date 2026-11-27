@@ -146,6 +146,10 @@ class Patient(Base):
     created_at: Mapped[datetime] = _created()
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_now,
                                                  onupdate=_now, server_default=text("now()"))
+    #: Review round 2 (H-2): a family patient's relationship to the account holder, fixed by its first order (frozen by
+    #: ``trg_patients_relationship_frozen``; every order carries it — ``fk_orders_patient_relationship``); NULL for a
+    #: clinic's patient. One SELF patient per (app, account): ``uq_patients_one_self``.
+    family_relationship: Mapped[Relationship | None] = _enum(Relationship, "order_family_relationship", nullable=True)
 
     __table_args__ = (
         #: The target of ``fk_orders_patient_owner``: an order's patient belongs to its sender AND its scope (the clinic,
@@ -163,6 +167,11 @@ class Patient(Base):
               postgresql_where=text("sender_ref IS NOT NULL")),
         Index("ix_patients_owner", "owner_member_id"),
         Index("ix_patients_abha_digest", "abha_digest"),
+        CheckConstraint("(family_account_ref IS NULL) = (family_relationship IS NULL)",
+                        name="ck_patients_family_relationship"),
+        UniqueConstraint("id", "family_relationship", name="uq_patients_id_relationship"),
+        Index("uq_patients_one_self", "owner_member_id", "family_account_ref", unique=True,
+              postgresql_where=text("family_relationship = 'SELF'")),
     )
 
 
@@ -274,6 +283,9 @@ class Order(Base):
         ForeignKeyConstraint(["patient_id", "sender_member_id", "patient_scope"],
                              ["patients.id", "patients.owner_member_id", "patients.patient_scope"],
                              name="fk_orders_patient_owner", ondelete="RESTRICT"),
+        #: Review round 2 (H-2): an order for a family patient carries that patient's (frozen) relationship.
+        ForeignKeyConstraint(["patient_id", "family_relationship"], ["patients.id", "patients.family_relationship"],
+                             name="fk_orders_patient_relationship", ondelete="RESTRICT"),
         CheckConstraint(FAMILY_SHAPE_SQL, name="ck_orders_family_shape"),
         CheckConstraint("sender_kind IN ('CLINIC', 'APP')", name="ck_orders_sender_kind"),
         CheckConstraint("sender_kind <> 'CLINIC' OR (clinic_member_id = sender_member_id AND doctor_id IS NOT NULL)",

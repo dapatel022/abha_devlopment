@@ -126,13 +126,12 @@ def downgrade() -> None:
     refuse_destructive_downgrade()
     # Review round 1 (data M-7): the old shape cannot hold a family order (no clinic, no doctor) nor a send chosen in a
     # family app — say so plainly instead of failing half-way on a CHECK.
-    family = op.get_bind().execute(sa.text(
-        "SELECT (SELECT count(*) FROM orders WHERE clinic_member_id IS NULL) + (SELECT count(*) FROM order_sends WHERE "
-        "evidence = 'APP_RECORDED_PATIENT_CHOICE') + (SELECT count(*) FROM patients WHERE clinic_member_id IS NULL)"
-    )).scalar_one()
+    # Review round 2 (data M-3): alembic/env.py refuses such a downgrade before its FIRST step; this check stays as the
+    # backstop (e.g. a downgrade started from a revision between 0043 and the head).
+    from app.migration_guard import FAMILY_REFUSAL, FAMILY_ROWS_SQL
+    family = op.get_bind().execute(sa.text(FAMILY_ROWS_SQL)).scalar_one()
     if family:
-        raise RuntimeError(f"{family} family orders, family patients or sends chosen in a family app exist; the schema "
-                           "below 0043 cannot hold them. Reset the dev volume to go below 0043.")
+        raise RuntimeError(FAMILY_REFUSAL.format(n=family))
     op.drop_constraint("ck_order_sends_choice", "order_sends", type_="check")
     op.create_check_constraint("ck_order_sends_choice", "order_sends", OLD_CHOICES)
     op.execute("DROP TRIGGER trg_orders_family_facts_frozen ON orders")

@@ -106,6 +106,11 @@ class OutgoingMessage(Base):
     #: even NOT VALID, also blocked redacting and delivering older rows); null for the rest.
     sender_member_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("members.id",
                                                                ondelete="RESTRICT"), nullable=True)
+    #: Review round 2 (H-1): the clinic the order was placed for (a clinic's own order: itself; an EHR app's: the clinic
+    #: it ordered for; a family app's: NULL). Budgets are per (sender, clinic, phone). The record of sent texts is
+    #: append-only except delivery, redaction and key rotation (``trg_outgoing_messages_legal``, migration 0049).
+    clinic_member_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("members.id",
+                                                               ondelete="RESTRICT"), nullable=True)
 
     __table_args__ = (Index("ix_outgoing_messages_destination", "destination_digest", "created_at"),
                       Index("ix_outgoing_messages_dest_sender", "destination_digest", "sender_member_id", "created_at"))
@@ -136,8 +141,25 @@ class PhoneTextHold(Base):
                                                                ondelete="RESTRICT"), nullable=True)
     #: Review round 1 (G-9): the summary sweep could not read this row — skipped from then on, shown to the operator.
     unreadable_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    #: Review round 2 (H-1): the clinic an EHR app's held texts were for (per (sender, clinic, phone, day)).
+    clinic_member_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("members.id",
+                                                               ondelete="RESTRICT"), nullable=True)
 
-    __table_args__ = (UniqueConstraint("sender_member_id", "phone_digest", "held_on",
-                                       name="uq_phone_text_holds_sender_phone_day"),
+    __table_args__ = (UniqueConstraint("sender_member_id", "clinic_member_id", "phone_digest", "held_on",
+                                       name="uq_phone_text_holds_sender_phone_day", postgresql_nulls_not_distinct=True),
                       CheckConstraint("held_count >= 1", name="ck_phone_text_holds_count"),
                       Index("ix_phone_text_holds_pending", "held_on", postgresql_where=text("summary_sent_at IS NULL")))
+
+
+class KeyFingerprint(Base):
+    """Review round 2 (security M-1): a PII key fingerprint the OWNER registered (``python -m app.cli
+    register-key-fingerprints``, owner credentials). A held-text row or a sent text changes its key fingerprint only to a
+    registered one (the triggers of migration 0049). The service role reads it, never writes it."""
+    __tablename__ = "key_fingerprints"
+
+    fingerprint: Mapped[str] = mapped_column(String(16), primary_key=True)
+    key_kind: Mapped[str] = mapped_column(String(16), nullable=False)
+    registered_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False,
+                                                    server_default=text("now()"))
+
+    __table_args__ = (CheckConstraint("key_kind IN ('HMAC', 'ENCRYPTION')", name="ck_key_fingerprints_kind"),)

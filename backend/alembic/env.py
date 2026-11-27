@@ -32,7 +32,8 @@ if config.config_file_name is not None:
 
 # Detect a downgrade however it was started (CLI or alembic.command from Python): the command
 # hands env.py its step function as context option "fn".
-if getattr(context._proxy.context_opts.get("fn"), "__name__", "") == "downgrade":
+_DOWNGRADE = getattr(context._proxy.context_opts.get("fn"), "__name__", "") == "downgrade"
+if _DOWNGRADE:
     refuse_destructive_downgrade()
 
 target_metadata = Base.metadata
@@ -57,6 +58,13 @@ def do_run_migrations(connection):
     connection.exec_driver_sql("SET lock_timeout = '5s'")
     # The database's default statement_timeout (migration 0007) is for services; DDL may run longer.
     connection.exec_driver_sql("SET statement_timeout = 0")
+    if _DOWNGRADE:
+        # Review round 2 (data M-3): refuse a downgrade that would lose family rows BEFORE its first step.
+        from alembic.script import ScriptDirectory
+
+        from app.migration_guard import refuse_downgrade_losing_family_rows
+        refuse_downgrade_losing_family_rows(connection, ScriptDirectory.from_config(config),
+                                            context.get_revision_argument())
     # ★ Commit BEFORE handing over to Alembic (see DONT-DO #1).
     connection.commit()
     # One transaction per migration: PostgreSQL refuses to use a new enum value in the
