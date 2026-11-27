@@ -574,8 +574,8 @@ async def test_held_text_history_cannot_be_rewritten_by_the_service_role(client,
     # Legal: the count grows; a rotation rewrites the protected phone WITH new fingerprints; the unreadable stamp once.
     async with db_session.begin_nested():
         await db_session.execute(text("UPDATE phone_text_holds SET held_count = held_count + 1"))
-        await owner_conn.execute(text("INSERT INTO key_fingerprints (fingerprint, key_kind) VALUES "
-                                      "('kf_rotated00000', 'ENCRYPTION') ON CONFLICT DO NOTHING"))   # round 2, sec M-1
+        await owner_conn.execute(text("INSERT INTO key_fingerprints (fingerprint, key_kind, is_current) VALUES "
+                                      "('kf_rotated00000', 'ENCRYPTION', true)"))   # round 2, sec M-1 / S-2: current
         await db_session.execute(text("UPDATE phone_text_holds SET phone_encrypted = :e, enc_key_fp = 'kf_rotated00000'"),
                                  {"e": p.encrypted})
     # Round 2 (data M-6): only the sweep's own failure path stamps a row unreadable — a row whose summary has not gone

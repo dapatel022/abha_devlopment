@@ -21,9 +21,10 @@ generic over every table that stores protected values. Run as:
   (never a version number: the source service's version-number design matched nothing on the
   second rotation and its "verify" then reported success).
 ★ NEVER PRINTS VALUES: counts, table names, row ids and key fingerprints only.
-★ REGISTERED KEYS ONLY (review round 2, security M-1): the database lets a held-text row or a sent text change its key
-  fingerprint only to one the OWNER registered (``register-key-fingerprints``, owner credentials). ``rotate`` refuses
-  to start until both target fingerprints are registered, so it never fails half-way on that rule.
+★ THE CURRENT KEY ONLY (review round 2, security M-1 / S-2): the database lets a held-text row or a sent text change
+  its key fingerprint only TO the fingerprint the OWNER registered as current (``register-key-fingerprints``, owner
+  credentials) and only FROM one that is not current. ``rotate`` refuses to start until both target fingerprints are
+  registered as current, so it never fails half-way on that rule.
 ★ UNREADABLE HELD TEXTS (review round 2, data M-2): ``phone_text_holds`` rows the summary sweep stamped ``unreadable_at``
   are skipped and reported (they are dead: never summed up, never sent), never a reason to stop the tables after them;
   ``--verify`` counts them apart. A value that cannot be decrypted elsewhere stops the run naming the table and row.
@@ -127,12 +128,13 @@ def _decrypt(t: ProtectedTable, row_id, ciphertext: str) -> str:
 
 
 async def unregistered_targets() -> list[str]:
-    """Review round 2 (security M-1): which of the target keys' fingerprints the owner has not registered yet."""
+    """Review round 2 (security M-1, S-2): which of the target keys' fingerprints the owner has not registered as the
+    CURRENT one of its kind yet."""
     from app.db import get_engine
     hf, ef = target_fingerprints()
     async with get_engine().connect() as conn:
-        known = set((await conn.execute(sa.text("SELECT fingerprint || ':' || key_kind FROM key_fingerprints"))
-                     ).scalars())
+        known = set((await conn.execute(sa.text("SELECT fingerprint || ':' || key_kind FROM key_fingerprints "
+                                                "WHERE is_current"))).scalars())
     return [name for name, fp, kind in (("PII_HMAC_KEY", hf, "HMAC"), ("PII_ENCRYPTION_KEY", ef, "ENCRYPTION"))
             if f"{fp}:{kind}" not in known]
 
@@ -199,7 +201,7 @@ async def rotate(batch_size: int = 500, dry_run: bool = False) -> dict[str, int]
         raise RotationError("Refusing to run: neither PII_HMAC_KEY_PREVIOUS nor PII_ENCRYPTION_KEY_PREVIOUS is set. "
                             "Without the outgoing key nothing can be read, and every row would look converted.")
     if not dry_run and (missing := await unregistered_targets()):
-        raise RotationError(f"Refusing to run: the fingerprints of {', '.join(missing)} are not registered. Run "
+        raise RotationError(f"Refusing to run: the fingerprints of {', '.join(missing)} are not registered as current. Run "
                             "'python -m app.cli register-key-fingerprints' with the OWNER credentials first; nothing "
                             "was converted.")
     engine = get_engine()

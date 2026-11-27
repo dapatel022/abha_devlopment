@@ -71,8 +71,8 @@ async def _redeem(client, lab, phone):
 
 
 async def _register_fingerprint(owner_conn, fingerprint, kind):
-    await owner_conn.execute(text("INSERT INTO key_fingerprints (fingerprint, key_kind) VALUES (:f, :k) "
-                                  "ON CONFLICT DO NOTHING"), {"f": fingerprint, "k": kind})
+    """Register ``fingerprint`` as the CURRENT key of its kind (S-2: a rotation goes only to the current key)."""
+    await _set_current(owner_conn, fingerprint, kind)
 
 
 async def _ehr_world(client, make_member_key, owner_conn):
@@ -906,3 +906,83 @@ async def test_the_role_and_kind_check_on_critical_alerts_is_validated(owner_con
     """Data M-5: a real check (validated), not one that bites only the next update of an old row."""
     assert (await owner_conn.execute(text(
         "SELECT convalidated FROM pg_constraint WHERE conname = 'ck_critical_alerts_role_kind'"))).scalar_one() is True
+
+
+# =========================================================================== automated security review of round 2
+
+
+@pytest.mark.parametrize("name", ["Lab 1800,123,4567", "Lab 1800&123&4567", "Lab 1800'123'4567",
+                                  "Lab 1800 123 4567", "Lab 98765 43210", "Ring 080 4567 8901 Labs",
+                                  "Lab 18001234567", "Lab 1860.500.1234"])
+def test_a_name_with_more_than_six_digits_in_total_is_never_texted(name):
+    """S-1 (security M-3 not closed): the digit count is TOTAL, whatever separates the groups."""
+    from app.messaging import templates
+    assert templates.safe_name(name) is None, name
+
+
+def test_a_name_with_a_few_digits_is_still_texted():
+    from app.messaging import templates
+    assert templates.safe_name("Lab 24x7 Unit 2") == "Lab 24x7 Unit 2"
+
+
+async def _set_current(owner_conn, fingerprint, kind):
+    """S-2: the owner marks ONE fingerprint per key kind as current (what register-key-fingerprints does)."""
+    await owner_conn.execute(text("INSERT INTO key_fingerprints (fingerprint, key_kind) VALUES (:f, :k) "
+                                  "ON CONFLICT DO NOTHING"), {"f": fingerprint, "k": kind})
+    await owner_conn.execute(text("UPDATE key_fingerprints SET is_current = (fingerprint = :f) WHERE key_kind = :k"),
+                             {"f": fingerprint, "k": kind})
+
+
+async def test_a_protected_value_moves_only_to_the_current_key_and_then_stays(client, make_member_key, owner_conn,
+                                                                            db_session):
+    """S-2 (security M-1 not closed): a compromised service role cannot bounce a row between a retired and the current
+    key to swap in another row's phone. Only a move FROM a non-current TO the current fingerprint is a rotation; a row
+    on the current key keeps its digest, ciphertext and fingerprints until the next rotation."""
+    from app.security import contacts
+    f, mid = await _sent_text(client, make_member_key, owner_conn)
+    p = contacts.protect_phone(VICTIM)
+    other = contacts.protect_phone("+919812378199")
+    hf, ef = contacts.current_fingerprints()
+    hold = (await owner_conn.execute(text(
+        "INSERT INTO phone_text_holds (sender_member_id, phone_digest, phone_encrypted, phone_mask, hmac_key_fp, "
+        "enc_key_fp, held_on) VALUES (:s, :d, :e, :m, :h, 'kf_retired00000', current_date - 1) RETURNING id"),
+        {"s": f.app.member_id, "d": p.digest, "e": p.encrypted, "m": p.mask, "h": hf})).scalar_one()
+    await owner_conn.execute(text("INSERT INTO key_fingerprints (fingerprint, key_kind) VALUES "
+                                  "('kf_retired00000', 'ENCRYPTION'), ('kf_retired00001', 'HMAC')"))
+    await _set_current(owner_conn, ef, "ENCRYPTION")
+    await _set_current(owner_conn, hf, "HMAC")
+    hold_sql = "UPDATE phone_text_holds SET phone_encrypted = :e, enc_key_fp = :fp WHERE id = :i"
+    text_sql = ("UPDATE outgoing_messages SET destination_digest = :d, destination_encrypted = :e, hmac_key_fp = :fp "
+                "WHERE id = :i")
+    refused = (
+        (hold_sql, {"e": other.encrypted, "fp": "kf_retired00001", "i": hold}),   # to a registered, retired fingerprint
+        (text_sql, {"d": other.digest, "e": other.encrypted, "fp": "kf_retired00001", "i": mid}),  # current → retired
+    )
+    for sql, params in refused:
+        with pytest.raises(DBAPIError):
+            async with db_session.begin_nested():
+                await db_session.execute(text(sql), params)
+    async with db_session.begin_nested():                       # the rotation path: retired → current
+        await db_session.execute(text(hold_sql), {"e": p.encrypted, "fp": ef, "i": hold})
+    for sql, params in ((hold_sql, {"e": other.encrypted, "fp": "kf_retired00000", "i": hold}),   # back again
+                        ("UPDATE phone_text_holds SET phone_encrypted = :e WHERE id = :i",       # frozen on current
+                         {"e": other.encrypted, "i": hold})):
+        with pytest.raises(DBAPIError):
+            async with db_session.begin_nested():
+                await db_session.execute(text(sql), params)
+
+
+async def test_register_key_fingerprints_marks_exactly_one_current_key_per_kind(client, operator_key, member_key,
+                                                                               owner_conn):
+    """S-2: the owner's CLI sets which fingerprint is current; the previous keys are registered as not current, and the
+    database holds one current fingerprint per kind."""
+    from app.security import crypto
+    from tests.test_rotation import _new_keys, _register
+    keys = _register(_new_keys())
+    rows = dict((await owner_conn.execute(text(
+        "SELECT key_kind, fingerprint FROM key_fingerprints WHERE is_current"))).all())
+    assert rows == {"HMAC": crypto.key_fingerprint(keys["PII_HMAC_KEY"]),
+                    "ENCRYPTION": crypto.key_fingerprint(keys["PII_ENCRYPTION_KEY"])}, rows
+    assert await count(owner_conn, "SELECT count(*) FROM key_fingerprints WHERE NOT is_current") == 2
+    with pytest.raises(DBAPIError):
+        await owner_conn.execute(text("UPDATE key_fingerprints SET is_current = true"))

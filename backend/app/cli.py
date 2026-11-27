@@ -254,6 +254,14 @@ async def _register_key_fingerprints() -> list[tuple[str, str, str]]:
             for _name, kind, fp in done:
                 await conn.execute(text("INSERT INTO key_fingerprints (fingerprint, key_kind) VALUES (:f, :k) "
                                         "ON CONFLICT DO NOTHING"), {"f": fp, "k": kind})
+            # S-2: the CURRENT keys' fingerprints are the one current per kind (the previous ones are not) — a rotation
+            # may only move a row TO them. Unset first: the unique index allows one current per kind at any moment.
+            for name, kind, fp in done:
+                if not name.endswith("_PREVIOUS"):
+                    await conn.execute(text("UPDATE key_fingerprints SET is_current = false WHERE key_kind = :k "
+                                            "AND is_current AND fingerprint <> :f"), {"f": fp, "k": kind})
+                    await conn.execute(text("UPDATE key_fingerprints SET is_current = true WHERE fingerprint = :f "
+                                            "AND key_kind = :k"), {"f": fp, "k": kind})
     finally:
         await engine.dispose()
     return done
@@ -377,7 +385,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.command == "register-key-fingerprints":
         for name, kind, fp in asyncio.run(_run(_register_key_fingerprints())):
-            print(f"registered {kind} key fingerprint {fp} ({name})")
+            print(f"registered {kind} key fingerprint {fp} ({name}{'' if name.endswith('_PREVIOUS') else ', current'})")
         return 0
     if args.command == "rotate-pii-keys":
         from app.security import rotation

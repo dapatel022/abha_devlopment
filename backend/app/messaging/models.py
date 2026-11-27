@@ -15,6 +15,7 @@ import uuid
 from datetime import date, datetime, timezone
 
 from sqlalchemy import (
+    Boolean,
     CheckConstraint,
     Date,
     DateTime,
@@ -161,5 +162,10 @@ class KeyFingerprint(Base):
     key_kind: Mapped[str] = mapped_column(String(16), nullable=False)
     registered_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False,
                                                     server_default=text("now()"))
+    #: Automated security review S-2 (migration 0050): ONE current fingerprint per kind. A rotation goes only TO it, and
+    #: only FROM a fingerprint that is not current — a row on the current key is frozen until the next rotation.
+    is_current: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=text("false"))
 
-    __table_args__ = (CheckConstraint("key_kind IN ('HMAC', 'ENCRYPTION')", name="ck_key_fingerprints_kind"),)
+    __table_args__ = (CheckConstraint("key_kind IN ('HMAC', 'ENCRYPTION')", name="ck_key_fingerprints_kind"),
+                      Index("uq_key_fingerprints_current", "key_kind", unique=True,
+                            postgresql_where=text("is_current")))

@@ -11,7 +11,6 @@
 
 from __future__ import annotations
 
-import re
 import unicodedata
 from dataclasses import dataclass
 
@@ -44,17 +43,17 @@ def _safe(name: str | None) -> str | None:
     return text
 
 
-#: Review round 2 (security M-3): a run of digit groups joined by spaces, dashes or dots ("1800 123 4567").
-_DIGIT_RUN = re.compile(r"[0-9]+(?:[ .\-]+[0-9]+)*")
-#: A name never carries this many digits in one run: a phone number of any kind (mobile, landline, toll-free 1800/1860).
-NAME_MAX_RUN_DIGITS = 6
+#: Review round 2 (security M-3, then S-1): a name for a text carries at most this many digits IN TOTAL, whatever
+#: separates them — a phone number of any kind (mobile, landline, toll-free 1800/1860) has 7 or more. Counting runs
+#: between chosen separators let "1800,123,4567" through (DONT-DO #73).
+NAME_MAX_DIGITS = 6
 
 
 def safe_name(name: str | None) -> str | None:
     """A member's name for a text: plan 02's name rule AND the order-text identifier check (review round 1, security
-    M-2, NB-021, DONT-DO #60) — "Call 98765 43210 Labs" passed the name rule alone — AND (review round 2, security M-3)
-    no run of 7 or more digits, however grouped by spaces, dashes or dots (toll-free "1800 123 4567", a landline). None
-    when not safe to text."""
+    M-2, NB-021, DONT-DO #60) — "Call 98765 43210 Labs" passed the name rule alone — AND (review round 2, security M-3 /
+    S-1) no more than 6 digits in total, whatever separates them (toll-free "1800,123,4567", a landline). None when not
+    safe to text."""
     from app.errors import ApiError
     from app.orders.service import _normalise_digits, refuse_identifiers_in_text
     text = _safe(name)
@@ -64,7 +63,7 @@ def safe_name(name: str | None) -> str | None:
         refuse_identifiers_in_text(text, "name")
     except ApiError:
         return None
-    if any(sum(ch.isdigit() for ch in run) > NAME_MAX_RUN_DIGITS for run in _DIGIT_RUN.findall(_normalise_digits(text))):
+    if sum(ch.isdigit() for ch in _normalise_digits(text)) > NAME_MAX_DIGITS:
         return None
     return text
 
