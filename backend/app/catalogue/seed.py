@@ -28,7 +28,7 @@ from app.catalogue.models import (
 
 SEED_DIR = Path(__file__).resolve().parent / "data"
 #: The current seed. Older files stay in the repository as history; loading one over a newer database is refused.
-SEED_FILE = SEED_DIR / "catalogue_v3.json"
+SEED_FILE = SEED_DIR / "catalogue_v4.json"
 
 
 class SeedError(Exception):

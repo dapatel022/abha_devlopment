@@ -1,0 +1,640 @@
+{
+ "seed_version": 4,
+ "loinc_source": "LOINC 2.83 via the HL7 terminology server (tx.fhir.org CodeSystem/$lookup), cross-checked against the US NLM LOINC table (clinicaltables.nlm.nih.gov); loinc.org refused automated fetches (HTTP 403) on 2026-11-25. Verified 2026-11-25. Version 2 (2026-11-25, plan 03 review round 1) adds AMYLASE, LIPASE, DENGUE_IGM (LOINC 2.83 ACTIVE on tx.fhir.org, names identical on the NLM table) and WIDAL, STOOL_RE, PERIPHERAL_SMEAR with no LOINC code: no single code names the Indian test (Widal = several Salmonella titres; stool routine = physical, chemical and microscopy; peripheral smear = a pathologist's narrative — 18314-5 'Morphology [Interpretation] in Blood Narrative' is a candidate for the owner's review, not used).",
+ "family_rule_source": "Version 3 (2026-11-27, plan 05 ruling P5-2, owner decision OD-1 PENDING): every entry gets family_rule = which tests a family app may order with no doctor. ALLOWED / ADULTS_ONLY (refused for a patient under 18 on India's date) / NOT_ALLOWED. NOT_ALLOWED: HIV_SCREEN (HIV/AIDS Act 2017: informed consent and counselling); HBSAG, HCV_AB (counselling under the national viral hepatitis programme); PT, INR, PT_INR (drug-dose decisions); MALARIA_AG, DENGUE_NS1, DENGUE_IGM, WIDAL, URINE_CS, STOOL_RE (acute illness: a prescriber's decision the same day); AMYLASE, LIPASE (acute abdomen); PERIPHERAL_SMEAR (the narrative is written for a clinician). ADULTS_ONLY: BHCG, URINE_PREG, PSA. A POLICY list for the TEST ecosystem, not a clinical judgement; a healthcare lawyer must confirm it before any real family order. A panel is never looser than any of its components (the loader refuses it). LOINC codes and names are unchanged from v2. Version 4 (2026-11-27, plan 05 review round 1, ruling G-4, owner question pending with the lawyer under OD-2): BHCG, URINE_PREG and PSA become SELF_ONLY — orderable through a family app only by the account holder for themself (relationship SELF, an adult), never for a relative on the account holder's word. HIV_SCREEN, HBSAG and HCV_AB stay NOT_ALLOWED (stricter). The seed has no syphilis/STI or drug-screen entry; any added later must be NOT_ALLOWED or SELF_ONLY. Nothing else changes.",
+ "specimens": [
+  "PLASMA_CITRATE",
+  "PLASMA_FLUORIDE",
+  "SERUM",
+  "STOOL",
+  "URINE",
+  "WHOLE_BLOOD"
+ ],
+ "tests": [
+  {
+   "code": "HB",
+   "name": "Haemoglobin",
+   "specimen": "WHOLE_BLOOD",
+   "loinc_code": "718-7",
+   "loinc_long_name": "Hemoglobin [Mass/volume] in Blood",
+   "family_rule": "ALLOWED"
+  },
+  {
+   "code": "WBC",
+   "name": "Total leucocyte count (TLC)",
+   "specimen": "WHOLE_BLOOD",
+   "loinc_code": "6690-2",
+   "loinc_long_name": "Leukocytes [#/volume] in Blood by Automated count",
+   "family_rule": "ALLOWED"
+  },
+  {
+   "code": "PLT",
+   "name": "Platelet count",
+   "specimen": "WHOLE_BLOOD",
+   "loinc_code": "777-3",
+   "loinc_long_name": "Platelets [#/volume] in Blood by Automated count",
+   "family_rule": "ALLOWED"
+  },
+  {
+   "code": "RBC",
+   "name": "Red blood cell count",
+   "specimen": "WHOLE_BLOOD",
+   "loinc_code": "789-8",
+   "loinc_long_name": "Erythrocytes [#/volume] in Blood by Automated count",
+   "family_rule": "ALLOWED"
+  },
+  {
+   "code": "HCT",
+   "name": "Haematocrit (PCV)",
+   "specimen": "WHOLE_BLOOD",
+   "loinc_code": "4544-3",
+   "loinc_long_name": "Hematocrit [Volume Fraction] of Blood by Automated count",
+   "family_rule": "ALLOWED"
+  },
+  {
+   "code": "CBC",
+   "name": "Complete blood count (CBC)",
+   "specimen": "WHOLE_BLOOD",
+   "loinc_code": "57021-8",
+   "loinc_long_name": "CBC W Auto Differential panel - Blood",
+   "components": [
+    "HB",
+    "WBC",
+    "PLT",
+    "RBC",
+    "HCT"
+   ],
+   "family_rule": "ALLOWED"
+  },
+  {
+   "code": "ESR",
+   "name": "Erythrocyte sedimentation rate (ESR)",
+   "specimen": "WHOLE_BLOOD",
+   "loinc_code": "30341-2",
+   "loinc_long_name": "Erythrocyte [Sedimentation Rate] in Blood",
+   "family_rule": "ALLOWED"
+  },
+  {
+   "code": "BLOOD_GROUP",
+   "name": "Blood group and Rh type",
+   "specimen": "WHOLE_BLOOD",
+   "loinc_code": "882-1",
+   "loinc_long_name": "ABO and Rh group [Type] in Blood",
+   "family_rule": "ALLOWED"
+  },
+  {
+   "code": "PT",
+   "name": "Prothrombin time (PT)",
+   "specimen": "PLASMA_CITRATE",
+   "loinc_code": "5902-2",
+   "loinc_long_name": "Prothrombin time (PT)",
+   "family_rule": "NOT_ALLOWED"
+  },
+  {
+   "code": "INR",
+   "name": "International normalised ratio (INR)",
+   "specimen": "PLASMA_CITRATE",
+   "loinc_code": "6301-6",
+   "loinc_long_name": "INR in Platelet poor plasma by Coagulation assay",
+   "family_rule": "NOT_ALLOWED"
+  },
+  {
+   "code": "PT_INR",
+   "name": "Prothrombin time with INR",
+   "specimen": "PLASMA_CITRATE",
+   "loinc_code": "34528-0",
+   "loinc_long_name": "PT panel - Platelet poor plasma by Coagulation assay",
+   "components": [
+    "PT",
+    "INR"
+   ],
+   "family_rule": "NOT_ALLOWED"
+  },
+  {
+   "code": "MALARIA_AG",
+   "name": "Malaria antigen (rapid)",
+   "specimen": "WHOLE_BLOOD",
+   "loinc_code": "50687-3",
+   "loinc_long_name": "Plasmodium sp Ag [Presence] in Blood",
+   "family_rule": "NOT_ALLOWED"
+  },
+  {
+   "code": "GLU_F",
+   "name": "Glucose, fasting",
+   "specimen": "PLASMA_FLUORIDE",
+   "loinc_code": "1558-6",
+   "loinc_long_name": "Fasting glucose [Mass/volume] in Serum or Plasma",
+   "family_rule": "ALLOWED"
+  },
+  {
+   "code": "GLU_PP",
+   "name": "Glucose, post-prandial (2 hours)",
+   "specimen": "PLASMA_FLUORIDE",
+   "loinc_code": "1521-4",
+   "loinc_long_name": "Glucose [Mass/volume] in Serum or Plasma --2 hours post meal",
+   "family_rule": "ALLOWED"
+  },
+  {
+   "code": "GLU_R",
+   "name": "Glucose, random",
+   "specimen": "PLASMA_FLUORIDE",
+   "loinc_code": "2345-7",
+   "loinc_long_name": "Glucose [Mass/volume] in Serum or Plasma",
+   "family_rule": "ALLOWED"
+  },
+  {
+   "code": "HBA1C",
+   "name": "HbA1c (glycated haemoglobin)",
+   "specimen": "WHOLE_BLOOD",
+   "loinc_code": "4548-4",
+   "loinc_long_name": "Hemoglobin A1c/Hemoglobin.total in Blood",
+   "family_rule": "ALLOWED"
+  },
+  {
+   "code": "CHOL",
+   "name": "Cholesterol, total",
+   "specimen": "SERUM",
+   "loinc_code": "2093-3",
+   "loinc_long_name": "Cholesterol [Mass/volume] in Serum or Plasma",
+   "family_rule": "ALLOWED"
+  },
+  {
+   "code": "HDL",
+   "name": "HDL cholesterol",
+   "specimen": "SERUM",
+   "loinc_code": "2085-9",
+   "loinc_long_name": "Cholesterol in HDL [Mass/volume] in Serum or Plasma",
+   "family_rule": "ALLOWED"
+  },
+  {
+   "code": "LDL_CALC",
+   "name": "LDL cholesterol (calculated)",
+   "specimen": "SERUM",
+   "loinc_code": "13457-7",
+   "loinc_long_name": "Cholesterol in LDL [Mass/volume] in Serum or Plasma by calculation",
+   "family_rule": "ALLOWED"
+  },
+  {
+   "code": "TG",
+   "name": "Triglycerides",
+   "specimen": "SERUM",
+   "loinc_code": "2571-8",
+   "loinc_long_name": "Triglyceride [Mass/volume] in Serum or Plasma",
+   "family_rule": "ALLOWED"
+  },
+  {
+   "code": "VLDL_CALC",
+   "name": "VLDL cholesterol (calculated)",
+   "specimen": "SERUM",
+   "loinc_code": "13458-5",
+   "loinc_long_name": "Cholesterol in VLDL [Mass/volume] in Serum or Plasma by calculation",
+   "family_rule": "ALLOWED"
+  },
+  {
+   "code": "LIPID",
+   "name": "Lipid profile",
+   "specimen": "SERUM",
+   "loinc_code": "24331-1",
+   "loinc_long_name": "Lipid 1996 panel - Serum or Plasma",
+   "components": [
+    "CHOL",
+    "HDL",
+    "LDL_CALC",
+    "TG"
+   ],
+   "family_rule": "ALLOWED"
+  },
+  {
+   "code": "BILI_T",
+   "name": "Bilirubin, total",
+   "specimen": "SERUM",
+   "loinc_code": "1975-2",
+   "loinc_long_name": "Bilirubin.total [Mass/volume] in Serum or Plasma",
+   "family_rule": "ALLOWED"
+  },
+  {
+   "code": "BILI_D",
+   "name": "Bilirubin, direct",
+   "specimen": "SERUM",
+   "loinc_code": "1968-7",
+   "loinc_long_name": "Bilirubin.direct [Mass/volume] in Serum or Plasma",
+   "family_rule": "ALLOWED"
+  },
+  {
+   "code": "ALT",
+   "name": "ALT (SGPT)",
+   "specimen": "SERUM",
+   "loinc_code": "1742-6",
+   "loinc_long_name": "Alanine aminotransferase [Enzymatic activity/volume] in Serum or Plasma",
+   "family_rule": "ALLOWED"
+  },
+  {
+   "code": "AST",
+   "name": "AST (SGOT)",
+   "specimen": "SERUM",
+   "loinc_code": "1920-8",
+   "loinc_long_name": "Aspartate aminotransferase [Enzymatic activity/volume] in Serum or Plasma",
+   "family_rule": "ALLOWED"
+  },
+  {
+   "code": "ALP",
+   "name": "Alkaline phosphatase",
+   "specimen": "SERUM",
+   "loinc_code": "6768-6",
+   "loinc_long_name": "Alkaline phosphatase [Enzymatic activity/volume] in Serum or Plasma",
+   "family_rule": "ALLOWED"
+  },
+  {
+   "code": "GGT",
+   "name": "Gamma GT (GGT)",
+   "specimen": "SERUM",
+   "loinc_code": "2324-2",
+   "loinc_long_name": "Gamma glutamyl transferase [Enzymatic activity/volume] in Serum or Plasma",
+   "family_rule": "ALLOWED"
+  },
+  {
+   "code": "PROT_T",
+   "name": "Protein, total",
+   "specimen": "SERUM",
+   "loinc_code": "2885-2",
+   "loinc_long_name": "Protein [Mass/volume] in Serum or Plasma",
+   "family_rule": "ALLOWED"
+  },
+  {
+   "code": "ALB",
+   "name": "Albumin",
+   "specimen": "SERUM",
+   "loinc_code": "1751-7",
+   "loinc_long_name": "Albumin [Mass/volume] in Serum or Plasma",
+   "family_rule": "ALLOWED"
+  },
+  {
+   "code": "LFT",
+   "name": "Liver function test (LFT)",
+   "specimen": "SERUM",
+   "loinc_code": "24325-3",
+   "loinc_long_name": "Hepatic function 2000 panel - Serum or Plasma",
+   "components": [
+    "BILI_T",
+    "BILI_D",
+    "ALT",
+    "AST",
+    "ALP",
+    "PROT_T",
+    "ALB"
+   ],
+   "family_rule": "ALLOWED"
+  },
+  {
+   "code": "UREA",
+   "name": "Urea",
+   "specimen": "SERUM",
+   "loinc_code": "3091-6",
+   "loinc_long_name": "Urea [Mass/volume] in Serum or Plasma",
+   "family_rule": "ALLOWED"
+  },
+  {
+   "code": "CREAT",
+   "name": "Creatinine",
+   "specimen": "SERUM",
+   "loinc_code": "2160-0",
+   "loinc_long_name": "Creatinine [Mass/volume] in Serum or Plasma",
+   "family_rule": "ALLOWED"
+  },
+  {
+   "code": "URIC",
+   "name": "Uric acid",
+   "specimen": "SERUM",
+   "loinc_code": "3084-1",
+   "loinc_long_name": "Urate [Mass/volume] in Serum or Plasma",
+   "family_rule": "ALLOWED"
+  },
+  {
+   "code": "NA",
+   "name": "Sodium",
+   "specimen": "SERUM",
+   "loinc_code": "2951-2",
+   "loinc_long_name": "Sodium [Moles/volume] in Serum or Plasma",
+   "family_rule": "ALLOWED"
+  },
+  {
+   "code": "K",
+   "name": "Potassium",
+   "specimen": "SERUM",
+   "loinc_code": "2823-3",
+   "loinc_long_name": "Potassium [Moles/volume] in Serum or Plasma",
+   "family_rule": "ALLOWED"
+  },
+  {
+   "code": "CL",
+   "name": "Chloride",
+   "specimen": "SERUM",
+   "loinc_code": "2075-0",
+   "loinc_long_name": "Chloride [Moles/volume] in Serum or Plasma",
+   "family_rule": "ALLOWED"
+  },
+  {
+   "code": "CA",
+   "name": "Calcium, total",
+   "specimen": "SERUM",
+   "loinc_code": "17861-6",
+   "loinc_long_name": "Calcium [Mass/volume] in Serum or Plasma",
+   "family_rule": "ALLOWED"
+  },
+  {
+   "code": "KFT",
+   "name": "Kidney function test (KFT / RFT)",
+   "specimen": "SERUM",
+   "loinc_code": null,
+   "loinc_long_name": null,
+   "components": [
+    "UREA",
+    "CREAT",
+    "URIC",
+    "NA",
+    "K",
+    "CL"
+   ],
+   "family_rule": "ALLOWED"
+  },
+  {
+   "code": "ELECTROLYTES",
+   "name": "Serum electrolytes",
+   "specimen": "SERUM",
+   "loinc_code": null,
+   "loinc_long_name": null,
+   "components": [
+    "NA",
+    "K",
+    "CL"
+   ],
+   "family_rule": "ALLOWED"
+  },
+  {
+   "code": "TSH",
+   "name": "TSH",
+   "specimen": "SERUM",
+   "loinc_code": "3016-3",
+   "loinc_long_name": "Thyrotropin [Units/volume] in Serum or Plasma",
+   "family_rule": "ALLOWED"
+  },
+  {
+   "code": "T3",
+   "name": "T3, total",
+   "specimen": "SERUM",
+   "loinc_code": "3053-6",
+   "loinc_long_name": "Triiodothyronine (T3) [Mass/volume] in Serum or Plasma",
+   "family_rule": "ALLOWED"
+  },
+  {
+   "code": "T4",
+   "name": "T4, total",
+   "specimen": "SERUM",
+   "loinc_code": "3026-2",
+   "loinc_long_name": "Thyroxine (T4) [Mass/volume] in Serum or Plasma",
+   "family_rule": "ALLOWED"
+  },
+  {
+   "code": "FT3",
+   "name": "Free T3",
+   "specimen": "SERUM",
+   "loinc_code": "3051-0",
+   "loinc_long_name": "Triiodothyronine (T3) Free [Mass/volume] in Serum or Plasma",
+   "family_rule": "ALLOWED"
+  },
+  {
+   "code": "FT4",
+   "name": "Free T4",
+   "specimen": "SERUM",
+   "loinc_code": "3024-7",
+   "loinc_long_name": "Thyroxine (T4) free [Mass/volume] in Serum or Plasma",
+   "family_rule": "ALLOWED"
+  },
+  {
+   "code": "THYROID",
+   "name": "Thyroid profile (T3, T4, TSH)",
+   "specimen": "SERUM",
+   "loinc_code": null,
+   "loinc_long_name": null,
+   "components": [
+    "T3",
+    "T4",
+    "TSH"
+   ],
+   "family_rule": "ALLOWED"
+  },
+  {
+   "code": "VITD",
+   "name": "Vitamin D (25-hydroxy, total)",
+   "specimen": "SERUM",
+   "loinc_code": "62292-8",
+   "loinc_long_name": "25-Hydroxyvitamin D3+25-Hydroxyvitamin D2 [Mass/volume] in Serum or Plasma",
+   "family_rule": "ALLOWED"
+  },
+  {
+   "code": "B12",
+   "name": "Vitamin B12",
+   "specimen": "SERUM",
+   "loinc_code": "2132-9",
+   "loinc_long_name": "Cobalamin (Vitamin B12) [Mass/volume] in Serum or Plasma",
+   "family_rule": "ALLOWED"
+  },
+  {
+   "code": "FOLATE",
+   "name": "Folic acid (folate)",
+   "specimen": "SERUM",
+   "loinc_code": "2284-8",
+   "loinc_long_name": "Folate [Mass/volume] in Serum or Plasma",
+   "family_rule": "ALLOWED"
+  },
+  {
+   "code": "FERRITIN",
+   "name": "Ferritin",
+   "specimen": "SERUM",
+   "loinc_code": "2276-4",
+   "loinc_long_name": "Ferritin [Mass/volume] in Serum or Plasma",
+   "family_rule": "ALLOWED"
+  },
+  {
+   "code": "IRON",
+   "name": "Iron, serum",
+   "specimen": "SERUM",
+   "loinc_code": "2498-4",
+   "loinc_long_name": "Iron [Mass/volume] in Serum or Plasma",
+   "family_rule": "ALLOWED"
+  },
+  {
+   "code": "TIBC",
+   "name": "Total iron binding capacity (TIBC)",
+   "specimen": "SERUM",
+   "loinc_code": "2500-7",
+   "loinc_long_name": "Iron binding capacity [Mass/volume] in Serum or Plasma",
+   "family_rule": "ALLOWED"
+  },
+  {
+   "code": "IRON_STUDIES",
+   "name": "Iron studies (iron, TIBC)",
+   "specimen": "SERUM",
+   "loinc_code": "50190-8",
+   "loinc_long_name": "Iron and Iron binding capacity panel - Serum or Plasma",
+   "components": [
+    "IRON",
+    "TIBC"
+   ],
+   "family_rule": "ALLOWED"
+  },
+  {
+   "code": "CRP",
+   "name": "C-reactive protein (CRP)",
+   "specimen": "SERUM",
+   "loinc_code": "1988-5",
+   "loinc_long_name": "C reactive protein [Mass/volume] in Serum or Plasma",
+   "family_rule": "ALLOWED"
+  },
+  {
+   "code": "HSCRP",
+   "name": "hs-CRP",
+   "specimen": "SERUM",
+   "loinc_code": "30522-7",
+   "loinc_long_name": "C reactive protein [Mass/volume] in Serum or Plasma by High sensitivity method",
+   "family_rule": "ALLOWED"
+  },
+  {
+   "code": "RA",
+   "name": "Rheumatoid factor (RA)",
+   "specimen": "SERUM",
+   "loinc_code": "11572-5",
+   "loinc_long_name": "Rheumatoid factor [Units/volume] in Serum or Plasma",
+   "family_rule": "ALLOWED"
+  },
+  {
+   "code": "PSA",
+   "name": "PSA, total",
+   "specimen": "SERUM",
+   "loinc_code": "2857-1",
+   "loinc_long_name": "Prostate specific Ag [Mass/volume] in Serum or Plasma",
+   "family_rule": "SELF_ONLY"
+  },
+  {
+   "code": "BHCG",
+   "name": "Beta hCG, quantitative",
+   "specimen": "SERUM",
+   "loinc_code": "21198-7",
+   "loinc_long_name": "Choriogonadotropin.beta subunit [Units/volume] in Serum or Plasma",
+   "family_rule": "SELF_ONLY"
+  },
+  {
+   "code": "HBSAG",
+   "name": "Hepatitis B surface antigen (HBsAg)",
+   "specimen": "SERUM",
+   "loinc_code": "5196-1",
+   "loinc_long_name": "Hepatitis B virus surface Ag [Presence] in Serum or Plasma by Immunoassay",
+   "family_rule": "NOT_ALLOWED"
+  },
+  {
+   "code": "HCV_AB",
+   "name": "Hepatitis C antibody (anti-HCV)",
+   "specimen": "SERUM",
+   "loinc_code": "13955-0",
+   "loinc_long_name": "Hepatitis C virus Ab [Presence] in Serum or Plasma by Immunoassay",
+   "family_rule": "NOT_ALLOWED"
+  },
+  {
+   "code": "HIV_SCREEN",
+   "name": "HIV 1 and 2 antibody screen",
+   "specimen": "SERUM",
+   "loinc_code": "31201-7",
+   "loinc_long_name": "HIV 1+2 Ab [Presence] in Serum or Plasma by Immunoassay",
+   "family_rule": "NOT_ALLOWED"
+  },
+  {
+   "code": "DENGUE_NS1",
+   "name": "Dengue NS1 antigen",
+   "specimen": "SERUM",
+   "loinc_code": "91064-6",
+   "loinc_long_name": "Dengue virus NS1 Ag [Presence] in Serum or Plasma by Immunoassay",
+   "family_rule": "NOT_ALLOWED"
+  },
+  {
+   "code": "URINE_RE",
+   "name": "Urine routine and microscopy",
+   "specimen": "URINE",
+   "loinc_code": "24356-8",
+   "loinc_long_name": "Urinalysis complete panel - Urine",
+   "family_rule": "ALLOWED"
+  },
+  {
+   "code": "URINE_CS",
+   "name": "Urine culture and sensitivity",
+   "specimen": "URINE",
+   "loinc_code": "630-4",
+   "loinc_long_name": "Bacteria identified in Urine by Culture",
+   "family_rule": "NOT_ALLOWED"
+  },
+  {
+   "code": "URINE_ACR",
+   "name": "Urine albumin/creatinine ratio (microalbumin)",
+   "specimen": "URINE",
+   "loinc_code": "14959-1",
+   "loinc_long_name": "Microalbumin/Creatinine [Mass Ratio] in Urine",
+   "family_rule": "ALLOWED"
+  },
+  {
+   "code": "URINE_PREG",
+   "name": "Urine pregnancy test",
+   "specimen": "URINE",
+   "loinc_code": "2106-3",
+   "loinc_long_name": "Choriogonadotropin [Presence] in Urine",
+   "family_rule": "SELF_ONLY"
+  },
+  {
+   "code": "AMYLASE",
+   "name": "Amylase",
+   "specimen": "SERUM",
+   "loinc_code": "1798-8",
+   "loinc_long_name": "Amylase [Enzymatic activity/volume] in Serum or Plasma",
+   "family_rule": "NOT_ALLOWED"
+  },
+  {
+   "code": "LIPASE",
+   "name": "Lipase",
+   "specimen": "SERUM",
+   "loinc_code": "3040-3",
+   "loinc_long_name": "Lipase [Enzymatic activity/volume] in Serum or Plasma",
+   "family_rule": "NOT_ALLOWED"
+  },
+  {
+   "code": "DENGUE_IGM",
+   "name": "Dengue IgM antibody",
+   "specimen": "SERUM",
+   "loinc_code": "25338-5",
+   "loinc_long_name": "Dengue virus IgM Ab [Presence] in Serum",
+   "family_rule": "NOT_ALLOWED"
+  },
+  {
+   "code": "WIDAL",
+   "name": "Widal test (typhoid)",
+   "specimen": "SERUM",
+   "loinc_code": null,
+   "loinc_long_name": null,
+   "family_rule": "NOT_ALLOWED"
+  },
+  {
+   "code": "STOOL_RE",
+   "name": "Stool routine and microscopy",
+   "specimen": "STOOL",
+   "loinc_code": null,
+   "loinc_long_name": null,
+   "family_rule": "NOT_ALLOWED"
+  },
+  {
+   "code": "PERIPHERAL_SMEAR",
+   "name": "Peripheral blood smear examination",
+   "specimen": "WHOLE_BLOOD",
+   "loinc_code": null,
+   "loinc_long_name": null,
+   "family_rule": "NOT_ALLOWED"
+  }
+ ],
+ "components_note": "A panel's components are INDICATIVE: the main single tests of the panel that are in this catalogue, not LOINC's full member list (e.g. CBC's differential counts are reported by the lab but are not separate catalogue entries)."
+}

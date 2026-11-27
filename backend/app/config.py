@@ -282,6 +282,24 @@ class Settings(BaseSettings):
                 raise ValueError(f"the service must not run with {', '.join(present)} in its environment")
         return self
 
+    def __repr_args__(self):
+        """Plan 05 review round 1 (security M-3, NB-021, DONT-DO #59): ``repr``/``str`` of the settings — what pytest, a
+        debugger, an f-string or an error tracker prints — never shows a secret: keys are masked and a password in a
+        URL is replaced. The values themselves are unchanged."""
+        for name, value in super().__repr_args__():
+            if name in SECRET_SETTINGS and value:
+                yield name, "**********"
+            elif isinstance(value, str) and "://" in value:
+                yield name, _URL_PASSWORD.sub(r"\1**********@", value)
+            else:
+                yield name, value
+
+
+#: Settings whose values are secrets (masked in every repr). tests/test_plan05_round1.py checks the real values.
+SECRET_SETTINGS = frozenset({"PII_HMAC_KEY", "PII_HMAC_KEY_PREVIOUS", "PII_ENCRYPTION_KEY", "PII_ENCRYPTION_KEY_PREVIOUS",
+                             "AUDIT_REF_KEY", "AUDIT_REF_KEYS_RETIRED", "STORAGE_ACCESS_KEY", "STORAGE_SECRET_KEY"})
+_URL_PASSWORD = re.compile(r"(://[^:/@\s]+:)[^@\s]*@")
+
 
 @lru_cache
 def get_settings() -> Settings:
