@@ -35,13 +35,13 @@ async def latest_message_body(destination: str) -> str:
     from app.db import SessionLocal
     from app.messaging.models import OutgoingMessage
     from app.outbox.worker import run_once
-    from app.security import contacts, crypto
+    from app.security import contacts
     await run_once()
     digests = contacts.phone_digests(destination) if destination.startswith("+") else contacts.email_digests(destination)
     async with SessionLocal() as s:
         msg = (await s.execute(select(OutgoingMessage).where(OutgoingMessage.destination_digest.in_(digests))
                                .order_by(OutgoingMessage.created_at.desc()).limit(1))).scalar_one()
-        return crypto.decrypt(msg.body_encrypted)
+        return msg.body_text()        # the fixed marker once redacted (round 3, security M-1)
 
 
 async def latest_otp(destination: str = PHONE) -> str:

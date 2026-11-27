@@ -9,6 +9,7 @@ import asyncio
 import re
 import subprocess
 import sys
+import uuid
 from pathlib import Path
 
 from sqlalchemy import text
@@ -144,9 +145,12 @@ async def test_one_summary_per_phone_per_day_under_concurrent_sweeps(client, mak
     sent = await asyncio.gather(run(), run())
     assert sorted(sent) == [0, 1]
     summaries = [b for t, b in await messages_to(PHONE) if t == "PHONE_DAILY_SUMMARY"]
-    # Review round 2 (H-8): no "open the latest link" promise — the link may have expired or never existed.
+    # Review round 2 (H-8): no "open the latest link" promise; round 3 (J-3): the order by its reference, with an
+    # instruction that works in its state (waiting for a lab: the account holder's app sends a new link).
+    from app.orders.service import short_ref
     assert summaries == ["Since our last message you had more updates about your lab orders than we text in one day. "
-                         "To see them, open the app you ordered through, or ask it to send you a new link."]
+                         f"Lab order {short_ref(uuid.UUID(order_id))}: to choose a lab, open Family App - TEST ONLY to get a "
+                         "new link."]
     assert (await _holds(owner_conn))[0][2] is True
     await sweep()
     assert len([1 for t, _b in await messages_to(PHONE) if t == "PHONE_DAILY_SUMMARY"]) == 1

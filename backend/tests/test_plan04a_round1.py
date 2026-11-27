@@ -342,7 +342,9 @@ async def test_i5_no_link_code_for_a_closed_order(client, make_member_key, owner
     token = await latest_link(phone)
     await client.post(f"/api/v1/orders/{o['id']}/cancel", json={}, headers=key_headers(w.clinic))
     r = await client.post("/api/v1/patient-links/otp", json={"token": token})
-    assert r.status_code == 404 and r.json()["detail"]["code"] == "LINK_NOT_FOUND"
+    # Review round 3 (J-1): a still-valid link of a CANCELLED order says so (410), and still sends no code.
+    assert r.status_code == 410 and r.json()["detail"]["code"] == "ORDER_CANCELLED", r.text
+    assert "OTP" not in [t for t, _b in await messages_to(phone)]
 
 
 async def test_i5_the_per_code_otp_cap_holds_under_concurrency(client, make_member_key, owner_conn, monkeypatch):

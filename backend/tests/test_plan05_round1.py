@@ -182,8 +182,9 @@ async def test_morning_summary_per_sender_and_phone_in_each_senders_words(client
     summaries = sorted(b for t, b in await messages_to(VICTIM) if t == "PHONE_DAILY_SUMMARY")
     assert len(summaries) == 2
     assert all(b.startswith("Since our last message") and "yesterday" not in b for b in summaries)
-    assert sum("the app you ordered through" in b for b in summaries) == 1
-    assert sum("your clinic" in b for b in summaries) == 1
+    # Review round 3 (J-3): each order with an instruction that works in its state (waiting for a lab: a new link).
+    assert sum("open Family App - TEST ONLY to get a new link" in b for b in summaries) == 1
+    assert sum("ask your clinic for a new link" in b for b in summaries) == 1
 
 
 # =========================================================================== G-2: never promise a link the patient lacks
