@@ -192,15 +192,38 @@ async def _report_object_check(file_id: str) -> list[tuple[str, str]] | None:
             ("decrypts_to_the_uploaded_file", "yes" if hashlib.sha256(plain).hexdigest() == row.sha256 else "no")]
 
 
+def _hold_state(row) -> str:
+    if row.unreadable_at is not None:
+        return "unreadable"          # review round 1 (G-9): skipped by the summary sweep — look at this row
+    return "summary sent" if row.summary_sent_at is not None else "summary pending"
+
+
 async def _phone_text_status() -> list:
-    """Plan 05 (P5-19): the operator sees COUNTS per phone digest (never a number) — held texts and the summary."""
+    """Plan 05 (P5-19): the operator sees COUNTS per (sender, phone digest) — never a number — held texts and the
+    summary; review round 1 (G-9): rows the sweep could not read are marked "unreadable"."""
     from sqlalchemy import select
 
     from app.messaging.models import PhoneTextHold
     async with SessionLocal() as session:
-        return [(r.phone_digest, r.held_on, r.held_count, r.summary_sent_at is not None) for r in (await session.execute(
-            select(PhoneTextHold).order_by(PhoneTextHold.held_on.desc(), PhoneTextHold.phone_digest).limit(200)
-        )).scalars()]
+        return [(r.phone_digest, r.sender_member_id, r.held_on, r.held_count, _hold_state(r))
+                for r in (await session.execute(
+                    select(PhoneTextHold).order_by(PhoneTextHold.held_on.desc(), PhoneTextHold.phone_digest).limit(200)
+                )).scalars()]
+
+
+async def _cancelled_order_status(days: int = 7) -> list:
+    """Review round 1 (G-1): orders CANCELLED before any lab acted (never accepted, never declined), per (sender, phone
+    digest), in the last ``days`` days — an app that sprays orders at a phone and cancels them shows up here. Ids,
+    digests and counts only; most first."""
+    from sqlalchemy import text
+    async with SessionLocal() as session:
+        return [tuple(r) for r in (await session.execute(text(
+            "SELECT o.sender_member_id, o.phone_digest, count(*) AS cancelled FROM orders o "
+            "WHERE o.status = 'CANCELLED' AND o.created_at > now() - make_interval(days => :d) AND NOT EXISTS ("
+            "  SELECT 1 FROM order_events e WHERE e.order_id = o.id AND (e.to_status = 'ACCEPTED' "
+            "  OR e.reason = 'LAB_DECLINED')) "
+            "GROUP BY o.sender_member_id, o.phone_digest ORDER BY cancelled DESC, o.sender_member_id LIMIT 100"),
+            {"d": days})).all()]
 
 
 async def _run(coro):
@@ -251,7 +274,11 @@ def main(argv: list[str] | None = None) -> int:
     pins.add_argument("--force", action="store_true",
                       help="with --replace-all: accept withdrawing more than 10%% of the active pincodes")
     pins.add_argument("--dry-run", action="store_true", help="print the counts and change nothing")
-    sub.add_parser("phone-text-status", help="routine texts held by the per-phone ceiling (phone digests only)")
+    sub.add_parser("phone-text-status", help="routine texts held by the per-(sender, phone) ceiling (phone digests "
+                   "only; rows the summary sweep could not read are marked unreadable)")
+    cancelled = sub.add_parser("cancelled-order-status", help="orders cancelled before any lab acted, per (sender, phone "
+                               "digest) — shows an app spraying orders at a phone (ids and counts only)")
+    cancelled.add_argument("--days", type=int, default=7)
     sub.add_parser("storage-check", help="report storage: reachable, ciphertext at rest, private (verdicts only)")
     obj = sub.add_parser("report-object-check", help="one report file as stored: not the PDF, decrypts to it")
     obj.add_argument("file_id")
@@ -356,9 +383,17 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.command == "phone-text-status":
         rows = asyncio.run(_run(_phone_text_status()))
-        print(f"phones\t{len(rows)}")
-        for digest, held_on, held, sent in rows:
-            print(f"{digest[:12]}\t{held_on}\theld {held}\t{'summary sent' if sent else 'summary pending'}")
+        print(f"rows\t{len(rows)}")
+        for digest, sender, held_on, held, state in rows:
+            print(f"{digest[:12]}\tsender {sender}\t{held_on}\theld {held}\t{state}")
+        return 0
+    if args.command == "cancelled-order-status":
+        if not 1 <= args.days <= 90:
+            parser.error("--days must be 1-90")
+        rows = asyncio.run(_run(_cancelled_order_status(args.days)))
+        print(f"senders_and_phones\t{len(rows)}")
+        for sender, digest, cancelled_count in rows:
+            print(f"sender {sender}\t{digest[:12]}\tcancelled before any lab acted {cancelled_count}")
         return 0
     if args.command == "storage-check":
         lines = asyncio.run(_run(_storage_check()))

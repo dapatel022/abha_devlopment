@@ -187,6 +187,8 @@ class OrderCreated(BaseModel):
     """What order creation answers (and what an Idempotency-Key replay returns): ids and states only — no patient data
     is ever stored in the idempotency table (ruling O-6)."""
     id: uuid.UUID
+    #: Review round 1 (G-5): the order's short reference (from its id) — the app shows it; critical texts carry it.
+    short_ref: str
     order_kind: OrderKind
     status: OrderStatus
     choice_mode: ChoiceMode
@@ -300,6 +302,8 @@ class ResultsSummary(BaseModel):
 
 class OrderSummary(BaseModel):
     id: uuid.UUID
+    #: Review round 1 (G-5): the short reference a patient's critical text names (the same for app and patient).
+    short_ref: str
     order_kind: OrderKind
     status: OrderStatus
     status_changed_at: datetime

@@ -22,6 +22,7 @@ SECRET_TEMPLATES = frozenset({
     MessageTemplate.CONTACT_CHANGE, MessageTemplate.ORDER_LINK, MessageTemplate.ORDER_SENT,
     MessageTemplate.ORDER_REMINDER, MessageTemplate.ORDER_CHOOSE_AGAIN, MessageTemplate.ORDER_CODE,
     MessageTemplate.RESULT_READY, MessageTemplate.RESULT_CORRECTED,
+    MessageTemplate.CRITICAL_RESULT_PATIENT,      # plan 05 review round 1 (G-5): carries the order's results link
 })
 REDACTED_BODY = "[redacted: this message held a one-time link or code]"
 
@@ -42,15 +43,30 @@ def _safe(name: str | None) -> str | None:
     return text
 
 
+def safe_name(name: str | None) -> str | None:
+    """A member's name for a text: plan 02's name rule AND the order-text identifier check (review round 1, security
+    M-2, NB-021, DONT-DO #60) — "Call 98765 43210 Labs" passed the name rule alone. None when not safe to text."""
+    from app.errors import ApiError
+    from app.orders.service import refuse_identifiers_in_text
+    text = _safe(name)
+    if text is None:
+        return None
+    try:
+        refuse_identifiers_in_text(text, "name")
+    except ApiError:
+        return None
+    return text
+
+
 def doctor_name(full_name: str | None) -> str:
-    name = _safe(full_name)
+    name = safe_name(full_name)
     if name is None:
         return "Your doctor"
     return name if name.lower().startswith(("dr ", "dr.")) else f"Dr. {name}"
 
 
 def lab_name(legal_name: str | None) -> str:
-    return _safe(legal_name) or "the lab"
+    return safe_name(legal_name) or "the lab"
 
 
 @dataclass(frozen=True)
@@ -83,7 +99,8 @@ def order_link_suggested(doctor: str, lab: str, url: str) -> str:
 
 def order_sent(o: Orderer, lab: str, url: str) -> str:
     if o.app is not None:
-        return f"Your lab order through {o.app} was sent to {lab}. To see or cancel it: {url}"
+        # Review round 1 (G-3): the holder of the order's phone may change the lab through this link.
+        return f"Your lab order through {o.app} was sent to {lab}. To see it, choose another lab or cancel it: {url}"
     return f"Your lab tests ordered by {ordered_by(o)} were sent to {lab}. To see or cancel the order: {url}"
 
 
@@ -246,27 +263,33 @@ def critical_escalation(lab: str, minutes: int, url: str, *, at_once: bool = Fal
             f"minutes. Please open the dashboard now: {url}")
 
 
-def critical_patient(lab: str, lab_phone: str | None) -> str:
-    """Design §4.2a, family orders (no doctor): the lab's plain message, with the lab's phone number."""
+def critical_patient(lab: str, lab_phone: str | None, ref: str, url: str) -> str:
+    """Design §4.2a, family orders (no doctor): the lab's plain message, with the lab's phone number. Review round 1
+    (G-5): the order's short reference (a family sharing one phone can tell which order) and its RESULT link — no name,
+    relationship, test or value."""
     call = f" You can call {lab} on {lab_phone}." if lab_phone else ""
-    return (f"One result from {lab} needs a doctor's attention soon. Please contact a doctor today.{call} "
-            "If you feel unwell, seek care now.")
+    return (f"One result from {lab} on lab order {ref} needs a doctor's attention soon. Please contact a doctor today. "
+            f"See it here: {url}{call} If you feel unwell, seek care now.")
 
 
-def phone_daily_summary() -> str:
-    """Plan 05 (P5-19): the morning summary — no link, no order, no lab (it may cover several orders)."""
-    return ("You had more updates about your lab orders yesterday than we text in one day. Open the latest link we "
-            "sent you, or ask your clinic or the app you ordered through.")
+def phone_daily_summary(*, family: bool) -> str:
+    """Plan 05 (P5-19), review round 1 (G-1/G-2, spec M-1): ONE morning text per (sender, phone) — no link (it may
+    cover several orders; each order's latest link opens it, and the first results link of an order is never held),
+    no order, no lab; "since our last message" (it may cover several days); the app or the clinic, never both."""
+    ask = "the app you ordered through" if family else "your clinic"
+    return ("Since our last message you had more updates about your lab orders than we text in one day. Open the "
+            f"latest link we sent you for each order, or ask {ask}.")
 
 
 def critical_no_doctor_lab(app: str) -> str:
     """Plan 05 (P5-13): to the lab, at once — no patient, test or value (R4B-9)."""
     return (f"URGENT: a critical result you reported is on an order with no doctor (ordered through {app}). The "
-            "patient was texted to contact a doctor today. Please phone the patient now; your dashboard shows the "
-            "number.")
+            "patient was texted to contact a doctor today. Please phone the patient now; your dashboard or lab software "
+            "shows the number.")
 
 
 def critical_no_doctor_lab_reminder(app: str) -> str:
     """Plan 05 (P5-13): ONE reminder when nobody recorded "patient contacted" in time."""
     return (f"REMINDER: the critical result you reported on an order with no doctor (ordered through {app}) is not "
-            "yet marked \"patient contacted\". Please phone the patient now and mark it on your dashboard.")
+            "yet marked \"patient contacted\". Please phone the patient now and mark it on your dashboard or in your "
+            "lab software.")

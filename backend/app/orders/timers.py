@@ -146,9 +146,10 @@ async def _remind(session, order: Order) -> bool | None:
         return False  # round 2 (O-3): no "choose a lab" reminder while the sender cannot send; the page says why
     order.attention = Attention.AWAITING_PATIENT_TOO_LONG
     await session.flush()
-    await service.record_event(session, order, kind=EventKind.REMINDER_SENT, from_status=order.status,
-                               to_status=order.status, actor=service.SYSTEM_ACTOR)
-    await service.message_patient(session, order, MessageTemplate.ORDER_REMINDER)
+    sent = await service.message_patient(session, order, MessageTemplate.ORDER_REMINDER)
+    # Review round 1 (data M-1): a HELD reminder is recorded as held — the app never hears "reminder sent" for nothing.
+    await service.record_event(session, order, kind=EventKind.REMINDER_SENT if sent else EventKind.REMINDER_HELD,
+                               from_status=order.status, to_status=order.status, actor=service.SYSTEM_ACTOR)
 
 
 async def _alert(session, order: Order) -> None:

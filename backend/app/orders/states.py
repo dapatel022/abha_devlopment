@@ -242,6 +242,9 @@ class EventKind(enum.StrEnum):
     NOT_PERFORMED_CLEARED = "NOT_PERFORMED_CLEARED"
     #: Round 2 (ruling D-7): the new sample asked for after a partial report was collected (no status change).
     SAMPLE_RECOLLECTED = "SAMPLE_RECOLLECTED"
+    #: Plan 05 review round 1 (data M-1): the reminder was due but HELD by the per-phone ceiling — no text went (the
+    #: app's flag is raised as for a sent one; the morning summary covers it).
+    REMINDER_HELD = "REMINDER_HELD"
 
 
 class EventReason(enum.StrEnum):

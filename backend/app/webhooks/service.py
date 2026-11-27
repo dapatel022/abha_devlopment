@@ -55,6 +55,8 @@ EVENT_TYPES = {
     EventKind.REPORT_WITHDRAWN: "order.report_withdrawn",
     EventKind.NOT_PERFORMED_CLEARED: "order.test_not_performed_cleared",
     EventKind.SAMPLE_RECOLLECTED: "order.sample_recollected",
+    # ---- plan 05 review round 1 (data M-1): the reminder was HELD by the per-phone ceiling (no text went)
+    EventKind.REMINDER_HELD: "order.reminder_held",
 }
 
 

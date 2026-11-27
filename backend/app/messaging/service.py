@@ -20,13 +20,16 @@ from app.security import contacts, crypto
 
 
 async def queue_message(db: AsyncSession, *, template: MessageTemplate, channel: Channel, destination: str,
-                        body: str) -> OutgoingMessage:
-    """``destination`` must already be normalised (contacts.normalise_phone / normalise_email)."""
+                        body: str, sender_member_id=None) -> OutgoingMessage:
+    """``destination`` must already be normalised (contacts.normalise_phone / normalise_email).
+    ``sender_member_id``: plan 05 review round 1 (G-1) — the member whose ORDER caused a patient text (its per-phone
+    budget); the database requires it on every patient order/result text."""
     protected = contacts.protect(destination, "phone" if channel.is_phone else "email")
     hmac_fp, enc_fp = contacts.current_fingerprints()
     message = OutgoingMessage(template=template, channel=channel, destination_digest=protected.digest,
                               destination_encrypted=protected.encrypted, destination_mask=protected.mask,
-                              body_encrypted=crypto.encrypt(body), hmac_key_fp=hmac_fp, enc_key_fp=enc_fp)
+                              body_encrypted=crypto.encrypt(body), hmac_key_fp=hmac_fp, enc_key_fp=enc_fp,
+                              sender_member_id=sender_member_id)
     db.add(message)
     await db.flush()
     await enqueue(db, event_type="message.requested", payload={"message_id": message.id})

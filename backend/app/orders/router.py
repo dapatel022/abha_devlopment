@@ -65,6 +65,7 @@ async def cancel_order(order_id: uuid.UUID, body: CancelIn, caller: MemberCaller
     """Cancel before the sample is collected. The patient is told; the lab (if any) receives the event. A doctor acts
     only on orders in their own name, even when the clinic lets doctors see all its orders (round 3)."""
     order = await service.visible_order(db, caller, order_id, own_only=True)
+    service.require_family_actor(caller, order, "cancelled the order")
     await service.lock_parties(db, order)
     order = await service.lock_order(db, order.id)
     await service.cancel(db, order, actor=service.member_actor(caller), reason=body.reason, by_patient=False)
@@ -94,6 +95,7 @@ async def resend_link(order_id: uuid.UUID, caller: MemberCaller, db: DbSession, 
     ``ORDER_LINKS_PER_ORDER_PER_DAY`` links a day per order and ``PATIENT_LINKS_PER_PHONE_PER_DAY`` per phone, whatever
     the purpose; audited. A doctor only for orders in their own name. Nothing about the patient in the answer."""
     order = await service.visible_order(db, caller, order_id, own_only=True)
+    service.require_family_actor(caller, order, "asked for the new link")
     await service.lock_parties(db, order)
     order = await service.lock_order(db, order.id)
     await service.resend_link(db, caller, order, body.purpose if body else None)

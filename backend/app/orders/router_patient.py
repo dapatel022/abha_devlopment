@@ -101,6 +101,8 @@ class SuggestionOut(BaseModel):
 
 class PatientOrderOut(BaseModel):
     id: uuid.UUID
+    #: Review round 1 (G-5): the short reference the patient's texts name.
+    short_ref: str
     status: OrderStatus
     tests: list[TestRef]
     doctor_name: str | None
@@ -216,7 +218,8 @@ async def _view(db, order: Order) -> PatientOrderOut:
     orderer = await service.orderer_for(db, order)
     return PatientOrderOut(
         notice=service.paused_notice(orderer) if paused else None, ordered_through=orderer.app,
-        id=order.id, status=order.status, tests=await service.tests_of(db, order.id), doctor_name=doctor_text,
+        id=order.id, short_ref=service.short_ref(order.id), status=order.status,
+        tests=await service.tests_of(db, order.id), doctor_name=doctor_text,
         clinic_name=clinic.legal_name if clinic else None, choice_mode=order.choice_mode, chosen_by=order.chosen_by,
         suggestion=suggestion, lab=lab, total_price_rupees=total, prices=prices,
         can_choose_lab=order.status in PATIENT_MAY_CHOOSE and not paused,
