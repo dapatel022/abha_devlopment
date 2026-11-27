@@ -290,7 +290,7 @@ class Settings(BaseSettings):
             if name in SECRET_SETTINGS and value:
                 yield name, "**********"
             elif isinstance(value, str) and "://" in value:
-                yield name, _URL_PASSWORD.sub(r"\1**********@", value)
+                yield name, _mask_url_secret(value)
             else:
                 yield name, value
 
@@ -298,7 +298,21 @@ class Settings(BaseSettings):
 #: Settings whose values are secrets (masked in every repr). tests/test_plan05_round1.py checks the real values.
 SECRET_SETTINGS = frozenset({"PII_HMAC_KEY", "PII_HMAC_KEY_PREVIOUS", "PII_ENCRYPTION_KEY", "PII_ENCRYPTION_KEY_PREVIOUS",
                              "AUDIT_REF_KEY", "AUDIT_REF_KEYS_RETIRED", "STORAGE_ACCESS_KEY", "STORAGE_SECRET_KEY"})
-_URL_PASSWORD = re.compile(r"(://[^:/@\s]+:)[^@\s]*@")
+
+
+def _mask_url_secret(value: str) -> str:
+    """Mask whatever sits between the user name and the host of a URL. Push security review: a regex that stopped at the
+    first '@' showed the rest of a password containing '@' (or ':' or '/'), and missed an empty user name. The host is
+    taken to start after the LAST '@', so a password can hold any character; over-masking an odd URL is acceptable here
+    (this is only what gets printed). With no ':' in the user part, the whole user part is masked (it may be a token)."""
+    start = value.find("://")
+    at = value.rfind("@")
+    if start < 0 or at < start:
+        return value
+    userinfo = value[start + 3:at]
+    colon = userinfo.find(":")
+    kept = userinfo[:colon + 1] if colon >= 0 else ""
+    return f"{value[:start + 3]}{kept}**********{value[at:]}"
 
 
 @lru_cache

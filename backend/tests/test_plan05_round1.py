@@ -783,6 +783,23 @@ def test_the_settings_repr_never_shows_a_secret():
     assert password is None or password.group(1) not in shown
 
 
+@pytest.mark.parametrize("url, password", [
+    ("postgresql+asyncpg://network_app:p@ss:w0rd@db.internal:5432/order_network", "p@ss:w0rd"),
+    ("postgresql+asyncpg://:only-a-password@db.internal/order_network", "only-a-password"),
+    ("https://user:a/b@c?d@minio.internal:9000", "a/b@c?d"),
+])
+def test_a_url_password_is_masked_whatever_characters_it_holds(url, password):
+    """Push security review (redaction differential): a password containing '@', ':' or '/', or a URL with an empty
+    user name, is still masked whole — nothing after the user name and before the host is ever shown."""
+    from app.config import get_settings
+    shown = repr(get_settings().model_copy(update={"DATABASE_URL": url}))
+    assert password not in shown
+    for piece in password.replace("@", " ").replace(":", " ").replace("/", " ").replace("?", " ").split():
+        if len(piece) >= 3:
+            assert piece not in shown, piece
+    assert "db.internal" in shown or "minio.internal" in shown
+
+
 async def test_the_family_app_may_rechoose_one_orders_lab_at_most_three_times(client, make_member_key, owner_conn):
     """Security M-5."""
     f = await family_world(client, make_member_key, owner_conn)

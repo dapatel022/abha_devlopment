@@ -465,3 +465,11 @@ of the generated SQL, before it shipped)
 - **Instead:** a rule for NEW rows only is a BEFORE INSERT trigger (0048). A NOT VALID check is right only when every
   later update of an old row must also meet the rule. Run the live checks on the dev database (old rows) after a
   migration and read the worker log for ERROR lines, not only the check's verdict.
+
+## 66. A regex that masks a secret up to the first delimiter (2026-11-27, automated push security review of plan 05)
+- **What broke:** the settings repr masked a URL password with `(://[^:/@\s]+:)[^@\s]*@`. A password containing `@`
+  (or `:`/`/`) left everything after its first `@` visible, and a URL with an empty user name (`://:pw@host`) was not
+  masked at all.
+- **Instead:** mask by structure, not by a character class the secret may contain: everything between the user name and
+  the LAST `@` before the host (`config._mask_url_secret`), and over-mask when unsure. Test with secrets holding every
+  delimiter (`test_a_url_password_is_masked_whatever_characters_it_holds`).
