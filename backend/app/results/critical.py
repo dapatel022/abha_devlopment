@@ -45,6 +45,7 @@ from app.orders import service as orders
 from app.orders.models import Order
 from app.orders.states import Attention, EventKind
 from app.results.models import (
+    OPERATOR_CONTACT_REASONS,  # review round 2 (H-9): the one list
     AcknowledgedRole,
     ContactKind,
     ContactOutcome,
@@ -123,13 +124,18 @@ async def raise_alert(db: AsyncSession, order: Order, report: OrderReport, *, la
     return alert
 
 
-async def notify_family(db: AsyncSession, order: Order, lab: Member) -> None:
+async def notify_family(db: AsyncSession, order: Order, lab: Member, report: OrderReport) -> None:
     """The plan 05 hook: design §4.2a's plain message to the order's phone (the family app hears it by webhook).
     Review round 1 (G-5, G-2): it names the order's short reference and carries a NEW RESULT link — this text IS the
     results text of the report (``_after_report`` sends no second one), and it counts as the order's latest result
-    text (a completion within the merge window points back to this link). Never held: critical texts are ESSENTIAL."""
+    text (a completion within the merge window points back to this link). Never held: critical texts are ESSENTIAL.
+    Review round 2 (H-6): it says what kind of report it is — a CORRECTION says so (never an identical second alarm);
+    otherwise all results ready (and whether some tests could not be done), or some ready and the rest to follow."""
     from app.orders.models import LinkPurpose
     from app.orders.patients import issue_link
+    from app.orders.states import OrderStatus
+    from app.results.models import ReportKind
+    from app.results.service import not_performed
     lab_phone = None
     if lab.contact_phone_encrypted and lab.contact_channel is not None and lab.contact_channel.is_phone:
         lab_phone = crypto.decrypt(lab.contact_phone_encrypted)
@@ -139,9 +145,12 @@ async def notify_family(db: AsyncSession, order: Order, lab: Member) -> None:
     await db.flush()
     await queue_message(db, template=MessageTemplate.CRITICAL_RESULT_PATIENT, channel=Channel.SMS,
                         destination=crypto.decrypt(order.phone_encrypted),
-                        body=templates.critical_patient(templates.lab_name(lab.legal_name), lab_phone,
-                                                        orders.short_ref(order.id), url),
-                        sender_member_id=order.sender_member_id)
+                        body=templates.critical_patient(
+                            templates.lab_name(lab.legal_name), lab_phone, orders.short_ref(order.id), url,
+                            corrected=report.kind == ReportKind.CORRECTION,
+                            complete=order.status == OrderStatus.COMPLETED,
+                            some_not_done=bool(await not_performed(db, order.id))),
+                        sender_member_id=order.sender_member_id, clinic_member_id=order.clinic_member_id)
 
 
 async def _app_text(db: AsyncSession, order: Order) -> str:
@@ -154,7 +163,7 @@ async def _raise_no_doctor(db: AsyncSession, order: Order, report: OrderReport, 
     the app's webhook (the event above), and a text asking the LAB to phone the patient. With no lab phone the order
     goes on the operator's list at once. Never "escalated": it stays open until the lab or the operator records that
     the patient was contacted (G-6)."""
-    await notify_family(db, order, lab)
+    await notify_family(db, order, lab, report)
     hears = await _sender_or_clinic_hears(db, order)
     minutes = get_settings().CRITICAL_ESCALATE_AFTER_MINUTES
     alert = CriticalAlert(order_id=order.id, report_id=report.id, doctor_id=None, kind=CriticalAlertKind.NO_DOCTOR,
@@ -252,7 +261,6 @@ async def lab_patient_contacted(db: AsyncSession, caller: Any, order_id: uuid.UU
     return len(open_alerts), at
 
 
-OPERATOR_CONTACT_REASONS = ("OPERATOR_PHONED_PATIENT", "LAB_CONFIRMED_BY_PHONE", "PATIENT_CONFIRMED_CARE")
 
 
 async def operator_patient_contacted(db: AsyncSession, caller: Any, order_id: uuid.UUID, reason: str
@@ -343,8 +351,11 @@ async def acknowledge(db: AsyncSession, caller: Any, order_id: uuid.UUID) -> tup
             await db.execute(update(CriticalAlert).where(CriticalAlert.id.in_(unseen)).values(
                 seen_in_app_at=func.now(), seen_in_app_by=actor_handle(caller)))
             await db.flush()
-            await record_for(db, caller, action="critical.seen_in_app", subject_type="order", subject_id=order.id,
-                             member_id=caller.member_id, detail={"order_id": order.id, "alert_count": len(unseen)})
+        # Review round 2 (security M-4): EVERY person's acknowledgement is audited (the declared actor) — the alert row
+        # keeps the first; a second person's statement that they saw the result is never lost.
+        await record_for(db, caller, action="critical.seen_in_app", subject_type="order", subject_id=order.id,
+                         member_id=caller.member_id, detail={"order_id": order.id, "alert_count": len(open_alerts),
+                                                             "first_seen": bool(unseen)})
         await mark_reviewed(db, order.id)      # D-7: the app's user reviewed the results; the alert stays open
         await recompute(db, order)
         await db.flush()
@@ -583,20 +594,21 @@ async def needing_operator(db: AsyncSession) -> tuple[list, list]:
 
 
 async def operator_list(db: AsyncSession) -> list[dict]:
-    """For ``GET /api/v1/admin/critical-alerts``: order id, reason (UNREACHED / FAILING), since when. Ids and times
-    only — no patient, test or value (the operator does not read orders). Review round 1 (G-6, data M-5): "since" is
-    the alert's RAISE time — hourly retries never move it, so a week-old alert never looks minutes old."""
+    """For ``GET /api/v1/admin/critical-alerts``: order id, reason (UNREACHED / FAILING), since when, and the alert's
+    KIND (review round 2, H-9: NO_DOCTOR alerts are the operator's to close; DOCTOR_ORDER ones the clinic's). Ids and
+    times only — no patient, test or value (the operator does not read orders). Review round 1 (G-6, data M-5): "since"
+    is the alert's RAISE time — hourly retries never move it, so a week-old alert never looks minutes old."""
     from app.results.service import open_alert_conditions
     rows = (await db.execute(select(CriticalAlert.order_id, CriticalAlert.unreached_at, CriticalAlert.escalation_failures,
-                                    CriticalAlert.raised_at).where(
+                                    CriticalAlert.raised_at, CriticalAlert.kind).where(
         *open_alert_conditions(), CriticalAlert.escalated_at.is_(None),
         (CriticalAlert.unreached_at.is_not(None))
         | (CriticalAlert.escalation_failures >= get_settings().TIMER_MAX_FAILURES))
         .order_by(CriticalAlert.raised_at))).all()
     out: dict = {}
-    for order_id, unreached_at, _failures, raised_at in rows:
+    for order_id, unreached_at, _failures, raised_at, kind in rows:
         reason = "UNREACHED" if unreached_at is not None else "FAILING"
-        out.setdefault(order_id, {"order_id": order_id, "reason": reason, "since": raised_at})
+        out.setdefault(order_id, {"order_id": order_id, "reason": reason, "since": raised_at, "kind": kind.value})
     return list(out.values())
 
 

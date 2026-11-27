@@ -506,20 +506,26 @@ class ReportLinkDetail(Payload):
     link_id: uuid.UUID
 
 
+from app.results.models import OPERATOR_CONTACT_REASONS as _OPERATOR_REASONS  # noqa: E402
+
+
 class CriticalAcknowledgedDetail(Payload):
     order_id: uuid.UUID
     alert_count: Count
     #: Plan 05: DERIVED from the enum (DONT-DO #56) — LAB and APP_USER join for orders with no doctor; OPERATOR (review
     #: round 1, G-6).
     role: Literal[tuple(r.value for r in _AcknowledgedRole)]  # type: ignore[valid-type]
-    #: Review round 1 (G-6): the operator's reason code (OPERATOR only).
-    reason: Literal["OPERATOR_PHONED_PATIENT", "LAB_CONFIRMED_BY_PHONE", "PATIENT_CONFIRMED_CARE"] | None = None
+    #: Review round 1 (G-6): the operator's reason code (OPERATOR only). Round 2 (H-9): DERIVED from the one list
+    #: (DONT-DO #56) — what the operator can truthfully record.
+    reason: Literal[_OPERATOR_REASONS] | None = None  # type: ignore[valid-type]
 
 
 class CriticalSeenInAppDetail(Payload):
-    """Review round 1 (G-6): the family app's acknowledgement — recorded, closes nothing."""
+    """Review round 1 (G-6): the family app's acknowledgement — recorded, closes nothing. Round 2 (security M-4): every
+    person's acknowledgement is audited; ``first_seen`` — this one stamped the alert (later ones only audited)."""
     order_id: uuid.UUID
     alert_count: Count
+    first_seen: bool | None = None
 
 
 from app.results.models import AcknowledgedRole as _AcknowledgedRole  # noqa: E402

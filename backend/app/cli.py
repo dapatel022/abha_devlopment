@@ -199,16 +199,64 @@ def _hold_state(row) -> str:
 
 
 async def _phone_text_status() -> list:
-    """Plan 05 (P5-19): the operator sees COUNTS per (sender, phone digest) — never a number — held texts and the
-    summary; review round 1 (G-9): rows the sweep could not read are marked "unreadable"."""
+    """Plan 05 (P5-19): the operator sees COUNTS per (sender, clinic, phone digest) — never a number — held texts and the
+    summary; review round 1 (G-9): rows the sweep could not read are marked "unreadable". Review round 2 (data I-2,
+    DONT-DO #41): EVERY unreadable row is listed FIRST (however old), then the newest 200 others."""
     from sqlalchemy import select
 
     from app.messaging.models import PhoneTextHold
     async with SessionLocal() as session:
-        return [(r.phone_digest, r.sender_member_id, r.held_on, r.held_count, _hold_state(r))
-                for r in (await session.execute(
-                    select(PhoneTextHold).order_by(PhoneTextHold.held_on.desc(), PhoneTextHold.phone_digest).limit(200)
-                )).scalars()]
+        bad = list((await session.execute(select(PhoneTextHold).where(PhoneTextHold.unreadable_at.is_not(None))
+                                          .order_by(PhoneTextHold.held_on, PhoneTextHold.id))).scalars())
+        rest = list((await session.execute(select(PhoneTextHold).where(PhoneTextHold.unreadable_at.is_(None))
+                                           .order_by(PhoneTextHold.held_on.desc(), PhoneTextHold.phone_digest)
+                                           .limit(200))).scalars())
+        return [(r.phone_digest, r.sender_member_id, r.clinic_member_id, r.held_on, r.held_count, _hold_state(r))
+                for r in bad + rest]
+
+
+async def _unreadable_hold_count() -> int:
+    """Review round 2 (data I-2): the count the operator sees first — held-text rows the sweep could not read."""
+    from sqlalchemy import func, select
+
+    from app.messaging.models import PhoneTextHold
+    async with SessionLocal() as session:
+        return (await session.execute(select(func.count()).select_from(PhoneTextHold).where(
+            PhoneTextHold.unreadable_at.is_not(None)))).scalar_one()
+
+
+async def _register_key_fingerprints() -> list[tuple[str, str, str]]:
+    """Review round 2 (security M-1): register the CURRENT (and any PREVIOUS) PII keys' fingerprints with the OWNER
+    role (``MIGRATION_DATABASE_URL``, environment or ``backend/alembic/.env``) — the database accepts a rotated
+    held-text row or sent text only to a registered fingerprint, and the service role cannot register one. Refused when
+    the owner URL points at another database than the service's. Returns (setting, kind, fingerprint) — never a key."""
+    from sqlalchemy import text
+    from sqlalchemy.engine import make_url
+    from sqlalchemy.ext.asyncio import create_async_engine
+
+    from app.config import get_settings
+    from app.migration_guard import migration_setting
+    from app.security import crypto
+    s = get_settings()
+    owner_url = migration_setting("MIGRATION_DATABASE_URL")
+    if not owner_url:
+        raise SystemExit("MIGRATION_DATABASE_URL (the owner role) is needed to register key fingerprints")
+    owner, service = make_url(owner_url), make_url(s.DATABASE_URL)
+    if (owner.host, owner.port, owner.database) != (service.host, service.port, service.database):
+        raise SystemExit("MIGRATION_DATABASE_URL and DATABASE_URL name different databases; refusing to register")
+    keys = [("PII_HMAC_KEY", "HMAC", s.PII_HMAC_KEY), ("PII_HMAC_KEY_PREVIOUS", "HMAC", s.PII_HMAC_KEY_PREVIOUS),
+            ("PII_ENCRYPTION_KEY", "ENCRYPTION", s.PII_ENCRYPTION_KEY),
+            ("PII_ENCRYPTION_KEY_PREVIOUS", "ENCRYPTION", s.PII_ENCRYPTION_KEY_PREVIOUS)]
+    done = [(name, kind, crypto.key_fingerprint(key)) for name, kind, key in keys if key]
+    engine = create_async_engine(owner_url, hide_parameters=True)
+    try:
+        async with engine.begin() as conn:
+            for _name, kind, fp in done:
+                await conn.execute(text("INSERT INTO key_fingerprints (fingerprint, key_kind) VALUES (:f, :k) "
+                                        "ON CONFLICT DO NOTHING"), {"f": fp, "k": kind})
+    finally:
+        await engine.dispose()
+    return done
 
 
 async def _cancelled_order_status(days: int = 7) -> list:
@@ -256,6 +304,8 @@ def main(argv: list[str] | None = None) -> int:
     listing.add_argument("--limit", type=int, default=20)
     show = sub.add_parser("messages-show", help="print one captured message's text (local/test only)")
     show.add_argument("message_id")
+    sub.add_parser("register-key-fingerprints", help="register the current and previous PII keys' fingerprints (OWNER "
+                   "credentials: MIGRATION_DATABASE_URL) — needed before rotate-pii-keys")
     rotate = sub.add_parser("rotate-pii-keys", help="convert protected phone/email values to the current keys")
     rotate.add_argument("--batch-size", type=int, default=500)
     rotate.add_argument("--dry-run", action="store_true",
@@ -325,6 +375,10 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         print(body)
         return 0
+    if args.command == "register-key-fingerprints":
+        for name, kind, fp in asyncio.run(_run(_register_key_fingerprints())):
+            print(f"registered {kind} key fingerprint {fp} ({name})")
+        return 0
     if args.command == "rotate-pii-keys":
         from app.security import rotation
         hmac_fp, enc_fp = rotation.target_fingerprints()
@@ -333,10 +387,19 @@ def main(argv: list[str] | None = None) -> int:
             counts = asyncio.run(_run(rotation.remaining()))
             for table, n in counts.items():
                 print(f"  {table}: {n} row(s) still on an older key")
+            for table, n in asyncio.run(_run(rotation.skipped())).items():
+                print(f"  {table}: {n} unreadable row(s) skipped (stamped by the summary sweep; never converted)")
             return 0 if sum(counts.values()) == 0 else 1
-        counts = asyncio.run(_run(rotation.rotate(args.batch_size, args.dry_run)))
+        try:
+            counts = asyncio.run(_run(rotation.rotate(args.batch_size, args.dry_run)))
+        except rotation.RotationError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 1
         for table, n in counts.items():
             print(f"  {table}: {n} row(s) {'read' if args.dry_run else 'converted'}")
+        for table, n in asyncio.run(_run(rotation.skipped())).items():
+            if n:
+                print(f"  {table}: {n} unreadable row(s) skipped (stamped by the summary sweep; never converted)")
         if args.dry_run:
             print("dry run OK: the previous key reads at least one batch of every table. This is NOT a count "
                   "of the work remaining; use --verify for that.")
@@ -382,10 +445,11 @@ def main(argv: list[str] | None = None) -> int:
             print(order_id)
         return 0
     if args.command == "phone-text-status":
+        print(f"unreadable\t{asyncio.run(_run(_unreadable_hold_count()))}")      # round 2 (data I-2): first, always
         rows = asyncio.run(_run(_phone_text_status()))
         print(f"rows\t{len(rows)}")
-        for digest, sender, held_on, held, state in rows:
-            print(f"{digest[:12]}\tsender {sender}\t{held_on}\theld {held}\t{state}")
+        for digest, sender, clinic, held_on, held, state in rows:
+            print(f"{digest[:12]}\tsender {sender}\tclinic {clinic}\t{held_on}\theld {held}\t{state}")
         return 0
     if args.command == "cancelled-order-status":
         if not 1 <= args.days <= 90:

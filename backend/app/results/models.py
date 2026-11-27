@@ -115,6 +115,14 @@ class ContactKind(enum.StrEnum):
     LAB_REMINDER = "LAB_REMINDER"        # plan 05: ONE reminder to the lab when nobody recorded "patient contacted"
 
 
+#: Review round 2 (H-9): what the operator can truthfully record when closing a no-doctor critical alert — the operator
+#: never sees the patient's phone, so it cannot "phone the patient": the LAB confirmed (to the operator) that it reached
+#: the patient; the operator reached the family app's ACCOUNT HOLDER (through the app's grievance contact); the patient
+#: told the operator they got care. The route, the audit allow-list and the critical module all read this one list.
+OPERATOR_CONTACT_REASONS = ("OPERATOR_CONFIRMED_LAB_REACHED_PATIENT", "OPERATOR_REACHED_ACCOUNT_HOLDER",
+                            "PATIENT_CONFIRMED_CARE")
+
+
 class CriticalAlertKind(enum.StrEnum):
     """Plan 05 (P5-13): a doctor's order (escalates to the clinic) or an order with no doctor (never escalates: the lab
     phones the patient; the operator sees it until the lab or the app records that the patient was contacted)."""

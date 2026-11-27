@@ -256,9 +256,13 @@ class Acknowledged(BaseModel):
     recorded_as: Literal["ACKNOWLEDGED", "SEEN_IN_APP"] = "ACKNOWLEDGED"
 
 
+from app.results.models import OPERATOR_CONTACT_REASONS as _OPERATOR_REASONS  # noqa: E402
+
+
 class OperatorContactIn(_In):
-    """Review round 1 (G-6): why the operator records that the patient of a no-doctor order was reached."""
-    reason: Literal["OPERATOR_PHONED_PATIENT", "LAB_CONFIRMED_BY_PHONE", "PATIENT_CONFIRMED_CARE"]
+    """Review round 1 (G-6): why the operator records that the patient of a no-doctor order was reached. Round 2 (H-9):
+    the codes say what the operator can do (``critical.OPERATOR_CONTACT_REASONS``, the one list)."""
+    reason: Literal[_OPERATOR_REASONS]  # type: ignore[valid-type]
 
 
 class ResendIn(_In):
