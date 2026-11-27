@@ -183,6 +183,7 @@ async def test_service_role_updates_only_the_columns_that_change(owner_conn):
         "report_files": {"data_key_encrypted", "hmac_key_fp", "enc_key_fp"},
         "critical_alerts": {"escalated_at", "admins_texted", "clinic_contact_texted", "escalated_to", "unreached_at",
                             "escalation_failures", "escalation_failed_at", "acknowledged_at",
-                            "acknowledged_by_actor_type", "acknowledged_by", "acknowledged_role"},
+                            "acknowledged_by_actor_type", "acknowledged_by", "acknowledged_role",
+                            "seen_in_app_at", "seen_in_app_by"},     # plan 05 review round 1 (G-6), set-once trigger
         "file_links": {"uses", "last_used_at"},
     }

@@ -75,3 +75,14 @@ async def place_family(client, app, payload, *, expect=201, actor: str | None = 
 
 def new_account() -> str:
     return f"acct-{next(_accounts):04d}"
+
+
+async def move_holds_back(owner_conn, days: int = 1) -> None:
+    """Move held-text rows to earlier India days for a test (review round 1, G-7): the database lets a hold keep its day
+    for good, so the legal-change trigger is paused for this owner-role statement only."""
+    from sqlalchemy import text
+    await owner_conn.execute(text("ALTER TABLE phone_text_holds DISABLE TRIGGER trg_phone_text_holds_legal"))
+    try:
+        await owner_conn.execute(text("UPDATE phone_text_holds SET held_on = held_on - CAST(:d AS integer)"), {"d": days})
+    finally:
+        await owner_conn.execute(text("ALTER TABLE phone_text_holds ENABLE TRIGGER trg_phone_text_holds_legal"))

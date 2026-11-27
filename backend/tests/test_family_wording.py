@@ -36,7 +36,8 @@ async def _order(client, app, mode="CHOSEN_IN_APP", lab=None, **kw):
     return o["id"], phone
 
 
-async def test_no_doctor_wording_on_every_patient_path(client, make_member_key, owner_conn):
+async def test_no_doctor_wording_on_every_patient_path(client, make_member_key, owner_conn, operator_key,
+                                                       monkeypatch):
     f = await family_world(client, make_member_key, owner_conn)
     near, app = f.near, f.app
     phones: list[str] = []
@@ -126,13 +127,30 @@ async def test_no_doctor_wording_on_every_patient_path(client, make_member_key, 
     paused, _ = await order(paused_app, lab=near)
     waiting, _ = await order(paused_app, lab=near)
     _linked, paused_phone = await order(paused_app, "ASK_PATIENT")
-    await owner_conn.execute(text("UPDATE members SET suspended_at = now(), suspension_reason = 'OPERATOR_REVIEW' "
-                                  "WHERE id = :a"), {"a": paused_app.member_id})
+    # Review round 1 (spec M-7): suspended through the operator's own route, as in real life.
+    r = await client.post(f"/api/v1/admin/members/{paused_app.member_id}/suspend", json={"reason": "OPERATOR_REVIEW"},
+                          headers={"X-API-Key": operator_key.raw, "X-Actor-Id": "ops:test"})
+    assert r.status_code == 200, r.text
     await _lab(client, near, paused, "decline", reason="NO_CAPACITY")
     await age(owner_conn, waiting, 25)
     assert (await sweep())["not_accepted"] == 1
     patient = await open_order(client, paused_phone)
     pages.append((await client.get("/api/v1/patient/order", headers=patient)).text)
+
+    # the morning summary (review round 1, spec M-1): this app's held texts for one of its phones, summed up later
+    from app.db import SessionLocal
+    from app.messaging import ceiling
+    from app.security import contacts
+    held = contacts.protect_phone(phones[0])
+    hf, ef = contacts.current_fingerprints()
+    await owner_conn.execute(text(
+        "INSERT INTO phone_text_holds (sender_member_id, phone_digest, phone_encrypted, phone_mask, hmac_key_fp, "
+        "enc_key_fp, held_on) VALUES (:s, :d, :e, :m, :h, :f, current_date - 2)"),
+        {"s": app.member_id, "d": held.digest, "e": held.encrypted, "m": held.mask, "h": hf, "f": ef})
+    from app.config import get_settings
+    monkeypatch.setattr(get_settings(), "PHONE_SUMMARY_HOUR_IST", 0)
+    async with SessionLocal() as s, s.begin():
+        assert await ceiling.send_morning_summaries(s) == 1
 
     sent: list[tuple[str, str]] = []
     for phone in phones:
@@ -154,16 +172,18 @@ async def test_no_doctor_wording_on_every_patient_path(client, make_member_key, 
 #: Every patient template the family paths above drive (the coverage test below keeps it complete).
 DRIVEN = {"ORDER_LINK", "ORDER_CODE", "ORDER_REMINDER", "ORDER_EXPIRED", "ORDER_CHOOSE_AGAIN", "ORDER_STALLED",
           "ORDER_RECOLLECTION", "ORDER_CANCELLED", "ORDER_SENT", "ORDER_PAUSED", "RESULT_READY", "RESULT_CORRECTED",
-          "RESULT_UPDATED", "RESULT_WITHDRAWN", "RESULT_NOT_PERFORMED", "RESULT_OVERDUE", "CRITICAL_RESULT_PATIENT"}
+          "RESULT_UPDATED", "RESULT_WITHDRAWN", "RESULT_NOT_PERFORMED", "RESULT_OVERDUE", "CRITICAL_RESULT_PATIENT",
+          "PHONE_DAILY_SUMMARY"}
 
 
 def test_every_patient_template_is_covered():
     """A new patient template added to ``message_patient`` / ``issue_code`` / ``notify_family`` without a family check
     fails here (Review Focus 4)."""
+    from app.messaging import ceiling
     from app.orders import service
     from app.results import critical
     used = set()
-    for fn in (service.message_patient, service.issue_code, critical.notify_family):
+    for fn in (service.message_patient, service.issue_code, critical.notify_family, ceiling.send_morning_summaries):
         used |= set(re.findall(r"MessageTemplate\.([A-Z_]+)", inspect.getsource(fn)))
     assert used == DRIVEN, used ^ DRIVEN
 

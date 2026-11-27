@@ -9,7 +9,7 @@ from tests.test_people import B, make_user, sign_in
 
 OP = lambda k: {"X-API-Key": k.raw, "X-Actor-Id": "ops:test"}  # noqa: E731
 H = lambda k: {"X-API-Key": k.raw}  # noqa: E731
-SEED = Path(__file__).resolve().parents[1] / "app" / "catalogue" / "data" / "catalogue_v3.json"
+SEED = Path(__file__).resolve().parents[1] / "app" / "catalogue" / "data" / "catalogue_v4.json"
 
 #: The verified set (LOINC 2.83 via tx.fhir.org, cross-checked on the NLM LOINC table, 2026-11-25 — plan 03 ledger).
 #: Changing a code here without re-verifying it is exactly the mistake this test exists to stop.
@@ -49,14 +49,14 @@ def test_seed_file_loinc_codes_are_the_verified_set():
     for t in doc["tests"]:
         # Provenance: every code carries the long common name it was verified against.
         assert (t["loinc_code"] is None) == (t["loinc_long_name"] is None), t["code"]
-    assert "tx.fhir.org" in doc["loinc_source"] and doc["seed_version"] == 3
+    assert "tx.fhir.org" in doc["loinc_source"] and doc["seed_version"] == 4
 
 
 async def test_seed_loads_and_is_idempotent(owner_conn):
     first = await load_seed()
-    assert first == {"created": 72, "updated": 0, "unchanged": 0, "seed_version": 3}
+    assert first == {"created": 72, "updated": 0, "unchanged": 0, "seed_version": 4}
     second = await load_seed()
-    assert second == {"created": 0, "updated": 0, "unchanged": 72, "seed_version": 3}
+    assert second == {"created": 0, "updated": 0, "unchanged": 72, "seed_version": 4}
     rows = (await owner_conn.execute(text("SELECT count(*), count(loinc_code), count(*) FILTER (WHERE is_panel) "
                                           "FROM catalogue_tests"))).one()
     assert tuple(rows) == (72, 66, 8)

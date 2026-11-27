@@ -121,7 +121,7 @@ async def test_abha_agreement_is_recorded_with_time_and_channel(client, make_mem
         "SELECT decision, channel, patient_link_id IS NOT NULL AS link, "
         "patient_session_id IS NOT NULL AS session, recorded_at FROM abha_agreements WHERE order_id = :o"),
         {"o": order_id})).one()
-    assert (row.decision, row.channel, row.link, row.session) == ("AGREED", "PATIENT_LINK", True, True)
+    assert (row.decision, row.channel, row.link, row.session) == ("AGREED", "ORDER_PHONE_LINK", True, True)
     assert row.recorded_at is not None
     # A publish request waits behind the switch: queued per current report, its handler does nothing while ABDM is off.
     events = (await owner_conn.execute(text("SELECT payload FROM outbox_events WHERE event_type = "
@@ -141,8 +141,8 @@ async def test_abha_agreement_is_recorded_with_time_and_channel(client, make_mem
     # Audit: ids, the decision and (plan 05) the channel only.
     detail = (await owner_conn.execute(text("SELECT detail FROM audit_events WHERE action = "
                                             "'abha.agreement_recorded' ORDER BY occurred_at"))).scalars().all()
-    assert detail == [{"order_id": order_id, "decision": "AGREED", "channel": "PATIENT_LINK"},
-                      {"order_id": order_id, "decision": "DECLINED", "channel": "PATIENT_LINK"}]
+    assert detail == [{"order_id": order_id, "decision": "AGREED", "channel": "ORDER_PHONE_LINK"},
+                      {"order_id": order_id, "decision": "DECLINED", "channel": "ORDER_PHONE_LINK"}]
 
 
 async def test_a_correction_of_an_agreed_order_queues_its_replacement(client, make_member_key, owner_conn):

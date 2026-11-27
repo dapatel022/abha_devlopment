@@ -1,4 +1,5 @@
-"""Plan 05 task 1: which catalogue tests a family may order without a doctor (P5-2, OD-1)."""
+"""Plan 05 task 1: which catalogue tests a family may order without a doctor (P5-2, OD-1). Seed v4 (review round 1,
+ruling G-4): pregnancy tests and PSA are SELF_ONLY."""
 
 import json
 
@@ -9,8 +10,8 @@ from tests.catalogue_helpers import H, load_seed
 
 NOT_ALLOWED = {"HIV_SCREEN", "HBSAG", "HCV_AB", "PT", "INR", "PT_INR", "MALARIA_AG", "DENGUE_NS1", "DENGUE_IGM",
                "WIDAL", "URINE_CS", "STOOL_RE", "AMYLASE", "LIPASE", "PERIPHERAL_SMEAR"}
-ADULTS_ONLY = {"BHCG", "URINE_PREG", "PSA"}
-RANK = {"ALLOWED": 0, "ADULTS_ONLY": 1, "NOT_ALLOWED": 2}
+SELF_ONLY = {"BHCG", "URINE_PREG", "PSA"}
+RANK = {"ALLOWED": 0, "ADULTS_ONLY": 1, "SELF_ONLY": 2, "NOT_ALLOWED": 3}
 
 
 async def _rules(owner_conn) -> dict[str, str]:
@@ -18,14 +19,15 @@ async def _rules(owner_conn) -> dict[str, str]:
     return dict(rows)
 
 
-async def test_seed_v3_family_rules(owner_conn):
+async def test_seed_v4_family_rules(owner_conn):
     result = await load_seed()
-    assert result["seed_version"] == 3
+    assert result["seed_version"] == 4
     rules = await _rules(owner_conn)
     assert len(rules) == 72
     assert {c for c, r in rules.items() if r == "NOT_ALLOWED"} == NOT_ALLOWED
-    assert {c for c, r in rules.items() if r == "ADULTS_ONLY"} == ADULTS_ONLY
-    assert {c for c, r in rules.items() if r == "ALLOWED"} == set(rules) - NOT_ALLOWED - ADULTS_ONLY
+    assert {c for c, r in rules.items() if r == "SELF_ONLY"} == SELF_ONLY
+    assert {c for c, r in rules.items() if r == "ADULTS_ONLY"} == set()
+    assert {c for c, r in rules.items() if r == "ALLOWED"} == set(rules) - NOT_ALLOWED - SELF_ONLY
 
 
 async def test_a_panel_is_never_looser_than_its_components(owner_conn, tmp_path):
@@ -93,15 +95,22 @@ async def test_check_family_tests(owner_conn):
     async with SessionLocal() as s:
         by_code = {t.code: t for t in (await s.execute(select(CatalogueTest))).scalars()}
     with pytest.raises(ApiError) as e:
-        check_family_tests([by_code["CBC"], by_code["HIV_SCREEN"], by_code["PT"]], minor=False)
+        check_family_tests([by_code["CBC"], by_code["HIV_SCREEN"], by_code["PT"]], minor=False, self_order=True)
     assert (e.value.status_code, e.value.code, e.value.field) == (422, "TEST_NEEDS_A_DOCTOR", "tests")
     assert "HIV_SCREEN" in e.value.message and "PT" in e.value.message and "CBC" not in e.value.message
     with pytest.raises(ApiError) as e:
-        check_family_tests([by_code["URINE_PREG"], by_code["CBC"]], minor=True)
-    assert (e.value.status_code, e.value.code) == (422, "TEST_NOT_FOR_MINORS")
+        check_family_tests([by_code["URINE_PREG"], by_code["CBC"]], minor=True, self_order=False)
+    assert (e.value.status_code, e.value.code) == (422, "TEST_ONLY_FOR_SELF")
     assert "URINE_PREG" in e.value.message
-    check_family_tests([by_code["URINE_PREG"], by_code["CBC"]], minor=False)  # an adult may
-    check_family_tests([by_code["CBC"], by_code["LIPID"]], minor=True)
+    with pytest.raises(ApiError) as e:
+        check_family_tests([by_code["PSA"]], minor=False, self_order=False)       # an adult relative: not either
+    assert e.value.code == "TEST_ONLY_FOR_SELF"
+    check_family_tests([by_code["URINE_PREG"], by_code["CBC"]], minor=False, self_order=True)  # the holder may
+    check_family_tests([by_code["CBC"], by_code["LIPID"]], minor=True, self_order=False)
+    by_code["CBC"].family_rule = by_code["URINE_PREG"].family_rule.__class__("ADULTS_ONLY")     # the class still works
+    with pytest.raises(ApiError) as e:
+        check_family_tests([by_code["CBC"]], minor=True, self_order=False)
+    assert e.value.code == "TEST_NOT_FOR_MINORS"
 
 
 async def test_catalogue_output_shows_family_rule(client, make_member_key):
@@ -109,6 +118,6 @@ async def test_catalogue_output_shows_family_rule(client, make_member_key):
     lab = await make_member_key("LAB", "Lab – TEST ONLY")
     items = (await client.get("/api/v1/catalogue/tests", headers=H(lab))).json()["items"]
     rules = {t["code"]: t["family_rule"] for t in items}
-    assert rules["HIV_SCREEN"] == "NOT_ALLOWED" and rules["PSA"] == "ADULTS_ONLY" and rules["CBC"] == "ALLOWED"
+    assert rules["HIV_SCREEN"] == "NOT_ALLOWED" and rules["PSA"] == "SELF_ONLY" and rules["CBC"] == "ALLOWED"
     one = (await client.get("/api/v1/catalogue/tests/BHCG", headers=H(lab))).json()
-    assert one["family_rule"] == "ADULTS_ONLY"
+    assert one["family_rule"] == "SELF_ONLY"

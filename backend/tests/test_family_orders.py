@@ -118,7 +118,7 @@ def _refusals(f):
         ("clinic mode 1", family_body("PATIENT_CHOSE_IN_CLINIC", f.near), ACTOR, "MODE_NOT_FOR_THIS_SENDER",
          "lab_choice.mode"),
         ("hiv", family_body("ASK_PATIENT", tests=["HIV_SCREEN"]), ACTOR, "TEST_NEEDS_A_DOCTOR", "tests"),
-        ("minor preg", child_body(tests=["URINE_PREG"], sex="FEMALE"), ACTOR, "TEST_NOT_FOR_MINORS", "tests"),
+        ("minor preg", child_body(tests=["URINE_PREG"], sex="FEMALE"), ACTOR, "TEST_ONLY_FOR_SELF", "tests"),  # G-4
         ("minor self", family_body("ASK_PATIENT", age=8), ACTOR, "MINOR_NEEDS_GUARDIAN", "family.consent.basis"),
         ("adult guardian", family_body("ASK_PATIENT", relationship="CHILD", basis="PARENT_OR_GUARDIAN_OF_MINOR",
                                        age=30), ACTOR, "CONSENT_BASIS_MISMATCH", "family.consent.basis"),
@@ -203,7 +203,7 @@ async def test_minor_is_decided_on_india_date_at_the_birthday_boundary(client, m
     minor = family_body("ASK_PATIENT", tests=["URINE_PREG"], ref="bday-minor", birth_date=day_later,
                         relationship="CHILD", basis="PARENT_OR_GUARDIAN_OF_MINOR")
     r = await place_family(client, f.app, minor, expect=422)
-    assert r["detail"]["code"] == "TEST_NOT_FOR_MINORS"
+    assert r["detail"]["code"] == "TEST_ONLY_FOR_SELF"     # review round 1 (G-4); the hour-proof test: test_plan05_round1
     minor_ok = {**minor, "tests": ["CBC"]}
     o2 = await place_family(client, f.app, minor_ok)
     assert (await owner_conn.execute(text("SELECT patient_is_minor FROM orders WHERE id = :o"),

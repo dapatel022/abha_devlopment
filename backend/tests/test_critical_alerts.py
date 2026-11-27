@@ -238,7 +238,9 @@ async def test_a_family_order_gets_the_plain_message_with_the_labs_phone(client,
         await owner_conn.execute(text("UPDATE orders SET status = :s WHERE id = :o"), {"s": status, "o": order_id})
     await add_report(client, H(w.near), str(order_id), ["CBC"], critical=True)
     sent = await messages_to(phone)
-    assert [t for t, _b in sent][-2:] == ["CRITICAL_RESULT_PATIENT", "RESULT_READY"]   # and the result link itself
+    # Plan 05 review round 1 (G-5): the critical text itself carries the order's reference and its results link.
+    assert [t for t, _b in sent][-1:] == ["CRITICAL_RESULT_PATIENT"] and "RESULT_READY" not in [t for t, _b in sent]
+    assert "onp_" in sent[-1][1]
     sms = next(b for t, b in sent if t == "CRITICAL_RESULT_PATIENT")
     assert "needs a doctor's attention soon" in sms and "8040001234" in sms and "Near - TEST ONLY" in sms
     # Plan 05 (P5-13): a NO_DOCTOR alert — the lab is asked to phone the patient; nothing escalates to a clinic.

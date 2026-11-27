@@ -1,7 +1,9 @@
-"""Plan 05 task 7: ceilings per PHONE across all orders and senders (KNOWN-BUGS NB-017; rulings P5-18, P5-19; owner
-decision OD-4). Orders: at most ORDERS_PER_PHONE_PER_DAY in a rolling 24 hours (429, nothing created). Texts: ESSENTIAL
-patient texts are always sent and counted; ROUTINE ones above PATIENT_TEXTS_PER_PHONE_PER_DAY are HELD (no message, no
-new link) and summed up in ONE text the next morning (09:00 India time). Nothing a caller does resets a ceiling."""
+"""Plan 05 task 7: ceilings per PHONE (KNOWN-BUGS NB-017; rulings P5-18, P5-19; owner decision OD-4) — per (SENDER,
+phone) since review round 1 (ruling G-1; tests/test_plan05_round1.py). Orders (family apps only): at most
+ORDERS_PER_PHONE_PER_DAY from one app to one phone in a rolling 24 hours (429, nothing created). Texts: ESSENTIAL patient
+texts are always sent and counted; ROUTINE ones above PATIENT_TEXTS_PER_PHONE_PER_DAY (per sender) are HELD (no message,
+no new link) and summed up in ONE text per (sender, phone) the next morning (09:00 India time). Nothing a caller does
+resets a ceiling."""
 
 import asyncio
 import re
@@ -11,7 +13,7 @@ from pathlib import Path
 
 from sqlalchemy import text
 
-from tests.family_helpers import fam_headers, family_body, family_world, place_family
+from tests.family_helpers import fam_headers, family_body, family_world, move_holds_back, place_family
 from tests.orders_helpers import H, body, count, key_headers, latest_link, messages_to, place
 from tests.results_helpers import add_report
 from tests.test_order_timers import age, sweep
@@ -19,11 +21,11 @@ from tests.test_order_timers import age, sweep
 PHONE = "+919812300801"
 
 
-async def _texts_today(phone):
+async def _texts_today(phone, sender):
     from app.db import SessionLocal
     from app.messaging.ceiling import texts_today
     async with SessionLocal() as s:
-        return await texts_today(s, phone)
+        return await texts_today(s, phone, sender.member_id)
 
 
 async def _holds(owner_conn):
@@ -31,23 +33,23 @@ async def _holds(owner_conn):
         "SELECT held_on, held_count, summary_sent_at IS NOT NULL FROM phone_text_holds ORDER BY held_on"))).all()]
 
 
-async def test_orders_per_phone_ceiling_across_senders(client, make_member_key, owner_conn, monkeypatch):
+async def test_orders_per_phone_ceiling_per_family_app(client, make_member_key, owner_conn, monkeypatch):
+    """Review round 1 (G-1): the family app's own orders count; a clinic's orders neither count nor are refused."""
     from app.config import get_settings
     monkeypatch.setattr(get_settings(), "ORDERS_PER_PHONE_PER_DAY", 3)
     f = await family_world(client, make_member_key, owner_conn)
     await place(client, key_headers(f.clinic), body(f.doctor_id, phone=PHONE))
-    await place(client, key_headers(f.clinic), body(f.doctor_id, phone=PHONE))
-    await place_family(client, f.app, family_body("ASK_PATIENT", phone=PHONE))
+    for n in range(3):
+        await place_family(client, f.app, family_body("ASK_PATIENT", phone=PHONE, ref=f"m{n}"))
     before = tuple([await count(owner_conn, f"SELECT count(*) FROM {t}")
                     for t in ("orders", "patients", "outgoing_messages")])
-    r = await place(client, key_headers(f.clinic), body(f.doctor_id, phone=PHONE), expect=429)
-    assert r["detail"]["code"] == "TOO_MANY_ORDERS_FOR_PHONE"
-    r = await place_family(client, f.app, family_body("ASK_PATIENT", phone=PHONE, ref="m2"), expect=429)
+    r = await place_family(client, f.app, family_body("ASK_PATIENT", phone=PHONE, ref="m9"), expect=429)
     assert r["detail"]["code"] == "TOO_MANY_ORDERS_FOR_PHONE"
     after = tuple([await count(owner_conn, f"SELECT count(*) FROM {t}")
                    for t in ("orders", "patients", "outgoing_messages")])
     assert after == before
-    await place(client, key_headers(f.clinic), body(f.doctor_id, phone="+919812300802"))   # another phone: fine
+    await place(client, key_headers(f.clinic), body(f.doctor_id, phone=PHONE))          # a doctor's order: never refused
+    await place_family(client, f.app, family_body("ASK_PATIENT", phone="+919812300802", ref="m8"))   # another phone
 
 
 async def test_order_ceiling_holds_under_concurrency(client, make_member_key, owner_conn, monkeypatch):
@@ -56,8 +58,8 @@ async def test_order_ceiling_holds_under_concurrency(client, make_member_key, ow
     f = await family_world(client, make_member_key, owner_conn)
 
     async def one(n):
-        return await client.post("/api/v1/orders", json=body(f.doctor_id, phone=PHONE),
-                                 headers={**key_headers(f.clinic), "Idempotency-Key": f"ceiling-race-{n:04d}"})
+        return await client.post("/api/v1/orders", json=family_body("ASK_PATIENT", phone=PHONE, ref=f"race-{n}"),
+                                 headers={**fam_headers(f.app), "Idempotency-Key": f"ceiling-race-{n:04d}"})
     results = await asyncio.gather(*(one(n) for n in range(5)))
     codes = sorted(r.status_code for r in results)
     assert codes == [201, 201, 201, 429, 429], [r.text for r in results]
@@ -71,7 +73,7 @@ async def test_routine_texts_held_above_ceiling_essential_never(client, make_mem
     at_lab = (await place_family(client, f.app, family_body("CHOSEN_IN_APP", f.near, phone=PHONE, ref="m2")))["id"]
     for step in ("accept", "sample-collected"):
         assert (await client.post(f"/api/v1/lab/orders/{at_lab}/{step}", headers=H(f.near))).status_code == 200
-    assert await _texts_today(PHONE) == 1                       # the ORDER_LINK
+    assert await _texts_today(PHONE, f.app) == 1                # the ORDER_LINK
     monkeypatch.setattr(get_settings(), "PATIENT_TEXTS_PER_PHONE_PER_DAY", 1)
     await age(owner_conn, reminded, 25)
     assert (await sweep())["reminded"] == 1                     # the reminder is recorded (the app's flag) ...
@@ -90,9 +92,11 @@ async def test_routine_texts_held_above_ceiling_essential_never(client, make_mem
     templates = [t for t, _b in await messages_to(PHONE)]
     for essential in ("CRITICAL_RESULT_PATIENT", "RESULT_CORRECTED", "RESULT_WITHDRAWN"):
         assert essential in templates, (essential, templates)
-    assert templates.count("RESULT_READY") == 1                 # the completion; the critical's partial was held
-    assert await _texts_today(PHONE) == len(templates)
-    assert (await _holds(owner_conn))[0][1] == 2
+    # Review round 1 (G-5): the critical text carried the results link; the completion inside the merge window became
+    # the RESULT_UPDATED follow-up (E-5) — no separate RESULT_READY, nothing held.
+    assert templates.count("RESULT_READY") == 0
+    assert await _texts_today(PHONE, f.app) == len(templates)
+    assert (await _holds(owner_conn))[0][1] == 1                 # only the reminder (G-2: no results text held)
 
 
 async def test_held_routine_text_keeps_the_previous_link(client, make_member_key, owner_conn, monkeypatch):
@@ -126,7 +130,7 @@ async def test_one_summary_per_phone_per_day_under_concurrent_sweeps(client, mak
     await sweep()
     assert "PHONE_DAILY_SUMMARY" not in [t for t, _b in await messages_to(PHONE)]
     # Yesterday's (India date), before 09:00 India time: not yet.
-    await owner_conn.execute(text("UPDATE phone_text_holds SET held_on = held_on - 1"))
+    await move_holds_back(owner_conn)
     monkeypatch.setattr(get_settings(), "PHONE_SUMMARY_HOUR_IST", 24)
     await sweep()
     assert "PHONE_DAILY_SUMMARY" not in [t for t, _b in await messages_to(PHONE)]
@@ -140,8 +144,8 @@ async def test_one_summary_per_phone_per_day_under_concurrent_sweeps(client, mak
     sent = await asyncio.gather(run(), run())
     assert sorted(sent) == [0, 1]
     summaries = [b for t, b in await messages_to(PHONE) if t == "PHONE_DAILY_SUMMARY"]
-    assert summaries == ["You had more updates about your lab orders yesterday than we text in one day. Open the "
-                         "latest link we sent you, or ask your clinic or the app you ordered through."]
+    assert summaries == ["Since our last message you had more updates about your lab orders than we text in one day. "
+                         "Open the latest link we sent you for each order, or ask the app you ordered through."]
     assert (await _holds(owner_conn))[0][2] is True
     await sweep()
     assert len([1 for t, _b in await messages_to(PHONE) if t == "PHONE_DAILY_SUMMARY"]) == 1
@@ -150,7 +154,7 @@ async def test_one_summary_per_phone_per_day_under_concurrent_sweeps(client, mak
 async def test_nothing_resets_the_phone_ceiling(client, make_member_key, owner_conn):
     f = await family_world(client, make_member_key, owner_conn)
     first = (await place_family(client, f.app, family_body("ASK_PATIENT", phone=PHONE)))["id"]
-    seen = await _texts_today(PHONE)
+    seen = await _texts_today(PHONE, f.app)
     steps = [
         lambda: place_family(client, f.app, family_body("DECIDE_LATER", phone=PHONE, ref="m2")),
         lambda: client.post(f"/api/v1/orders/{first}/resend-link", headers=fam_headers(f.app)),
@@ -158,7 +162,7 @@ async def test_nothing_resets_the_phone_ceiling(client, make_member_key, owner_c
     ]
     for step in steps:
         await step()
-        now = await _texts_today(PHONE)
+        now = await _texts_today(PHONE, f.app)
         assert now > seen
         seen = now
 

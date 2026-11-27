@@ -1,7 +1,8 @@
 """Plan 05 task 6: a critical result on an order with no doctor (ruling P5-13, owner decision OD-3; design §4.2a).
 The patient is told at once to contact a doctor today (and to seek care if unwell); the app hears it; the lab is asked
-to phone the patient; nobody pages a doctor. Until the lab or the app records that the patient was contacted, the lab
-is reminded ONCE and the operator sees the order. Never "escalated" — no clinician was reached."""
+to phone the patient; nobody pages a doctor. Until the lab (or, since review round 1 G-6, the operator) records that the
+patient was contacted, the lab is reminded ONCE and the operator sees the order — the app's acknowledgement is "seen in
+the app" and closes nothing. Never "escalated" — no clinician was reached."""
 
 from sqlalchemy import text
 
@@ -82,7 +83,8 @@ async def test_no_doctor_critical_tells_patient_app_and_lab_at_once(client, make
     assert (await owner_conn.execute(text("SELECT attention FROM orders WHERE id = :o"), {"o": order_id})
             ).scalar_one() == "CRITICAL_RESULT"
     others = (await owner_conn.execute(text("SELECT template::text FROM outgoing_messages"))).scalars().all()
-    assert sorted(others) == sorted(["CRITICAL_RESULT_PATIENT", "CRITICAL_NO_DOCTOR_LAB", "RESULT_READY"])
+    # Review round 1 (G-5): the critical text carries this report's RESULT link — no second results text.
+    assert sorted(others) == sorted(["CRITICAL_RESULT_PATIENT", "CRITICAL_NO_DOCTOR_LAB"])
     view = (await client.get(f"/api/v1/lab/orders/{order_id}", headers=H(f.near))).json()
     assert view["critical_alert"]["no_doctor"] is True and view["critical_alert"]["acknowledged_at"] is None
 
@@ -104,16 +106,19 @@ async def test_lab_records_patient_contacted(client, make_member_key, owner_conn
     assert r.status_code == 409 and r.json()["detail"]["code"] == "ALREADY_ACKNOWLEDGED"
 
 
-async def test_app_acknowledges_naming_the_person(client, make_member_key, owner_conn):
+async def test_app_acknowledgement_is_seen_in_app_naming_the_person(client, make_member_key, owner_conn):
+    """Review round 1 (G-6): recorded with the person, closes nothing."""
     f = await _world(client, make_member_key, owner_conn)
     order_id, _report = await _critical(client, f)
     url = f"/api/v1/orders/{order_id}/critical-alerts/acknowledge"
     r = await client.post(url, headers=fam_headers(f.app, None))
     assert r.status_code == 422 and r.json()["detail"]["code"] == "ACTOR_REQUIRED"
     r = await client.post(url, headers=fam_headers(f.app))
-    assert r.status_code == 200 and r.json()["acknowledged"] == 1, r.text
+    assert r.status_code == 200 and r.json()["acknowledged"] == 0 and r.json()["recorded_as"] == "SEEN_IN_APP", r.text
     alert = await _alert(owner_conn, order_id)
-    assert (alert.acknowledged_role, alert.acknowledged_by) == ("APP_USER", "acct-holder-7")
+    assert (alert.acknowledged_role, alert.acknowledged_by) == (None, None)
+    assert (await owner_conn.execute(text("SELECT seen_in_app_by FROM critical_alerts WHERE order_id = :o"),
+                                     {"o": order_id})).scalar_one() == "acct-holder-7"
 
 
 async def test_no_doctor_alert_reminds_the_lab_once_then_operator(client, make_member_key, owner_conn):
@@ -201,4 +206,4 @@ async def test_critical_text_is_never_held_by_the_ceiling(client, make_member_ke
     from app.db import SessionLocal
     from app.messaging.ceiling import texts_today
     async with SessionLocal() as s:
-        assert await texts_today(s, FAMILY_PHONE) >= 1
+        assert await texts_today(s, FAMILY_PHONE, f.app.member_id) >= 1

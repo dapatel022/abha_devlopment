@@ -157,7 +157,7 @@ async def test_abha_evidence_check(client, make_member_key, owner_conn, db_sessi
     with pytest.raises(IntegrityError, match="ck_abha_agreements_evidence"):
         await db_session.execute(text(
             "INSERT INTO abha_agreements (order_id, decision, channel, api_key_id, declared_actor) "
-            "VALUES (:o, 'AGREED', 'PATIENT_LINK', :k, 'someone')"), {"o": order_id, "k": f.app.id})
+            "VALUES (:o, 'AGREED', 'ORDER_PHONE_LINK', :k, 'someone')"), {"o": order_id, "k": f.app.id})
     await db_session.rollback()
 
 
