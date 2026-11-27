@@ -43,10 +43,14 @@ def consent(basis: str = "SELF", *, version: str = "fam-consent-1", at: datetime
     return {"basis": basis, "recorded_at": at.isoformat(), "text_version": version}
 
 
-def family_body(mode: str = "CHOSEN_IN_APP", lab=None, *, account: str = "acct-0001", ref: str = "member-1",
+def family_body(mode: str = "CHOSEN_IN_APP", lab=None, *, account: str | None = None, ref: str = "member-1",
                 relationship: str = "SELF", basis: str = "SELF", phone: str = FAMILY_PHONE, tests=None,
                 age: int | None = 42, birth_date: str | None = None, sex: str = "FEMALE", name: str = "Asha Family",
                 **extra) -> dict:
+    """Review round 2 (H-2): an account has ONE SELF patient — by default each SELF patient reference gets its own
+    account (``acct-0001`` for the default ref ``member-1``); other relationships default to ``acct-0001``."""
+    if account is None:
+        account = "acct-0001" if relationship != "SELF" or ref == "member-1" else f"acct-{ref}"
     choice: dict = {"mode": mode}
     if lab is not None:
         choice["lab_id"] = str(getattr(lab, "member_id", lab))

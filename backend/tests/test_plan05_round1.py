@@ -578,12 +578,19 @@ async def test_held_text_history_cannot_be_rewritten_by_the_service_role(client,
                                       "('kf_rotated00000', 'ENCRYPTION') ON CONFLICT DO NOTHING"))   # round 2, sec M-1
         await db_session.execute(text("UPDATE phone_text_holds SET phone_encrypted = :e, enc_key_fp = 'kf_rotated00000'"),
                                  {"e": p.encrypted})
-        # Round 2 (data M-6): only the sweep's own failure path stamps a row unreadable (its transaction-local mark).
-        await db_session.execute(text("SELECT set_config('app.unreadable_hold', id::text, true) FROM phone_text_holds"))
-        await db_session.execute(text("UPDATE phone_text_holds SET unreadable_at = now()"))
+    # Round 2 (data M-6): only the sweep's own failure path stamps a row unreadable — a row whose summary has not gone
+    # out, with the transaction-local mark naming it.
+    fresh = (await owner_conn.execute(text(
+        "INSERT INTO phone_text_holds (sender_member_id, phone_digest, phone_encrypted, phone_mask, hmac_key_fp, "
+        "enc_key_fp, held_on) VALUES (:s, :d, :e, :m, :h, :f, current_date - 2) RETURNING id"),
+        {"s": f.app.member_id, "d": p.digest, "e": p.encrypted, "m": p.mask, "h": hf, "f": ef})).scalar_one()
+    async with db_session.begin_nested():
+        await db_session.execute(text("SELECT set_config('app.unreadable_hold', :i, true)"), {"i": str(fresh)})
+        await db_session.execute(text("UPDATE phone_text_holds SET unreadable_at = now() WHERE id = :i"), {"i": fresh})
     with pytest.raises(DBAPIError):
         async with db_session.begin_nested():
-            await db_session.execute(text("UPDATE phone_text_holds SET unreadable_at = NULL"))
+            await db_session.execute(text("UPDATE phone_text_holds SET unreadable_at = NULL WHERE id = :i"),
+                                     {"i": fresh})
 
 
 # =========================================================================== G-8: an index for the ceiling count

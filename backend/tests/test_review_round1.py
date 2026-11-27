@@ -217,7 +217,9 @@ APP_ROLE_ALLOWLIST = {
     "idempotency_keys": {"SELECT", "INSERT", "UPDATE"},  # retention job will run as the owner (NB-004)
     "doctors": {"SELECT", "INSERT", "UPDATE"},
     "member_evidence": {"SELECT", "INSERT"},  # evidence is a record: never changed or removed
-    "outgoing_messages": {"SELECT", "INSERT", "UPDATE"},
+    # Plan 05 review round 2 (H-5): column UPDATE only — delivery, redaction, key rotation (trigger); never DELETE.
+    "outgoing_messages": {"SELECT", "INSERT"},
+    "key_fingerprints": {"SELECT"},                # round 2 (security M-1): the OWNER registers key fingerprints
     "users": {"SELECT", "INSERT", "UPDATE"},
     "memberships": {"SELECT", "INSERT", "UPDATE"},
     "otp_challenges": {"SELECT", "INSERT", "UPDATE"},

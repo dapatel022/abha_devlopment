@@ -301,7 +301,8 @@ async def test_family_shape_check(client, make_member_key, owner_conn):
             "'acct-1', 'SELF', false, 'SELF', now(), 'v1' FROM orders WHERE id = :o"), {"o": clinic_order["id"]})
     with pytest.raises(IntegrityError, match="ck_patients_scope_source"):
         await owner_conn.execute(text("INSERT INTO patients (owner_member_id, clinic_member_id, family_account_ref, "
-                                      "full_name, age_years, sex) VALUES (:a, :c, 'acct-x', 'Both', 40, 'MALE')"),
+                                      "full_name, age_years, sex, family_relationship) VALUES (:a, :c, 'acct-x', "
+                                      "'Both', 40, 'MALE', 'SELF')"),
                                  {"a": f.app.member_id, "c": f.clinic.member_id})
 
 

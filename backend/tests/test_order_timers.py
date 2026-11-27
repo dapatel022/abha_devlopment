@@ -97,8 +97,14 @@ async def test_secret_bodies_are_redacted_after_the_retention_time(client, make_
     await place(client, key_headers(w.clinic), body(w.doctor_id, phone=phone))
     await messages_to(phone)
     assert (await sweep())["redacted"] == 0
-    await owner_conn.execute(text("UPDATE outgoing_messages SET created_at = now() - interval '25 hours' "
-                                  "WHERE id = (SELECT id FROM outgoing_messages ORDER BY created_at LIMIT 1)"))
+    # Plan 05 review round 2 (H-5): a sent text keeps its creation time for good — the owner pauses the legal-change
+    # trigger for this one statement only (like move_holds_back / move_alert_clock).
+    await owner_conn.execute(text("ALTER TABLE outgoing_messages DISABLE TRIGGER trg_outgoing_messages_legal"))
+    try:
+        await owner_conn.execute(text("UPDATE outgoing_messages SET created_at = now() - interval '25 hours' "
+                                      "WHERE id = (SELECT id FROM outgoing_messages ORDER BY created_at LIMIT 1)"))
+    finally:
+        await owner_conn.execute(text("ALTER TABLE outgoing_messages ENABLE TRIGGER trg_outgoing_messages_legal"))
     assert (await sweep())["redacted"] == 1
     bodies = await messages_to(phone)
     assert "onp_" not in bodies[0][1] and "redacted" in bodies[0][1]

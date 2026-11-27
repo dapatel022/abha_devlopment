@@ -124,6 +124,13 @@ async def test_two_clinics_behind_one_ehr_never_hold_each_others_routine_texts(c
     assert len(reminders) == 1, reminders                         # B's went, A's was held
     holds = (await owner_conn.execute(text("SELECT sender_member_id, clinic_member_id FROM phone_text_holds"))).all()
     assert [tuple(h) for h in holds] == [(ehr.member_id, w.clinic.member_id)], holds
+    # B's budget fills too (link, reminder, a second link): B's next routine text is held on B's OWN row, never added to
+    # A's — one summary per clinic, each in its clinic's name.
+    b_two = (await place(client, ehr_h, {**body(doctor_b, phone=VICTIM), "clinic_id": str(clinic_b.member_id)}))["id"]
+    await age(owner_conn, b_two, 25)
+    await sweep()
+    holds = (await owner_conn.execute(text("SELECT clinic_member_id, held_count FROM phone_text_holds"))).all()
+    assert sorted(map(tuple, holds), key=str) == sorted([(w.clinic.member_id, 1), (clinic_b.member_id, 1)], key=str), holds
 
 
 # =========================================================================== H-2: SELF_ONLY cannot be escaped
@@ -134,7 +141,8 @@ async def test_a_patient_ref_keeps_the_relationship_of_its_first_order(client, m
     from tests.catalogue_helpers import price
     f = await family_world(client, make_member_key, owner_conn)
     await price(client, f.near, "BHCG", 40_000)
-    daughter = dict(relationship="CHILD", basis="ADULT_PATIENT_AGREED", ref="daughter", age=24, phone=VICTIM)
+    daughter = dict(relationship="CHILD", basis="ADULT_PATIENT_AGREED", ref="daughter", age=24, phone=VICTIM,
+                    account="acct-parent")
     await place_family(client, f.app, family_body("CHOSEN_IN_APP", f.near, **daughter))
     flipped = {**daughter, "relationship": "SELF", "basis": "SELF"}
     r = await place_family(client, f.app, family_body("CHOSEN_IN_APP", f.near, tests=["BHCG"], **flipped), expect=422)
@@ -146,10 +154,11 @@ async def test_a_patient_ref_keeps_the_relationship_of_its_first_order(client, m
 async def test_an_account_has_at_most_one_self_patient(client, make_member_key, owner_conn):
     """Security I-2 (H-2): one SELF per (app, account); another account of the same app has its own."""
     f = await family_world(client, make_member_key, owner_conn)
-    await place_family(client, f.app, family_body("ASK_PATIENT", ref="me", phone=VICTIM))
-    r = await place_family(client, f.app, family_body("ASK_PATIENT", ref="someone-else", phone=VICTIM), expect=422)
+    acct = dict(account="acct-0001", phone=VICTIM)
+    await place_family(client, f.app, family_body("ASK_PATIENT", ref="me", **acct))
+    r = await place_family(client, f.app, family_body("ASK_PATIENT", ref="someone-else", **acct), expect=422)
     assert r["detail"]["code"] == "SELF_ALREADY_RECORDED", r
-    await place_family(client, f.app, family_body("ASK_PATIENT", ref="me", phone=VICTIM))           # the same ref: ok
+    await place_family(client, f.app, family_body("ASK_PATIENT", ref="me", **acct))                # the same ref: ok
     await place_family(client, f.app, family_body("ASK_PATIENT", ref="me", account="acct-0002", phone=VICTIM))
 
 
@@ -158,7 +167,8 @@ async def test_two_new_self_patients_at_once_give_one_201_and_one_422_never_500(
     f = await family_world(client, make_member_key, owner_conn)
 
     async def one(ref, n):
-        r = await client.post("/api/v1/orders", json=family_body("ASK_PATIENT", ref=ref, phone=VICTIM),
+        r = await client.post("/api/v1/orders", json=family_body("ASK_PATIENT", ref=ref, phone=VICTIM,
+                                                                 account="acct-0001"),
                               headers={**fam_headers(f.app), "Idempotency-Key": f"self-race-{n:04d}"})
         return r.status_code, (r.json().get("detail") or {}).get("code") if r.status_code != 201 else None
     got = sorted(await asyncio.gather(one("me-a", 1), one("me-b", 2)), key=lambda x: x[0])
@@ -314,6 +324,7 @@ async def test_lab_and_result_texts_are_never_refused_or_counted_by_the_app_budg
     r = await client.post("/api/v1/patient/order/choose", json={"lab_id": str(f.near.member_id)}, headers=patient)
     assert r.status_code == 200, r.text
     await _decline(client, f.near, order_id)
+    patient = await open_order(client, VICTIM)          # the decline texted a NEW link (older sessions end)
     r = await client.post("/api/v1/patient/order/choose", json={"lab_id": str(f.mid.member_id)}, headers=patient)
     assert r.status_code == 200, r.text
     await _lab(client, f.mid, order_id, "accept", "sample-collected")
@@ -779,6 +790,16 @@ async def test_a_backlog_never_texts_one_sender_and_phone_two_summaries_in_a_day
     _set(monkeypatch, PHONE_SUMMARY_HOUR_IST=0)
     for _ in range(3):
         await sweep()
+    assert await count(owner_conn, "SELECT count(*) FROM phone_text_holds WHERE summary_sent_at IS NULL") == 0
+    assert [t for t, _b in await messages_to("+919812378301")].count("PHONE_DAILY_SUMMARY") == 1
+    # A row of the same (sender, phone) that reaches a LATER sweep on the same India day (a late commit, a concurrent
+    # sweep) is stamped, not texted again — whatever the batch size.
+    p = contacts.protect_phone("+919812378301")
+    await owner_conn.execute(text(
+        "INSERT INTO phone_text_holds (sender_member_id, phone_digest, phone_encrypted, phone_mask, hmac_key_fp, "
+        "enc_key_fp, held_on) VALUES (:s, :d, :e, :m, :h, :f, current_date - 1)"),
+        {"s": f.app.member_id, "d": p.digest, "e": p.encrypted, "m": p.mask, "h": hf, "f": ef})
+    await sweep()
     assert await count(owner_conn, "SELECT count(*) FROM phone_text_holds WHERE summary_sent_at IS NULL") == 0
     assert [t for t, _b in await messages_to("+919812378301")].count("PHONE_DAILY_SUMMARY") == 1
 

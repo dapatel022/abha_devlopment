@@ -251,8 +251,9 @@ async def test_neutrality_property_related_rows(owner_conn):
         "INSERT INTO members (kind, legal_name, verification_status, app_kind) VALUES ('APP', 'Family App – TEST ONLY', "
         "'APPROVED', 'PHR') RETURNING id"))).scalar_one()
     family_patient = (await owner_conn.execute(text(
-        "INSERT INTO patients (owner_member_id, family_account_ref, sender_ref, full_name, age_years, sex) "
-        "VALUES (:a, 'acct-1', 'm1', 'Family Member', 40, 'FEMALE') RETURNING id"), {"a": app})).scalar_one()
+        "INSERT INTO patients (owner_member_id, family_account_ref, sender_ref, full_name, age_years, sex, "
+        "family_relationship) VALUES (:a, 'acct-1', 'm1', 'Family Member', 40, 'FEMALE', 'SELF') RETURNING id"),
+        {"a": app})).scalar_one()
     for lab_id in chosen[3:5]:
         for n in range(rng.randrange(20, 40)):
             order_id = (await owner_conn.execute(text(

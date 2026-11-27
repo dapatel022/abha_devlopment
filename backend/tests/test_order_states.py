@@ -138,8 +138,8 @@ async def test_doctor_required_for_clinic_orders_and_family_shape_allowed(owner_
         "INSERT INTO members (kind, legal_name, app_kind) VALUES ('APP', 'App – TEST ONLY', 'PHR') RETURNING id"))
     ).scalar_one()
     patient = (await owner_conn.execute(text(
-        "INSERT INTO patients (owner_member_id, family_account_ref, full_name, age_years, sex) "
-        "VALUES (:m, 'acct-1', 'Family Member', 9, 'MALE') RETURNING id"), {"m": app})).scalar_one()
+        "INSERT INTO patients (owner_member_id, family_account_ref, full_name, age_years, sex, family_relationship) "
+        "VALUES (:m, 'acct-1', 'Family Member', 9, 'MALE', 'CHILD') RETURNING id"), {"m": app})).scalar_one()
     insert = ("INSERT INTO orders (sender_member_id, sender_kind, clinic_member_id, doctor_id, patient_id, door, "
               "entered_by_actor_type, entered_by, urgency, phone_digest, phone_encrypted, phone_mask, hmac_key_fp, "
               "enc_key_fp, status, choice_mode, patient_name, patient_sex, patient_age_years, family_account_ref, "

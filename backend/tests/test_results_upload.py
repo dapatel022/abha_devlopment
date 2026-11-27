@@ -290,10 +290,10 @@ async def test_recollection_after_a_partial_report_keeps_the_results(client, mak
 
 
 async def test_rotation_rewraps_report_keys_and_files_still_open(client, make_member_key, owner_conn):
-    from tests.test_rotation import _cli, _new_keys
+    from tests.test_rotation import _cli, _new_keys, _register
     w, order_id = await at_sample(client, make_member_key, owner_conn)
     rep = await add_report(client, H(w.near), order_id, ["CBC", "HBA1C", "LIPID"])
-    keys = _new_keys()
+    keys = _register(_new_keys())        # plan 05 review round 2 (security M-1): the owner registers the new keys
     result = _cli("rotate-pii-keys", **keys)
     assert result.returncode == 0, result.stderr
     assert "report_files" in result.stdout

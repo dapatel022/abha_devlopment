@@ -212,8 +212,8 @@ async def test_a_family_order_gets_the_plain_message_with_the_labs_phone(client,
         "INSERT INTO members (kind, legal_name, verification_status, app_kind) VALUES ('APP', 'Family App – TEST ONLY', "
         "'APPROVED', 'PHR') RETURNING id"))).scalar_one()
     patient = (await owner_conn.execute(text(
-        "INSERT INTO patients (owner_member_id, family_account_ref, full_name, age_years, sex) "
-        "VALUES (:a, 'acct-1', 'Family Test', 9, 'MALE') RETURNING id"), {"a": app_id})).scalar_one()
+        "INSERT INTO patients (owner_member_id, family_account_ref, full_name, age_years, sex, family_relationship) "
+        "VALUES (:a, 'acct-1', 'Family Test', 9, 'MALE', 'CHILD') RETURNING id"), {"a": app_id})).scalar_one()
     order_phone = contacts.protect_phone(phone)
     order_id = (await owner_conn.execute(text(
         "INSERT INTO orders (sender_member_id, sender_kind, patient_id, door, entered_by_actor_type, entered_by, "
