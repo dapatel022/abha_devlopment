@@ -35,6 +35,15 @@ def _new_keys():
             "PII_ENCRYPTION_KEY": Fernet.generate_key().decode(), "PII_ENCRYPTION_KEY_PREVIOUS": s.PII_ENCRYPTION_KEY}
 
 
+def _register(keys: dict) -> dict:
+    """Review round 2 (security M-1): the target keys' fingerprints are registered by the OWNER role first (the database
+    accepts a rotated row only to a registered fingerprint). Returns ``keys`` for the rotation call."""
+    from tests.conftest import TEST_MIGRATION_DATABASE_URL
+    registered = _cli("register-key-fingerprints", **keys, MIGRATION_DATABASE_URL=TEST_MIGRATION_DATABASE_URL)
+    assert registered.returncode == 0, registered.stderr[-800:]
+    return keys
+
+
 def test_every_encrypted_column_is_covered():
     """A new table with a protected value must be added to the rotation, or this fails."""
     import app.models_registry  # noqa: F401
@@ -56,7 +65,7 @@ async def _seed(client, operator_key, member_key):
 
 async def test_rotation_converts_and_lookups_still_work(client, operator_key, member_key, owner_conn, monkeypatch):
     await _seed(client, operator_key, member_key)
-    keys = _new_keys()
+    keys = _register(_new_keys())
     before = _cli("rotate-pii-keys", "--verify", **keys)
     assert before.returncode == 1 and "still on an older key" in before.stdout
     rotated = _cli("rotate-pii-keys", **keys)
@@ -108,6 +117,6 @@ async def test_refuses_without_previous_key(client, operator_key, member_key):
 
 async def test_output_never_contains_values(client, operator_key, member_key):
     await _seed(client, operator_key, member_key)
-    result = _cli("rotate-pii-keys", **_new_keys())
+    result = _cli("rotate-pii-keys", **_register(_new_keys()))
     for secret in ("9000000101", "9000001001", "oni_"):
         assert secret not in result.stdout + result.stderr

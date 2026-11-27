@@ -296,11 +296,12 @@ async def test_the_app_cannot_move_an_order_the_phone_holder_chose_a_lab_for(cli
     r = await client.post(f"/api/v1/orders/{order_id}/lab-choice", json={"lab_id": str(f.near.member_id)},
                           headers=fam_headers(f.app))
     assert r.status_code == 409 and r.json()["detail"]["code"] == "PHONE_HOLDER_DECIDED", r.text
-    # Even after the lab declines, later choices go through the link (the cost the owner note states).
+    # Review round 2 (H-3): once the holder's lab declines, the holder's choice no longer exists — the app may propose
+    # a lab again (the holder is texted; test_plan05_round2.test_the_block_lifts_when_the_holders_lab_declines).
     await client.post(f"/api/v1/lab/orders/{order_id}/decline", json={"reason": "NO_CAPACITY"}, headers=H(f.mid))
     r = await client.post(f"/api/v1/orders/{order_id}/lab-choice", json={"lab_id": str(f.near.member_id)},
                           headers=fam_headers(f.app))
-    assert r.status_code == 409 and r.json()["detail"]["code"] == "PHONE_HOLDER_DECIDED"
+    assert r.status_code == 200, r.text
 
 
 async def test_the_app_cannot_move_an_order_the_phone_holder_redeemed_at_a_lab(client, make_member_key, owner_conn):
@@ -322,8 +323,9 @@ async def test_the_app_cannot_move_an_order_the_phone_holder_redeemed_at_a_lab(c
 
 async def test_an_app_lab_choice_on_an_adult_relatives_order_texts_the_orders_phone(client, make_member_key,
                                                                                    owner_conn):
-    """Spec I-2 probe P1b (G-3): the holder is told of the app's choice (and that the code no longer applies), with
-    the link to change it. SELF orders are not texted (the app's user IS the holder)."""
+    """Spec I-2 probe P1b (G-3): the holder is told of the app's choice with the link to change it (round 2, spec M-1:
+    the voided code is named — test_plan05_round2.test_the_holder_text_says_plainly_...). SELF orders are not texted
+    (the app's user IS the holder)."""
     f = await family_world(client, make_member_key, owner_conn)
     order_id = (await _adult_relative(client, f, "DECIDE_LATER"))["id"]
     r = await client.post(f"/api/v1/orders/{order_id}/lab-choice", json={"lab_id": str(f.near.member_id)},
@@ -439,21 +441,21 @@ async def test_the_operator_records_patient_contacted_with_a_reason(client, make
     url = f"/api/v1/admin/critical-alerts/{order_id}/patient-contacted"
     r = await client.post(url, json={}, headers=OP(operator_key))
     assert r.status_code == 422, r.text
-    r = await client.post(url, json={"reason": "OPERATOR_PHONED_PATIENT"}, headers={"X-API-Key": operator_key.raw})
+    r = await client.post(url, json={"reason": "OPERATOR_CONFIRMED_LAB_REACHED_PATIENT"}, headers={"X-API-Key": operator_key.raw})
     assert r.status_code == 400 and r.json()["detail"]["code"] == "ACTOR_REQUIRED"
-    r = await client.post(url, json={"reason": "OPERATOR_PHONED_PATIENT"}, headers=fam_headers(f.app))
+    r = await client.post(url, json={"reason": "OPERATOR_CONFIRMED_LAB_REACHED_PATIENT"}, headers=fam_headers(f.app))
     assert r.status_code == 403
-    r = await client.post(url, json={"reason": "OPERATOR_PHONED_PATIENT"}, headers=OP(operator_key))
+    r = await client.post(url, json={"reason": "OPERATOR_CONFIRMED_LAB_REACHED_PATIENT"}, headers=OP(operator_key))
     assert r.status_code == 200 and r.json()["acknowledged"] == 1, r.text
     alert = await _alert(owner_conn, order_id)
     assert (alert.acknowledged_role, alert.acknowledged_by) == ("OPERATOR", "ops:asha")
     audit = (await owner_conn.execute(text(
         "SELECT detail FROM audit_events WHERE action = 'critical.acknowledged' AND subject_id = :o"),
         {"o": order_id})).scalars().all()
-    assert audit == [{"order_id": order_id, "alert_count": 1, "role": "OPERATOR", "reason": "OPERATOR_PHONED_PATIENT"}]
+    assert audit == [{"order_id": order_id, "alert_count": 1, "role": "OPERATOR", "reason": "OPERATOR_CONFIRMED_LAB_REACHED_PATIENT"}]
     assert order_id not in [i["order_id"] for i in (await client.get("/api/v1/admin/critical-alerts",
                                                                      headers=OP(operator_key))).json()["items"]]
-    r = await client.post(url, json={"reason": "OPERATOR_PHONED_PATIENT"}, headers=OP(operator_key))
+    r = await client.post(url, json={"reason": "OPERATOR_CONFIRMED_LAB_REACHED_PATIENT"}, headers=OP(operator_key))
     assert r.status_code == 409 and r.json()["detail"]["code"] == "ALREADY_ACKNOWLEDGED"
 
 
@@ -462,7 +464,7 @@ async def test_the_operator_cannot_close_a_doctors_critical_alert(client, make_m
     w, order_id = await at_sample(client, make_member_key, owner_conn, phone=VICTIM)
     await add_report(client, H(w.near), order_id, ["CBC"], critical=True)
     r = await client.post(f"/api/v1/admin/critical-alerts/{order_id}/patient-contacted",
-                          json={"reason": "OPERATOR_PHONED_PATIENT"}, headers=OP(operator_key))
+                          json={"reason": "OPERATOR_CONFIRMED_LAB_REACHED_PATIENT"}, headers=OP(operator_key))
     assert r.status_code == 409 and r.json()["detail"]["code"] == "NO_OPEN_CRITICAL_ALERT", r.text
 
 
@@ -572,8 +574,12 @@ async def test_held_text_history_cannot_be_rewritten_by_the_service_role(client,
     # Legal: the count grows; a rotation rewrites the protected phone WITH new fingerprints; the unreadable stamp once.
     async with db_session.begin_nested():
         await db_session.execute(text("UPDATE phone_text_holds SET held_count = held_count + 1"))
-        await db_session.execute(text("UPDATE phone_text_holds SET phone_encrypted = :e, enc_key_fp = 'rotated000000'"),
+        await owner_conn.execute(text("INSERT INTO key_fingerprints (fingerprint, key_kind) VALUES "
+                                      "('kf_rotated00000', 'ENCRYPTION') ON CONFLICT DO NOTHING"))   # round 2, sec M-1
+        await db_session.execute(text("UPDATE phone_text_holds SET phone_encrypted = :e, enc_key_fp = 'kf_rotated00000'"),
                                  {"e": p.encrypted})
+        # Round 2 (data M-6): only the sweep's own failure path stamps a row unreadable (its transaction-local mark).
+        await db_session.execute(text("SELECT set_config('app.unreadable_hold', id::text, true) FROM phone_text_holds"))
         await db_session.execute(text("UPDATE phone_text_holds SET unreadable_at = now()"))
     with pytest.raises(DBAPIError):
         async with db_session.begin_nested():
@@ -838,8 +844,9 @@ def test_every_patient_template_needs_a_sender_in_the_database_check():
 
 
 async def test_the_0043_downgrade_refuses_plainly_when_family_orders_exist(client, make_member_key, owner_conn):
-    """Data M-7: going below 0043 with a family order says so in plain words (it used to fail half-way on a CHECK);
-    nothing is left half-done, and the database goes back up to head."""
+    """Data M-7 (round 1) / data M-3 (round 2): going below 0043 with a family order says so in plain words — BEFORE the
+    first downgrade step runs, so nothing is lost on the way (round 2: 0048..0044 had already been undone, the senders
+    of patient texts lost), and no later migration's trigger is silently rebuilt in the middle of the session."""
     import os
     import subprocess
     import sys
@@ -848,7 +855,10 @@ async def test_the_0043_downgrade_refuses_plainly_when_family_orders_exist(clien
     from app.db import dispose_engines
     from tests.conftest import TEST_MIGRATION_DATABASE_URL
     f = await family_world(client, make_member_key, owner_conn)
-    await place_family(client, f.app, family_body("CHOSEN_IN_APP", f.near, phone=VICTIM))
+    await place_family(client, f.app, family_body("ASK_PATIENT", phone=VICTIM))
+    senders = "SELECT count(*) FROM outgoing_messages WHERE sender_member_id IS NOT NULL"
+    trigger_fn = "SELECT oid FROM pg_proc WHERE proname = 'outgoing_messages_patient_sender'"
+    before = (await count(owner_conn, senders), await count(owner_conn, trigger_fn))
     await dispose_engines()
     env = {**os.environ, "MIGRATION_DATABASE_URL": TEST_MIGRATION_DATABASE_URL}
     run = lambda *a: subprocess.run([sys.executable, "-m", "alembic", *a],  # noqa: E731
@@ -858,11 +868,14 @@ async def test_the_0043_downgrade_refuses_plainly_when_family_orders_exist(clien
         down = run("downgrade", "0042_family_catalogue")
         assert down.returncode != 0
         assert "family orders" in down.stderr and "Reset the dev volume" in down.stderr, down.stderr[-1500:]
+        current = run("current")
+        assert "(head)" in current.stdout, current.stdout     # not one step was undone
     finally:
         up = run("upgrade", "head")
         await dispose_engines()
     assert up.returncode == 0, up.stderr[-1500:]
     assert await count(owner_conn, "SELECT count(*) FROM orders WHERE clinic_member_id IS NULL") == 1
+    assert (await count(owner_conn, senders), await count(owner_conn, trigger_fn)) == before
 
 
 async def _legacy_patient_text(owner_conn) -> object:
