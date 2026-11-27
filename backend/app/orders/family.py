@@ -137,14 +137,7 @@ async def check_consent_time(db: AsyncSession, body: OrderCreate) -> None:
 
 
 def app_display(app: Member | None) -> str:
-    """The app's name as patients read it in a text, or a plain fallback when the name is not safe to text."""
+    """The app's name as patients read it in a text, or a plain fallback when the name is not safe to text — the SAME
+    rule as lab, clinic and doctor names (``templates.safe_name``; review round 2, security M-3: no 7+ digit run)."""
     from app.messaging import templates
-    from app.orders.service import refuse_identifiers_in_text
-    name = templates._safe(app.legal_name if app is not None else None)
-    if name is None:
-        return FALLBACK_APP_NAME
-    try:
-        refuse_identifiers_in_text(name, "name")   # stricter than the name rule: no phone in a text, ever
-    except ApiError:
-        return FALLBACK_APP_NAME
-    return name
+    return templates.safe_name(app.legal_name if app is not None else None) or FALLBACK_APP_NAME

@@ -424,12 +424,14 @@ async def _recheck_family_tests(db: AsyncSession, order: Order, test_ids: list[u
 
 async def message_patient(db: AsyncSession, order: Order, template: MessageTemplate, *, lab: Member | None = None,
                           why: str = "declined", complete: bool = True, by_clinic: bool = False,
-                          some_not_done: bool = False, critical: bool = False) -> bool:
+                          some_not_done: bool = False, critical: bool = False, code_voided: bool = False) -> bool:
     """A fixed text to the order's phone; templates that carry a link get a NEW link (older links are revoked).
     Round 2 (O-3): while the sender cannot send, "choose another lab" becomes the plain "contact your clinic".
     Plan 04B: RESULT_READY / RESULT_CORRECTED carry a RESULT link (``complete``: every test reported).
     Review round 1: every text names the order's SENDER (G-1: whose budget it uses); ``critical`` — the report carries
-    a critical value (never routine, G-2). Returns False when nothing was sent (merged, throttled or held)."""
+    a critical value (never routine, G-2). Review round 2: the text also names the order's CLINIC (H-1: an EHR app's
+    budget is per clinic); ``code_voided`` — the app's choice voided a "decide later" code (spec M-1: the holder is told).
+    Returns False when nothing was sent (merged, throttled or held)."""
     from app.orders.models import LinkPurpose
     from app.orders.patients import issue_link
     if template in (MessageTemplate.RESULT_READY, MessageTemplate.RESULT_CORRECTED, MessageTemplate.RESULT_OVERDUE,
@@ -468,7 +470,7 @@ async def message_patient(db: AsyncSession, order: Order, template: MessageTempl
                     if template == MessageTemplate.RESULT_READY else templates.result_corrected(lab_text, url))
         await queue_message(db, template=template, channel=Channel.SMS,
                             destination=crypto.decrypt(order.phone_encrypted), body=text,
-                            sender_member_id=order.sender_member_id)
+                            sender_member_id=order.sender_member_id, clinic_member_id=order.clinic_member_id)
         return True
     paused_why = None
     if template == MessageTemplate.ORDER_CHOOSE_AGAIN and not await sender_can_send(db, order):
@@ -485,7 +487,7 @@ async def message_patient(db: AsyncSession, order: Order, template: MessageTempl
         text = (templates.order_link_suggested(doctor, lab_text, url) if lab is not None
                 else templates.order_link_choose(orderer, url))
     elif template == MessageTemplate.ORDER_SENT:
-        text = templates.order_sent(orderer, lab_text, url)
+        text = templates.order_sent(orderer, lab_text, url, code_voided=code_voided)
     elif template == MessageTemplate.ORDER_REMINDER:
         text = templates.order_reminder(url)
     elif template == MessageTemplate.ORDER_CHOOSE_AGAIN:
@@ -510,7 +512,7 @@ async def message_patient(db: AsyncSession, order: Order, template: MessageTempl
     else:
         raise ValueError(f"not an order template: {template}")
     await queue_message(db, template=template, channel=Channel.SMS, destination=crypto.decrypt(order.phone_encrypted),
-                        body=text, sender_member_id=order.sender_member_id)
+                        body=text, sender_member_id=order.sender_member_id, clinic_member_id=order.clinic_member_id)
     return True
 
 
@@ -604,11 +606,13 @@ def _fill_patient(patient: Patient, data: PatientIn) -> None:
 
 
 async def _patient_for(db: AsyncSession, owner_id: uuid.UUID, clinic_id: uuid.UUID | None, data: PatientIn,
-                       account_ref: str | None = None) -> Patient:
+                       account_ref: str | None = None, relationship: Relationship | None = None) -> Patient:
     """The sender's own record, found by ITS reference only (never by phone or name — design §7.5), and per clinic:
     an EHR's "MRN-77" at clinic A and at clinic B are two people (round 1, C1). Plan 05 (P5-6): a family app's record
     is per (app, account, ref) — the same scope column the order's foreign key checks. An ABHA number that differs from
-    the one already on the record is refused (409 ABHA_MISMATCH): the reference points at someone else."""
+    the one already on the record is refused (409 ABHA_MISMATCH): the reference points at someone else.
+    Review round 2 (H-2): a family patient keeps the relationship of its first order (422 RELATIONSHIP_CHANGED), and an
+    account has at most one SELF patient (422 SELF_ALREADY_RECORDED) — the database enforces both too."""
     from app.orders.models import patient_scope_of
     from app.security.identifiers import looks_like_identifier
     if data.ref is not None and looks_like_identifier(data.ref, allow_generated=False):
@@ -623,6 +627,10 @@ async def _patient_for(db: AsyncSession, owner_id: uuid.UUID, clinic_id: uuid.UU
             Patient.owner_member_id == owner_id, Patient.patient_scope == patient_scope_of(clinic_id, account_ref),
             Patient.sender_ref == data.ref).with_for_update())).scalar_one_or_none()
         if existing is not None:
+            if account_ref is not None and existing.family_relationship != relationship:
+                raise ApiError(422, "RELATIONSHIP_CHANGED", "This family member was first ordered for with another "
+                               "relationship; use a new patient reference (the operator can correct a mistake)",
+                               "family.relationship")
             if (digits is not None and existing.abha_digest is not None
                     and existing.abha_digest not in crypto.lookup_digests(digits, purpose="abha")):
                 raise ApiError(409, "ABHA_MISMATCH", "This patient reference already has a different ABHA number; "
@@ -630,18 +638,31 @@ async def _patient_for(db: AsyncSession, owner_id: uuid.UUID, clinic_id: uuid.UU
             _fill_patient(existing, data)
             await db.flush()
             return existing
+    family = account_ref is not None and clinic_id is None
+    if family and relationship == Relationship.SELF and (await db.execute(select(Patient.id).where(
+            Patient.owner_member_id == owner_id, Patient.family_account_ref == account_ref,
+            Patient.family_relationship == Relationship.SELF).limit(1))).first() is not None:
+        raise _self_already_recorded()
     patient = Patient(owner_member_id=owner_id, clinic_member_id=clinic_id, sender_ref=data.ref,
-                      family_account_ref=account_ref if clinic_id is None else None)
+                      family_account_ref=account_ref if family else None,
+                      family_relationship=relationship if family else None)
     _fill_patient(patient, data)
     try:
         async with db.begin_nested():
             db.add(patient)
             await db.flush()
-    except IntegrityError:  # the same reference created concurrently (DONT-DO #27): use that record
+    except IntegrityError as exc:  # the same reference created concurrently (DONT-DO #27): use that record
+        if "uq_patients_one_self" in str(exc.orig):     # H-2: another SELF of this account won the race
+            raise _self_already_recorded() from None
         if data.ref is None:
             raise
-        return await _patient_for(db, owner_id, clinic_id, data, account_ref)
+        return await _patient_for(db, owner_id, clinic_id, data, account_ref, relationship)
     return patient
+
+
+def _self_already_recorded() -> ApiError:
+    return ApiError(422, "SELF_ALREADY_RECORDED", "This account already has a patient recorded as the account holder "
+                    "(SELF); order for them with that patient reference", "family.relationship")
 
 
 def _snapshot(order: Order, data: PatientIn) -> None:
@@ -776,11 +797,16 @@ async def create_order(db: AsyncSession, caller: Any, body: OrderCreate) -> Orde
     if ctx.family:
         # P5-18 / review round 1 (G-1): family-app orders only, per (this app, phone) — one sender never blocks another,
         # and a doctor's order is never refused by it. Before anything is written.
-        from app.messaging.ceiling import check_order_ceiling
+        from app.messaging.ceiling import check_app_text_budget, check_order_ceiling
         await check_order_ceiling(db, phone, sender.id)
+        # Review round 2 (H-4): the texts this creation sends (a link, a code, or "sent to" for an adult relative) — refused
+        # at the app's daily text budget for this phone, before anything is written.
+        texts = 0 if choice.mode == "CHOSEN_IN_APP" and body.family.consent.basis not in ADULT_RELATIVE_BASES else 1
+        await check_app_text_budget(db, phone, sender.id, texts)
     family = body.family if ctx.family else None
     patient = await _patient_for(db, sender.id, ctx.clinic_id, body.patient,
-                                 family.account_ref if family is not None else None)
+                                 family.account_ref if family is not None else None,
+                                 family.relationship if family is not None else None)
     protected = contacts.protect_phone(phone)
     hf, ef = contacts.current_fingerprints()
     actor = member_actor(caller)
@@ -871,7 +897,7 @@ async def issue_code(db: AsyncSession, order: Order, actor: OrderActor) -> str:
     await queue_message(db, template=MessageTemplate.ORDER_CODE, channel=Channel.SMS,
                         destination=crypto.decrypt(order.phone_encrypted),
                         body=templates.order_code(shown, templates.india_date(until)),
-                        sender_member_id=order.sender_member_id)
+                        sender_member_id=order.sender_member_id, clinic_member_id=order.clinic_member_id)
     return shown
 
 
@@ -917,7 +943,8 @@ async def _held(db: AsyncSession, order: Order, template: MessageTemplate, *, co
     from app.messaging import ceiling
     if ceiling.text_class(template, complete=complete, why=why) != ceiling.TextClass.ROUTINE:
         return False
-    return not await ceiling.allow_routine(db, crypto.decrypt(order.phone_encrypted), order.sender_member_id)
+    return not await ceiling.allow_routine(db, crypto.decrypt(order.phone_encrypted), order.sender_member_id,
+                                           order.clinic_member_id)
 
 
 async def _merge_result_text(db: AsyncSession, order: Order) -> bool:
@@ -992,9 +1019,11 @@ async def resend_link(db: AsyncSession, caller: Any, order: Order, purpose: str 
     if issued >= get_settings().ORDER_LINKS_PER_ORDER_PER_DAY:
         raise ApiError(429, "TOO_MANY_LINKS", "Too many links sent for this order today. Try again tomorrow.", None)
     # Round 3: and per PHONE across all its orders. Review round 1 (G-1): per (this SENDER, phone) — another sender's
-    # links (a family app typing this phone) never use up this sender's resends.
+    # links (a family app typing this phone) never use up this sender's resends. Review round 2 (H-1): per CLINIC too —
+    # two clinics behind one EHR app never use up each other's.
     to_phone = (await db.execute(select(func.count()).select_from(PatientLink).join(Order, Order.id == PatientLink.order_id)
                                  .where(Order.sender_member_id == order.sender_member_id,
+                                        Order.clinic_member_id.is_not_distinct_from(order.clinic_member_id),
                                         Order.phone_digest.in_(contacts.phone_digests(crypto.decrypt(
                                             order.phone_encrypted))),
                                         _counts_for_resend(),
@@ -1002,6 +1031,10 @@ async def resend_link(db: AsyncSession, caller: Any, order: Order, purpose: str 
                 ).scalar_one()
     if to_phone >= get_settings().PATIENT_LINKS_PER_PHONE_PER_DAY:
         raise ApiError(429, "TOO_MANY_LINKS", "Too many links sent to this phone today. Try again tomorrow.", None)
+    if order.family_account_ref is not None and wanted != LinkPurpose.RESULT:
+        # Review round 2 (H-4): a family app's resend is its own action — refused at its text budget, before any link.
+        from app.messaging.ceiling import check_app_text_budget
+        await check_app_text_budget(db, crypto.decrypt(order.phone_encrypted), order.sender_member_id, 1)
     if wanted == LinkPurpose.RESULT:
         await message_patient(db, order, MessageTemplate.RESULT_READY, lab=await db.get(Member, order.lab_member_id),
                               complete=order.status == OrderStatus.COMPLETED, by_clinic=True)
@@ -1034,27 +1067,75 @@ async def choose_lab_for_family(db: AsyncSession, caller: Any, order_id: uuid.UU
     if order.status not in PATIENT_MAY_CHOOSE:
         raise ApiError(409, "ORDER_STATE_CONFLICT", f"An order that is {order.status.value} cannot change its lab",
                        None)
-    # Review round 1 (G-3), under the order lock (DONT-DO #61): on an adult relative's order, a lab the holder of the
-    # order's phone chose or redeemed (link + OTP, code + OTP) is theirs — the app does not override it, ever after.
-    if adult_relative(order) and (await db.execute(select(OrderSend.id).where(
-            OrderSend.order_id == order.id, OrderSend.evidence.in_(PHONE_HOLDER_EVIDENCE)).limit(1))).first():
-        raise ApiError(409, "PHONE_HOLDER_DECIDED", "The person holding this order's phone chose the lab through the "
-                       "order's link; only they can change it, through that link", None)
-    # Review round 1 (security M-5): at most APP_LAB_CHANGES_PER_ORDER moves by the app per order.
-    moves = (await db.execute(select(func.count()).select_from(OrderEvent).where(
-        OrderEvent.order_id == order.id, OrderEvent.kind == EventKind.STATUS_CHANGED,
-        OrderEvent.to_status == OrderStatus.SENT, OrderEvent.from_status.is_not(None),
-        OrderEvent.actor_member_id == caller.member_id))).scalar_one()
-    if moves >= APP_LAB_CHANGES_PER_ORDER:
-        raise ApiError(409, "TOO_MANY_LAB_CHANGES", f"The lab of this order was changed {moves} times; the patient can "
-                       "still choose through the order's link", None)
+    # Review round 1 (G-3) / round 2 (H-3), under the order lock (DONT-DO #61): on an adult relative's order, the lab the
+    # holder of the order's phone chose or redeemed (link + OTP, code + OTP) is theirs while the order is there.
+    if await phone_holder_decided(db, order):
+        raise _phone_holder_decided()
+    # Review round 1 (security M-5) / round 2 (H-7): at most APP_LAB_CHANGES_PER_ORDER real MOVES by the app — away from
+    # a lab the app had chosen. A first choice (after DECIDE_LATER / ASK_PATIENT), a choice after a decline, release or
+    # no response, or a move away from the holder's own lab is not one of them.
+    current = None
+    if order.status == OrderStatus.SENT and order.current_send_id is not None:
+        current = (await db.execute(select(OrderSend.evidence).where(OrderSend.id == order.current_send_id))
+                   ).scalar_one_or_none()
+    if current == ChoiceEvidence.APP_RECORDED_PATIENT_CHOICE:      # this choice MOVES the order off the app's own lab
+        moves = await app_moves(db, order.id, caller.member_id)
+        if moves >= APP_LAB_CHANGES_PER_ORDER:
+            raise ApiError(409, "TOO_MANY_LAB_CHANGES", f"This order was already moved {moves} times away from a lab "
+                           "chosen in the app; the person holding the order's phone can still choose through the "
+                           "order's link (ask for a new one with resend-link)", None)
+    if adult_relative(order):     # H-4: the holder is texted — the app's own action, refused at its text budget
+        from app.messaging.ceiling import check_app_text_budget
+        await check_app_text_budget(db, crypto.decrypt(order.phone_encrypted), order.sender_member_id, 1)
+    had_code = order.code_digest is not None
     actor = member_actor(caller)
     await send_to_lab(db, order, lab, Choice(
         mode=ChoiceMode.ASK_PATIENT, chosen_by=ChosenBy.PATIENT, evidence=ChoiceEvidence.APP_RECORDED_PATIENT_CHOICE,
         evidence_actor_type=caller.actor_type, evidence_actor=actor_handle(caller)), actor=actor)
-    if adult_relative(order):
-        await message_patient(db, order, MessageTemplate.ORDER_SENT, lab=lab)     # G-3: the holder is told
+    if adult_relative(order):     # G-3: the holder is told (spec M-1: and that a code it held no longer works)
+        await message_patient(db, order, MessageTemplate.ORDER_SENT, lab=lab, code_voided=had_code)
     return order
+
+
+async def app_moves(db: AsyncSession, order_id: uuid.UUID, app_id: uuid.UUID) -> int:
+    """H-7: how often the app moved this order AWAY from a lab the app had chosen (the leave event of each move names
+    the send it ended; only sends recorded in the app count, only moves by the app itself)."""
+    return (await db.execute(select(func.count()).select_from(OrderEvent).join(
+        OrderSend, OrderSend.id == OrderEvent.send_id).where(
+        OrderEvent.order_id == order_id, OrderEvent.kind == EventKind.STATUS_CHANGED,
+        OrderEvent.reason == EventReason.PATIENT_CHANGED_LAB, OrderEvent.actor_member_id == app_id,
+        OrderSend.evidence == ChoiceEvidence.APP_RECORDED_PATIENT_CHOICE))).scalar_one()
+
+
+async def phone_holder_decided(db: AsyncSession, order: Order) -> bool:
+    """Review round 2 (H-3): on an adult relative's order, the order is at the lab the holder of the order's phone chose
+    through the link or redeemed with the code — its CURRENT send carries that evidence. When that lab declines,
+    releases or does not respond, the holder's choice no longer exists (no current send) and the block lifts. Call with
+    the order row locked (DONT-DO #61)."""
+    if not adult_relative(order) or order.current_send_id is None:
+        return False
+    evidence = (await db.execute(select(OrderSend.evidence).where(OrderSend.id == order.current_send_id))
+                ).scalar_one_or_none()
+    return evidence in PHONE_HOLDER_EVIDENCE
+
+
+def _phone_holder_decided() -> ApiError:
+    return ApiError(409, "PHONE_HOLDER_DECIDED", "The person holding this order's phone chose this lab through the "
+                    "order's link; only they can change or cancel it, through that link (or the lab, by declining)",
+                    None)
+
+
+async def require_app_may_cancel(db: AsyncSession, caller: Any, order: Order) -> None:
+    """Review round 2, for a FAMILY app's cancel (the order row locked): H-3 — not while the order is at the lab the holder
+    of an adult relative's phone chose (409 PHONE_HOLDER_DECIDED); H-4 — the "cancelled" text is the app's own action,
+    refused at its text budget (429) before anything changes."""
+    if order.family_account_ref is None or caller.member_kind != MemberKind.APP:
+        return
+    if await phone_holder_decided(db, order):
+        raise _phone_holder_decided()
+    if order.status in CANCELLABLE:
+        from app.messaging.ceiling import check_app_text_budget
+        await check_app_text_budget(db, crypto.decrypt(order.phone_encrypted), order.sender_member_id, 1)
 
 
 # =========================================================================== reading

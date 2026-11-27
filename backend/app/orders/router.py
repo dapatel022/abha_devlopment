@@ -68,6 +68,7 @@ async def cancel_order(order_id: uuid.UUID, body: CancelIn, caller: MemberCaller
     service.require_family_actor(caller, order, "cancelled the order")
     await service.lock_parties(db, order)
     order = await service.lock_order(db, order.id)
+    await service.require_app_may_cancel(db, caller, order)      # review round 2 (H-3, H-4), under the order lock
     await service.cancel(db, order, actor=service.member_actor(caller), reason=body.reason, by_patient=False)
     await service.record_view(db, caller, order)  # the answer carries the patient's details: a read (round 2)
     return await service.order_out(db, order)

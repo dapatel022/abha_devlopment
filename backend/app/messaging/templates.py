@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+import re
 import unicodedata
 from dataclasses import dataclass
 
@@ -43,17 +44,27 @@ def _safe(name: str | None) -> str | None:
     return text
 
 
+#: Review round 2 (security M-3): a run of digit groups joined by spaces, dashes or dots ("1800 123 4567").
+_DIGIT_RUN = re.compile(r"[0-9]+(?:[ .\-]+[0-9]+)*")
+#: A name never carries this many digits in one run: a phone number of any kind (mobile, landline, toll-free 1800/1860).
+NAME_MAX_RUN_DIGITS = 6
+
+
 def safe_name(name: str | None) -> str | None:
     """A member's name for a text: plan 02's name rule AND the order-text identifier check (review round 1, security
-    M-2, NB-021, DONT-DO #60) — "Call 98765 43210 Labs" passed the name rule alone. None when not safe to text."""
+    M-2, NB-021, DONT-DO #60) — "Call 98765 43210 Labs" passed the name rule alone — AND (review round 2, security M-3)
+    no run of 7 or more digits, however grouped by spaces, dashes or dots (toll-free "1800 123 4567", a landline). None
+    when not safe to text."""
     from app.errors import ApiError
-    from app.orders.service import refuse_identifiers_in_text
+    from app.orders.service import _normalise_digits, refuse_identifiers_in_text
     text = _safe(name)
     if text is None:
         return None
     try:
         refuse_identifiers_in_text(text, "name")
     except ApiError:
+        return None
+    if any(sum(ch.isdigit() for ch in run) > NAME_MAX_RUN_DIGITS for run in _DIGIT_RUN.findall(_normalise_digits(text))):
         return None
     return text
 
@@ -97,10 +108,13 @@ def order_link_suggested(doctor: str, lab: str, url: str) -> str:
             f"another lab: {url}")
 
 
-def order_sent(o: Orderer, lab: str, url: str) -> str:
+def order_sent(o: Orderer, lab: str, url: str, *, code_voided: bool = False) -> str:
     if o.app is not None:
-        # Review round 1 (G-3): the holder of the order's phone may change the lab through this link.
-        return f"Your lab order through {o.app} was sent to {lab}. To see it, choose another lab or cancel it: {url}"
+        # Review round 1 (G-3): the holder of the order's phone may change the lab through this link. Round 2 (spec
+        # M-1): plain words for what happened and what to do, and a code it held no longer works.
+        voided = " Any code sent earlier for this order no longer works." if code_voided else ""
+        return (f"Your lab order through {o.app} was sent to {lab}.{voided} Open this link to see it, choose another "
+                f"lab or cancel it: {url}")
     return f"Your lab tests ordered by {ordered_by(o)} were sent to {lab}. To see or cancel the order: {url}"
 
 
@@ -263,22 +277,37 @@ def critical_escalation(lab: str, minutes: int, url: str, *, at_once: bool = Fal
             f"minutes. Please open the dashboard now: {url}")
 
 
-def critical_patient(lab: str, lab_phone: str | None, ref: str, url: str) -> str:
+def critical_patient(lab: str, lab_phone: str | None, ref: str, url: str, *, corrected: bool = False,
+                     complete: bool = False, some_not_done: bool = False) -> str:
     """Design §4.2a, family orders (no doctor): the lab's plain message, with the lab's phone number. Review round 1
     (G-5): the order's short reference (a family sharing one phone can tell which order) and its RESULT link — no name,
-    relationship, test or value."""
+    relationship, test or value. Review round 2 (H-6): it is that report's results text, so it says what kind of report
+    it is in the words the normal texts use — corrected; all ready (some tests could not be done); or some ready, the
+    rest will follow."""
     call = f" You can call {lab} on {lab_phone}." if lab_phone else ""
-    return (f"One result from {lab} on lab order {ref} needs a doctor's attention soon. Please contact a doctor today. "
-            f"See it here: {url}{call} If you feel unwell, seek care now.")
+    if corrected:
+        lead = f"{lab} has corrected a lab report on lab order {ref}, and one result needs a doctor's attention soon."
+    else:
+        lead = f"One result from {lab} on lab order {ref} needs a doctor's attention soon."
+    if complete:
+        state = " All your lab results on this order are ready." + (
+            " Some tests could not be done; the page says which." if some_not_done else "")
+    else:
+        state = " Some of your lab results on this order are ready; the rest will follow."
+    see = "See the corrected report here" if corrected else "See it here"
+    return f"{lead} Please contact a doctor today.{state} {see}: {url}{call} If you feel unwell, seek care now."
 
 
 def phone_daily_summary(*, family: bool) -> str:
     """Plan 05 (P5-19), review round 1 (G-1/G-2, spec M-1): ONE morning text per (sender, phone) — no link (it may
-    cover several orders; each order's latest link opens it, and the first results link of an order is never held),
-    no order, no lab; "since our last message" (it may cover several days); the app or the clinic, never both."""
-    ask = "the app you ordered through" if family else "your clinic"
-    return ("Since our last message you had more updates about your lab orders than we text in one day. Open the "
-            f"latest link we sent you for each order, or ask {ask}.")
+    cover several orders), no order, no lab; "since our last message" (it may cover several days); the app or the
+    clinic, never both. Review round 2 (H-8): no "open the latest link" promise — that link may have expired (30 days
+    for results, 8 days for a choice) or never existed (an app-chosen order); it says who sends a new one."""
+    if family:
+        return ("Since our last message you had more updates about your lab orders than we text in one day. To see "
+                "them, open the app you ordered through, or ask it to send you a new link.")
+    return ("Since our last message you had more updates about your lab orders than we text in one day. To see them, "
+            "ask your clinic to send you a new link.")
 
 
 def critical_no_doctor_lab(app: str) -> str:

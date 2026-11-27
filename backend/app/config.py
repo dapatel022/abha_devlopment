@@ -154,11 +154,17 @@ class Settings(BaseSettings):
     ORDER_LINKS_PER_ORDER_PER_DAY: int = 5
     #: Round 3: patient-link texts to one phone per 24 hours across ALL its orders (the resend route refuses past it).
     PATIENT_LINKS_PER_PHONE_PER_DAY: int = 10
-    #: Plan 05 (P5-18, OD-4): orders to one phone in a rolling 24 hours, across ALL senders (429 above it).
+    #: Plan 05 (P5-18, OD-4; review round 1, G-1): orders from ONE family app to one phone in a rolling 24 hours (429
+    #: above it). Doctor orders are never refused by it.
     ORDERS_PER_PHONE_PER_DAY: int = 10
-    #: Plan 05 (P5-19, OD-4, NB-017): ROUTINE patient texts to one phone in a rolling 24 hours; above it they are
-    #: held and summed up in one text the next morning. ESSENTIAL texts are always sent (and counted).
+    #: Plan 05 (P5-19, OD-4, NB-017; G-1/H-1): once one sender (per clinic for an EHR) queued this many patient texts to
+    #: a phone in a rolling 24 hours, its ROUTINE ones are held and summed up in one text the next morning. ESSENTIAL
+    #: texts are always sent (and counted).
     PATIENT_TEXTS_PER_PHONE_PER_DAY: int = 10
+    #: Review round 2 (H-4): texts a FAMILY APP's own actions cause to one phone in a rolling 24 hours (order link,
+    #: code, "sent to", cancelled — never lab, timer or result texts). An action that would exceed it gets 429
+    #: TOO_MANY_TEXTS_FOR_PHONE before anything is stored or sent.
+    APP_TEXTS_PER_PHONE_PER_DAY: int = 20
     #: Plan 05: the hour (India time, 0–24) from which the morning summary of yesterday's held texts goes out.
     PHONE_SUMMARY_HOUR_IST: int = 9
     #: Round 2: a receiver answering 4xx (other than 408/429) is refused for good after this many attempts.
