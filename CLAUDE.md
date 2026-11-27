@@ -104,7 +104,7 @@ doctor and the patient, and — if the patient agrees — into the patient's ABH
   SMS delivery; uploads over a slow network; MinIO with TLS or a KMS; production hosting/proxy; ABDM publishing (plan
   06); family orders end to end (plan 05); the web pages; the per-phone text ceiling (not built, NB-017). Before plan 05
   read the 04B section of `plan-01-carry-forward.md` and KNOWN-BUGS NB-004/NB-014/NB-015/NB-017/NB-018.
-- **2026-11-27: Plan 05 (family-ordered tests) BUILT, AWAITING REVIEW** — plan
+- **2026-11-27: Plan 05 (family-ordered tests) BUILT — round-1 fixes done, awaiting round 2** — plan
   `docs/superpowers/plans/2026-11-27-plan-05-family-orders.md` (rulings P5-1..P5-23; builder rulings in the ledger
   `.superpowers/sdd/2026-11-27-plan-05-family-orders/progress.md`). An approved family (PHR) app orders through the same
   public door with no doctor and no clinic: family block (account, relationship, consent basis/time/wording version),
@@ -133,6 +133,23 @@ doctor and the patient, and — if the patient agrees — into the patient's ABH
   (R-04: the owner's step); the lawyer's test list (OD-1) and consent wording (OD-2); ABHA verification (plan 06); the
   web pages; production proxy rate limits per app key. **Before plan 06/07/WEB read** the plan-05 section of
   `plan-01-carry-forward.md` and KNOWN-BUGS NB-021.
+  **Review round 1 (3 reviewers: 1 Critical, 15 Important, 19 Minor) — all fixed test-first** under the coordinator's
+  rulings G-1..G-12 (`.superpowers/sdd/2026-11-27-plan-05-family-orders/fix-r1.md`; builder rulings in the ledger; every
+  behaviour change with its cost in the owner note §13, owner questions §14): ceilings per (sender, phone) — one sender
+  never blocks another, a doctor's order is never refused (the Critical); an order's first results link and a critical
+  partial result are never held; an answer through the link is "the holder of the order's phone" (`ORDER_PHONE_LINK`,
+  409 `PHONE_HOLDER_DECIDED` on adult relatives' orders, the holder texted on app lab choices); pregnancy tests and PSA
+  SELF_ONLY (seed v4); the critical text carries the order's `short_ref` and its results link; a no-doctor critical
+  alert closes only by the lab or the operator (new audited operator route; the app's acknowledgement is "seen in the
+  app"); `phone_text_holds` guarded by a trigger; the ceiling index; one bad hold row never stops the summaries; an
+  hour-proof birthday test; and every Minor. Migrations 0047–0048 (0048 fixes a bug the live check found: a NOT VALID
+  check also blocked redacting older texts — DONT-DO #65). **Tested:** RED against the old code (47 of 52 new tests
+  failed; the 5 that passed were missing-test findings, each proven by a killed mutation), GREEN, the G-11 UTC-date
+  sabotage caught at 16:32 UTC; two full runs at the final code, 1358 passed both, host and MinIO clocks equal at start
+  and end; ruff clean; live `family-check.sh` (23 steps) + results 28 + orders 25 + catalogue 16 + members-join 26 +
+  foundation 14 PASSED on fresh API + worker (dev database at 0048), 0 ERROR lines. **NOT tested:** the morning summary
+  in a live worker; a real SMS provider (NB-023: an undelivered critical text still counts as reached); proxy and per-app
+  rate limits (NB-022); the lawyer's answer to Q-R1 (an adult relative's own phone); the web pages.
 - **No ABDM sandbox access yet** — the owner's company applies for it. Steps that need ABDM wait for it.
 - Copying from `../online-clinic/abha-identity-service` and `pharmacy-network-service` is now allowed **as the
   approved design lists** (read only there; copy, never link).

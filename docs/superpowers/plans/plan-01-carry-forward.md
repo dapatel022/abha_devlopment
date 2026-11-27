@@ -461,3 +461,31 @@ Ledger: `.superpowers/sdd/2026-11-27-plan-05-family-orders/progress.md`.
 - A FAILED lab reminder (no-doctor critical) counts as the one reminder; count only QUEUED.
 - Lab-facing ORDER_CLOSED / TOO_MANY_CHANGES messages say "the clinic" on family orders.
 - `ck_abha_agreements_evidence`: a PATIENT_LINK row may still carry `api_key_id` alone — tighten to "only its own".
+
+### Added by plan 05 review round 1 (2026-11-27; rulings G-1..G-12 — built, round-1 fixes done, awaiting round 2)
+The deferred minors above are all fixed (summary wording + family wording check, one bad hold row skipped, the
+`phone_text_holds` trigger, the ceiling index, the hour-proof birthday test, the lab-facing wording) except
+`ck_abha_agreements_evidence` (an `ORDER_PHONE_LINK` row may still carry `api_key_id` alone — tighten later). "A FAILED
+lab reminder counts as the one reminder" was wrong (data M-5: a FAILED reminder IS retried hourly); the real gap is a
+QUEUED text never delivered (NB-023). Owner note §13/§14.
+
+#### Web plan inherits (round 1)
+- Operator: "Patient contacted" for a NO_DOCTOR alert (`POST /api/v1/admin/critical-alerts/{order_id}/patient-contacted`
+  with a reason code; G-6) and `cancelled-order-status` (orders cancelled before any lab acted, per sender and phone
+  digest; G-1) belong on the operator dashboard; the list's `since` is the alert's raise time.
+- Family-app developer docs: `PHONE_HOLDER_DECIDED` (409, ABHA answer or lab choice on an adult relative's order after
+  the holder of the order's phone acted through the link), `TOO_MANY_LAB_CHANGES` (3 app moves per order),
+  `TEST_ONLY_FOR_SELF`, `RELATIONSHIP_NOT_POSSIBLE`, the consent-time window (30 days, not before birth), `X-Actor-Id`
+  on cancel and resend too, the acknowledgement's `recorded_as: SEEN_IN_APP`, `short_ref` on orders (show it: the
+  critical text names it), webhook `order.reminder_held`, the per-(app, phone) order limit.
+- Patient page: `short_ref`; the consent basis in plain words (owner note §12 (a)).
+
+#### Plan 06 (ABDM) inherits (round 1)
+- `ORDER_PHONE_LINK` means "the holder of the order's phone answered" — never treat it as the patient's own consent. Only
+  the OTP to the ABHA's own mobile can show that the patient decided (G-3, security Q2).
+
+#### Hosting / before real use (round 1)
+- Proxy rate limits per app key AND an alert on many cancelled orders per (sender, phone) (NB-022): per-sender ceilings
+  still let each abusive app text a stranger up to the limit.
+- The owner/lawyer question Q-R1 (an adult relative's order on the relative's own phone) before real family orders.
+- A new secret setting must be added to `config.SECRET_SETTINGS` (masked repr; the test checks the named ones).

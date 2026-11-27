@@ -161,30 +161,56 @@ wait). That wait and the dispatcher waits in `test_webhooks.py` are now bounded 
 test has a hard limit (`tests/conftest.py` `_hang_guard`, standard-library faulthandler, `TEST_HANG_SECONDS`
 default 300): a hang prints every stack and ends the run instead of stalling it.
 
-## NB-017 — CLOSED 2026-11-27 by plan 05 (built, awaiting review)
-Per-phone ceilings now exist: `ORDERS_PER_PHONE_PER_DAY` (10, all senders, 429) and `PATIENT_TEXTS_PER_PHONE_PER_DAY`
-(10 routine texts; essential ones always go; held ones summed up in one morning text at 09:00 India time). The owner
-still confirms the values (OD-4, `docs/superpowers/specs/2026-11-27-amendments-family.md`).
+## NB-017 — CLOSED 2026-11-27 by plan 05 (built, round-1 fixes done, awaiting round 2)
+Per-phone ceilings exist — per (SENDER, phone) since review round 1 (ruling G-1, DONT-DO #62):
+`ORDERS_PER_PHONE_PER_DAY` (10 orders from one family app to one phone; a doctor's order is never refused; 429) and
+`PATIENT_TEXTS_PER_PHONE_PER_DAY` (once one sender sent 10 texts of any kind to a phone, its routine ones are held and
+summed up in one morning text per sender at 09:00 India time; essential ones always go). The owner still confirms the
+values (OD-4, `docs/superpowers/specs/2026-11-27-amendments-family.md` §8).
 
 ## NB-021 — Plan 05 leftovers (2026-11-27)
-- **Settings print their secrets in a traceback.** A test that read a setting before it existed made pytest print the
-  whole `Settings` object, with the test database password, the PII keys and the test storage keys (local test values,
-  never committed). Any `repr(settings)` in a log would do the same in production. Fix later: `SecretStr` for the
-  secret settings (and a test that `repr(get_settings())` shows none of them).
-- **A member name can carry a phone number into a text.** `templates._safe` accepted "Call 98765 43210" (the plan-02
-  name rule checks one shape only). Family app names are now also checked with the order-text identifier rule
-  (`orders.family.app_display` → "your health app"); LAB and CLINIC names in texts still use `_safe` only. Members
-  type their own names at joining; low risk, fix by reusing the same check.
-- **Key rotation and a held-text row on the same day.** A hold written under the old HMAC key and a new hold for the
-  same phone on the same India day under the new key are two rows; rotating the old one onto the new digest would hit
-  `uq_phone_text_holds_phone_day`. Summaries still go once per phone (grouped by the decrypted phone). Rotate outside
-  busy hours; merge the rows in the rotation if it ever happens.
+- **Settings print their secrets in a traceback — FIXED in review round 1 (security M-3).** `Settings.__repr_args__`
+  masks the secret settings (`config.SECRET_SETTINGS`) and any password in a URL; values are unchanged.
+  `test_the_settings_repr_never_shows_a_secret`. A NEW secret setting must be added to `SECRET_SETTINGS`.
+- **A member name can carry a phone number into a text — FIXED in review round 1 (security M-2).** Lab, clinic and doctor
+  names in texts pass `templates.safe_name` (the plan-02 name rule AND the order-text identifier check), like app names.
+- **Key rotation and a held-text row on the same day — CORRECTED (data M-6): it cannot happen from one rotation.**
+  `allow_routine` updates today's row under EITHER digest (current or previous key) before inserting, so a second
+  same-day row under the new key is never created while the previous key is configured. It could only happen if the
+  previous key were removed before rotation reached `phone_text_holds`. (Rows are per (sender, phone, day) since G-1.)
 - **The order ceiling's 24-hour window uses `orders.created_at`, which the ORM stamps from the HOST clock** (the column
   has a database default, but the model's Python default wins). A Docker VM clock minutes behind the host (NB-020)
   shifts the window by those minutes. Harmless at a 24-hour scale; make `created_at` database-stamped if it matters.
 - **The morning summary in the live worker** is tested in the suite only (the live check cannot wait for 09:00 India
   time).
+- **Ledger correction (data M-5):** "a FAILED lab reminder counts as the one reminder (never retried)" was wrong — a
+  FAILED reminder is retried hourly (`_contacted` counts only QUEUED rows). See NB-023 for the real gap.
 - **Dev database leftovers from plan 05's live checks:** members "Family Check App/Lab A/Lab B – TEST ONLY" from five
   `family-check.sh` runs (three stopped early on script issues — global counts, list paging past 20 labs, an OTP read
   race — fixed in the script), their family orders and patients. Every key the runs created
   was revoked through the API (200, then 401; the operator keys last). Reset the dev volume before real data.
+
+## NB-022 — Per-sender ceilings still let each abusive app text a stranger (2026-11-27, plan 05 review round 1, G-1 cost)
+Ceilings are per (sender, phone) so that one sender can never block another (security C-1). The cost: a user of a family
+app who types a stranger's phone can still cause up to `PATIENT_TEXTS_PER_PHONE_PER_DAY` texts a day (and up to
+`ORDERS_PER_PHONE_PER_DAY` orders) from THAT app — and as much again from every other app that does the same. The
+operator sees it (`cancelled-order-status`: orders cancelled before any lab acted, per sender and phone digest) but
+nothing alerts. **Before real use:** a per-key rate limit for apps at the proxy, an operator alert on many cancelled
+orders per (sender, phone), and the owner/lawyer question Q-R1 (an adult relative's order on the relative's own phone).
+
+## NB-023 — A critical alert never learns that a QUEUED text was not delivered (2026-11-27, plan 05 review round 1, data M-5/M-6)
+Critical-alert contacts record QUEUED (the outbox row was written) or FAILED (queuing raised). A text that was queued
+but then never delivered by the SMS provider (rejected number, DLT block, provider outage) still counts as "the lab was
+texted" / "the doctor was texted": the NO_DOCTOR lab reminder is not repeated and a doctor alert is not re-escalated for
+it. Today only local capture exists, so nothing fails after queuing. **Before a real SMS provider:** delivery receipts
+(or the outbox's own FAILED events) must flow back to `critical_alert_contacts`, and an undelivered critical text must
+count as not reached (DONT-DO #48).
+
+## NB-024 — Older rows the round-1 checks do not cover (2026-11-27, plan 05 review round 1)
+Migration 0047 added two CHECKs as NOT VALID (enforced on new AND UPDATED rows): only the LAB or the OPERATOR closes a
+NO_DOCTOR alert (`ck_critical_alerts_role_kind` — every update of `critical_alerts` touches open alerts only, which pass
+it), and every patient order/result text names its sender. The second one broke the worker on the dev database (the
+redaction of pre-0047 patient texts failed every sweep, found by the live check): migration 0048 replaced it with a
+BEFORE INSERT trigger (`trg_outgoing_messages_patient_sender`) — only NEW patient texts must name their sender. Dev rows written before 0047 (patient texts without a sender; no-doctor alerts closed
+by an APP_USER during earlier live checks) stay as they were. Older unsent `phone_text_holds` rows (no sender is known)
+were stamped as summarised by the migration. Reset the dev volume before real data (as NB-021 already says).

@@ -265,7 +265,7 @@ of the generated SQL, before it shipped)
 - **Instead:** each action checks its OWN source state(s) before calling `transition`; the table says what is possible,
   the route says what this action means. Re-read every caller when a move is added.
 
-## 41. A safety valve that stops work for good, silently (2026-11-26, plan 04A review round 2)
+## 41. A safety valve that stops work for good, silently (2026-11-26, plan 04A review round 2; REPEATED plan 05 round 1)
 - **What:** round 1's "skip an order after 5 timer failures" stopped the failures — and also, for ever, that order's
   expiry, 30-day cap, no-response return and stall alert. Nobody was told; a later status change did not reset it.
 - **Instead:** a circuit breaker needs three parts: a way back (retry on a backoff, reset on the next real change),
@@ -348,13 +348,13 @@ of the generated SQL, before it shipped)
   caller-supplied text; test with a property test over many random ids, a pinned failing id, and a test that fails when
   a new prefix appears in the code.
 
-## 52. A notification cap that drops the most important message (2026-11-26, plan 04B review round 2)
+## 52. A notification cap that drops the most important message (2026-11-26, plan 04B review round 2; REPEATED plan 05 round 1)
 - **What:** the daily cap on automatic result texts skipped whatever text came after the limit — in practice the "all
   results ready" and "corrected report" texts after a lab's partial reports.
 - **Instead:** rank before capping: completion, correction and withdrawal notices are always sent; only the routine
   (partial) ones are throttled.
 
-## 53. A granted UPDATE column is a rewrite path (2026-11-26, plan 04B review round 2)
+## 53. A granted UPDATE column is a rewrite path (2026-11-26, plan 04B review round 2; REPEATED plan 05 round 1)
 - **What:** column grants stopped most silent changes, but the granted columns still let the service role rewrite who
   acknowledged a critical result, whom an escalation reached, or un-report a test without a correction.
 - **Instead:** for every granted column write the LEGAL transitions as a trigger (set once from NULL; only together
@@ -419,3 +419,49 @@ of the generated SQL, before it shipped)
 - **Instead:** a permission check that reads state must run under the same lock as the write it guards (here: after
   `lock_order`, inside `_record`), and should test the FACT that blocks ("any patient answer exists"), not an ordering
   ("the latest row is the patient's"). Prove it with a second session holding the lock and committing the blocking row.
+
+## 62. A per-recipient ceiling counted across every sender is a weapon (2026-11-27, plan 05 review round 1, security C-1)
+- **What:** the per-phone order and text ceilings (built as a DEFENCE against a dishonest app) counted every sender's
+  orders, links and texts together. Any family-app user could type a stranger's phone into 9 orders, cancel them, and
+  for 24 hours the stranger's own doctor got 429 on new orders and resends, and the stranger's routine texts were held.
+- **Instead:** count per (sender, recipient): one sender's actions never block, hold back or refuse another's; never
+  refuse a doctor's order with a limit aimed at apps; keep a cross-sender view only as an operator signal
+  (`cancelled-order-status`). Test it with TWO senders: A filling the budget leaves B and a clinic untouched.
+
+## 63. Evidence named for what you wish it proved (2026-11-27, plan 05 review round 1, security I-1 / spec M-5)
+- **What:** an answer through the order's link + OTP was stored as `PATIENT_LINK` and treated as "the patient decided",
+  but on a family order the link and OTP go to the order's phone — usually the account holder's. Plan 06 would have read
+  it as the patient's own ABHA consent; and choosing another consent basis skipped the rule entirely.
+- **Instead:** name evidence for what it proves (`ORDER_PHONE_LINK`: "the holder of the order's phone"), word texts and
+  errors the same way, and apply a protection to every case it is meant for (here both adult-relative bases), not to the
+  one the app may choose to avoid.
+
+## 64. A boundary test that only fails at some hours of the day (2026-11-27, plan 05 review round 1, spec I-7)
+- **What:** the 18th-birthday test used the database's current time; a regression using the UTC date instead of India's
+  date failed only between 18:30 and 24:00 UTC — merged during the Indian working day, it passed.
+- **Instead:** give the code one clock seam (`family._clock`) and test fixed moments on both sides of the boundary
+  (18:29:59 and 18:30:01 UTC) on every run; prove the sabotage is caught outside the risky hours.
+
+## Repeats found in plan 05 review round 1 (each fixed test-first; the lesson above it still stands)
+- **#52 repeated:** the per-phone text ceiling held the FIRST text carrying an order's results link (a critical partial
+  result on an app-chosen order left the patient told "contact a doctor today" with no way to see the value), and the
+  morning summary promised "the latest link" that did not exist. Rank by what the text carries (a first link is never
+  routine), and test the invariant "a visible report ⇒ a working results link was texted".
+- **#53 repeated:** `phone_text_holds` got six granted UPDATE columns and no transition trigger (counts lowered, the
+  summary stamp cleared → a second summary, a hold moved to another phone). Every new grant gets its trigger in the same
+  migration, with a probe per forbidden change as the service role.
+- **#41 repeated:** one undecryptable hold row raised inside the summary sweep's single transaction and stopped every
+  phone's morning summary, forever, with only an ERROR line. Per-row try/except, stamp and list the bad row, batch.
+- **#61 shape:** `lab_patient_contacted` checked "the order is at your lab" before the lock and not after — re-check after
+  `lock_order`.
+- **#60 follow-up:** lab, clinic and doctor names in texts now pass the same identifier check as app names
+  (`templates.safe_name`).
+
+## 65. A NOT VALID check to spare old rows (2026-11-27, plan 05 review round 1, found by the live check)
+- **What:** 0047 added "every patient text names its sender" as a CHECK ... NOT VALID, meant for new rows only. PostgreSQL
+  enforces a NOT VALID check on every UPDATE as well: the worker's redaction of each pre-0047 patient text (no sender)
+  failed every sweep on the dev database (95 ERROR lines in one live run), and a queued old text could not have been
+  delivered. The suite never saw it: it always starts from an empty database.
+- **Instead:** a rule for NEW rows only is a BEFORE INSERT trigger (0048). A NOT VALID check is right only when every
+  later update of an old row must also meet the rule. Run the live checks on the dev database (old rows) after a
+  migration and read the worker log for ERROR lines, not only the check's verdict.
