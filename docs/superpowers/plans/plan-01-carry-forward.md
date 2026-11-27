@@ -489,3 +489,24 @@ QUEUED text never delivered (NB-023). Owner note §13/§14.
   still let each abusive app text a stranger up to the limit.
 - The owner/lawyer question Q-R1 (an adult relative's order on the relative's own phone) before real family orders.
 - A new secret setting must be added to `config.SECRET_SETTINGS` (masked repr; the test checks the named ones).
+
+### Added by plan 05 review round 2 (2026-11-28; rulings H-1..H-9 — round-2 fixes done, awaiting round 3)
+- **Proxy (go-live):** a per-key rate limit for EVERY key kind — family apps, clinics and EHRs — plus an operator alert on
+  many orders or cancellations per (sender, phone). Measured today: one family app's own actions stop at 20 texts a day
+  to one phone (H-4); a clinic or EHR key has no per-phone limit (25 orders = 25 texts). NB-022, owner question Q-R9.
+- **Key rotation (security M-1, NB-025):** the procedure gains a step — the OWNER registers the new keys' fingerprints
+  (`python -m app.cli register-key-fingerprints`, `MIGRATION_DATABASE_URL`) before `rotate-pii-keys`; the deployment
+  runbook (when written) must say so. Rows stamped unreadable are skipped and reported.
+- **Web plan:** the morning summary no longer points at a link (H-8): the patient's own "send me a new link" (O-5) is
+  what makes a held text recoverable without the app or the clinic. The operator dashboard should show the critical
+  alert's `kind` and the H-9 reason list; an operator correction of a family member's relationship (Q-R6) needs a route,
+  a reason list and an audit row if the owner says yes.
+- **Any new budget or ceiling:** key it on the accountable party (DONT-DO #68 — per clinic behind an EHR), guard every
+  column it counts with an UPDATE trigger and exact grants (#53), and measure its worst case with a test before telling
+  the owner (#71).
+- **Any new family rule gated on a caller's claim:** freeze the claim on the subject at first use (#69, H-2).
+- **Bind ciphertext to its row (automated security review S-2, NB-025):** use the row identity (table + id) as AEAD
+  associated data for every protected value (phones, destinations, bodies), so a ciphertext copied to another row
+  cannot decrypt. Until then a compromised service role can redirect one held text or sent text that is still on the
+  OLD key during a rotation window (0050 freezes rows on the current key). Needs a key-format version and a re-encrypt
+  pass (the rotation command can do it).

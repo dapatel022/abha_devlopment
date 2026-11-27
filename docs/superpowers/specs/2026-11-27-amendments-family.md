@@ -1,14 +1,16 @@
 # Amendments to the lab-order design — family-ordered tests (plan 05)
 
-**Status: PROPOSED — for the owner to confirm.** Written 2026-11-27 after building plan 05; updated after review round 1
-(plan 05 is built, round-1 fixes done, awaiting round 2). Round 1's rulings G-1..G-12 are in §13, the questions for you
-in §14.
+**Status: PROPOSED — for the owner to confirm.** Written 2026-11-27 after building plan 05; updated after review rounds 1
+and 2 (plan 05 is built, round-2 fixes done, awaiting round 3). The rulings of round 1 (G-1..G-12) and round 2
+(H-1..H-9) are in §13 — the ones marked **[confirm]** need your answer — and the questions for you are in §14.
 
 > **THE SHORT VERSION (read this; the detail is below)**
 >
-> **You confirm five decisions (my recommendation in brackets; each is reversible):**
+> **You confirm five decisions (my recommendation in brackets; each is reversible)** — and then the rulings marked
+> **[confirm]** in §13 (G-1, G-3, G-4, G-6, H-2, H-3, H-4) and the questions in §14 (Q-R1..Q-R9), each answerable in one
+> line:
 > 1. **OD-1 Tests a family may order with no doctor** — every test except 15 that need a doctor (HIV, hepatitis B/C,
->    clotting/INR, malaria, dengue, typhoid, urine/stool culture, amylase, lipase, blood smear) and 3 sensitive ones
+>    clotting/INR, malaria, dengue, typhoid, urine culture, stool routine, amylase, lipase, blood smear) and 3 sensitive ones
 >    (two pregnancy tests, PSA) that the account holder may order only FOR THEMSELF, never for a relative (round 1,
 >    G-4). [Yes for TEST labs. No real family order before a lawyer agrees the list.]
 > 2. **OD-2 Consent wording** — the app records who agreed (self, parent of a child, an adult relative who agreed, a
@@ -17,31 +19,41 @@ in §14.
 > 3. **OD-3 Critical result with no doctor** — the patient is texted to contact a doctor today and to seek care if
 >    unwell; the lab is asked to phone the patient; nobody pages a doctor; the operator sees it if nobody records the
 >    call. [Yes; a clinician and the lawyer check the words.]
-> 4. **OD-4 Per-phone limits, counted per SENDER (round 1, G-1)** — one family app may send at most 10 orders a day to
->    one phone number; a doctor's order is never refused. Once one sender (an app or a clinic) has sent 10 texts of ANY
->    kind to a phone in 24 hours, its routine texts (reminders, partial results…) wait for one summary text from 09:00
->    India time; important texts always go. One sender's orders or texts never block another sender's. [Yes.]
+> 4. **OD-4 Per-phone limits, counted per SENDER (round 1, G-1; per clinic behind an EHR, round 2 H-1)** — one family
+>    app may send at most 10 orders a day to one phone number, and its own actions (orders, resends, lab choices,
+>    cancels) may cause at most **20 texts** a day to that phone: the action after that is refused (round 2, H-4); a
+>    doctor's order is never refused. Once one sender (an app, a clinic, or an EHR for one clinic) has sent 10 texts of
+>    ANY kind to a phone in 24 hours, its routine texts (reminders, partial results…) wait for one summary text from
+>    09:00 India time; important texts always go. One sender's orders or texts never block another sender's. [Yes.]
 > 5. **OD-5 A second family app** (not yours) is approved only with its consent text, a grievance contact and a
 >    data-processing agreement. [Yes, an operator checklist item.]
 >
-> **Round 1 changed what the app may do (§13):** what the person holding the order's phone does through the order's link
-> (answer the ABHA question, choose a lab, redeem the code at a lab) stands on an adult relative's order — the app
-> cannot override it; the app's "acknowledge" of a critical result no longer closes it (only the lab or the operator,
-> having reached the patient, can); pregnancy tests and PSA are for the account holder themself only.
+> **Rounds 1 and 2 changed what the app may do (§13):** on an adult relative's order, what the person holding the
+> order's phone does through the order's link stands: their ABHA answer for good; their choice of lab (by the link, or
+> by redeeming the code at a lab) while the order is at that lab — the app can neither move nor CANCEL it (409; the
+> holder can cancel through the link; the lab can decline or release; the operator can act). If that lab declines,
+> releases or does not respond, the holder's choice no longer exists: the app may propose a lab again, and the holder
+> is texted (round 2, H-3). The app's "acknowledge" of a critical result no longer closes it (only the lab or the
+> operator, having reached the patient, can); pregnancy tests and PSA are for the account holder themself only, and a
+> family member keeps the relationship of their first order — one "self" per account (round 2, H-2).
 >
 > **Texts (paid by the network):** a family order costs the same texts as a doctor's order, minus "your tests were sent"
 > when the app chose the lab for the account holder or a child (for an ADULT relative the order's phone IS told, round 1).
-> A critical result adds **up to 2 texts to the lab** (one at once, one reminder). Above 10 texts a day from one sender
-> to one phone, that phone gets **1 summary text per sender** the next morning instead of that sender's routine texts.
+> A critical result adds **up to 2 texts to the lab** (one at once, one reminder); a corrected critical report sends the
+> patient a "corrected" critical text (round 2, H-6). Above 10 texts a day from one sender to one phone, that phone gets
+> **1 summary text per sender** the next morning instead of that sender's routine texts. **Worst case a stranger can
+> receive from ONE family app's own actions: 20 texts a day** (measured, §8); from a clinic or EHR key: no per-phone
+> limit (a doctor is accountable) until the proxy limit exists.
 >
 > **What is billed:** nothing yet. When billing starts, the **lab** pays for a completed family order exactly as for a
 > doctor's order (once, to the first completing lab). The family app and the patient never pay the network.
 >
 > **Go-live blockers:** a healthcare lawyer on the test list (OD-1) and the consent wording (OD-2) — and on question
 > Q-R1 (must an adult relative's order use the relative's own phone?); ABHA verification (plan 06) before any family
-> "yes" is sent to ABHA; a per-key rate limit for apps at the proxy (round 1: per-sender ceilings still let each abusive
-> app text a stranger up to the limit, KNOWN-BUGS NB-022); plus the 04A/04B blockers still open (the patient's own "send
-> me a new link", O-5).
+> "yes" is sent to ABHA; a per-key rate limit at the proxy for EVERY key kind — apps, clinics and EHRs (each abusive
+> app can still cause 20 texts a day to a stranger, and a clinic or EHR key has no per-phone limit, KNOWN-BUGS NB-022)
+> with an operator alert on many orders to one phone; plus the 04A/04B blockers still open (the patient's own "send me
+> a new link", O-5).
 
 **Amends:** `2026-11-23-lab-order-network-design.md` §4.2 (family-ordered test), §4.2a (critical results, family
 orders), §7.5 (who the patient is) and §8.2 (ABHA agreement "in the family app"). Builds on the PROPOSED
@@ -98,17 +110,24 @@ too loose is a legal risk. Fixing it is a new seed file, no code change.
 - **Ask the patient:** the usual link text, naming the app ("Your lab order through <app> is ready…").
 - **Decide later:** a code is texted to the order's phone only; the app's answer says "sent to the order's phone" and
   never contains the code or any digits of the phone.
-- After a decline, a release or no response (or before the lab accepts), the app may choose again — at most 3 times
-  per order (round 1, security M-5); the link still works too. **Round 1 (G-3):** on an ADULT relative's order (basis
-  "adult patient agreed" or "lawful guardian"), once the person holding the order's phone chose a lab through the link or
-  redeemed the code at a lab, the app can no longer move that order (409 `PHONE_HOLDER_DECIDED`) — later changes go
-  through the link. When the app chooses or re-chooses a lab on such an order, the order's phone is texted ("Your lab
-  order through <app> was sent to <lab>. To see it, choose another lab or cancel it: <link>").
+- After a decline, a release or no response (or before the lab accepts), the app may choose again; it may MOVE one
+  order away from a lab it had chosen at most 3 times (round 1, security M-5; round 2, H-7: a first choice, a choice
+  after a decline, release or no response, and a move away from the holder's own lab do not count); the link still
+  works too. **Rounds 1–2 (G-3, H-3):** on an ADULT relative's order (basis "adult patient agreed" or "lawful
+  guardian"), while the order is at the lab the person holding the order's phone chose through the link or redeemed
+  the code at, the app can neither move it nor cancel it (409 `PHONE_HOLDER_DECIDED`) — the holder changes or cancels
+  it through the link, the lab may decline or release it, the operator may act. **When the block lifts:** when that
+  lab declines, releases or does not respond, the holder's choice no longer exists; the app may propose a lab again
+  (and, once it chose, cancel). When the app chooses or re-chooses a lab on such an order, the order's phone is texted
+  ("Your lab order through <app> was sent to <lab>. [Any code sent earlier for this order no longer works.] Open this
+  link to see it, choose another lab or cancel it: <link>" — round 2, spec M-1).
 - The app sees exactly the same neutral lab list as a clinic, with no doctor marks. Family orders are part of the
   neutrality test.
 **Cost if wrong:** the app cannot show the code on screen; the user reads the text. Round 1: a guardian who uses both
 the app and the link must make later changes through the link; an adult relative's phone gets one more text per app
-choice (counted against that app's own budget). **When it fails:** the order's phone is the account holder's own (§14,
+choice (counted against that app's own budget). Round 2: an app that placed an order by mistake cannot cancel it once
+the holder chose its lab — the holder or the lab must; on an account holder's own or a child's order the app and the
+link may change the lab back and forth without limit (the holder is the account holder or the parent). **When it fails:** the order's phone is the account holder's own (§14,
 Q-R1) — then the "holder" is the account holder and the rule protects nobody else.
 
 ## 5. Results for the app **[confirm — P5-12, P5-14]**
@@ -122,18 +141,26 @@ At once: (1) the order's phone is texted "One result from <lab> on lab order <re
 Please contact a doctor today. See it here: <link> You can call <lab> on <phone>. If you feel unwell, seek care now." —
 round 1 (G-5): `<ref>` is the order's short reference (the same one the app shows, e.g. `1A2B-3C4D`) so a family sharing
 one phone can tell which order it is; the link opens that order's results (no name, relationship, test or value); this
-text is never held and replaces the usual "your results are ready" text for that report; (2) the app gets the webhook;
+text is never held and replaces the usual "your results are ready" text for that report — so it also says what kind of
+report it is (round 2, H-6): "All your lab results on this order are ready." (and "Some tests could not be done; the
+page says which."), or "Some of your lab results on this order are ready; the rest will follow."; and a CORRECTED
+critical report says "<lab> has corrected a lab report on lab order <ref>, and one result needs a doctor's attention
+soon … See the corrected report here" (before round 2 a family got an identical second alarm and was never told the
+report had changed); (2) the app gets the webhook;
 (3) the lab is texted "please phone the patient now; your dashboard or lab software shows the number". The network never
 picks a doctor (no referral). **Round 1 (G-6):** the alert closes ONLY when a person reached the patient — the lab
 records "patient contacted", or the operator does (`POST /api/v1/admin/critical-alerts/{order}/patient-contacted` with
-a reason: the operator phoned the patient, the lab confirmed by phone, or the patient confirmed care; audited, the
-operator named). The app's "acknowledge" is recorded as "seen in the app" (who, when) and closes nothing. If nobody
+a reason that says what the operator can do — round 2 (H-9): the lab confirmed to the operator that it reached the
+patient, the operator reached the app's account holder, or the patient told the operator they got care (the operator
+never sees the patient's phone, so "the operator phoned the patient" is gone); audited, the operator named; the
+operator's list shows each alert's kind, so the operator sees which ones are theirs to close). The app's "acknowledge" is recorded as "seen in the app" (who, when) and closes nothing. If nobody
 records the call within the escalation window (30 minutes), the lab gets **one** reminder and the order appears on the
 operator's list, "since" the time the alert was raised (never reset by hourly retries); it stays there until the lab or
 the operator records the call. A lab with no phone on file puts the order on the operator's list at once. It is never shown as
 "escalated" (no clinician was reached) and never pages any clinic. The lab's own legal duty to communicate critical
-results is unchanged. **Cost:** at most 2 lab texts per critical report. **When it fails:** the patient depends on
-reading the text and on the lab phoning.
+results is unchanged. **Cost:** at most 2 lab texts per critical report; the patient's critical text is about 2 SMS
+segments; a correction that is still critical sends a "corrected" critical text instead of the "corrected" results text
+(never both). **When it fails:** the patient depends on reading the text and on the lab phoning.
 
 ## 7. The ABHA question in the app **[confirm — P5-16]**
 The app can answer "Add the results of this order to your ABHA record?" for its user. It is recorded with the app, its
@@ -155,25 +182,43 @@ the order limit counted all senders together. Both were wrong or are changed. As
   limit**, and one app's orders never count against another app's. The operator sees, per (sender, phone digest), how
   many orders were cancelled before any lab acted (CLI `cancelled-order-status`) — an app spraying orders at a phone
   shows up there. Setting `ORDERS_PER_PHONE_PER_DAY`.
-- **Texts:** counted per (sender, phone): every patient text an order of that sender caused (important ones included).
+- **The app's own actions (round 2, H-4):** the texts one family app's OWN actions cause to one phone — an order's
+  link, code or "sent to", a resend, a lab choice on an adult relative's order, a cancel — are at most 20 in any 24
+  hours (setting `APP_TEXTS_PER_PHONE_PER_DAY`). The action that would cause the 21st is refused (429
+  `TOO_MANY_TEXTS_FOR_PHONE`) before anything is stored or sent — nothing is silently dropped. Texts a lab, a timer or
+  results cause (choose another lab, reminders, results, critical, corrections) never count and are never refused. A
+  clinic's or an EHR's orders are not limited by it (a registered doctor is accountable).
+- **Texts:** counted per (sender, phone) — per (EHR, clinic, phone) for an EHR's orders (round 2, H-1: two clinics
+  behind one EHR never use up, hold or refuse each other's): every patient text an order of that sender caused
+  (important ones included).
   Important texts always go (links, "sent", codes, "choose another lab" after a decline/release/no response, cancelled,
   expired, new sample, paused, results complete, corrected — also when merged into one follow-up —, withdrawn, not done,
   critical, and — round 1 G-2 — the FIRST text that carries an order's results link and any partial result with a
   critical value). Once a sender has sent 10 texts to a phone in 24 hours, its routine ones — reminders, "accepted but no
   sample yet", "results overdue", later partial results, "not accepted yet" — are **held**: not sent, no new link (the
-  earlier link keeps working). From 09:00 India time the next day the phone gets ONE summary per sender: "Since our last
-  message you had more updates about your lab orders than we text in one day. Open the latest link we sent you for each
-  order, or ask the app you ordered through." (a clinic's: "…or ask your clinic."). It carries no link (it may cover
-  several orders; one link opens one order) and makes no "see your results" promise; because an order's first results
-  link is never held, "the latest link" exists. A held reminder is recorded as held (event `REMINDER_HELD`, webhook
+  earlier link keeps working). From 09:00 India time the next day the phone gets ONE summary per sender (never two on one
+  India day, however a backlog is split — round 2, data M-1): "Since our last message you had more updates about your
+  lab orders than we text in one day. To see them, open the app you ordered through, or ask it to send you a new link."
+  (a clinic's: "To see them, ask your clinic to send you a new link."). Round 2 (H-8): it carries no link and makes no
+  "open the latest link" promise — that link may have expired (results links last 30 days, choice links 8 days) or
+  never existed (an order the app chose for the account holder or a child). A held reminder is recorded as held (event `REMINDER_HELD`, webhook
   `order.reminder_held`), never as "reminder sent". Settings `PATIENT_TEXTS_PER_PHONE_PER_DAY`, `PHONE_SUMMARY_HOUR_IST`.
   Code texts (OTP) keep their own limits. Nothing a caller does resets these counts. The operator sees counts per
   (sender, phone digest), never the number; a held-text row the summary cannot read is skipped and marked "unreadable"
   for the operator (round 1, G-9).
-**Cost if wrong:** a household with more than 10 orders a day from one app on one phone waits a day; a patient may learn
-of a reminder or a later partial result from the morning summary instead of at once; a stranger can still receive up to
-10 texts a day from EACH app whose user types their phone (KNOWN-BUGS NB-022 — a per-app rate limit at the proxy is a
-go-live item). **When it fails:** a results link older than 30 days has expired when the summary says "the latest link".
+**Measured worst case per sender (round 2, security I-4; test `test_a_family_app_cannot_cause_more_than_20_non_result_
+texts_to_one_phone_a_day` and a probe):** one family app spraying a stranger's phone with orders, resends and cancels
+causes **20** texts that day (measured: 14 order links and resends + 6 "cancelled" texts), then every further action is refused (before round 2 the same spray caused 26,
+and this note said 10). On top come only texts that labs, timers or results cause on those orders (a decline's "choose
+another lab"; reminders, which are held above 10 and summed up in 1 morning text; one "closed" text per order when it
+expires days later). Every other approved app can do the same (each its own 20). A clinic or EHR key has NO per-phone
+limit: 25 orders to one phone = 25 texts (measured) — a stolen or careless clinic/EHR key can text one
+phone without bound until the proxy's per-key rate limit exists (go-live item, NB-022).
+**Cost if wrong:** a household with more than 10 orders a day from one app on one phone waits a day; an honest app that
+has caused 20 texts to one phone in a day cannot order, resend, choose for an adult relative or cancel for that phone
+until the next day (the person can still use the order's link); a patient may learn of a reminder or a later partial
+result from the morning summary instead of at once. **When it fails:** many apps target one phone (each has its own
+budget); a clinic or EHR key is abused (no per-phone limit).
 
 ## 9. Wording, pause, webhooks, timers, the lab's view **[for information — P5-15, P5-20..P5-23]**
 - Every patient text and page of an order without a doctor names the app instead of a doctor; it never says "your
@@ -240,15 +285,21 @@ now happens, what it costs and when it fails. Builder rulings that settle detail
   texts, this note); `PATIENT_LINK` is renamed `ORDER_PHONE_LINK` in the database (stored rows follow). On an adult
   relative's order the holder's ABHA answer, lab choice or redeemed code stands — the app gets 409
   `PHONE_HOLDER_DECIDED` (also on the "lawful guardian" basis now). The holder is texted when the app chooses or
-  re-chooses a lab for such an order. **Cost:** a guardian using both the app and the link makes later changes through
-  the link; one more text per app choice. **Fails when:** the order's phone is the account holder's own (Q-R1).
+  re-chooses a lab for such an order. **Corrected in round 2 (H-3):** as first built, the app could still CANCEL the
+  order the holder chose and re-order it at its own lab, while this note said the choice "stands"; now the app's
+  cancel is refused too, and the block lasts while the order is at the holder's lab — it lifts when that lab declines,
+  releases or does not respond (see H-3 below). **Cost:** a guardian using both the app and the link makes later
+  changes through the link; one more text per app choice. **Fails when:** the order's phone is the account holder's
+  own (Q-R1).
 - **G-4 Sensitive tests are for the account holder themself [confirm with the lawyer].** Pregnancy tests (beta-hCG,
   urine pregnancy) and PSA are SELF_ONLY (seed v4): refused (422 `TEST_ONLY_FOR_SELF`) for a child or an adult relative,
   checked again at every send. HIV and hepatitis B/C stay "needs a doctor". The seed has no syphilis/STI or drug-screen
   test; any added later must be "needs a doctor" or SELF_ONLY. **Cost:** an account holder cannot order these for an
   adult relative through the app; the relative orders them as SELF in their own account.
 - **G-5 The critical text says which order.** It carries the order's short reference and a working results link (above).
-  **Cost:** none in texts (it replaces the results text). **Fails when:** the family does not look at the app's reference.
+  **Cost:** none in extra texts (it replaces the results text) — **corrected in round 2 (H-6):** replacing the results
+  text also dropped "corrected", "the rest will follow" and "some tests could not be done"; the critical text now says
+  them. **Fails when:** the family does not look at the app's reference.
 - **G-6 A no-doctor critical alert closes only by human contact [confirm].** Only the lab or the operator ("patient
   contacted", audited, with a reason) closes it; the app's acknowledgement is "seen in the app". The operator's list
   shows "since" the alert was raised. A lab's "patient contacted" can never close a doctor's alert (now tested; the
@@ -270,7 +321,61 @@ now happens, what it costs and when it fails. Builder rulings that settle detail
   their secrets; the lab's "patient contacted" re-checks the lab under the lock; the app may move one order at most 3
   times; a held reminder is recorded as held; the 0043 downgrade refuses plainly when family orders exist.
 
-## 14. Questions for you (round 1)
+**Review round 2 (H-1..H-9; the coordinator's, made for you, reversible).** Three reviewers found 0 Critical, 9
+Important and 18 Minor problems (security 5/4, spec 2/7, data 2/7). Builder details are in the ledger.
+- **H-1 An EHR's doctor orders are budgeted per clinic.** Before: two clinics using one EHR counted as ONE sender — clinic
+  A's links to a phone used up clinic B's resends for that phone (429), and A's texts held B's routine texts. Now every
+  per-phone budget and hold of an EHR's orders is per (EHR, clinic, phone). **Cost:** none for honest use. **Fails
+  when:** one clinic uses several EHRs (each has its own budget, as any two senders).
+- **H-2 SELF_ONLY cannot be escaped by re-labelling [confirm].** Before: the same family member could be "child" on one
+  order and "self" on the next (a pregnancy test for an adult daughter), and an account could hold any number of
+  "self" patients. Now a patient reference keeps the relationship of its first order (422 `RELATIONSHIP_CHANGED`) and
+  an account has one "self" (422 `SELF_ALREADY_RECORDED`) — enforced by the database too. **Cost:** an app that
+  mislabelled someone must use a new patient reference; nobody can correct it yet (Q-R6). **Fails when:** the app lies
+  from the first order (Q-R1 is the real protection).
+- **H-3 The phone holder's lab choice cannot be cancelled away by the app [confirm].** On an adult relative's order,
+  while the order is at the lab the holder chose through the link or redeemed the code at, the app can neither move
+  nor cancel it (409 `PHONE_HOLDER_DECIDED`). Who can still cancel: the holder (link), the lab (decline/release), the
+  operator. When that lab declines, releases or does not respond, the block lifts: the app may propose a lab (the
+  holder is texted) and then cancel. Replaces round 1's "permanent, even after a decline". **Cost:** an app that
+  placed such an order by mistake must ask the holder or the lab to cancel it. **Fails when:** the order's phone is the
+  account holder's own (Q-R1).
+- **H-4 The app's own actions have a text budget [confirm].** At most 20 texts a day from one family app's own actions to
+  one phone; the action after that is refused (429), nothing stored or sent. Lab, timer and result texts never count.
+  Clinic and EHR orders stay exempt. The true worst case per sender is in §8 (20 per app; unbounded per clinic/EHR key
+  until the proxy limit). **Cost:** an honest app above 20 texts to one phone in a day waits until the next day,
+  including to CANCEL (the holder can cancel through the link). **Fails when:** many apps target one phone; a clinic or
+  EHR key is abused (Q-R9).
+- **H-5 The history of sent texts cannot be rewritten.** The service may change a sent text only by delivering it,
+  blanking a secret in it (once) or re-encrypting it under a registered new key; sender, clinic, template, time and
+  destination never change (a database trigger and exact grants; older rows without a sender still deliver and redact).
+  **Cost:** none. **Fails when:** someone with the database OWNER's credentials changes it (NB-008).
+- **H-6 The critical text says what kind of report it is.** "All your lab results on this order are ready" / "some …
+  the rest will follow" / "some tests could not be done", and a corrected critical report says "corrected". **Cost:** a
+  2-segment text. **Fails when:** the family reads only the first line.
+- **H-7 The 3-move cap counts only real moves.** Only moves AWAY from a lab the app had chosen count; a first choice and
+  choices after a decline do not. **Cost:** on an account holder's own or a child's order the app and the link may keep
+  changing the lab. **Fails when:** an app keeps moving such an order (the lab sees each move).
+- **H-8 The morning summary never points at a dead link.** It no longer says "open the latest link"; it says "open the
+  app you ordered through, or ask it to send you a new link" (clinic: "ask your clinic to send you a new link"). **Cost:**
+  the patient needs the app or the clinic to see an order after a held text (O-5). **Fails when:** the app or clinic does
+  not resend.
+- **H-9 The operator's closure is worded truthfully.** Reason codes: the lab confirmed to the operator that it reached
+  the patient; the operator reached the app's account holder; the patient told the operator they got care. The list
+  shows each alert's kind. **Cost:** none.
+- **Round-2 minors, all fixed:** a forged key fingerprint can no longer redirect a held text or a sent text (the owner
+  registers key fingerprints and marks the CURRENT one; a rotation goes only to the current key, from one that is not,
+  and a row on the current key is frozen — after the automated security review of round 2, S-2; one more step in the
+  rotation procedure). **Remaining gap:** a held text or sent text still on the OLD key during a rotation window can be
+  redirected ONCE by a compromised service process (it can copy another row's encrypted phone while moving the row to
+  the current key); the full fix binds each encrypted value to its row (KNOWN-BUGS NB-025, a carry-forward item); a toll-free or landline number in a member's
+  name never reaches a text (a name with more than 6 digits in total is texted as "the lab" — S-1); a second person's "seen in the app" is audited; the holder's text says plainly that an
+  earlier code no longer works; the `order.reminder_held` webhook is tested; this box points to the [confirm] items; one
+  bad held-text row or one failing summary never stops the others and the operator sees every unreadable row and their
+  count; a backlog never sends two summaries in a day; key rotation skips (and reports) unreadable held texts; a refused
+  downgrade loses nothing; the critical-alert role check is a real (validated) check.
+
+## 14. Questions for you (rounds 1 and 2)
 - **Q-R1 (with the lawyer, OD-2) — must an adult relative's order use the relative's OWN phone?** Today the app chooses
   the order's phone; usually it is the account holder's, so the relative never hears of the order, cannot see, cancel or
   withhold their results, and the "holder of the phone" (G-3) is the account holder. *Recommendation: yes — for any
@@ -283,3 +388,16 @@ now happens, what it costs and when it fails. Builder rulings that settle detail
   neutral list. *Recommendation: add to the OD-5 checklist that a family app shows the network's list in the network's
   order, with no boosting, and that the operator may audit it.*
 - **Q-R5 — cancelled orders keep counting** toward the per-app order limit (data Q-3). *Recommendation: yes (built).*
+- **Q-R6 (round 2, H-2) — may the operator correct a family member's relationship** (an app's honest mistake)?
+  *Recommendation: yes, audited, with the app's written request; not built now (it needs an operator route and a
+  reason list).*
+- **Q-R7 (round 2, H-3) — confirm: the app cannot cancel an adult relative's order while it is at the lab the holder
+  chose; the block lifts when that lab declines, releases or does not respond.** *Recommendation: yes (built); decide
+  with the lawyer under OD-2.*
+- **Q-R8 (spec round 2, Q-3) — PSA for an adult relative?** PSA is mostly ordered for older men, often by an adult child
+  managing a parent's health; SELF_ONLY makes the parent order it in their own account. *Recommendation: ask the lawyer
+  whether PSA may be ordered on "adult patient agreed" (and only on the relative's own phone if Q-R1 is yes); keep
+  pregnancy tests SELF_ONLY.*
+- **Q-R9 (round 2, H-4) — clinic and EHR keys have no per-phone limit** until a proxy limit exists (25 orders to one
+  phone = 25 texts, measured). *Recommendation: accept for the build; put a per-key rate limit at the proxy for EVERY
+  key kind on the go-live list, with an operator alert on many orders to one phone.*

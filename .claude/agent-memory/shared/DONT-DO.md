@@ -473,3 +473,72 @@ of the generated SQL, before it shipped)
 - **Instead:** mask by structure, not by a character class the secret may contain: everything between the user name and
   the LAST `@` before the host (`config._mask_url_secret`), and over-mask when unsure. Test with secrets holding every
   delimiter (`test_a_url_password_is_masked_whatever_characters_it_holds`).
+
+## Repeats found in plan 05 review round 2 (each fixed test-first; the lesson above it still stands)
+- **#53 repeated (again):** round 1 made `outgoing_messages.sender_member_id` BUDGET-BEARING (the per-sender text ceiling
+  counts it, with the template, the destination and the time) but guarded it with a BEFORE INSERT trigger only, under a
+  table-level UPDATE grant: the service role could null the sender, move the time back or rename the template and reset
+  a sender's budget. When a ceiling starts counting a table, every column the count reads becomes a guarded column:
+  narrow the UPDATE grant to what the code writes and add the UPDATE trigger in the same migration (0049).
+- **#41 repeated:** the G-9 valve's key filter (`unreadable_at IS NULL`) had no test that failed without it — the sweep
+  swallows its own error, so "0 summaries" looked like success — and `phone-text-status` showed only the newest 200
+  rows, so an old bad row vanished. Test a valve by asserting the GOOD work goes on and the bad item is not read again;
+  give the operator every flagged row first, with a count.
+- **#60 follow-up:** "no phone number in a name" recognised mobiles but not toll-free or landline numbers. The rule is now
+  shape-free: no run of 7+ digits, however grouped (`templates.safe_name`, also for app names).
+
+## 67. Telling the owner the ruling instead of what was built (2026-11-28, plan 05 review round 2, security I-3 / spec I-2)
+- **What:** ruling G-3 said the app may not override what the phone holder chose, "not cancelling the code the holder
+  redeemed". The build blocked re-choice but kept the app's cancel (a recorded builder ruling, with its cost) — while the
+  owner note still said the holder's choice "stands". The owner would have confirmed a promise the system did not keep.
+- **Instead:** when the build narrows or departs from a ruling, the owner-facing text says the NARROWER thing and its
+  cost, in the box and the section; a reviewer checks the owner note against the code, not against the ruling.
+
+## 68. One "sender" key for a member that acts for many accountable parties (2026-11-28, plan 05 review round 2, security I-1)
+- **What:** per-(sender, phone) budgets fixed C-1 between apps, but an EHR app is ONE member for all its clinics: clinic
+  A's links through a shared EHR used up clinic B's resends to the same patient's phone (429, even with B's own key).
+- **Instead:** key a budget on the ACCOUNTABLE party — (sender, clinic, phone) for an EHR's orders — and test with two
+  clinics behind one EHR, not only with two separate senders.
+
+## 69. A gate keyed on a claim the caller restates on every request (2026-11-28, plan 05 review round 2, security I-2)
+- **What:** SELF_ONLY (pregnancy tests, PSA) checked the relationship sent with THIS order. The same patient reference
+  could be "child" today and "self" tomorrow, and an account could hold any number of "self" patients.
+- **Instead:** freeze such a claim on the SUBJECT at first use (patients.family_relationship, a trigger, a foreign key
+  from the order, a unique "one self per account" index) and refuse a different claim later.
+
+## 70. A message that replaces another and drops what the other said (2026-11-28, plan 05 review round 2, spec I-1)
+- **What:** to avoid two texts, the no-doctor critical text replaced the report's results text (G-5). It kept the link
+  but dropped "corrected", "the rest will follow" and "some tests could not be done": a corrected critical report reached
+  the family as an identical second alarm.
+- **Instead:** when one message replaces another, list every fact the replaced one carried and carry each (here the
+  report's kind and completeness), with a test per fact.
+
+## 71. A cost told to the owner that nobody measured (2026-11-28, plan 05 review round 2, security I-4)
+- **What:** the owner note said "a stranger can still receive up to 10 texts a day from each app"; the same spray
+  produced 26 (orders, cancels and resends are ESSENTIAL texts, outside the routine-text ceiling), and clinic/EHR keys had
+  no per-phone limit at all, which the note never said.
+- **Instead:** state a worst case only after a test (or probe) that counts it, and put the number and the test's name in
+  the note; every exemption (here doctor orders) gets its own cost line.
+
+## 72. A refusal inside the one migration step that would fail (2026-11-28, plan 05 review round 2, data M-3)
+- **What:** 0043's downgrade refused plainly when family orders existed — but with `transaction_per_migration` the steps
+  0048..0044 had already been undone and committed by then: the refusal "worked" after the senders of texts were lost.
+- **Instead:** refuse a multi-step downgrade BEFORE its first step (alembic/env.py resolves the path and checks the data);
+  keep the step's own check as a backstop; test that the version is unchanged after the refusal.
+
+## 73. A validator whose separator class differs from the shared normaliser's (2026-11-28, plan 05 round 2, automated security review S-1)
+- **What:** round 2's fix for "no phone number in a texted name" counted digits in RUNS joined by spaces, dots and dashes
+  — its own separator list, narrower than the order-text identifier check's. "Lab 1800,123,4567", "Lab 1800&123&4567"
+  and "Lab 1800'123'4567" passed: the name rule allows those characters, the run regex did not join across them.
+- **Instead:** for a short field, use a rule with NO separator list at all (here: at most 6 digits IN TOTAL); where groups
+  must be joined, reuse the shared normaliser's separator set, never a second hand-written one, and test with every
+  character the field allows between digits.
+
+## 74. "Changes only to a registered key" when retired keys stay registered (2026-11-28, plan 05 round 2, automated security review S-2)
+- **What:** the round-2 triggers let a protected value change only together with a key-fingerprint change to a
+  REGISTERED fingerprint. Retired keys stay registered, so the service role could bounce a row between an old key and
+  the current one and swap in another row's encrypted phone at each move.
+- **Instead:** a rotation is one-way: TO the current key (one current per kind, unique partial index, set by the owner),
+  FROM a key that is not current; a row on the current key is frozen until the next rotation. The remaining gap (a row
+  still on the old key can be moved once with another row's ciphertext) needs the ciphertext bound to the row (AEAD
+  associated data) — KNOWN-BUGS NB-025.

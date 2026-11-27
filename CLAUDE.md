@@ -21,7 +21,7 @@ doctor and the patient, and — if the patient agrees — into the patient's ABH
   PostgreSQL; ruff clean; live check `scripts/verify/foundation-check.sh` (12 steps) passed against the
   running API + worker; API proven to refuse to start as the owner role. **NOT tested:** anything in plans
   02–08 (not built); behaviour on Linux/production hosting; a fresh-volume run of the Docker init script.
-  Committed as ca8e3d6. **Before each new plan, read `docs/superpowers/plans/plan-01-carry-forward.md`**
+  Committed as d1e87f7 (ca8e3d6 before the 2026-11-27 rewrite of author names; map: `.superpowers/commit-hash-map-2026-11-27.txt`). **Before each new plan, read `docs/superpowers/plans/plan-01-carry-forward.md`**
   (obligations, incl. those added by plan 02) and `.claude/agent-memory/shared/KNOWN-BUGS.md`. Secrets are split
   by folder (`.env`, `backend/.env`, `backend/alembic/.env`, `backend/tests/.env`).
 - **2026-11-25: Plan 02 (members join) DONE — built, 3 review rounds fixed** —
@@ -104,18 +104,18 @@ doctor and the patient, and — if the patient agrees — into the patient's ABH
   SMS delivery; uploads over a slow network; MinIO with TLS or a KMS; production hosting/proxy; ABDM publishing (plan
   06); family orders end to end (plan 05); the web pages; the per-phone text ceiling (not built, NB-017). Before plan 05
   read the 04B section of `plan-01-carry-forward.md` and KNOWN-BUGS NB-004/NB-014/NB-015/NB-017/NB-018.
-- **2026-11-27: Plan 05 (family-ordered tests) BUILT — round-1 fixes done, awaiting round 2** — plan
+- **2026-11-27: Plan 05 (family-ordered tests) BUILT — round-2 fixes done, awaiting round 3** — plan
   `docs/superpowers/plans/2026-11-27-plan-05-family-orders.md` (rulings P5-1..P5-23; builder rulings in the ledger
   `.superpowers/sdd/2026-11-27-plan-05-family-orders/progress.md`). An approved family (PHR) app orders through the same
   public door with no doctor and no clinic: family block (account, relationship, consent basis/time/wording version),
-  `X-Actor-Id`, the minor rule on India's date (database clock), catalogue `family_rule` (seed v3), the three family
+  `X-Actor-Id`, the minor rule on India's date (database clock), catalogue `family_rule` (seed v4 since review round 1), the three family
   lab-choice modes (chosen in the app / ask the patient / decide later — code texted only), re-choosing from the app,
   records keyed per (app, account, ref) with the database refusing cross-account or clinic records, family wording in
   every patient text and page, the patient's view of results for the app, the app's ABHA answer, critical results with
   no doctor (patient + app + "phone the patient" text to the lab; one lab reminder and the operator's list; never a
   clinic admin), and per-phone ceilings for orders and routine texts (NB-017 closed). Migrations 0042–0046.
   **Owner decisions OD-1..OD-5 pending — built with the recommended answers, listed in
-  `docs/superpowers/specs/2026-11-27-amendments-family.md` (PROPOSED, short box at the top). The seed v3 family-test
+  `docs/superpowers/specs/2026-11-27-amendments-family.md` (PROPOSED, short box at the top). The seed v4 family-test
   list is for TEST labs only; no real family order before a lawyer agrees it.**
   A fresh whole-branch reviewer found 0 Critical, 2 Important (both fixed test-first: a merged correction notice could be
   held overnight by the ceiling; the app could overturn an adult relative's own ABHA "no"), 8 Minor (deferred, listed in
@@ -126,7 +126,7 @@ doctor and the patient, and — if the patient agrees — into the patient's ABH
   incl. the database refusing a cross-account order as the service role, a critical result reminding the lab once after
   ≥ 30 s and listing it for the operator, 28 signed app webhooks verified, the 5th order to a phone refused, a suspended
   app's existing order still delivered) + results 28 + orders 25 + catalogue 16 + members-join 26 + foundation 14 PASSED
-  on fresh API + worker processes (0042–0046 also applied to existing dev rows; the live checks ran at commit 20ad040,
+  on fresh API + worker processes (0042–0046 also applied to existing dev rows; the live checks ran at commit 473003b (20ad040 before the rewrite),
   the three review fixes after them are suite-tested). **Suite-only:** the morning summary (09:00
   India time) and holding routine texts above the ceiling, the birthday boundary, the patient-link cancel of a family
   order, the app's cancel/resend, timers on family orders. **NOT tested:** a real SMS provider; the real family app
@@ -150,6 +150,30 @@ doctor and the patient, and — if the patient agrees — into the patient's ABH
   foundation 14 PASSED on fresh API + worker (dev database at 0048), 0 ERROR lines. **NOT tested:** the morning summary
   in a live worker; a real SMS provider (NB-023: an undelivered critical text still counts as reached); proxy and per-app
   rate limits (NB-022); the lawyer's answer to Q-R1 (an adult relative's own phone); the web pages.
+  **Review round 2 (3 reviewers: 0 Critical, 9 Important, 18 Minor) + 2 findings of an automated security review of the
+  round-2 commits (S-1, S-2) — all fixed test-first** under the coordinator's rulings H-1..H-9
+  (`.superpowers/sdd/2026-11-27-plan-05-family-orders/fix-r2.md`; builder rulings in the ledger; owner note §13 H-n,
+  questions Q-R6..Q-R9 in §14): budgets per (EHR, clinic, phone) — two clinics behind one EHR never block each other;
+  a patient ref keeps its first relationship and an account holds one SELF (database-enforced); the app can neither move
+  nor cancel an adult relative's order while it is at the lab the phone holder chose (the block lifts when that lab
+  declines, releases or does not respond); a family app's own actions cause at most 20 texts a day to one phone (the
+  21st action refused — measured: 20; a clinic/EHR key: 25 orders = 25 texts, no per-phone limit until the proxy, NB-022);
+  the record of sent texts append-only except delivery, redaction and rotation (trigger + exact grants); the critical
+  text says corrected / complete / the rest will follow; the 3-move cap counts real moves; the morning summary makes no
+  link promise; truthful operator reason codes and the alert kind on the operator list; registered key fingerprints with
+  ONE current key per kind (a rotation goes only to it — S-2; residual gap NB-025: a row still on the old key can be
+  moved once, full fix AEAD bound to the row id, carry-forward); no name with more than 6 digits in a text (S-1);
+  every app acknowledgement audited; one bad hold row or failing summary group never stops the others; rotation skips
+  unreadable holds; a downgrade below 0043 with family rows refused before its first step; the role/kind check
+  validated. Migrations 0049–0050. **Tested:** RED against the old code (round2-red.log: 49 failed of the first run;
+  every pass explained), GREEN; mutations N12, N17, N29, T5 killed, plus 10 builder mutations of the new lines (all
+  killed after two tests were strengthened); two full runs at 8685c45 — 1430 passed both, host and MinIO clocks equal at
+  start and end (an earlier run during a host load average of 171 was void, NB-006); ruff clean; live `family-check.sh`
+  (27 steps) + results 28 + orders 25 + catalogue 16 + members-join 26 + foundation 14 PASSED on a fresh API + worker
+  (dev database at 0050, with older rows), 0 ERROR lines in either log; keys revoked (200, then 401). **NOT tested:** the
+  morning summary in a live worker; the redaction of an older dev text under the new trigger in a live worker (none was
+  24 hours old; suite-tested); a real key rotation on the dev database (suite and CLI tests only); a real SMS provider;
+  proxy rate limits; the lawyer's answers (Q-R1, Q-R8).
 - **No ABDM sandbox access yet** — the owner's company applies for it. Steps that need ABDM wait for it.
 - Copying from `../online-clinic/abha-identity-service` and `pharmacy-network-service` is now allowed **as the
   approved design lists** (read only there; copy, never link).
@@ -239,7 +263,7 @@ Anything touching fees, commissions or pharmacy sales needs a healthcare lawyer'
 | `.claude/agents/` | Five working agents (backend, frontend, devops, reviewer, test-suite), copied from the EHR with a project-context note at the top of each. |
 | `.claude/skills/clinical-frontend-patterns/` | Healthcare UI safety patterns. |
 | `.claude/agent-memory/shared/` | This project's own `DONT-DO.md` (lessons from real bugs) and `KNOWN-BUGS.md` (open items, NB-xxx). |
-| `scripts/verify/` | `foundation-check.sh`, `members-join-check.sh`, `catalogue-check.sh` (working live checks) plus EHR templates not yet adapted. See its `README.md`. |
+| `scripts/verify/` | `foundation-check.sh`, `members-join-check.sh`, `catalogue-check.sh`, `orders-check.sh`, `results-check.sh`, `family-check.sh` (working live checks) plus EHR templates not yet adapted. See its `README.md`. |
 | `scripts/git-hooks/pre-commit` | Blocks committing `.env` secrets and `datetime.utcnow()`. Installed into `.git/hooks`. |
 | `tmp/HANDOFF-TEMPLATE.md` | The form a builder agent fills in for the reviewer agent. |
 

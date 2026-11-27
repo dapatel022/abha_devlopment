@@ -190,13 +190,17 @@ values (OD-4, `docs/superpowers/specs/2026-11-27-amendments-family.md` §8).
   race — fixed in the script), their family orders and patients. Every key the runs created
   was revoked through the API (200, then 401; the operator keys last). Reset the dev volume before real data.
 
-## NB-022 — Per-sender ceilings still let each abusive app text a stranger (2026-11-27, plan 05 review round 1, G-1 cost)
-Ceilings are per (sender, phone) so that one sender can never block another (security C-1). The cost: a user of a family
-app who types a stranger's phone can still cause up to `PATIENT_TEXTS_PER_PHONE_PER_DAY` texts a day (and up to
-`ORDERS_PER_PHONE_PER_DAY` orders) from THAT app — and as much again from every other app that does the same. The
-operator sees it (`cancelled-order-status`: orders cancelled before any lab acted, per sender and phone digest) but
-nothing alerts. **Before real use:** a per-key rate limit for apps at the proxy, an operator alert on many cancelled
-orders per (sender, phone), and the owner/lawyer question Q-R1 (an adult relative's order on the relative's own phone).
+## NB-022 — Per-sender ceilings still let each abusive app, and any clinic/EHR key, text a stranger (2026-11-27, plan 05 review round 1, G-1 cost; MEASURED in round 2)
+Ceilings are per (sender, phone) — per (EHR, clinic, phone) for an EHR's orders (round 2, H-1) — so one sender never
+blocks another (security C-1). **Measured in round 2 (security I-4):** round 1's text "up to 10 texts a day per app" was
+wrong (a spray of orders, resends and cancels caused 26). Since round 2 (H-4) one family app's OWN actions may cause at
+most `APP_TEXTS_PER_PHONE_PER_DAY` = 20 texts a day to one phone — measured 20 (14 links and resends + 6 "cancelled")
+by `test_a_family_app_cannot_cause_more_than_20_non_result_texts_to_one_phone_a_day` and a probe — plus the texts labs,
+timers or results cause on those orders; every other approved app can do as much. A clinic or EHR key has NO per-phone
+limit (G-1: doctor orders are never refused): 25 orders to one phone = 25 texts (measured). The operator sees
+cancellations per (sender, phone digest) (`cancelled-order-status`) but nothing alerts. **Before real use:** a per-key
+rate limit at the proxy for EVERY key kind (apps, clinics, EHRs), an operator alert on many orders or cancellations per
+(sender, phone), and the owner/lawyer question Q-R1 (an adult relative's order on the relative's own phone).
 
 ## NB-023 — A critical alert never learns that a QUEUED text was not delivered (2026-11-27, plan 05 review round 1, data M-5/M-6)
 Critical-alert contacts record QUEUED (the outbox row was written) or FAILED (queuing raised). A text that was queued
@@ -206,11 +210,40 @@ it. Today only local capture exists, so nothing fails after queuing. **Before a 
 (or the outbox's own FAILED events) must flow back to `critical_alert_contacts`, and an undelivered critical text must
 count as not reached (DONT-DO #48).
 
-## NB-024 — Older rows the round-1 checks do not cover (2026-11-27, plan 05 review round 1)
+## NB-024 — Older rows the round-1 checks do not cover (2026-11-27, plan 05 review round 1; updated round 2)
 Migration 0047 added two CHECKs as NOT VALID (enforced on new AND UPDATED rows): only the LAB or the OPERATOR closes a
-NO_DOCTOR alert (`ck_critical_alerts_role_kind` — every update of `critical_alerts` touches open alerts only, which pass
-it), and every patient order/result text names its sender. The second one broke the worker on the dev database (the
-redaction of pre-0047 patient texts failed every sweep, found by the live check): migration 0048 replaced it with a
-BEFORE INSERT trigger (`trg_outgoing_messages_patient_sender`) — only NEW patient texts must name their sender. Dev rows written before 0047 (patient texts without a sender; no-doctor alerts closed
-by an APP_USER during earlier live checks) stay as they were. Older unsent `phone_text_holds` rows (no sender is known)
-were stamped as summarised by the migration. Reset the dev volume before real data (as NB-021 already says).
+NO_DOCTOR alert (`ck_critical_alerts_role_kind`), and every patient order/result text names its sender. The second one
+broke the worker on the dev database (the redaction of pre-0047 patient texts failed every sweep, found by the live
+check): migration 0048 replaced it with a BEFORE INSERT trigger — only NEW patient texts must name their sender.
+**Round 2 (data M-5):** 0049 VALIDATES `ck_critical_alerts_role_kind` (0 violating rows on dev and test; the migration
+refuses with "reset the dev volume" if one exists). **Round 2 (H-5):** older patient texts without a sender stay as
+they are and can still be delivered and redacted under the new UPDATE trigger, but can no longer be given a sender,
+another time or another template. **Round 2 (H-1, H-2):** 0049 fills in the clinic on older texts of CLINIC senders
+(older EHR texts keep NULL: for 24 hours after the migration they count in the EHR's no-clinic bucket) and each family
+patient's relationship from its first order (it refuses if a patient had two relationships or an account two SELF
+patients: 0 on dev). Older unsent `phone_text_holds` rows (no sender is known) were stamped as summarised by 0047. Reset
+the dev volume before real data (as NB-021 already says).
+
+## NB-025 — Plan 05 review round 2 leftovers (2026-11-28)
+- **Key rotation has one more step (security M-1, S-2).** The database accepts a rotated held text or sent text only to
+  the key fingerprint the OWNER registered as CURRENT (and only from one that is not): before `rotate-pii-keys`, run
+  `python -m app.cli register-key-fingerprints` with the owner credentials (`MIGRATION_DATABASE_URL`) — it registers the
+  previous keys and marks the current ones current. `rotate-pii-keys` refuses to start until both target fingerprints
+  are registered as current (nothing converted). Not yet written into an operator runbook (no runbook exists; the procedure is in
+  `app/security/rotation.py`).
+- **Unreadable held texts stay on the old key (data M-2).** Rotation skips and reports rows the summary sweep stamped
+  unreadable; `--verify` lists them apart. Retiring the old key makes them unreadable for good — they already are (never
+  summed up, never sent). Delete them with the owner role if a clean table matters (no retention job, NB-004).
+- **No operator route to correct a family member's relationship (H-2).** An app that mislabelled someone must use a new
+  patient reference; owner question Q-R6 (recommended: yes, audited).
+- **A row still on the OLD key during a rotation window can be redirected by a compromised service role (S-2, residual).**
+  Since 0050 a protected value changes only TO the current key fingerprint and only FROM one that is not current, so a
+  row on the current key is frozen. But a held text or sent text still on the previous key (after the keys changed,
+  before `rotate-pii-keys` reached it) can be moved ONCE to the current key with another row's encrypted phone and
+  digest. **Full fix (carry-forward):** bind each ciphertext to its row (AEAD associated data = table + row id), so a
+  ciphertext copied to another row does not decrypt. Keep rotation windows short.
+- **The "seen in the app" mark (data M-6) and the key-fingerprint rule (security M-1) are guards, not proofs:** the
+  service role can still set the transaction-local mark, and a fingerprint the owner registered can be used by any
+  process holding the new key — the database cannot verify a decryption failed or which key encrypted a value.
+- **Dev database leftovers from round 2's live checks:** more "Family Check App/App B/Lab A/Lab B/Clinic – TEST ONLY"
+  members, their family orders, patients, holds and texts (every key revoked through the API, 200 then 401).

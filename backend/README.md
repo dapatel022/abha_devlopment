@@ -263,7 +263,7 @@ Design: `docs/superpowers/specs/2026-11-23-lab-order-network-design.md`.
 SMS/WhatsApp/email provider; retention jobs (KNOWN-BUGS NB-004); editing a doctor's registration (add a new record and
 deactivate the old one).
 
-## What exists (plan 05, family orders — built, round-1 fixes done, awaiting round 2)
+## What exists (plan 05, family orders — built, round-2 fixes done, awaiting round 3)
 Owner note (PROPOSED, decisions OD-1..OD-5 pending): `docs/superpowers/specs/2026-11-27-amendments-family.md`.
 - **Who:** an APPROVED, channel-confirmed, not-suspended `APP` member with `app_kind = PHR`, through the same
   `POST /api/v1/orders` (Idempotency-Key required). No code names a particular app (separation rule 2; a test scans
@@ -282,16 +282,21 @@ Owner note (PROPOSED, decisions OD-1..OD-5 pending): `docs/superpowers/specs/202
   URINE_PREG, PSA) only with relationship SELF. 422 `TEST_NEEDS_A_DOCTOR` / `TEST_ONLY_FOR_SELF` /
   `TEST_NOT_FOR_MINORS` at creation, 409 at a later send. A POLICY list for the test ecosystem; a lawyer confirms it
   before real use (OD-1). Round 1 also: consent time within 30 days and not before birth; a minor cannot be the
-  account holder's PARENT/SPOUSE/GRANDPARENT (`RELATIONSHIP_NOT_POSSIBLE`).
+  account holder's PARENT/SPOUSE/GRANDPARENT (`RELATIONSHIP_NOT_POSSIBLE`). Round 2 (H-2): a patient reference keeps
+  the relationship of its first order (422 `RELATIONSHIP_CHANGED`; stored on the patient, frozen, checked by a foreign
+  key from every order) and an account holds one SELF patient (422 `SELF_ALREADY_RECORDED`, a unique index).
 - **Lab choice (always ③):** `CHOSEN_IN_APP` (+ `lab_id`) → SENT at once, evidence `APP_RECORDED_PATIENT_CHOICE`, no
-  ORDER_SENT text; `ASK_PATIENT` → the link text names the app; `DECIDE_LATER` → the code is texted to the order's phone
+  ORDER_SENT text for the account holder or a child (an adult relative's phone IS texted, G-3); `ASK_PATIENT` → the link text names the app; `DECIDE_LATER` → the code is texted to the order's phone
   only (`code_sent_to: "ORDER_PHONE"`, never the code). Clinic modes are refused for apps and family modes for clinics
   (`MODE_NOT_FOR_THIS_SENDER`). `POST /orders/{id}/lab-choice {lab_id}` (the app that placed it, `X-Actor-Id`) while
-  the order waits for a lab or sits unaccepted (403 `FAMILY_APPS_ONLY` for others), at most 3 moves per order (409
-  `TOO_MANY_LAB_CHANGES`). The patient's link works too. Round 1 (G-3): on an ADULT relative's order (ADULT_PATIENT_AGREED
-  or LAWFUL_GUARDIAN_OF_ADULT) a lab the holder of the order's phone chose or redeemed through the link stands (409
-  `PHONE_HOLDER_DECIDED`), and an app choice texts the order's phone (ORDER_SENT with a link). `X-Actor-Id` is required
-  on the family app's cancel and resend too. Orders carry `short_ref` (G-5).
+  the order waits for a lab or sits unaccepted (403 `FAMILY_APPS_ONLY` for others), at most 3 MOVES away from a lab the
+  app chose (409 `TOO_MANY_LAB_CHANGES`; round 2, H-7: first choices and choices after a decline do not count). The
+  patient's link works too. Rounds 1–2 (G-3, H-3): on an ADULT relative's order (ADULT_PATIENT_AGREED or
+  LAWFUL_GUARDIAN_OF_ADULT), while the order is at the lab the holder of the order's phone chose or redeemed through the
+  link, the app can neither move nor CANCEL it (409 `PHONE_HOLDER_DECIDED`); when that lab declines, releases or does
+  not respond, the block lifts. An app choice texts the order's phone (ORDER_SENT with a link; "any code sent earlier
+  no longer works" when one was voided). `X-Actor-Id` is required on the family app's cancel and resend too. Orders
+  carry `short_ref` (G-5).
 - **Keying:** a family patient record is per (app, `account_ref`, `ref`); `patient_scope` (clinic id or
   `acct:<ref>`) is on patients and orders, and `fk_orders_patient_owner` checks (patient, sender, scope) — a family
   order can never point at a clinic's or another account's record.
@@ -304,24 +309,36 @@ Owner note (PROPOSED, decisions OD-1..OD-5 pending): `docs/superpowers/specs/202
   phone answered through the link (channel `ORDER_PHONE_LINK`, renamed from PATIENT_LINK in round 1: it proves the
   phone, not the patient), the app gets 409 `PHONE_HOLDER_DECIDED`; nothing is pushed while ABDM is off.
 - **Critical results with no doctor:** the order's phone is texted the lab's message with the order's `short_ref`, a
-  RESULT link (round 1, G-5: this IS the report's results text), the lab's phone and "If you feel unwell, seek care
-  now."; the app gets `order.critical_result`; the LAB is texted "phone the patient now". Round 1 (G-6): the NO_DOCTOR
+  RESULT link (round 1, G-5: this IS the report's results text — round 2, H-6: so it says "corrected" for a correction,
+  else "all your results are ready" (+ "some tests could not be done") or "some are ready; the rest will follow"), the
+  lab's phone and "If you feel unwell, seek care now."; the app gets `order.critical_result`; the LAB is texted "phone the patient now". Round 1 (G-6): the NO_DOCTOR
   alert closes ONLY when the lab calls `POST /lab/orders/{id}/critical-alerts/patient-contacted` or the operator calls
-  `POST /api/v1/admin/critical-alerts/{order_id}/patient-contacted {"reason": …}` (audited); the app's acknowledgement is
-  `recorded_as: SEEN_IN_APP` and closes nothing. Past `CRITICAL_ESCALATE_AFTER_MINUTES`: ONE reminder to the lab and the
+  `POST /api/v1/admin/critical-alerts/{order_id}/patient-contacted {"reason": …}` (audited; round 2, H-9 reasons
+  `OPERATOR_CONFIRMED_LAB_REACHED_PATIENT`, `OPERATOR_REACHED_ACCOUNT_HOLDER`, `PATIENT_CONFIRMED_CARE`; the operator
+  list shows `kind`); the app's acknowledgement is `recorded_as: SEEN_IN_APP`, audited for every person, and closes
+  nothing. Past `CRITICAL_ESCALATE_AFTER_MINUTES`: ONE reminder to the lab and the
   operator's list (`since` = the raise time); never "escalated", never a clinic admin. A lab without a phone contact →
   the operator's list at once.
 - **Wording:** no patient text or page of an order without a doctor says "your doctor", "Dr." or "your clinic"; it
   names the app ("your health app" when the name is not safe to text).
-- **Per-phone ceilings, per SENDER (NB-017, OD-4; round 1 G-1):** `ORDERS_PER_PHONE_PER_DAY` (10 orders from one family
-  app to one phone, cancelled ones included; 429 `TOO_MANY_ORDERS_FOR_PHONE`; a doctor's order is never refused);
-  `PATIENT_TEXTS_PER_PHONE_PER_DAY` (10 texts of any kind from one sender to one phone): ESSENTIAL texts always go
-  (incl. an order's first results link and a critical partial result); ROUTINE ones (reminder, stall, overdue, later
-  partial results, "not accepted yet") above it are held without a new link (a held reminder is event `REMINDER_HELD`)
-  and summed up in ONE morning text per (sender, phone) from `PHONE_SUMMARY_HOUR_IST` (9, India time). A held-text row
-  the sweep cannot read is skipped and shown as "unreadable". Operator: `python -m app.cli phone-text-status` and
-  `python -m app.cli cancelled-order-status` (digests and counts only).
-- Migrations 0042–0048.
+- **Per-phone ceilings, per SENDER (NB-017, OD-4; round 1 G-1; per clinic behind an EHR, round 2 H-1):**
+  `ORDERS_PER_PHONE_PER_DAY` (10 orders from one family app to one phone, cancelled ones included; 429
+  `TOO_MANY_ORDERS_FOR_PHONE`; a doctor's order is never refused); `APP_TEXTS_PER_PHONE_PER_DAY` (round 2, H-4: 20 texts
+  a family app's OWN actions — order link/code/"sent to", resend, lab choice, cancel — may cause to one phone; the action
+  that would exceed it gets 429 `TOO_MANY_TEXTS_FOR_PHONE` before anything is stored); `PATIENT_TEXTS_PER_PHONE_PER_DAY`
+  (10 texts of any kind from one sender — per clinic for an EHR — to one phone): ESSENTIAL texts always go (incl. an
+  order's first results link and a critical partial result); ROUTINE ones (reminder, stall, overdue, later partial
+  results, "not accepted yet") above it are held without a new link (a held reminder is event `REMINDER_HELD`, webhook
+  `order.reminder_held`) and summed up in ONE morning text per (sender, clinic, phone) and India day from
+  `PHONE_SUMMARY_HOUR_IST` (9, India time) — no link, "ask the app / your clinic to send you a new link" (H-8). A held-text
+  row the sweep cannot read (or whose summary cannot be queued) is stamped "unreadable" and skipped. Operator:
+  `python -m app.cli phone-text-status` (unreadable count and rows first) and `python -m app.cli cancelled-order-status`
+  (digests and counts only).
+- **Records that cannot be rewritten (round 2, H-5, security M-1):** the service role may change a sent text only by
+  delivering it, redacting it once, or re-encrypting it under a REGISTERED key (trigger + exact grants); a held-text row
+  likewise. Before `rotate-pii-keys`, the owner runs `python -m app.cli register-key-fingerprints` with
+  `MIGRATION_DATABASE_URL` (the rotation refuses to start otherwise; rows stamped unreadable are skipped and reported).
+- Migrations 0042–0049; a downgrade that would go below 0043 with family rows is refused before its first step.
 
 ## Public endpoints and the proxy
 These routes have no authentication and **must** be rate-limited by the reverse proxy, per client address as
@@ -404,7 +421,8 @@ OPERATOR_KEY=... API_LOG=api.log WORKER_LOG=worker.log ../scripts/verify/orders-
 # results: start the API with CRITICAL_ESCALATE_AFTER_MINUTES=0.5 and the worker with TIMER_SWEEP_SECONDS=5
 # (environment variables of those two processes only) so the escalation step completes within a minute:
 OPERATOR_KEY=... API_LOG=api.log WORKER_LOG=worker.log ../scripts/verify/results-check.sh
-# family orders: the API also with ORDERS_PER_PHONE_PER_DAY=4, the worker also with CRITICAL_ESCALATE_AFTER_MINUTES=0.5:
+# family orders: the API also with ORDERS_PER_PHONE_PER_DAY=4 and APP_TEXTS_PER_PHONE_PER_DAY=6, the worker also with
+# CRITICAL_ESCALATE_AFTER_MINUTES=0.5:
 OPERATOR_KEY=... API_LOG=api.log WORKER_LOG=worker.log ../scripts/verify/family-check.sh
 ```
 The suite also needs the local MinIO (`docker compose up -d minio` + `minio-init`): report files go to the real test
