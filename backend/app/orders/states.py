@@ -245,6 +245,9 @@ class EventKind(enum.StrEnum):
     #: Plan 05 review round 1 (data M-1): the reminder was due but HELD by the per-phone ceiling — no text went (the
     #: app's flag is raised as for a sent one; the morning summary covers it).
     REMINDER_HELD = "REMINDER_HELD"
+    #: Review round 3 (J-1): the family app's cancel went through at its daily text budget WITHOUT its "cancelled" text
+    #: (reason APP_TEXT_BUDGET). Ids only; the holder's link page shows the order as cancelled.
+    TEXT_SUPPRESSED = "TEXT_SUPPRESSED"
 
 
 class EventReason(enum.StrEnum):
@@ -260,6 +263,7 @@ class EventReason(enum.StrEnum):
     RECOLLECTION_NEEDED = "RECOLLECTION_NEEDED"  # round 1, I3(b)
     LAB_DID_NOT_RESPOND = "LAB_DID_NOT_RESPOND"  # round 1: SENT and ignored past ORDER_SENT_RETURN_AFTER_HOURS
     NO_REPORT_IN_TIME = "NO_REPORT_IN_TIME"      # plan 04B: sample taken, no complete report in time (R4B-12)
+    APP_TEXT_BUDGET = "APP_TEXT_BUDGET"          # review round 3 (J-1): the family app's daily texts to this phone
 
 
 class SendEnd(enum.StrEnum):

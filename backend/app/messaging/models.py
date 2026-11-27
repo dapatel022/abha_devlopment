@@ -89,7 +89,9 @@ class OutgoingMessage(Base):
     destination_digest: Mapped[str] = mapped_column(String(64), nullable=False)
     destination_encrypted: Mapped[str] = mapped_column(Text, nullable=False)
     destination_mask: Mapped[str] = mapped_column(String(260), nullable=False)
-    body_encrypted: Mapped[str] = mapped_column(Text, nullable=False)
+    #: Review round 3 (security M-1): NULL once redacted — the fixed marker (``templates.REDACTED_BODY``); a redaction
+    #: never writes a new text (the database refuses one, migration 0051).
+    body_encrypted: Mapped[str | None] = mapped_column(Text, nullable=True)
     hmac_key_fp: Mapped[str] = mapped_column(String(16), nullable=False)
     enc_key_fp: Mapped[str] = mapped_column(String(16), nullable=False)
     status: Mapped[MessageStatus] = mapped_column(SAEnum(MessageStatus, name="message_status"), nullable=False,
@@ -112,9 +114,20 @@ class OutgoingMessage(Base):
     #: append-only except delivery, redaction and key rotation (``trg_outgoing_messages_legal``, migration 0049).
     clinic_member_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("members.id",
                                                                ondelete="RESTRICT"), nullable=True)
+    #: Review round 3 (J-2): caused by a FAMILY APP's own action (create, resend, lab choice, cancel) — the only texts
+    #: its daily budget counts (a code the phone holder asks for never does). Frozen (no UPDATE grant, trigger).
+    app_action: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=text("false"))
 
     __table_args__ = (Index("ix_outgoing_messages_destination", "destination_digest", "created_at"),
-                      Index("ix_outgoing_messages_dest_sender", "destination_digest", "sender_member_id", "created_at"))
+                      Index("ix_outgoing_messages_dest_sender", "destination_digest", "sender_member_id", "created_at"),
+                      CheckConstraint("body_encrypted IS NOT NULL OR redacted_at IS NOT NULL",
+                                      name="ck_outgoing_messages_body_or_redacted"))
+
+    def body_text(self) -> str:
+        """The stored text as the operator may read it: the fixed marker once redacted."""
+        from app.messaging.templates import REDACTED_BODY
+        from app.security import crypto
+        return REDACTED_BODY if self.body_encrypted is None else crypto.decrypt(self.body_encrypted)
 
 
 class PhoneTextHold(Base):
@@ -145,11 +158,27 @@ class PhoneTextHold(Base):
     #: Review round 2 (H-1): the clinic an EHR app's held texts were for (per (sender, clinic, phone, day)).
     clinic_member_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("members.id",
                                                                ondelete="RESTRICT"), nullable=True)
+    #: Review round 3 (J-8): failed summary attempts of this row's group — retried by later sweeps; stamped unreadable
+    #: only after ``ceiling.MAX_SUMMARY_ATTEMPTS``. Only grows for the service role; the owner's clear resets it.
+    summary_attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default=text("0"))
 
     __table_args__ = (UniqueConstraint("sender_member_id", "clinic_member_id", "phone_digest", "held_on",
                                        name="uq_phone_text_holds_sender_phone_day", postgresql_nulls_not_distinct=True),
                       CheckConstraint("held_count >= 1", name="ck_phone_text_holds_count"),
+                      CheckConstraint("summary_attempts >= 0", name="ck_phone_text_holds_attempts"),
                       Index("ix_phone_text_holds_pending", "held_on", postgresql_where=text("summary_sent_at IS NULL")))
+
+
+class PhoneTextHoldOrder(Base):
+    """Review round 3 (J-3): which orders a held routine text was about — the morning summary gives EACH order an
+    instruction that works in its state at summary time. Append-only for the service role (migration 0051)."""
+    __tablename__ = "phone_text_hold_orders"
+
+    hold_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("phone_text_holds.id",
+                                               ondelete="RESTRICT"), primary_key=True)
+    order_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("orders.id", ondelete="RESTRICT"),
+                                                primary_key=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=text("now()"))
 
 
 class KeyFingerprint(Base):

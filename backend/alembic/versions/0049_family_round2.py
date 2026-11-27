@@ -262,6 +262,7 @@ def downgrade() -> None:
     op.drop_column("patients", "family_relationship")
 
     op.execute(HOLDS_LEGAL_0047)
+    # Backstop: alembic/env.py refuses this BEFORE the first step (review round 3, J-7).
     clash = bind.execute(sa.text("SELECT count(*) FROM (SELECT 1 FROM phone_text_holds GROUP BY sender_member_id, "
                                  "phone_digest, held_on HAVING count(*) > 1) x")).scalar_one()
     if clash:

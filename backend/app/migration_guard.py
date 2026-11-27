@@ -44,15 +44,44 @@ FAMILY_ROWS_SQL = ("SELECT (SELECT count(*) FROM orders WHERE clinic_member_id I
                    "clinic_member_id IS NULL)")
 FAMILY_REFUSAL = ("{n} family orders, family patients or sends chosen in a family app exist; the schema below 0043 "
                   "cannot hold them. Reset the dev volume to go below 0043.")
+CLINIC_CLASH_SQL = ("SELECT count(*) FROM (SELECT 1 FROM phone_text_holds GROUP BY sender_member_id, phone_digest, "
+                    "held_on HAVING count(*) > 1) x")
+
+#: Review round 3 (J-7, data I-1 / M-3; DONT-DO #72): EVERY data-dependent downgrade refusal, keyed by the revision
+#: whose downgrade would lose the data. The whole path is checked BEFORE its first step (alembic/env.py), so nothing is
+#: undone and committed before a refusal. The steps keep their own checks as backstops.
+DOWNGRADE_REFUSALS: dict[str, tuple[tuple[str, str], ...]] = {
+    "0051_family_round3": (
+        ("SELECT count(*) FROM outgoing_messages WHERE app_action OR body_encrypted IS NULL",
+         "texts are marked as caused by a family app's own action, or were redacted to a blank body"),
+        ("SELECT (SELECT count(*) FROM phone_text_hold_orders) + (SELECT count(*) FROM phone_text_holds "
+         "WHERE summary_attempts > 0)", "held texts name their orders or carry failed summary attempts"),
+    ),
+    "0050_current_key_fingerprint": (
+        ("SELECT count(*) FROM key_fingerprints WHERE is_current", "key fingerprints are marked current"),
+    ),
+    "0049_family_round2": (
+        ("SELECT count(*) FROM key_fingerprints", "key fingerprints are registered"),
+        ("SELECT (SELECT count(*) FROM outgoing_messages WHERE clinic_member_id IS NOT NULL) + (SELECT count(*) FROM "
+         "phone_text_holds WHERE clinic_member_id IS NOT NULL)", "texts or held texts name their clinic"),
+        (CLINIC_CLASH_SQL, "sender/phone/day groups have held texts for several clinics"),
+    ),
+    "0047_family_round1": (
+        ("SELECT (SELECT count(*) FROM outgoing_messages WHERE sender_member_id IS NOT NULL) + (SELECT count(*) FROM "
+         "phone_text_holds)", "texts name the sender whose order caused them, or held texts exist"),
+    ),
+    FAMILY_REVISION: ((FAMILY_ROWS_SQL, "family orders, family patients or sends chosen in a family app exist"),),
+}
 
 
 def downgrade_path(script, current: str | None, destination: str | None) -> list[str]:
     """The revisions a downgrade from ``current`` to ``destination`` would undo, newest first. ``destination`` as the
-    command line takes it: a revision (or a unique prefix), ``base``, or ``-N``."""
-    if current is None or destination is None:
+    command line takes it: a revision (or a unique prefix), ``base``, or ``-N``. Review round 3 (J-7): alembic hands
+    env.py ``None`` for ``base`` — that is "undo everything", never "nothing"."""
+    if current is None:
         return []
     steps = None
-    if destination == "base":
+    if destination is None or destination == "base":
         target = None
     elif destination.startswith("-") and destination[1:].isdigit():
         target, steps = None, int(destination[1:])
@@ -67,13 +96,29 @@ def downgrade_path(script, current: str | None, destination: str | None) -> list
     return path
 
 
-def refuse_downgrade_losing_family_rows(connection, script, destination: str | None) -> None:
-    """Review round 2 (data M-3): a downgrade that would go below 0043 while family rows exist is refused BEFORE its
-    first step — with ``transaction_per_migration`` the 0043 step itself refused only after 0049..0044 had been undone
-    (the senders of patient texts and other later columns lost)."""
+def refusals(connection, path: list[str]) -> list[str]:
+    """What the downgrade over ``path`` would lose, as plain sentences (empty: nothing)."""
+    found = []
+    for revision in path:
+        for sql, what in DOWNGRADE_REFUSALS.get(revision, ()):
+            n = connection.exec_driver_sql(sql).scalar()
+            if n:
+                short = revision.split("_", 1)[0]
+                found.append(FAMILY_REFUSAL.format(n=n) if revision == FAMILY_REVISION else
+                             f"{n} {what}; the schema below {short} cannot keep them. Reset the dev volume to go "
+                             f"below {short}.")
+    return found
+
+
+def refuse_downgrade_losing_data(connection, script, destination: str | None) -> None:
+    """Review round 2 (data M-3) / round 3 (J-7): a downgrade that would lose rows is refused BEFORE its first step,
+    whatever its target (a revision, a prefix, ``-N`` or ``base``) — with ``transaction_per_migration`` a refusal inside a
+    step came only after the later steps had been undone and committed."""
     current = connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar()
-    if FAMILY_REVISION not in downgrade_path(script, current, destination):
-        return
-    n = connection.exec_driver_sql(FAMILY_ROWS_SQL).scalar()
-    if n:
-        raise RuntimeError(FAMILY_REFUSAL.format(n=n) + " Nothing was downgraded.")
+    found = refusals(connection, downgrade_path(script, current, destination))
+    if found:
+        raise RuntimeError(" ".join(found) + " Nothing was downgraded.")
+
+
+#: The round-2 name (kept for callers and tests written then).
+refuse_downgrade_losing_family_rows = refuse_downgrade_losing_data

@@ -59,12 +59,12 @@ def do_run_migrations(connection):
     # The database's default statement_timeout (migration 0007) is for services; DDL may run longer.
     connection.exec_driver_sql("SET statement_timeout = 0")
     if _DOWNGRADE:
-        # Review round 2 (data M-3): refuse a downgrade that would lose family rows BEFORE its first step.
+        # Review round 2 (data M-3) / round 3 (J-7): refuse a downgrade that would lose rows BEFORE its first step —
+        # whatever the target, ``base`` (passed as None) included.
         from alembic.script import ScriptDirectory
 
-        from app.migration_guard import refuse_downgrade_losing_family_rows
-        refuse_downgrade_losing_family_rows(connection, ScriptDirectory.from_config(config),
-                                            context.get_revision_argument())
+        from app.migration_guard import refuse_downgrade_losing_data
+        refuse_downgrade_losing_data(connection, ScriptDirectory.from_config(config), context.get_revision_argument())
     # ★ Commit BEFORE handing over to Alembic (see DONT-DO #1).
     connection.commit()
     # One transaction per migration: PostgreSQL refuses to use a new enum value in the
