@@ -251,6 +251,14 @@ class DownloadLink(BaseModel):
 class Acknowledged(BaseModel):
     acknowledged: int
     at: datetime | None
+    #: Review round 1 (G-6): a family app's acknowledgement is recorded as SEEN_IN_APP — it closes nothing (only the
+    #: lab or the operator, having reached the patient, closes a no-doctor alert).
+    recorded_as: Literal["ACKNOWLEDGED", "SEEN_IN_APP"] = "ACKNOWLEDGED"
+
+
+class OperatorContactIn(_In):
+    """Review round 1 (G-6): why the operator records that the patient of a no-doctor order was reached."""
+    reason: Literal["OPERATOR_PHONED_PATIENT", "LAB_CONFIRMED_BY_PHONE", "PATIENT_CONFIRMED_CARE"]
 
 
 class ResendIn(_In):

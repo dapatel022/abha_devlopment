@@ -102,8 +102,9 @@ async def view(db: AsyncSession, order: Order) -> AbhaOut:
 
 
 async def record(db: AsyncSession, patient: Any, order: Order, agree: bool) -> AbhaOut:
-    """The patient's answer through the result link (+ OTP)."""
-    return await _record(db, order, agree, channel=AgreementChannel.PATIENT_LINK,
+    """The answer through the order's result link (+ OTP to the order's phone). Review round 1 (G-3): recorded as
+    what it proves — the person HOLDING THE ORDER'S PHONE answered (``ORDER_PHONE_LINK``), not "the patient"."""
+    return await _record(db, order, agree, channel=AgreementChannel.ORDER_PHONE_LINK,
                          evidence={"patient_link_id": patient.link_id, "patient_session_id": patient.session_id},
                          audit={"actor_key_id": None, "actor_type": "LINK",
                                 "actor_user_id": f"patient_link:{patient.link_id}", "member_id": None})
@@ -114,28 +115,29 @@ async def record_by_app(db: AsyncSession, caller: Any, order: Order, agree: bool
     person). Same rules as the link: the latest answer wins across both, nothing is pushed while ABDM is off."""
     if caller.actor_user_id is None:
         raise ApiError(422, "ACTOR_REQUIRED", "Send X-Actor-Id naming the person who answered", "X-Actor-Id")
-    from app.orders.states import ConsentBasis
-    # Final review (Important 2, product rule 8): an adult relative who answered through their OWN link + OTP has
-    # decided; the account holder's app no longer answers for them (the patient may still change their mind). Checked
-    # in _record UNDER the order lock (security review: a check before the lock lost the race to the patient's answer).
+    from app.orders.service import adult_relative
+    # Final review (Important 2) + review round 1 (G-3): on an ADULT relative's order (the patient agreed, or a lawful
+    # guardian decides), once the holder of the order's phone answered through the order's link + OTP, the app no
+    # longer answers — the holder may still change their mind, through the link. Checked in _record UNDER the order
+    # lock (DONT-DO #61). Whether the holder IS the patient is plan 06's question (an OTP to the ABHA's own mobile).
     return await _record(db, order, agree, channel=AgreementChannel.FAMILY_APP,
-                         deny_if_patient_decided=order.consent_basis == ConsentBasis.ADULT_PATIENT_AGREED,
+                         deny_if_holder_decided=adult_relative(order),
                          evidence={"api_key_id": caller.key_id, "declared_actor": caller.actor_user_id},
                          audit={"actor_key_id": caller.key_id, "actor_type": caller.actor_type,
                                 "actor_user_id": caller.actor_user_id, "member_id": caller.member_id})
 
 
 async def _record(db: AsyncSession, order: Order, agree: bool, *, channel: AgreementChannel, evidence: dict,
-                  audit: dict, deny_if_patient_decided: bool = False) -> AbhaOut:
+                  audit: dict, deny_if_holder_decided: bool = False) -> AbhaOut:
     from app.orders import service as orders
     await orders.lock_parties(db, order)
     order = await orders.lock_order(db, order.id)   # a report arriving at the same moment waits for us (or we for it)
-    if deny_if_patient_decided and (await db.execute(select(AbhaAgreement.id).where(
-            AbhaAgreement.order_id == order.id, AbhaAgreement.channel == AgreementChannel.PATIENT_LINK).limit(1))
+    if deny_if_holder_decided and (await db.execute(select(AbhaAgreement.id).where(
+            AbhaAgreement.order_id == order.id, AbhaAgreement.channel == AgreementChannel.ORDER_PHONE_LINK).limit(1))
             ).first() is not None:
-        # ANY answer of the patient's own (not only the latest): once they answered, the app never answers for them.
-        raise ApiError(409, "ABHA_PATIENT_DECIDED", "The patient answered this question themselves; only they can "
-                       "change it, through their own link", None)
+        # ANY answer through the order's link (not only the latest): once the holder answered, the app never does.
+        raise ApiError(409, "PHONE_HOLDER_DECIDED", "The person holding this order's phone answered this question "
+                       "through the order's link; only they can change it, through that link", None)
     reason = await why_not(db, order)
     if reason is not None:
         raise ApiError(409, "ABHA_NOT_POSSIBLE", _NOT_POSSIBLE[reason], None)

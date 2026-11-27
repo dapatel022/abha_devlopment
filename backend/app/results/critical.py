@@ -15,9 +15,11 @@
   clinic's key / an authorised EHR naming the person (``X-Actor-Id``, recorded as declared). A suspended clinic still
   can (R-01).
 ★ ORDERS WITH NO DOCTOR (plan 05, P5-13): the patient gets the lab's plain message with the lab's phone and "seek care
-  now", the family app the webhook, and the LAB a text asking it to phone the patient. A NO_DOCTOR alert row closes
-  when the lab records "patient contacted" or the app acknowledges naming the person; past the window the lab is
-  reminded ONCE and the operator lists it. It is never "escalated" and never pages a clinic admin.
+  now" — review round 1 (G-5): with the order's short reference and its RESULT link (essential) — the family app the
+  webhook, and the LAB a text asking it to phone the patient. Review round 1 (G-6): a NO_DOCTOR alert closes ONLY when a
+  person reached the patient — the LAB records "patient contacted", or the OPERATOR does (audited, with a reason). The
+  app's acknowledgement is recorded as "seen in the app" and closes nothing. Past the window the lab is reminded ONCE
+  and the operator lists it (since the alert was RAISED). It is never "escalated" and never pages a clinic admin.
 ★ NEVER LIMITED BY A PLAN (design §9.2): nothing on this path reads a lab's plan (plan 07 must keep it so).
 ★ Texts never carry the patient's name, a test, a value or a flag (R4B-9).
 """
@@ -62,7 +64,7 @@ def dashboard_url(order: Order) -> str:
 
 
 def _clinic_text(clinic: Member | None) -> str:
-    return templates._safe(clinic.legal_name if clinic else None) or "your clinic"
+    return templates.safe_name(clinic.legal_name if clinic else None) or "your clinic"
 
 
 async def _phone_of_user(db: AsyncSession, user_id: uuid.UUID | None) -> str | None:
@@ -122,13 +124,24 @@ async def raise_alert(db: AsyncSession, order: Order, report: OrderReport, *, la
 
 
 async def notify_family(db: AsyncSession, order: Order, lab: Member) -> None:
-    """The plan 05 hook: design §4.2a's plain message to the order's phone (the family app hears it by webhook)."""
+    """The plan 05 hook: design §4.2a's plain message to the order's phone (the family app hears it by webhook).
+    Review round 1 (G-5, G-2): it names the order's short reference and carries a NEW RESULT link — this text IS the
+    results text of the report (``_after_report`` sends no second one), and it counts as the order's latest result
+    text (a completion within the merge window points back to this link). Never held: critical texts are ESSENTIAL."""
+    from app.orders.models import LinkPurpose
+    from app.orders.patients import issue_link
     lab_phone = None
     if lab.contact_phone_encrypted and lab.contact_channel is not None and lab.contact_channel.is_phone:
         lab_phone = crypto.decrypt(lab.contact_phone_encrypted)
+    url = await issue_link(db, order, LinkPurpose.RESULT)
+    order.result_texted_at = func.now()
+    order.result_text_due_at = None
+    await db.flush()
     await queue_message(db, template=MessageTemplate.CRITICAL_RESULT_PATIENT, channel=Channel.SMS,
                         destination=crypto.decrypt(order.phone_encrypted),
-                        body=templates.critical_patient(templates.lab_name(lab.legal_name), lab_phone))
+                        body=templates.critical_patient(templates.lab_name(lab.legal_name), lab_phone,
+                                                        orders.short_ref(order.id), url),
+                        sender_member_id=order.sender_member_id)
 
 
 async def _app_text(db: AsyncSession, order: Order) -> str:
@@ -139,8 +152,8 @@ async def _app_text(db: AsyncSession, order: Order) -> str:
 async def _raise_no_doctor(db: AsyncSession, order: Order, report: OrderReport, lab: Member) -> CriticalAlert:
     """Plan 05 (P5-13, OD-3): no doctor to page, and the network never picks one. At once: the patient's plain text,
     the app's webhook (the event above), and a text asking the LAB to phone the patient. With no lab phone the order
-    goes on the operator's list at once. Never "escalated": it stays open until the lab or the app records that the
-    patient was contacted."""
+    goes on the operator's list at once. Never "escalated": it stays open until the lab or the operator records that
+    the patient was contacted (G-6)."""
     await notify_family(db, order, lab)
     hears = await _sender_or_clinic_hears(db, order)
     minutes = get_settings().CRITICAL_ESCALATE_AFTER_MINUTES
@@ -174,7 +187,8 @@ async def _raise_no_doctor(db: AsyncSession, order: Order, report: OrderReport, 
 async def _escalate_no_doctor(db: AsyncSession, order: Order, due: list[CriticalAlert]) -> bool:
     """Plan 05 (P5-13): the window passed and nobody recorded "patient contacted": ONE reminder to the lab per alert,
     ever; the order goes on the operator's list (``unreached_at``). ``escalated_at`` is never set — no clinician was
-    reached — so it stays listed until the lab or the app acknowledges. No clinic admin is ever paged."""
+    reached — so it stays listed until the lab or the operator records the contact (G-6). No clinic admin is ever
+    paged."""
     lab = await db.get(Member, order.lab_member_id) if order.lab_member_id else None
     lab_phone = _clinic_contact_phone(lab)
     app = await _app_text(db, order)
@@ -208,6 +222,8 @@ async def lab_patient_contacted(db: AsyncSession, caller: Any, order_id: uuid.UU
         raise ApiError(422, "ACTOR_REQUIRED", "Send X-Actor-Id naming the person who phoned the patient", "X-Actor-Id")
     await orders.lock_parties(db, order, caller.member_id)
     order = await orders.lock_order(db, order.id)
+    if order.lab_member_id != caller.member_id:      # review round 1 (security M-4, DONT-DO #61): re-checked under
+        raise orders._not_found()                    # the lock — the order may have moved while we waited
     open_alerts = list((await db.execute(select(CriticalAlert).where(
         CriticalAlert.order_id == order.id, CriticalAlert.kind == CriticalAlertKind.NO_DOCTOR,
         *open_alert_conditions()).with_for_update())).scalars())
@@ -236,13 +252,63 @@ async def lab_patient_contacted(db: AsyncSession, caller: Any, order_id: uuid.UU
     return len(open_alerts), at
 
 
+OPERATOR_CONTACT_REASONS = ("OPERATOR_PHONED_PATIENT", "LAB_CONFIRMED_BY_PHONE", "PATIENT_CONFIRMED_CARE")
+
+
+async def operator_patient_contacted(db: AsyncSession, caller: Any, order_id: uuid.UUID, reason: str
+                                     ) -> tuple[int, datetime | None]:
+    """Review round 1 (G-6, spec I-5): the OPERATOR records that the patient of an order with NO doctor was reached about
+    its critical result (the operator phoned them, or the lab confirmed it by phone). Closes the NO_DOCTOR alert (role
+    OPERATOR, the operator named); audited with the reason code. Never closes a doctor's alert (409). The operator
+    never reads the order: ids and the reason only."""
+    from app.results.service import open_alert_conditions
+    if reason not in OPERATOR_CONTACT_REASONS:
+        raise ApiError(422, "REASON_INVALID", "Give why the contact is recorded", "reason")
+    found = await db.get(Order, order_id)
+    if found is None:
+        raise orders._not_found()
+    await orders.lock_parties(db, found)
+    order = await orders.lock_order(db, found.id)
+    open_alerts = list((await db.execute(select(CriticalAlert).where(
+        CriticalAlert.order_id == order.id, CriticalAlert.kind == CriticalAlertKind.NO_DOCTOR,
+        *open_alert_conditions()).with_for_update())).scalars())
+    if not open_alerts:
+        done = (await db.execute(select(CriticalAlert.id).where(
+            CriticalAlert.order_id == order.id, CriticalAlert.kind == CriticalAlertKind.NO_DOCTOR,
+            CriticalAlert.acknowledged_at.is_not(None)).limit(1))).first()
+        if done is not None:
+            raise ApiError(409, "ALREADY_ACKNOWLEDGED", "The patient contact was already recorded", None)
+        raise ApiError(409, "NO_OPEN_CRITICAL_ALERT", "This order has no critical result waiting for a patient call "
+                       "(a doctor's critical result is acknowledged by the clinic)", None)
+    await db.execute(update(CriticalAlert).where(CriticalAlert.id.in_([a.id for a in open_alerts])).values(
+        acknowledged_at=func.now(), acknowledged_by_actor_type=caller.actor_type,
+        acknowledged_by=actor_handle(caller), acknowledged_role=AcknowledgedRole.OPERATOR.value))
+    await db.flush()
+    from app.orders.states import Door
+    actor = orders.OrderActor(caller.actor_type, actor_handle(caller), None,
+                              Door.DASHBOARD if caller.user_id is not None else Door.API)
+    await orders.record_event(db, order, kind=EventKind.CRITICAL_ACKNOWLEDGED, from_status=order.status,
+                              to_status=order.status, actor=actor, send_id=order.current_send_id,
+                              lab_id=order.lab_member_id, report_id=open_alerts[-1].report_id)
+    await recompute(db, order)
+    await db.flush()
+    await record_for(db, caller, action="critical.acknowledged", subject_type="order", subject_id=order.id,
+                     member_id=None, detail={"order_id": order.id, "alert_count": len(open_alerts),
+                                             "role": AcknowledgedRole.OPERATOR.value, "reason": reason})
+    at = (await db.execute(select(CriticalAlert.acknowledged_at).where(CriticalAlert.id == open_alerts[0].id))
+          ).scalar_one()
+    return len(open_alerts), at
+
+
 # =========================================================================== acknowledging
 
 
-async def acknowledge(db: AsyncSession, caller: Any, order_id: uuid.UUID) -> tuple[int, datetime | None]:
-    """Acknowledge every open alert of the order. Returns (how many, when). Visibility first (404 like every order
-    read), then the RIGHT to acknowledge (403), then locks in the global order. Round 2 (ruling D-7): an
-    acknowledgement is also a review of the results (the "corrected" / "withdrawn" / "not performed" flags clear)."""
+async def acknowledge(db: AsyncSession, caller: Any, order_id: uuid.UUID) -> tuple[int, datetime | None, str]:
+    """Acknowledge every open alert of the order. Returns (how many, when, recorded as). Visibility first (404 like
+    every order read), then the RIGHT to acknowledge (403), then locks in the global order. Round 2 (ruling D-7): an
+    acknowledgement is also a review of the results (the "corrected" / "withdrawn" / "not performed" flags clear).
+    Review round 1 (G-6): the FAMILY app's acknowledgement is "seen in the app" — recorded (who, when) on the open
+    alerts, and it closes nothing: the lab reminder still goes and the operator still sees the order."""
     from app.members.service import doctor_for_caller
     from app.results.service import mark_reviewed
     order = await orders.visible_order(db, caller, order_id)
@@ -270,7 +336,21 @@ async def acknowledge(db: AsyncSession, caller: Any, order_id: uuid.UUID) -> tup
     open_alerts = list((await db.execute(select(CriticalAlert).where(
         CriticalAlert.order_id == order.id, *open_alert_conditions()).with_for_update())).scalars())
     if not open_alerts:
-        return 0, None
+        return 0, None, "ACKNOWLEDGED"
+    if role == "APP_USER":
+        unseen = [a.id for a in open_alerts if a.seen_in_app_at is None]
+        if unseen:
+            await db.execute(update(CriticalAlert).where(CriticalAlert.id.in_(unseen)).values(
+                seen_in_app_at=func.now(), seen_in_app_by=actor_handle(caller)))
+            await db.flush()
+            await record_for(db, caller, action="critical.seen_in_app", subject_type="order", subject_id=order.id,
+                             member_id=caller.member_id, detail={"order_id": order.id, "alert_count": len(unseen)})
+        await mark_reviewed(db, order.id)      # D-7: the app's user reviewed the results; the alert stays open
+        await recompute(db, order)
+        await db.flush()
+        seen = (await db.execute(select(func.min(CriticalAlert.seen_in_app_at)).where(
+            CriticalAlert.id.in_([a.id for a in open_alerts])))).scalar_one()
+        return 0, seen, "SEEN_IN_APP"
     await db.execute(update(CriticalAlert).where(CriticalAlert.id.in_([a.id for a in open_alerts])).values(
         acknowledged_at=func.now(), acknowledged_by_actor_type=caller.actor_type,
         acknowledged_by=actor_handle(caller), acknowledged_role=role))
@@ -286,7 +366,7 @@ async def acknowledge(db: AsyncSession, caller: Any, order_id: uuid.UUID) -> tup
                      detail={"order_id": order.id, "alert_count": len(open_alerts), "role": role})
     at = (await db.execute(select(CriticalAlert.acknowledged_at).where(CriticalAlert.id == open_alerts[0].id))
           ).scalar_one()
-    return len(open_alerts), at
+    return len(open_alerts), at, "ACKNOWLEDGED"
 
 
 # =========================================================================== escalating (the timer sweep)
@@ -504,18 +584,19 @@ async def needing_operator(db: AsyncSession) -> tuple[list, list]:
 
 async def operator_list(db: AsyncSession) -> list[dict]:
     """For ``GET /api/v1/admin/critical-alerts``: order id, reason (UNREACHED / FAILING), since when. Ids and times
-    only — no patient, test or value (the operator does not read orders)."""
+    only — no patient, test or value (the operator does not read orders). Review round 1 (G-6, data M-5): "since" is
+    the alert's RAISE time — hourly retries never move it, so a week-old alert never looks minutes old."""
     from app.results.service import open_alert_conditions
     rows = (await db.execute(select(CriticalAlert.order_id, CriticalAlert.unreached_at, CriticalAlert.escalation_failures,
-                                    CriticalAlert.escalation_failed_at).where(
+                                    CriticalAlert.raised_at).where(
         *open_alert_conditions(), CriticalAlert.escalated_at.is_(None),
         (CriticalAlert.unreached_at.is_not(None))
         | (CriticalAlert.escalation_failures >= get_settings().TIMER_MAX_FAILURES))
         .order_by(CriticalAlert.raised_at))).all()
     out: dict = {}
-    for order_id, unreached_at, _failures, failed_at in rows:
+    for order_id, unreached_at, _failures, raised_at in rows:
         reason = "UNREACHED" if unreached_at is not None else "FAILING"
-        out.setdefault(order_id, {"order_id": order_id, "reason": reason, "since": unreached_at or failed_at})
+        out.setdefault(order_id, {"order_id": order_id, "reason": reason, "since": raised_at})
     return list(out.values())
 
 

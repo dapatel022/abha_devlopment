@@ -93,9 +93,15 @@ async def _loose_files(db: AsyncSession, lab_id: uuid.UUID, order_id: uuid.UUID)
         ~exists(select(OrderReport.id).where(OrderReport.file_id == ReportFile.id))))).scalar_one()
 
 
-def _closed() -> ApiError:
-    return ApiError(409, "ORDER_CLOSED", "This order was closed because no test could be performed. The clinic can "
-                    "place a new order.", None)
+def _sender_words(order: Order) -> str:
+    """Review round 1 (spec M-2): whom the LAB is pointed to — the app a family order came through, never a clinic
+    that does not exist."""
+    return "the app it was ordered through" if order.family_account_ref is not None else "the clinic"
+
+
+def _closed(order: Order) -> ApiError:
+    return ApiError(409, "ORDER_CLOSED", "This order was closed because no test could be performed. "
+                    f"{_sender_words(order).capitalize()} can place a new order.", None)
 
 
 def _too_many_uploads() -> ApiError:
@@ -110,7 +116,7 @@ async def check_upload(db: AsyncSession, caller: Any, order_id: uuid.UUID, conte
     lab_orders.require_lab(caller)
     order = await lab_orders.lab_order(db, caller.member_id, order_id)
     if order.status == OrderStatus.CLOSED_NOT_PERFORMED:
-        raise _closed()
+        raise _closed(order)
     if order.status not in REPORTABLE | {OrderStatus.COMPLETED}:
         raise ApiError(409, "ORDER_STATE_CONFLICT", "A report can be uploaded once the sample has been collected",
                        None)
@@ -492,16 +498,19 @@ async def _after_report(db: AsyncSession, caller: Any, order: Order, lab: Member
     """Critical alert, the clinic's flag, the patient's RESULT link, a waiting ABHA publish — in this transaction."""
     from app.results import abha, critical
     actor = orders.member_actor(caller)
-    if report.critical if raise_alert is None else raise_alert:
+    is_critical = report.critical if raise_alert is None else raise_alert
+    if is_critical:
         await critical.raise_alert(db, order, report, lab=lab, actor=actor)
     await recompute_attention(db, order)
     await db.flush()
-    if report.kind == ReportKind.CORRECTION:
+    if is_critical and order.doctor_id is None:
+        pass    # review round 1 (G-5): the critical text to the order's phone carried this report's RESULT link
+    elif report.kind == ReportKind.CORRECTION:
         await orders.message_patient(db, order, MessageTemplate.RESULT_CORRECTED, lab=lab)
     else:
         await orders.message_patient(db, order, MessageTemplate.RESULT_READY, lab=lab,
                                      complete=order.status == OrderStatus.COMPLETED,
-                                     some_not_done=bool(await not_performed(db, order.id)))
+                                     some_not_done=bool(await not_performed(db, order.id)), critical=is_critical)
     await abha.queue_publish_if_agreed(db, order, [report.id])
 
 
@@ -514,7 +523,7 @@ async def add_report(db: AsyncSession, caller: Any, order_id: uuid.UUID, data: R
     orders.refuse_identifiers_in_text(data.comment, "comment")
     order, lab = await _locked_at_lab(db, caller, order_id)
     if order.status == OrderStatus.CLOSED_NOT_PERFORMED:
-        raise _closed()
+        raise _closed(order)
     if order.status not in REPORTABLE | {OrderStatus.COMPLETED}:
         raise ApiError(409, "ORDER_STATE_CONFLICT", "A report can be added once the sample has been collected", None)
     file = await _claim_file(db, caller, order, data.file_id)
@@ -638,7 +647,7 @@ async def _changes_today(db: AsyncSession, order: Order, lab_id: uuid.UUID) -> N
         OrderEvent.created_at > func.now() - func.make_interval(0, 0, 0, 1)))).scalar_one()
     if done >= get_settings().REPORT_CHANGES_PER_ORDER_PER_DAY:
         raise ApiError(429, "TOO_MANY_CHANGES", "Too many corrections and withdrawals on this order today. Contact "
-                       "the clinic, or try again tomorrow.", None)
+                       f"{_sender_words(order)}, or try again tomorrow.", None)
 
 
 async def current_holders(db: AsyncSession, order_id: uuid.UUID) -> dict[uuid.UUID, OrderReport]:

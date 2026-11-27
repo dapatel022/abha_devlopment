@@ -454,7 +454,7 @@ class WebhookOrderEvent(Payload):
                   "order.stall_alert", "order.report_added", "order.report_corrected", "order.critical_result",
                   "order.critical_acknowledged", "order.critical_escalated", "order.recollection_requested",
                   "order.test_not_performed", "order.critical_unreached", "order.report_withdrawn",
-                  "order.test_not_performed_cleared", "order.sample_recollected"]
+                  "order.test_not_performed_cleared", "order.sample_recollected", "order.reminder_held"]
     order_kind: Literal["LAB"]
     order_id: uuid.UUID
     seq: Count
@@ -509,8 +509,17 @@ class ReportLinkDetail(Payload):
 class CriticalAcknowledgedDetail(Payload):
     order_id: uuid.UUID
     alert_count: Count
-    #: Plan 05: DERIVED from the enum (DONT-DO #56) — LAB and APP_USER join for orders with no doctor.
+    #: Plan 05: DERIVED from the enum (DONT-DO #56) — LAB and APP_USER join for orders with no doctor; OPERATOR (review
+    #: round 1, G-6).
     role: Literal[tuple(r.value for r in _AcknowledgedRole)]  # type: ignore[valid-type]
+    #: Review round 1 (G-6): the operator's reason code (OPERATOR only).
+    reason: Literal["OPERATOR_PHONED_PATIENT", "LAB_CONFIRMED_BY_PHONE", "PATIENT_CONFIRMED_CARE"] | None = None
+
+
+class CriticalSeenInAppDetail(Payload):
+    """Review round 1 (G-6): the family app's acknowledgement — recorded, closes nothing."""
+    order_id: uuid.UUID
+    alert_count: Count
 
 
 from app.results.models import AcknowledgedRole as _AcknowledgedRole  # noqa: E402
@@ -540,6 +549,7 @@ register_audit("report.viewed", ReportRefDetail)
 register_audit("report.download_link_issued", ReportLinkDetail)
 register_audit("report.downloaded", ReportLinkDetail)
 register_audit("critical.acknowledged", CriticalAcknowledgedDetail)
+register_audit("critical.seen_in_app", CriticalSeenInAppDetail)
 register_audit("abha.agreement_recorded", AbhaAgreementDetail)
 
 

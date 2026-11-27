@@ -13,7 +13,15 @@ from app.db import DbSession
 from app.errors import ApiError
 from app.orders import service as orders
 from app.results import critical, service
-from app.results.schemas import AbhaIn, AbhaOut, Acknowledged, DownloadLink, PatientResultsOut, ResultsOut
+from app.results.schemas import (
+    AbhaIn,
+    AbhaOut,
+    Acknowledged,
+    DownloadLink,
+    OperatorContactIn,
+    PatientResultsOut,
+    ResultsOut,
+)
 
 router = APIRouter(prefix="/api/v1", tags=["results"])
 
@@ -86,16 +94,27 @@ async def download_link(order_id: uuid.UUID, report_id: uuid.UUID, caller: Membe
 async def acknowledge_critical(order_id: uuid.UUID, caller: MemberCaller, db: DbSession):
     """The ordering doctor, a clinic admin, or the clinic's software naming the person (``X-Actor-Id``) acknowledges
     the order's critical result(s). Stops the escalation; the lab sees it. A suspended clinic still can (R-01)."""
-    count, at = await critical.acknowledge(db, caller, order_id)
-    return Acknowledged(acknowledged=count, at=at)
+    count, at, recorded_as = await critical.acknowledge(db, caller, order_id)
+    return Acknowledged(acknowledged=count, at=at, recorded_as=recorded_as)
 
 
 @router.get("/admin/critical-alerts", include_in_schema=False)
 async def critical_alerts_needing_the_operator(caller: OperatorCaller, db: DbSession):
     """Round 2 (ruling D-1): the operator's review flag — open critical results whose escalation reached nobody
-    (``UNREACHED``) or keeps failing (``FAILING``). Order ids and times only; the operator phones the clinic or the
-    lab, and never reads the order."""
+    (``UNREACHED``) or keeps failing (``FAILING``), "since" the alert was raised (review round 1). Order ids and times
+    only; the operator phones the clinic or the lab, and never reads the order."""
     return {"items": await critical.operator_list(db)}
+
+
+@router.post("/admin/critical-alerts/{order_id}/patient-contacted", include_in_schema=False,
+             response_model=Acknowledged)
+async def operator_patient_contacted(order_id: uuid.UUID, body: OperatorContactIn, caller: OperatorCaller,
+                                     db: DbSession):
+    """Review round 1 (G-6): the operator records that the patient of an order with NO doctor was reached about its
+    critical result (``reason`` required; ``X-Actor-Id`` names the operator). Closes the alert; audited. 409 for a
+    doctor's alert, or when the contact was already recorded."""
+    count, at = await critical.operator_patient_contacted(db, caller, order_id, body.reason)
+    return Acknowledged(acknowledged=count, at=at)
 
 
 @router.post("/orders/{order_id}/results/mark-reviewed")
