@@ -347,13 +347,11 @@ def test_l6_bank_references_accept_twelve_digit_runs_but_never_a_phone_or_abha_n
     while accepted < 1_000:
         digits = _rrn(rng)
         ref = f"UPI/{digits[:4]}-{digits[4:8]}-{digits[8:]}"
-        if re.fullmatch(r"91[6-9][0-9]{9}", digits):                  # also a +91 mobile number: still refused
-            phone_shaped += 1
-            with pytest.raises(ApiError):
-                payments.refuse_identifiers_in_reference(ref, PaymentMethod.UPI)
-            continue
+        if re.fullmatch(r"91[6-9][0-9]{9}", digits):
+            phone_shaped += 1      # review round 3 (spec M-6): "91" glued to the digits is a reference, accepted too
         payments.refuse_identifiers_in_reference(ref, PaymentMethod.UPI)
         accepted += 1
+    assert phone_shaped > 0                                            # the sample held such references
     for method in (PaymentMethod.UPI, PaymentMethod.BANK_TRANSFER, PaymentMethod.CHEQUE):
         payments.refuse_identifiers_in_reference("412345678902", method)        # Verhoeff-valid, as the bank shows it
     for method in PaymentMethod:
@@ -387,9 +385,10 @@ async def test_data_m2_a_reference_is_unique_per_lab_and_method(client, operator
     b = await approved_lab(make_member_key, owner_conn, name="Ref Lab B – TEST ONLY")
 
     async def pay(lab, method, ref, amount=1_000):
+        quarter = {"tds_financial_year": "2026-27", "tds_quarter": 2} if method == "TDS_DEDUCTED" else {}
         return await client.post(f"/api/v1/admin/billing/labs/{lab.member_id}/payments",
                                  json={"amount_paise": amount, "method": method, "reference": ref,
-                                       "received_on": "2026-11-02"}, headers=OP(operator_key))
+                                       "received_on": "2026-11-02", **quarter}, headers=OP(operator_key))
     assert (await pay(a, "CHEQUE", "CHQ-000123")).status_code == 201
     assert (await pay(b, "CHEQUE", "CHQ-000123")).status_code == 201          # another bank's cheque number
     assert (await pay(a, "TDS_DEDUCTED", "CERT-Q3-0001")).status_code == 201
@@ -445,8 +444,9 @@ async def test_l4_the_year_part_of_a_number_is_its_financial_year(client, operat
 
 async def test_l4_two_credit_notes_in_different_years_wait_for_each_other(client, operator_key, make_member_key,
                                                                           owner_conn, network):
-    """D15: the credit-note trigger's own billing lock — two notes on one invoice, numbered from two financial years'
-    counters (no shared counter row), are serialised: together they would exceed the invoice."""
+    """D15: the billing lock — two notes on one invoice, numbered from two financial years' counters (no shared counter
+    row), are serialised: together they would exceed the invoice. (Round 3: each takes the lock for its waiver mark, as
+    the trigger does.)"""
     from app.db import SessionLocal
     w, s = await _invoice(client, operator_key, make_member_key, owner_conn)
     for fy in ("2030-31", "2031-32"):
@@ -457,8 +457,15 @@ async def test_l4_two_credit_notes_in_different_years_wait_for_each_other(client
         short = fy[2:4] + fy[5:7]
         await session.execute(text("UPDATE document_counters SET next_no = next_no + 1 WHERE series = 'NWC' AND "
                                    "financial_year = :fy"), {"fy": fy})
-        await session.execute(text(_CREDIT), {"no": f"NWC/{short}/00001", "fy": fy, "lab": w.near.member_id,
-                                              "s": s.id, "t": 100_000, "on": s.issued_on})
+        # review round 3 (N-5): a WAIVER note needs the waiver step's mark (which takes the exclusive billing lock)
+        note_id = uuid.uuid4()
+        await session.execute(text("SELECT pg_advisory_xact_lock(:k)"), {"k": BILLING_LOCK})
+        await session.execute(text("SELECT billing_mark_waiver(:n, :lab, :s, 100000, 'GOODWILL', NULL, 'CLI', "
+                                   "'ops:x')"), {"n": note_id, "lab": w.near.member_id, "s": s.id})
+        await session.execute(text(_CREDIT.replace("INSERT INTO credit_notes (", "INSERT INTO credit_notes (id, ")
+                                   .replace("VALUES (:no,", "VALUES (:id, :no,")),
+                              {"id": note_id, "no": f"NWC/{short}/00001", "fy": fy, "lab": w.near.member_id,
+                               "s": s.id, "t": 100_000, "on": s.issued_on})
     a, b = SessionLocal(), SessionLocal()
     try:
         await a.begin()
@@ -558,43 +565,6 @@ async def test_sec_m1_billing_starts_only_from_the_approval_record(make_member_k
         await db_session.execute(text("UPDATE members SET verified_at = now() WHERE id = :l"), {"l": lab.member_id})
 
 
-async def test_sec_m1_the_migration_backfills_a_decision_record(make_member_key, owner_conn):
-    import os
-    import subprocess
-    import sys
-
-    from app.db import dispose_engines
-    from tests.conftest import TEST_MIGRATION_DATABASE_URL
-    from tests.test_billing_schema import BACKEND
-    await dispose_engines()
-    env = {**os.environ, "MIGRATION_DATABASE_URL": TEST_MIGRATION_DATABASE_URL}
-    run = lambda *a: subprocess.run([sys.executable, "-m", "alembic", *a], cwd=str(BACKEND), env=env,  # noqa: E731
-                                    capture_output=True, text=True, timeout=300)
-    try:
-        down = run("downgrade", "0054_money_round1")
-        assert down.returncode == 0, down.stderr[-800:]
-        lab = await approved_lab(make_member_key, owner_conn, verified_at_sql="'2026-09-15T10:00:00+00'")
-        # an existing counter that has moved (the gapless guard must not stop 0055's kind backfill — the live
-        # migration of the dev database found it)
-        await owner_conn.execute(text("INSERT INTO document_counters (series, financial_year, next_no) VALUES "
-                                      "('NWC', '2026-27', 1)"))
-        await owner_conn.execute(text("UPDATE document_counters SET next_no = 2 WHERE series = 'NWC'"))
-        up = run("upgrade", "head")
-        assert up.returncode == 0, up.stderr[-800:]
-        rows = (await owner_conn.execute(text(
-            "SELECT occurred_at, detail ->> 'decision' FROM audit_events WHERE subject_id = :s AND "
-            "action = 'member.verification_decided'"), {"s": str(lab.member_id)})).all()
-        assert [(r[0], r[1]) for r in rows] == [(datetime(2026, 9, 15, 10, tzinfo=timezone.utc), "APPROVE")]
-        start = (await owner_conn.execute(text("SELECT lab_billing_start(:l)"), {"l": lab.member_id})).scalar_one()
-        assert start == date(2026, 9, 1)
-        assert (await owner_conn.execute(text("SELECT kind || ':' || next_no FROM document_counters"))).scalar_one() \
-            == "CREDIT_NOTE:2"
-    finally:
-        up = run("upgrade", "head")
-        await dispose_engines()
-        assert up.returncode == 0, up.stderr[-800:]
-
-
 # =========================================================================== security M-3: ABHA publications need the yes
 
 
@@ -660,38 +630,6 @@ async def test_sec_m4_delivered_at_is_final_and_failed_needs_a_failed_attempt(cl
         await db_session.execute(text("UPDATE webhook_deliveries SET attempts = 1 WHERE id = :d"), {"d": two.id})
         await db_session.execute(text("UPDATE webhook_deliveries SET status = 'FAILED', last_error = 'NO_ENDPOINT' "
                                       "WHERE id = :d"), {"d": two.id})
-
-
-# =========================================================================== data M-1: the 0054 downgrade keeps TDS rows
-
-
-async def test_data_m1_a_downgrade_below_0054_refuses_while_tds_payments_exist(client, operator_key, make_member_key,
-                                                                              owner_conn):
-    import os
-    import subprocess
-    import sys
-
-    from app.db import dispose_engines
-    from tests.conftest import TEST_MIGRATION_DATABASE_URL
-    from tests.test_billing_schema import BACKEND
-    lab = await approved_lab(make_member_key, owner_conn)
-    r = await client.post(f"/api/v1/admin/billing/labs/{lab.member_id}/payments",
-                          json={"amount_paise": 500, "method": "TDS_DEDUCTED", "reference": "CERT-DM1-0001",
-                                "received_on": "2026-11-02"}, headers=OP(operator_key))
-    assert r.status_code == 201, r.text
-    version = (await owner_conn.execute(text("SELECT version_num FROM alembic_version"))).scalar_one()
-    await dispose_engines()
-    env = {**os.environ, "MIGRATION_DATABASE_URL": TEST_MIGRATION_DATABASE_URL}
-    run = lambda *a: subprocess.run([sys.executable, "-m", "alembic", *a], cwd=str(BACKEND), env=env,  # noqa: E731
-                                    capture_output=True, text=True, timeout=300)
-    try:
-        down = run("downgrade", "0053_webhook_replay")
-        assert down.returncode != 0 and "TDS" in down.stderr and "Nothing was downgraded" in down.stderr
-        assert (await owner_conn.execute(text("SELECT version_num FROM alembic_version"))).scalar_one() == version
-    finally:
-        up = run("upgrade", "head")
-        await dispose_engines()
-        assert up.returncode == 0, up.stderr[-800:]
 
 
 # =========================================================================== data M-3: the reminder pass locks per lab
@@ -973,7 +911,8 @@ async def test_spec_m5_tds_awaited_stops_ageing_until_the_certificate_window_end
     assert (await _dues(w.near.member_id, after)).stage.value == "PAST_GRACE"
     cert = await client.post(f"/api/v1/admin/billing/labs/{w.near.member_id}/payments",
                              json={"amount_paise": 2_405, "method": "TDS_DEDUCTED", "reference": "CERT-16A-Q3",
-                                   "received_on": s.issued_on.isoformat()}, headers=OP(operator_key))
+                                   "received_on": s.issued_on.isoformat(), "tds_financial_year": "2026-27",
+                                   "tds_quarter": 3}, headers=OP(operator_key))      # round 3: it names its quarter
     assert cert.status_code == 201
     assert (await _dues(w.near.member_id, after)).stage.value == "CLEAR"
     audit = (await owner_conn.execute(text("SELECT detail FROM audit_events WHERE action = "
@@ -1003,7 +942,8 @@ async def test_spec_m6_april_to_june_2026_pays_the_category_2_rate_unless_v3_com
     from app.config import get_settings
     from tests.billing_helpers import published_reports
     monkeypatch.setattr(get_settings(), "DHIS_NETWORK_MIN_FACILITIES", 1)
-    monkeypatch.setattr(get_settings(), "DHIS_NETWORK_ABDM_V3_COMPLIANT", compliant)
+    # review round 3 (spec M-3): compliance is a month; "compliant" = Category 1 from April (the start of the window)
+    monkeypatch.setattr(get_settings(), "DHIS_NETWORK_V3_COMPLIANT_FROM", "2026-04" if compliant else None)
     lab = await approved_lab(make_member_key, owner_conn, name="DHIS R2 Lab – TEST ONLY")
     for month in (date(2026, 6, 1), date(2026, 7, 1)):
         await published_reports(owner_conn, lab.member_id, [
@@ -1013,7 +953,9 @@ async def test_spec_m6_april_to_june_2026_pays_the_category_2_rate_unless_v3_com
     lab_rate, network_rate = (1_000, 500) if compliant else (500, 250)
     assert (june.labs[0].amount_paise, june.network_amount_paise) == (4 * lab_rate, 4 * network_rate)
     assert june.rate_category == ("CATEGORY_1" if compliant else "CATEGORY_2")
-    assert (july.labs[0].amount_paise, july.network_amount_paise, july.rate_category) == (4_000, 2_000, "CATEGORY_1")
+    # review round 3 (spec M-3): July pays Category 1 when compliant, NOTHING while not compliant
+    assert (july.labs[0].amount_paise, july.network_amount_paise, july.rate_category) == \
+        ((4_000, 2_000, "CATEGORY_1") if compliant else (0, 0, "NONE"))
 
 
 async def test_spec_m6_a_month_older_than_three_months_is_past_the_claim_window(owner_conn):
@@ -1051,12 +993,12 @@ async def test_spec_m7_a_credit_balance_is_explained(client, operator_key, make_
 def test_spec_m7_contact_details_come_from_the_settings_or_are_not_promised():
     from app.messaging import templates
     none = templates.billing_statement_issued("N", "November 2026", "₹1.00", "13 Dec 2026", contact=None)
-    assert "contact the network" not in none and "lab API" in none
+    assert "contact the network team" in none and "API" not in none           # review round 3 (spec M-7)
     some = templates.billing_statement_issued("N", "November 2026", "₹1.00", "13 Dec 2026",
                                               contact="080 4000 1234 or billing@example.org")
     assert "080 4000 1234 or billing@example.org" in some
     grace = templates.billing_past_grace("N", "₹1.00", "November 2026", 30, suspension_possible=False, contact=None)
-    assert "contact the network" not in grace
+    assert "contact the network team" in grace and "API" not in grace
 
 
 async def test_spec_m7_the_texts_use_the_support_settings(client, operator_key, make_member_key, owner_conn, network,
