@@ -209,5 +209,6 @@ async def linked_order(client, make_member_key, owner_conn, phone: str, **kw):
 async def no_publish_gates(monkeypatch):
     """For tests of the ledger, dispatcher and receiver: rows with no order behind them are still sent (the A9 publish
     gates, registered once app.abdm.publish is imported, would drop them — they are tested in test_abdm_publish)."""
+    import app.abdm.worker  # noqa: F401 — every module that registers gates FIRST, so the restore keeps them
     from app.abdm import dispatcher
     monkeypatch.setattr(dispatcher, "PRE_SEND_GATES", {})
