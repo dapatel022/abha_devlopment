@@ -5,13 +5,29 @@ from __future__ import annotations
 
 import uuid
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Query
 
 from app.auth.deps import OperatorCaller
-from app.billing import plans, prices
+from app.billing import plans, prices, statements
+from app.billing.models import Statement
 from app.billing.money import parse_month
-from app.billing.schemas import PlanAssignIn, PlanAssignmentOut, PriceListOut, PriceListsOut, month_text
-from app.db import DbSession
+from app.billing.schemas import (
+    CreditNoteOut,
+    IssueIn,
+    IssueResultOut,
+    IssueResultsOut,
+    PlanAssignIn,
+    PlanAssignmentOut,
+    PriceListOut,
+    PriceListsOut,
+    StatementOut,
+    StatementsOut,
+    WaiveIn,
+    month_text,
+)
+from app.db import DbSession, SessionLocal
+from app.errors import ApiError
+from app.idempotency import IdempotencyDep
 
 router = APIRouter(prefix="/api/v1/admin/billing", include_in_schema=False)
 
@@ -37,3 +53,45 @@ async def assign_plan(lab_id: uuid.UUID, body: PlanAssignIn, caller: OperatorCal
     return PlanAssignmentOut(assignment_id=row.id, lab_id=row.lab_member_id, billing_plan=row.plan,
                              effective_from=month_text(row.effective_from), trial_until=month_text(row.trial_until),
                              assigned_at=row.created_at)
+
+
+# ---- statements (Task 5). Literal routes first.
+
+
+@router.post("/statements/issue", response_model=IssueResultsOut)
+async def issue_statements(body: IssueIn, caller: OperatorCaller, db: DbSession):
+    # The request's read-only transaction ends here: each lab-month runs in its OWN session, one at a time, so the
+    # request never holds two pooled connections (DONT-DO #8, #46).
+    await db.commit()
+    results = await statements.issue_through(SessionLocal, through=parse_month(body.through), caller_or_actor=caller,
+                                             lab_id=body.lab_id, allow_open_month=body.allow_open_month)
+    return IssueResultsOut(results=[IssueResultOut(lab_id=r.lab_id, billing_month=month_text(r.month),
+                                                   statement_id=r.statement_id, already_issued=r.already_issued,
+                                                   error=r.error, credit_note_ids=r.credit_note_ids)
+                                    for r in results])
+
+
+@router.get("/statements", response_model=StatementsOut)
+async def list_statements(caller: OperatorCaller, db: DbSession, lab_id: uuid.UUID | None = None,
+                          month: str | None = Query(default=None, max_length=7)):
+    found = await statements.list_statements(db, lab_id=lab_id, month=parse_month(month) if month else None)
+    return StatementsOut(items=[statements.summary_out(s) for s in found])
+
+
+@router.get("/statements/{statement_id}", response_model=StatementOut)
+async def get_statement(statement_id: uuid.UUID, caller: OperatorCaller, db: DbSession):
+    found = await db.get(Statement, statement_id)
+    if found is None:
+        raise ApiError(404, "STATEMENT_NOT_FOUND", "No statement with this id", "statement_id")
+    return await statements.statement_out(db, found)
+
+
+@router.post("/statements/{statement_id}/waive", status_code=201, response_model=CreditNoteOut)
+async def waive(statement_id: uuid.UUID, body: WaiveIn, caller: OperatorCaller, db: DbSession,
+                idem: IdempotencyDep):
+    if idem.key is None:
+        raise ApiError(422, "IDEMPOTENCY_KEY_REQUIRED", "A waiver needs an Idempotency-Key", "Idempotency-Key")
+    if (replay := await idem.begin(caller, body)) is not None:
+        return replay
+    note = await statements.waive(db, statement_id, amount_paise=body.amount_paise, reason=body.reason, caller=caller)
+    return await idem.finish(201, statements.credit_note_out(note))

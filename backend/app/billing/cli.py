@@ -1,6 +1,8 @@
 """Operator commands for billing (plan 07), registered by ``app/cli.py`` (ledger ruling R7-4).
 
     python -m app.cli load-price-list --file F --actor A [--dry-run]   a price-list version from a JSON file
+    python -m app.cli billing-issue-statements --through YYYY-MM --actor A [--lab ID] [--allow-open-month]
+                                                        issue monthly statements (one line per lab-month)
     python -m app.cli billing-sweep                     turn order history into usage-ledger rows now (counts)
     python -m app.cli billing-status                    price list in force, ledger rows this India month, labs whose
                                                         ledger does not reconcile (ids only)
@@ -34,11 +36,26 @@ def add_parsers(sub) -> None:
     load.add_argument("--file", required=True)
     load.add_argument("--actor", required=True, help="opaque id of the person loading it, e.g. ops:asha")
     load.add_argument("--dry-run", action="store_true", help="check and print, change nothing")
+    issue = sub.add_parser("billing-issue-statements", help="issue monthly statements up to a month (one line each)")
+    issue.add_argument("--through", required=True, help="YYYY-MM: the last month to issue")
+    issue.add_argument("--actor", required=True, help="opaque id of the person issuing, e.g. ops:asha")
+    issue.add_argument("--lab", default=None, help="one lab's member id (default: every lab with an account)")
+    issue.add_argument("--allow-open-month", action="store_true", help="local/test only: issue the current month")
     sub.add_parser("billing-sweep", help="write usage-ledger rows from order history now (counts only)")
     sub.add_parser("billing-status", help="price list in force, ledger rows this India month, unreconciled labs (ids)")
 
 
-COMMANDS = frozenset({"load-price-list", "billing-sweep", "billing-status"})
+COMMANDS = frozenset({"load-price-list", "billing-sweep", "billing-status", "billing-issue-statements"})
+
+
+async def _issue(through: str, actor: str, lab: str | None, allow_open_month: bool) -> list:
+    import uuid
+
+    from app.audit.service import Actor
+    from app.billing import statements
+    from app.billing.money import parse_month
+    return await statements.issue_through(SessionLocal, through=parse_month(through), caller_or_actor=Actor("CLI", actor),
+                                          lab_id=uuid.UUID(lab) if lab else None, allow_open_month=allow_open_month)
 
 
 async def _sweep() -> dict[str, int]:
@@ -104,6 +121,19 @@ def handle(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
             suffix = " — dry run, nothing changed" if args.dry_run else ""
             print(f"version {version} ({'created' if created else 'unchanged'}){suffix}")
             return 0
+        if args.command == "billing-issue-statements":
+            if args.lab is not None:
+                try:
+                    __import__("uuid").UUID(args.lab)
+                except ValueError:
+                    parser.error("--lab must be a member id (UUID)")
+            failed = False
+            for r in asyncio.run(_run(_issue(args.through, args.actor, args.lab, args.allow_open_month))):
+                state = f"error {r.error}" if r.error else ("already_issued" if r.already_issued else "issued")
+                failed = failed or r.error is not None
+                print(f"{r.lab_id}\t{r.month:%Y-%m}\t{state}\t{r.statement_id or '-'}\tcredit_notes "
+                      f"{len(r.credit_note_ids)}")
+            return 1 if failed else 0
         if args.command == "billing-sweep":
             totals = asyncio.run(_run(_sweep()))
             for key, n in totals.items():

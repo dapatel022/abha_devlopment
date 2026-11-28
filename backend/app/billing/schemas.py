@@ -59,3 +59,108 @@ class PriceListsOut(BaseModel):
 
 def month_text(month: date | None) -> str | None:
     return None if month is None else f"{month.year:04d}-{month.month:02d}"
+
+
+# ---- statements (Task 5)
+from app.billing.models import CreditNoteKind, DocumentKind, LineItem, WaiverReason  # noqa: E402
+
+
+class IssueIn(_In):
+    through: Month
+    lab_id: uuid.UUID | None = None
+    allow_open_month: bool = False
+
+
+class IssueResultOut(BaseModel):
+    lab_id: uuid.UUID
+    billing_month: Month
+    statement_id: uuid.UUID | None
+    already_issued: bool
+    error: str | None
+    credit_note_ids: list[uuid.UUID]
+
+
+class IssueResultsOut(BaseModel):
+    results: list[IssueResultOut]
+
+
+class StatementLineOut(BaseModel):
+    item: LineItem
+    description: str
+    quantity: int
+    unit_paise: int
+    amount_paise: int
+
+
+class PartyOut(BaseModel):
+    name: str | None
+    gstin: str | None
+    state: str | None
+    address: str | None
+
+
+class CreditNoteRefOut(BaseModel):
+    credit_note_no: str
+    credit_note_kind: CreditNoteKind
+    total_paise: int
+    issued_on: date
+
+
+class StatementSummaryOut(BaseModel):
+    statement_id: uuid.UUID
+    lab_id: uuid.UUID
+    billing_month: Month
+    document_kind: DocumentKind
+    invoice_no: str | None
+    issued_on: date
+    due_on: date | None
+    total_paise: int
+
+
+class StatementsOut(BaseModel):
+    items: list[StatementSummaryOut]
+
+
+class StatementOut(BaseModel):
+    statement_id: uuid.UUID
+    lab_id: uuid.UUID
+    billing_month: Month
+    document_kind: DocumentKind
+    invoice_no: str | None
+    issued_on: date
+    due_on: date | None
+    billing_plan: LabPlan
+    trial: bool
+    lines: list[StatementLineOut]
+    taxable_paise: int
+    cgst_rate_bp: int
+    cgst_paise: int
+    sgst_rate_bp: int
+    sgst_paise: int
+    igst_rate_bp: int
+    igst_paise: int
+    total_paise: int
+    supplier: PartyOut
+    recipient: PartyOut
+    place_of_supply_state: str | None
+    sac_code: str
+    price_list_version: int
+    credit_notes: list[CreditNoteRefOut]
+
+
+class WaiveIn(_In):
+    amount_paise: Annotated[int, Field(gt=0, le=10**13)]
+    reason: WaiverReason
+
+
+class CreditNoteOut(BaseModel):
+    credit_note_id: uuid.UUID
+    credit_note_no: str
+    credit_note_kind: CreditNoteKind
+    against_statement_id: uuid.UUID
+    taxable_paise: int
+    cgst_paise: int
+    sgst_paise: int
+    igst_paise: int
+    total_paise: int
+    issued_on: date

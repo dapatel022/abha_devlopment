@@ -636,3 +636,44 @@ class PlanAssignedDetail(Payload):
 
 register_audit("billing.price_list_loaded", PriceListLoadedDetail)
 register_audit("billing.plan_assigned", PlanAssignedDetail)
+
+
+DocumentKindCode = Literal[tuple(k.value for k in _billing.DocumentKind)]  # type: ignore[valid-type]
+CreditNoteKindCode = Literal[tuple(k.value for k in _billing.CreditNoteKind)]  # type: ignore[valid-type]
+WaiverReasonCode = Literal[tuple(r.value for r in _billing.WaiverReason)]  # type: ignore[valid-type]
+
+
+class StatementIssuedDetail(Payload):
+    statement_id: uuid.UUID
+    lab_id: uuid.UUID
+    billing_month: BillingMonth
+    document_kind: DocumentKindCode
+    total_paise: Paise
+    credit_notes: Count
+
+
+class CreditNoteIssuedDetail(Payload):
+    credit_note_id: uuid.UUID
+    against_statement_id: uuid.UUID
+    credit_note_kind: CreditNoteKindCode
+    total_paise: Paise
+
+
+class WaiverIssuedDetail(Payload):
+    credit_note_id: uuid.UUID
+    against_statement_id: uuid.UUID
+    amount_paise: Paise
+    reason: WaiverReasonCode
+
+
+class ReconciliationFailedDetail(Payload):
+    lab_id: uuid.UUID
+    billing_month: BillingMonth
+    missing: Count
+    extra: Count
+
+
+register_audit("billing.statement_issued", StatementIssuedDetail)
+register_audit("billing.credit_note_issued", CreditNoteIssuedDetail)
+register_audit("billing.waiver_issued", WaiverIssuedDetail)
+register_audit("billing.reconciliation_failed", ReconciliationFailedDetail)

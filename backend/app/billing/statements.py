@@ -1,0 +1,545 @@
+"""Monthly statements, GST invoices, credit notes and waivers (plan 07, P7-10..P7-14, P7-24, P7-26, P7-27).
+
+★ ONE STATEMENT per lab per India month, even at ₹0, issued in month order from the lab's first billing month and
+  only after the month has ended in India (``allow_open_month`` only in local/test — safe because late usage rows roll
+  forward). Each lab-month is ONE transaction under BILLING_LOCK: sweep → reconcile (against
+  ``results.service.completed_orders``) → draft → refuse or insert → number → audit.
+★ THE DRAFT IS PURE (``build_draft``): units from the price list and the plan; a trial month is all ₹0; a completion
+  reversed in the same month nets out (the NOT_BILLABLE line); a reversal of a completion billed earlier at U > 0 is a
+  credit note against that invoice, with that invoice's tax treatment.
+★ Documents are append-only and snapshot everything they were computed from (plan, price-list version, supplier and
+  recipient, SAC, rates). Numbers come from a counter row locked FOR UPDATE in the same transaction (gapless).
+★ No names, GSTINs or addresses in audit details: ids, the month, the kind and paise.
+"""
+
+from __future__ import annotations
+
+import uuid
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from datetime import date, timedelta
+from typing import Any
+
+from sqlalchemy import func, select
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.audit.service import actor_handle, record_for
+from app.billing import gst
+from app.billing.models import (
+    CreditNote,
+    CreditNoteKind,
+    DocumentCounter,
+    DocumentKind,
+    LabBillingAccount,
+    LabPlan,
+    LineItem,
+    PriceList,
+    Statement,
+    StatementLine,
+    StatementUsage,
+    UsageEvent,
+    UsageType,
+    WaiverReason,
+)
+from app.billing.money import (
+    financial_year,
+    format_month,
+    fy_short,
+    month_label,
+    next_month,
+    round_half_up_div,
+)
+from app.billing.plans import PlanInMonth, ensure_account, india_today, plan_in_month, take_billing_lock
+from app.config import get_settings
+from app.errors import ApiError
+from app.india import IndianState
+from app.members.models import Member
+
+
+@dataclass(frozen=True)
+class Party:
+    name: str | None
+    gstin: str | None
+    state: IndianState | None
+    address: str | None
+
+
+@dataclass(frozen=True)
+class DraftLine:
+    item: LineItem
+    description: str
+    quantity: int
+    unit_paise: int
+
+    @property
+    def amount_paise(self) -> int:
+        return self.quantity * self.unit_paise
+
+
+@dataclass(frozen=True)
+class Draft:
+    lines: list[DraftLine]
+    taxable_paise: int
+    tax: gst.TaxSplit
+    total_paise: int
+    kind: DocumentKind
+    plan: PlanInMonth
+    charged_usage: dict[uuid.UUID, int]
+    credits: dict[uuid.UUID, list[tuple[uuid.UUID, int]]]
+
+
+class DraftError(Exception):
+    def __init__(self, code: str) -> None:
+        super().__init__(code)
+        self.code = code
+
+
+_PLAN_NAME = {LabPlan.FREE: "Free", LabPlan.STANDARD: "Standard", LabPlan.API: "API"}
+DESCRIPTIONS = {
+    LineItem.ORDER_COMPLETED: "Completed orders",
+    LineItem.ORDER_COMPLETED_NOT_BILLABLE: "Completed, then ended without a result (not billed)",
+    LineItem.REPORT_PUBLISHED_TO_ABHA: "Reports added to patients' ABHA records (not billed)",
+    LineItem.API_ORDER_RECEIVED: "Orders received from connected software (not billed)",
+}
+
+
+def plan_description(plan: PlanInMonth, month: date) -> str:
+    return f"{_PLAN_NAME[plan.plan]} plan — {month_label(month)}" + (" (free trial)" if plan.trial else "")
+
+
+def build_draft(*, month: date, plan: PlanInMonth, prices: PriceList, usage: list[UsageEvent],
+                original_units: dict[uuid.UUID, tuple[uuid.UUID, int]], supplier: Party, recipient: Party,
+                per_order_fee_allowed: bool) -> Draft:
+    """PURE: the statement for one lab and month from its plan, the price list and the month's ledger rows.
+    ``original_units`` maps the ORIGINAL usage id of each reversal in ``usage`` whose original was billed on an earlier
+    statement to (that statement's id, the unit it was billed at)."""
+    def unit(value: int) -> int:
+        return 0 if plan.trial else value
+
+    plan_unit = unit({LabPlan.FREE: 0, LabPlan.STANDARD: prices.standard_monthly_paise,
+                      LabPlan.API: prices.api_monthly_paise}[plan.plan])
+    order_unit = unit(prices.order_completed_paise if prices.per_order_fee_enabled and per_order_fee_allowed else 0)
+    abha_unit, api_unit = unit(prices.abha_report_paise), unit(prices.api_order_paise)
+
+    by_type: dict[UsageType, list[UsageEvent]] = {t: [] for t in UsageType}
+    for row in usage:
+        by_type[UsageType(row.usage_type)].append(row)
+    reversed_here = {r.reverses_id for r in by_type[UsageType.ORDER_COMPLETED_REVERSED]}
+    month_ids = {r.id for r in usage}
+    billed = [r for r in by_type[UsageType.ORDER_COMPLETED] if r.id not in reversed_here]
+    netted = [r for r in by_type[UsageType.ORDER_COMPLETED] if r.id in reversed_here]
+
+    charged: dict[uuid.UUID, int] = {}
+    credits: dict[uuid.UUID, list[tuple[uuid.UUID, int]]] = {}
+    for r in billed:
+        charged[r.id] = order_unit
+    for r in netted:
+        charged[r.id] = 0
+    for r in by_type[UsageType.ORDER_COMPLETED_REVERSED]:
+        earlier = original_units.get(r.reverses_id) if r.reverses_id not in month_ids else None
+        if earlier is not None and earlier[1] > 0:
+            credits.setdefault(earlier[0], []).append((r.id, earlier[1]))
+        else:
+            charged[r.id] = 0     # netted in this month, or its original was billed at ₹0
+    for r in by_type[UsageType.REPORT_PUBLISHED_TO_ABHA]:
+        charged[r.id] = abha_unit
+    for r in by_type[UsageType.API_ORDER_RECEIVED]:
+        charged[r.id] = api_unit
+
+    lines = [DraftLine(LineItem.PLAN_MONTHLY, plan_description(plan, month), 1, plan_unit),
+             DraftLine(LineItem.ORDER_COMPLETED, DESCRIPTIONS[LineItem.ORDER_COMPLETED], len(billed), order_unit),
+             DraftLine(LineItem.ORDER_COMPLETED_NOT_BILLABLE, DESCRIPTIONS[LineItem.ORDER_COMPLETED_NOT_BILLABLE],
+                       len(netted), 0),
+             DraftLine(LineItem.REPORT_PUBLISHED_TO_ABHA, DESCRIPTIONS[LineItem.REPORT_PUBLISHED_TO_ABHA],
+                       len(by_type[UsageType.REPORT_PUBLISHED_TO_ABHA]), abha_unit),
+             DraftLine(LineItem.API_ORDER_RECEIVED, DESCRIPTIONS[LineItem.API_ORDER_RECEIVED],
+                       len(by_type[UsageType.API_ORDER_RECEIVED]), api_unit)]
+    taxable = sum(line.amount_paise for line in lines)
+    tax = gst.NO_TAX
+    if taxable > 0 and supplier.gstin:
+        if recipient.state is None and not recipient.gstin:
+            raise DraftError("RECIPIENT_STATE_MISSING")
+        tax = gst.split_tax(taxable, rate_bp=prices.gst_rate_bp, supplier_gstin=supplier.gstin,
+                            supplier_state=supplier.state, recipient_gstin=recipient.gstin,
+                            recipient_state=recipient.state or gst.gstin_state(recipient.gstin))
+    total = taxable + tax.tax_paise
+    kind = DocumentKind.STATEMENT if total == 0 else (DocumentKind.TAX_INVOICE if supplier.gstin
+                                                       else DocumentKind.INVOICE)
+    return Draft(lines, taxable, tax, total, kind, plan, charged, credits)
+
+
+def credit_tax(taxable_paise: int, against: Statement) -> gst.TaxSplit:
+    """A credit note repeats its invoice's tax treatment (P7-13): the same heads at the same rates."""
+    from app.billing.money import tax_paise
+    place = IndianState(against.place_of_supply) if against.place_of_supply else None
+    if against.cgst_rate_bp or against.sgst_rate_bp:
+        return gst.TaxSplit(place, against.cgst_rate_bp, tax_paise(taxable_paise, against.cgst_rate_bp),
+                            against.sgst_rate_bp, tax_paise(taxable_paise, against.sgst_rate_bp), 0, 0)
+    if against.igst_rate_bp:
+        return gst.TaxSplit(place, 0, 0, 0, 0, against.igst_rate_bp, tax_paise(taxable_paise, against.igst_rate_bp))
+    return gst.TaxSplit(place, 0, 0, 0, 0, 0, 0)
+
+
+def split_amount(amount_paise: int, against: Statement) -> tuple[int, gst.TaxSplit]:
+    """A tax-inclusive amount split pro rata into taxable + tax heads (half-up per head) so the parts sum to it."""
+    rate = against.cgst_rate_bp + against.sgst_rate_bp + against.igst_rate_bp
+    place = IndianState(against.place_of_supply) if against.place_of_supply else None
+    if rate == 0:
+        return amount_paise, gst.TaxSplit(place, 0, 0, 0, 0, 0, 0)
+    taxable = round_half_up_div(amount_paise * 10_000, 10_000 + rate)
+    tax = amount_paise - taxable
+    if against.igst_rate_bp:
+        return taxable, gst.TaxSplit(place, 0, 0, 0, 0, against.igst_rate_bp, tax)
+    from app.billing.money import tax_paise
+    cgst = min(tax, tax_paise(taxable, against.cgst_rate_bp))
+    return taxable, gst.TaxSplit(place, against.cgst_rate_bp, cgst, against.sgst_rate_bp, tax - cgst, 0, 0)
+
+
+# =========================================================================== numbering
+
+
+async def next_document_no(db: AsyncSession, series: str, fy: str) -> str:
+    """The next gapless number of ``series`` in financial year ``fy`` (the counter row is locked until commit)."""
+    await db.execute(insert(DocumentCounter).values(series=series, financial_year=fy, next_no=1)
+                     .on_conflict_do_nothing())
+    counter = (await db.execute(select(DocumentCounter).where(DocumentCounter.series == series,
+                                                              DocumentCounter.financial_year == fy)
+                                .with_for_update().execution_options(populate_existing=True))).scalar_one()
+    number = counter.next_no
+    counter.next_no = number + 1
+    await db.flush()
+    text = f"{series}/{fy_short(fy)}/{number:05d}"
+    if len(text) > 16:
+        raise RuntimeError("document number longer than 16 characters")
+    return text
+
+
+# =========================================================================== parties
+
+
+def supplier_party() -> Party:
+    s = get_settings()
+    return Party(s.NETWORK_LEGAL_NAME, s.NETWORK_GSTIN, IndianState(s.NETWORK_STATE) if s.NETWORK_STATE else None,
+                 s.NETWORK_ADDRESS)
+
+
+def _address(member: Member) -> str | None:
+    parts = [p for p in (member.address_line1, member.address_line2, member.city, member.district) if p]
+    text = ", ".join(parts)
+    if member.pincode:
+        text = f"{text} {member.pincode}".strip()
+    return text[:600] or None
+
+
+async def recipient_party(db: AsyncSession, lab_id: uuid.UUID) -> Party:
+    member = await db.get(Member, lab_id)
+    account = await db.get(LabBillingAccount, lab_id)
+    state = IndianState(member.state) if member.state in IndianState.__members__ else None
+    return Party(member.legal_name, account.gstin if account else None, state, _address(member))
+
+
+# =========================================================================== issuing
+
+
+@dataclass
+class IssueResult:
+    lab_id: uuid.UUID
+    month: date
+    statement_id: uuid.UUID | None = None
+    already_issued: bool = False
+    error: str | None = None
+    credit_note_ids: list[uuid.UUID] = field(default_factory=list)
+
+
+async def _last_billed(db: AsyncSession, lab_id: uuid.UUID) -> date | None:
+    return (await db.execute(select(func.max(Statement.billing_month)).where(Statement.lab_member_id == lab_id))
+            ).scalar_one()
+
+
+async def _statement_for(db: AsyncSession, lab_id: uuid.UUID, month: date) -> Statement | None:
+    return (await db.execute(select(Statement).where(Statement.lab_member_id == lab_id,
+                                                     Statement.billing_month == month))).scalar_one_or_none()
+
+
+async def _original_units(db: AsyncSession, usage: list[UsageEvent]) -> dict[uuid.UUID, tuple[uuid.UUID, int]]:
+    originals = [r.reverses_id for r in usage if r.usage_type == UsageType.ORDER_COMPLETED_REVERSED]
+    if not originals:
+        return {}
+    rows = await db.execute(select(StatementUsage.usage_event_id, StatementUsage.statement_id,
+                                   StatementUsage.unit_paise).where(StatementUsage.usage_event_id.in_(originals)))
+    return {r.usage_event_id: (r.statement_id, r.unit_paise) for r in rows}
+
+
+async def credited_total(db: AsyncSession, statement_id: uuid.UUID) -> int:
+    return (await db.execute(select(func.coalesce(func.sum(CreditNote.total_paise), 0))
+                             .where(CreditNote.against_statement_id == statement_id))).scalar_one()
+
+
+def _tax_values(tax: gst.TaxSplit) -> dict[str, Any]:
+    return {"cgst_rate_bp": tax.cgst_rate_bp, "cgst_paise": tax.cgst_paise, "sgst_rate_bp": tax.sgst_rate_bp,
+            "sgst_paise": tax.sgst_paise, "igst_rate_bp": tax.igst_rate_bp, "igst_paise": tax.igst_paise}
+
+
+async def _issue_one(db: AsyncSession, lab_id: uuid.UUID, month: date, who: Any) -> IssueResult:
+    """One lab-month in the caller's transaction (it commits). Raises DraftError for a refusal of this lab."""
+    from app.billing import prices as price_lists
+    from app.billing import usage as ledger
+    result = IssueResult(lab_id, month)
+    await take_billing_lock(db)
+    existing = await _statement_for(db, lab_id, month)
+    if existing is not None:
+        result.statement_id, result.already_issued = existing.id, True
+        return result
+    account = await ensure_account(db, lab_id)
+    last = await _last_billed(db, lab_id)
+    expected = next_month(last) if last is not None else account.billing_start_month
+    if month != expected:
+        raise DraftError("MONTH_OUT_OF_ORDER")
+    await ledger.sweep_usage(db, lab_id=lab_id)
+    check = await ledger.reconcile(db, lab_id)
+    if not check.ok:
+        raise _Reconciliation(check)
+    settings = get_settings()
+    in_force = await price_lists.price_list_for(db, month)
+    if in_force is None:
+        raise DraftError("PRICE_LIST_MISSING")
+    if in_force.per_order_fee_enabled and not settings.BILLING_PER_ORDER_FEE_ALLOWED:
+        raise DraftError("PER_ORDER_FEE_NOT_ALLOWED")
+    rows = await ledger.usage_rows_of_month(db, lab_id, month)
+    supplier, recipient = supplier_party(), await recipient_party(db, lab_id)
+    draft = build_draft(month=month, plan=await plan_in_month(db, lab_id, month), prices=in_force, usage=rows,
+                        original_units=await _original_units(db, rows), supplier=supplier, recipient=recipient,
+                        per_order_fee_allowed=settings.BILLING_PER_ORDER_FEE_ALLOWED)
+    if draft.total_paise > 0 and not (supplier.name and supplier.state and supplier.address):
+        raise DraftError("SUPPLIER_DETAILS_MISSING")
+    today = await india_today(db)
+    fy = financial_year(today)
+    money_due = draft.kind != DocumentKind.STATEMENT
+    statement = Statement(
+        lab_member_id=lab_id, billing_month=month, kind=draft.kind,
+        invoice_no=await next_document_no(db, settings.BILLING_INVOICE_PREFIX, fy) if money_due else None,
+        financial_year=fy, issued_on=today,
+        due_on=today + timedelta(days=settings.BILLING_PAYMENT_TERMS_DAYS) if money_due else None,
+        plan=draft.plan.plan, trial=draft.plan.trial, price_list_version=in_force.version,
+        supplier_name=supplier.name, supplier_gstin=supplier.gstin,
+        supplier_state=supplier.state.value if supplier.state else None, supplier_address=supplier.address,
+        recipient_name=recipient.name, recipient_gstin=recipient.gstin,
+        recipient_state=recipient.state.value if recipient.state else None, recipient_address=recipient.address,
+        place_of_supply=draft.tax.place_of_supply.value if draft.tax.place_of_supply else None,
+        sac_code=in_force.sac_code, taxable_paise=draft.taxable_paise, total_paise=draft.total_paise,
+        issued_by_actor_type=who.actor_type, issued_by=actor_handle(who), **_tax_values(draft.tax))
+    db.add(statement)
+    await db.flush()
+    for n, line in enumerate(draft.lines, start=1):
+        db.add(StatementLine(statement_id=statement.id, line_no=n, item=line.item, description=line.description,
+                             quantity=line.quantity, unit_paise=line.unit_paise, amount_paise=line.amount_paise))
+    for usage_id, unit_paise in draft.charged_usage.items():
+        db.add(StatementUsage(usage_event_id=usage_id, statement_id=statement.id, unit_paise=unit_paise))
+    await db.flush()
+    for against_id, credited in sorted(draft.credits.items()):
+        note = await _usage_credit_note(db, statement, against_id, credited, today, fy, who)
+        if note is not None:
+            result.credit_note_ids.append(note.id)
+    await record_for(db, who, action="billing.statement_issued", subject_type="statement", subject_id=statement.id,
+                     member_id=lab_id, detail={"statement_id": statement.id, "lab_id": lab_id,
+                                               "billing_month": format_month(month), "document_kind": draft.kind.value,
+                                               "total_paise": draft.total_paise,
+                                               "credit_notes": len(result.credit_note_ids)})
+    result.statement_id = statement.id
+    return result
+
+
+class _Reconciliation(Exception):
+    def __init__(self, check) -> None:
+        super().__init__("RECONCILIATION_FAILED")
+        self.check = check
+
+
+async def _usage_credit_note(db: AsyncSession, statement: Statement, against_id: uuid.UUID,
+                             credited: list[tuple[uuid.UUID, int]], today: date, fy: str, who: Any
+                             ) -> CreditNote | None:
+    """One USAGE_REVERSAL credit note against an earlier invoice for the reversals credited on this statement. Never
+    more than the invoice still carries (earlier credit notes and waivers count first): capped, or none at all."""
+    against = await db.get(Statement, against_id)
+    outstanding = against.total_paise - await credited_total(db, against_id)
+    taxable = sum(unit for _usage_id, unit in credited)
+    tax = credit_tax(taxable, against)
+    total = taxable + tax.tax_paise
+    if outstanding <= 0:
+        for usage_id, _unit in credited:
+            db.add(StatementUsage(usage_event_id=usage_id, statement_id=statement.id, unit_paise=0))
+        await db.flush()
+        return None
+    if total > outstanding:
+        taxable, tax = split_amount(outstanding, against)
+        total = outstanding
+    note = CreditNote(credit_note_no=await next_document_no(db, get_settings().BILLING_CREDIT_NOTE_PREFIX, fy),
+                      financial_year=fy, lab_member_id=statement.lab_member_id, kind=CreditNoteKind.USAGE_REVERSAL,
+                      against_statement_id=against_id, issued_with_statement_id=statement.id,
+                      place_of_supply=against.place_of_supply, taxable_paise=taxable, total_paise=total,
+                      issued_on=today, issued_by_actor_type=who.actor_type, issued_by=actor_handle(who),
+                      **_tax_values(tax))
+    db.add(note)
+    await db.flush()
+    for usage_id, unit in credited:
+        db.add(StatementUsage(usage_event_id=usage_id, statement_id=statement.id, unit_paise=-unit,
+                              credit_note_id=note.id))
+    await db.flush()
+    await record_for(db, who, action="billing.credit_note_issued", subject_type="credit_note", subject_id=note.id,
+                     member_id=statement.lab_member_id,
+                     detail={"credit_note_id": note.id, "against_statement_id": against_id,
+                             "credit_note_kind": CreditNoteKind.USAGE_REVERSAL.value, "total_paise": total})
+    return note
+
+
+async def _labs(db: AsyncSession, lab_id: uuid.UUID | None) -> list[uuid.UUID]:
+    query = select(LabBillingAccount.lab_member_id).order_by(LabBillingAccount.lab_member_id)
+    if lab_id is not None:
+        query = query.where(LabBillingAccount.lab_member_id == lab_id)
+    return list((await db.execute(query)).scalars())
+
+
+def _refuse(status: int, code: str, message: str) -> ApiError:
+    return ApiError(status, code, message, "through")
+
+
+async def issue_through(db_factory: Callable[[], AsyncSession], *, through: date, caller_or_actor: Any,
+                        lab_id: uuid.UUID | None = None, allow_open_month: bool = False,
+                        today: date | None = None) -> list[IssueResult]:
+    """Issue every unbilled month up to ``through`` for each lab with a billing account (or one lab), one transaction
+    per lab-month, one at a time. ``today`` is for tests only: it replaces the database's India date in the three
+    month checks below and nowhere else."""
+    from app.billing import usage as ledger
+    if allow_open_month and get_settings().ENVIRONMENT not in ("local", "test"):
+        raise _refuse(422, "OPEN_MONTH_NOT_ALLOWED", "An open month can be issued only in local or test")
+    async with db_factory() as db, db.begin():
+        current = (today or await india_today(db)).replace(day=1)
+        if through > current:
+            raise _refuse(422, "MONTH_IN_THE_FUTURE", "That month has not started in India yet")
+        if through == current and not allow_open_month:
+            raise _refuse(422, "MONTH_NOT_ENDED", "Statements are issued after the month has ended in India")
+        if lab_id is not None:
+            await ensure_account(db, lab_id)
+        await ledger.sweep_usage(db, lab_id=lab_id)            # accounts for newly approved labs, and the ledger
+    async with db_factory() as db:
+        labs = await _labs(db, lab_id)
+    results: list[IssueResult] = []
+    for lab in labs:
+        async with db_factory() as db:
+            account = await db.get(LabBillingAccount, lab)
+            last = await _last_billed(db, lab)
+        month = next_month(last) if last is not None else account.billing_start_month
+        if month > through:
+            async with db_factory() as db:
+                existing = await _statement_for(db, lab, through)
+            if existing is not None:
+                results.append(IssueResult(lab, through, existing.id, already_issued=True))
+            continue
+        while month <= through:
+            outcome = await _issue_month(db_factory, lab, month, caller_or_actor)
+            results.append(outcome)
+            if outcome.error is not None:
+                break
+            month = next_month(month)
+    return results
+
+
+async def _issue_month(db_factory, lab: uuid.UUID, month: date, who: Any) -> IssueResult:
+    try:
+        async with db_factory() as db, db.begin():
+            return await _issue_one(db, lab, month, who)
+    except _Reconciliation as failed:
+        async with db_factory() as db, db.begin():
+            await record_for(db, who, action="billing.reconciliation_failed", subject_type="member", subject_id=lab,
+                             member_id=lab, detail={"lab_id": lab, "billing_month": format_month(month),
+                                                    "missing": len(failed.check.missing),
+                                                    "extra": len(failed.check.extra)})
+        return IssueResult(lab, month, error="RECONCILIATION_FAILED")
+    except DraftError as refused:
+        return IssueResult(lab, month, error=refused.code)
+
+
+# =========================================================================== waivers
+
+
+async def waive(db: AsyncSession, statement_id: uuid.UUID, *, amount_paise: int, reason: WaiverReason,
+                caller: Any) -> CreditNote:
+    """P7-13: the operator takes back part of an invoice — a WAIVER credit note, never more than is outstanding."""
+    await take_billing_lock(db)
+    statement = await db.get(Statement, statement_id)
+    if statement is None:
+        raise ApiError(404, "STATEMENT_NOT_FOUND", "No statement with this id", "statement_id")
+    if statement.kind == DocumentKind.STATEMENT:
+        raise ApiError(422, "NOTHING_TO_WAIVE", "A ₹0 statement has nothing to waive", "amount_paise")
+    outstanding = statement.total_paise - await credited_total(db, statement_id)
+    if amount_paise <= 0 or amount_paise > outstanding:
+        raise ApiError(422, "WAIVER_TOO_LARGE", "A waiver cannot exceed what the invoice still carries",
+                       "amount_paise")
+    taxable, tax = split_amount(amount_paise, statement)
+    today = await india_today(db)
+    fy = financial_year(today)
+    note = CreditNote(credit_note_no=await next_document_no(db, get_settings().BILLING_CREDIT_NOTE_PREFIX, fy),
+                      financial_year=fy, lab_member_id=statement.lab_member_id, kind=CreditNoteKind.WAIVER,
+                      against_statement_id=statement.id, waiver_reason=reason,
+                      place_of_supply=statement.place_of_supply, taxable_paise=taxable, total_paise=amount_paise,
+                      issued_on=today, issued_by_actor_type=caller.actor_type, issued_by=actor_handle(caller),
+                      **_tax_values(tax))
+    db.add(note)
+    await db.flush()
+    await record_for(db, caller, action="billing.waiver_issued", subject_type="credit_note", subject_id=note.id,
+                     member_id=statement.lab_member_id,
+                     detail={"credit_note_id": note.id, "against_statement_id": statement.id,
+                             "amount_paise": amount_paise, "reason": reason.value})
+    return note
+
+
+# =========================================================================== views (operator and lab)
+
+
+def summary_out(s: Statement):
+    from app.billing.schemas import StatementSummaryOut, month_text
+    return StatementSummaryOut(statement_id=s.id, lab_id=s.lab_member_id, billing_month=month_text(s.billing_month),
+                               document_kind=s.kind, invoice_no=s.invoice_no, issued_on=s.issued_on, due_on=s.due_on,
+                               total_paise=s.total_paise)
+
+
+def credit_note_out(note: CreditNote):
+    from app.billing.schemas import CreditNoteOut
+    return CreditNoteOut(credit_note_id=note.id, credit_note_no=note.credit_note_no, credit_note_kind=note.kind,
+                         against_statement_id=note.against_statement_id, taxable_paise=note.taxable_paise,
+                         cgst_paise=note.cgst_paise, sgst_paise=note.sgst_paise, igst_paise=note.igst_paise,
+                         total_paise=note.total_paise, issued_on=note.issued_on)
+
+
+async def statement_out(db: AsyncSession, s: Statement):
+    from app.billing.schemas import CreditNoteRefOut, PartyOut, StatementLineOut, StatementOut, month_text
+    lines = (await db.execute(select(StatementLine).where(StatementLine.statement_id == s.id)
+                              .order_by(StatementLine.line_no))).scalars()
+    notes = (await db.execute(select(CreditNote).where(CreditNote.against_statement_id == s.id)
+                              .order_by(CreditNote.issued_at, CreditNote.credit_note_no))).scalars()
+    return StatementOut(
+        statement_id=s.id, lab_id=s.lab_member_id, billing_month=month_text(s.billing_month), document_kind=s.kind,
+        invoice_no=s.invoice_no, issued_on=s.issued_on, due_on=s.due_on, billing_plan=s.plan, trial=s.trial,
+        lines=[StatementLineOut(item=line.item, description=line.description, quantity=line.quantity,
+                                unit_paise=line.unit_paise, amount_paise=line.amount_paise) for line in lines],
+        taxable_paise=s.taxable_paise, cgst_rate_bp=s.cgst_rate_bp, cgst_paise=s.cgst_paise,
+        sgst_rate_bp=s.sgst_rate_bp, sgst_paise=s.sgst_paise, igst_rate_bp=s.igst_rate_bp, igst_paise=s.igst_paise,
+        total_paise=s.total_paise,
+        supplier=PartyOut(name=s.supplier_name, gstin=s.supplier_gstin, state=s.supplier_state,
+                          address=s.supplier_address),
+        recipient=PartyOut(name=s.recipient_name, gstin=s.recipient_gstin, state=s.recipient_state,
+                           address=s.recipient_address),
+        place_of_supply_state=s.place_of_supply, sac_code=s.sac_code, price_list_version=s.price_list_version,
+        credit_notes=[CreditNoteRefOut(credit_note_no=n.credit_note_no, credit_note_kind=n.kind,
+                                       total_paise=n.total_paise, issued_on=n.issued_on) for n in notes])
+
+
+async def list_statements(db: AsyncSession, *, lab_id: uuid.UUID | None = None, month: date | None = None,
+                          limit: int = 200) -> list[Statement]:
+    query = select(Statement).order_by(Statement.billing_month.desc(), Statement.lab_member_id).limit(limit)
+    if lab_id is not None:
+        query = query.where(Statement.lab_member_id == lab_id)
+    if month is not None:
+        query = query.where(Statement.billing_month == month)
+    return list((await db.execute(query)).scalars())
