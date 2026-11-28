@@ -28,7 +28,7 @@ from pathlib import Path
 from typing import Annotated, Any, Literal
 
 from cryptography.fernet import Fernet
-from pydantic import field_validator, model_validator
+from pydantic import SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 from app.india import IndianState
@@ -95,6 +95,49 @@ class Settings(BaseSettings):
 
     #: ABDM is a connector, not a foundation: the core works with it off.
     ABDM_ENABLED: bool = False
+
+    # ---- plan 06: the ABDM connector (Part A — tested against the fake gateway only; NOT on the sandbox).
+    #: Connection. The environment derives X-CM-ID, the gateway and ABHA hosts and the FHIR facility system.
+    ABDM_ENVIRONMENT: Literal["sandbox", "production"] = "sandbox"
+    #: Overrides for the local fake gateway — refused outside local/test.
+    ABDM_GATEWAY_BASE_URL: str | None = None
+    ABDM_ABHA_BASE_URL: str | None = None
+    ABDM_CLIENT_ID: str | None = None
+    ABDM_CLIENT_SECRET: SecretStr | None = None
+    #: What ``PATCH bridge/url`` registers (our public base, ending with the mount below).
+    ABDM_CALLBACK_PUBLIC_BASE_URL: str | None = None
+    ABDM_CALLBACK_MOUNT: str = "/abdm"
+    #: Policy — the owner's decisions OD6-1..OD6-8, built with the RECOMMENDED answers as defaults.
+    ABDM_LINK_POLICY: Literal["PER_ORDER_AGREEMENT", "AUTO_UNLESS_DECLINED"] = "PER_ORDER_AGREEMENT"
+    ABDM_SMS_NOTIFY_POLICY: Literal["OFF", "AFTER_AGREEMENT", "ALWAYS"] = "AFTER_AGREEMENT"
+    ABDM_DISCOVERY_POLICY: Literal["OFF", "STRICT_AGREED_ONLY", "STRICT_UNLESS_DECLINED"] = "STRICT_AGREED_ONLY"
+    ABDM_LINK_QUIET_MINUTES: int = 60
+    ABDM_WITHDRAWN_SERVE: Literal["NOTHING", "ENTERED_IN_ERROR"] = "NOTHING"
+    #: OD6-5: ABHA creation (Aadhaar OTP) is NOT built; true is refused.
+    ABHA_CREATION_ENABLED: bool = False
+    #: OD6-6: a lab is ready only with a recorded data-processing agreement; false only in local/test.
+    ABDM_REQUIRE_LAB_DPA: bool = True
+    ABDM_STRUCTURED_REPORTS: Literal["WHEN_AVAILABLE", "REQUIRED"] = "WHEN_AVAILABLE"
+    #: Mechanics.
+    ABDM_CALLBACK_TOKEN_CHECK: Literal["PRESENCE"] = "PRESENCE"
+    ABDM_TOKEN_REFRESH_MARGIN_SECONDS: int = 60
+    ABDM_HTTP_TIMEOUT_SECONDS: float = 10
+    ABDM_MAX_ATTEMPTS: int = 8
+    ABDM_CALLBACK_WAIT_MINUTES: int = 30
+    ABDM_BACKOFF_1022_SECONDS: int = 60
+    ABDM_BACKOFF_MAX_SECONDS: int = 900
+    ABDM_BLOCK_1027_HOURS: int = 24
+    ABDM_POLL_SECONDS: float = 0.2
+    ABDM_DISCOVERY_BUDGET_SECONDS: float = 8
+    ABDM_REORDER_WAIT_SECONDS: int = 30
+    ABDM_TRANSFER_DEADLINE_MINUTES: int = 20
+    ABDM_TRANSFER_MAX_PAGE_BYTES: int = 4_000_000
+    ABDM_LINK_TOKEN_TTL_DAYS: int = 180
+    ABDM_CERT_CACHE_SECONDS: int = 3600
+    ABHA_VERIFY_OTP_PER_ORDER_PER_DAY: int = 3
+    ABHA_VERIFY_ATTEMPT_MINUTES: int = 10
+    FIDELIUS_BACKEND: Literal["python", "cli"] = "python"
+    FIDELIUS_CLI_JAR: str | None = None
 
     #: Where people open links (invites). The web app (plan WEB) serves /join/<token>.
     PUBLIC_WEB_BASE_URL: str = "http://localhost:5173"
@@ -374,6 +417,7 @@ class Settings(BaseSettings):
         if self.REPORT_MAX_BYTES > UPLOAD_BODY_CEILING:
             raise ValueError("REPORT_MAX_BYTES must not exceed the upload route's ceiling (25 MiB)")
         self._billing_settings_are_coherent()
+        self._abdm_settings_are_coherent()
         if self.ENVIRONMENT in ("staging", "production"):
             missing = [n for n in ("STORAGE_ENDPOINT_URL", "STORAGE_BUCKET", "STORAGE_ACCESS_KEY",
                                    "STORAGE_SECRET_KEY") if not getattr(self, n)]
@@ -416,6 +460,61 @@ class Settings(BaseSettings):
         if self.NETWORK_SUPPORT_EMAIL is not None and not _SUPPORT_EMAIL.fullmatch(self.NETWORK_SUPPORT_EMAIL):
             raise ValueError("NETWORK_SUPPORT_EMAIL is not an email address")
 
+    def _abdm_settings_are_coherent(self) -> None:
+        """Plan 06 (Global Constraints): the switch needs its credentials; the fake gateway's overrides and a plain-HTTP
+        callback base only in local/test; ABHA creation is not built; the DPA requirement stays on outside local/test;
+        the cli Fidelius backend needs a readable jar; every number is positive. Never echoes a value."""
+        local = self.ENVIRONMENT in ("local", "test")
+        if self.ABDM_ENABLED:
+            missing = [n for n in ("ABDM_CLIENT_ID", "ABDM_CLIENT_SECRET", "ABDM_CALLBACK_PUBLIC_BASE_URL")
+                       if not getattr(self, n)]
+            if missing:
+                raise ValueError(f"ABDM_ENABLED=true needs {', '.join(missing)}")
+        for name in ("ABDM_GATEWAY_BASE_URL", "ABDM_ABHA_BASE_URL"):
+            if getattr(self, name) and not local:
+                raise ValueError(f"{name} is an override for the local fake gateway: local/test only")
+        base = self.ABDM_CALLBACK_PUBLIC_BASE_URL
+        if base and not local and not base.startswith("https://"):
+            raise ValueError("ABDM_CALLBACK_PUBLIC_BASE_URL must be https outside local/test")
+        if not self.ABDM_CALLBACK_MOUNT.startswith("/") or self.ABDM_CALLBACK_MOUNT.endswith("/"):
+            raise ValueError("ABDM_CALLBACK_MOUNT starts with / and does not end with /")
+        if self.ABHA_CREATION_ENABLED:
+            raise ValueError("ABHA_CREATION_ENABLED=true is refused: ABHA creation is not built (OD6-5)")
+        if not self.ABDM_REQUIRE_LAB_DPA and not local:
+            raise ValueError("ABDM_REQUIRE_LAB_DPA=false is allowed only in local/test (OD6-6)")
+        if self.FIDELIUS_BACKEND == "cli":
+            jar = self.FIDELIUS_CLI_JAR
+            if not jar or not Path(jar).is_file() or not os.access(jar, os.R_OK):
+                raise ValueError("FIDELIUS_BACKEND=cli needs FIDELIUS_CLI_JAR naming a readable jar")
+        for name in ("ABDM_TOKEN_REFRESH_MARGIN_SECONDS", "ABDM_HTTP_TIMEOUT_SECONDS", "ABDM_MAX_ATTEMPTS",
+                     "ABDM_CALLBACK_WAIT_MINUTES", "ABDM_BACKOFF_1022_SECONDS", "ABDM_BACKOFF_MAX_SECONDS",
+                     "ABDM_BLOCK_1027_HOURS", "ABDM_POLL_SECONDS", "ABDM_DISCOVERY_BUDGET_SECONDS",
+                     "ABDM_REORDER_WAIT_SECONDS", "ABDM_TRANSFER_DEADLINE_MINUTES", "ABDM_TRANSFER_MAX_PAGE_BYTES",
+                     "ABDM_LINK_TOKEN_TTL_DAYS", "ABDM_CERT_CACHE_SECONDS", "ABHA_VERIFY_OTP_PER_ORDER_PER_DAY",
+                     "ABHA_VERIFY_ATTEMPT_MINUTES"):
+            if getattr(self, name) <= 0:
+                raise ValueError(f"{name} must be positive")
+        if self.ABDM_LINK_QUIET_MINUTES < 0:
+            raise ValueError("ABDM_LINK_QUIET_MINUTES must not be negative (0 = link at once)")
+
+    @property
+    def abdm_cm_id(self) -> str:
+        """The X-CM-ID header (research §2.2)."""
+        return "sbx" if self.ABDM_ENVIRONMENT == "sandbox" else "abdm"
+
+    @property
+    def abdm_gateway_url(self) -> str:
+        if self.ABDM_GATEWAY_BASE_URL:
+            return self.ABDM_GATEWAY_BASE_URL.rstrip("/")
+        return "https://dev.abdm.gov.in" if self.ABDM_ENVIRONMENT == "sandbox" else "https://apis.abdm.gov.in"
+
+    @property
+    def abdm_abha_url(self) -> str:
+        """The ABHA service host (research §2.2: sandbox abhasbx.abdm.gov.in; production NOT confirmed — Part B)."""
+        if self.ABDM_ABHA_BASE_URL:
+            return self.ABDM_ABHA_BASE_URL.rstrip("/")
+        return "https://abhasbx.abdm.gov.in" if self.ABDM_ENVIRONMENT == "sandbox" else "https://abha.abdm.gov.in"
+
     def __repr_args__(self):
         """Plan 05 review round 1 (security M-3, NB-021, DONT-DO #59): ``repr``/``str`` of the settings — what pytest, a
         debugger, an f-string or an error tracker prints — never shows a secret: keys are masked and a password in a
@@ -431,7 +530,8 @@ class Settings(BaseSettings):
 
 #: Settings whose values are secrets (masked in every repr). tests/test_plan05_round1.py checks the real values.
 SECRET_SETTINGS = frozenset({"PII_HMAC_KEY", "PII_HMAC_KEY_PREVIOUS", "PII_ENCRYPTION_KEY", "PII_ENCRYPTION_KEY_PREVIOUS",
-                             "AUDIT_REF_KEY", "AUDIT_REF_KEYS_RETIRED", "STORAGE_ACCESS_KEY", "STORAGE_SECRET_KEY"})
+                             "AUDIT_REF_KEY", "AUDIT_REF_KEYS_RETIRED", "STORAGE_ACCESS_KEY", "STORAGE_SECRET_KEY",
+                             "ABDM_CLIENT_SECRET"})
 
 
 def _mask_url_secret(value: str) -> str:
