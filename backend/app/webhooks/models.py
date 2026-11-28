@@ -15,6 +15,7 @@ import uuid
 from datetime import datetime
 
 from sqlalchemy import (
+    CheckConstraint,
     DateTime,
     ForeignKey,
     Index,
@@ -92,6 +93,7 @@ class WebhookDelivery(Base):
 
     __table_args__ = (
         UniqueConstraint("member_id", "event_id", name="uq_webhook_deliveries_member_event"),
+        CheckConstraint("replay_count >= 0", name="ck_webhook_deliveries_replay_count"),
         Index("ix_webhook_deliveries_due", "available_at", postgresql_where=text("status = 'PENDING'")),
         Index("ix_webhook_deliveries_member", "member_id", "created_at"),
     )
