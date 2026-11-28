@@ -408,3 +408,35 @@ async def test_only_the_sender_may_verify(client, make_member_key, owner_conn, f
     assert verify.status_code == cancel.status_code == 422
     assert (verify.json()["detail"]["code"], verify.json()["detail"]["field"]) == (
         cancel.json()["detail"]["code"], cancel.json()["detail"]["field"])
+
+
+async def test_the_patient_route_has_its_own_per_abha_and_per_phone_caps(client, make_member_key, owner_conn,
+                                                                        fake_gateway, monkeypatch):
+    """C-7 (completed): patient-initiated codes per ABHA across ALL orders (5) and per (order phone, ABHA) (3) a day —
+    a new order never resets them, and senders' usage never reduces them."""
+    from app.config import get_settings
+    from tests.orders_helpers import body, place
+    for name in ("PATIENT_OTP_MAX_PER_DESTINATION_15MIN", "PATIENT_OTP_MAX_PER_DESTINATION_DAY",
+                 "PATIENT_LINKS_PER_PHONE_PER_DAY", "ORDER_LINKS_PER_ORDER_PER_DAY"):
+        monkeypatch.setattr(get_settings(), name, 100)       # the order links themselves are not under test here
+    phone = "+919812307301"
+    w, order_id = await _order(client, make_member_key, owner_conn, phone)
+    # Senders use their budgets on this ABHA first: the patient's are untouched.
+    for _ in range(3):
+        assert (await client.post(f"/api/v1/orders/{order_id}/abha/verify/start", json={"method": "ABHA_NUMBER"},
+                                  headers=key_headers(w.clinic))).status_code == 200
+
+    async def patient_order(p):
+        o = await place(client, key_headers(w.clinic), body(w.doctor_id, "PATIENT_CHOSE_IN_CLINIC", w.near, phone=p,
+                                                            abha_number=ABHA_NUMBER))
+        for step in ("accept", "sample-collected"):
+            await client.post(f"/api/v1/lab/orders/{o['id']}/{step}", headers=H(w.near))
+        await add_report(client, H(w.near), o["id"], ["CBC", "HBA1C", "LIPID"])
+        return await open_order(client, p)
+    # One phone, new orders: stops at 3 a day for that (phone, ABHA).
+    same_phone = [(await _start(client, await patient_order(phone))).status_code for _ in range(4)]
+    assert same_phone == [200, 200, 200, 429]
+    # Other phones, the same ABHA: stops at 5 a day across all orders.
+    others = [(await _start(client, await patient_order(f"+91981230731{n}"))).status_code for n in range(3)]
+    assert others == [200, 200, 429]
+    assert len(fake_gateway.received("ABHA_LOGIN_OTP")) == 3 + 5

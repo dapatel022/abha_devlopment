@@ -91,7 +91,8 @@ async def start(order_id: uuid.UUID, *, method: Literal["ABHA_NUMBER", "ABHA_ADD
     """Review C-7 (revised): a code goes ONLY to the ABHA number or address the ORDER carries (never one from the
     request). Budgets a day (India date): per order and initiator (the patient's link / the senders); per (sender, ABHA);
     and, for SENDERS only, ABHA_VERIFY_SENDER_OTP_PER_ABHA_PER_DAY per ABHA across all senders. The patient's own route
-    is never refused because senders used their budgets. An ABHA that ABDM does not know gets the SAME answer as one it
+    is never refused because senders used their budgets; it has its own: per ABHA across all orders and per (order phone,
+    ABHA), so a new order never resets them. An ABHA that ABDM does not know gets the SAME answer as one it
     knows (no code is sent; the confirm then answers "not accepted")."""
     from app.orders.models import Order
     s = get_settings()
@@ -131,6 +132,16 @@ async def start(order_id: uuid.UUID, *, method: Literal["ABHA_NUMBER", "ABHA_ADD
                 f"SELECT count(*) FROM abha_verification_attempts a WHERE a.initiated_by = 'SENDER' AND {same_abha} "
                 f"AND {today}"), {"d": digests})).scalar_one())
             limits.append(s.ABHA_VERIFY_SENDER_OTP_PER_ABHA_PER_DAY)
+        else:
+            counts.append((await db.execute(text(
+                f"SELECT count(*) FROM abha_verification_attempts a WHERE a.initiated_by = 'PATIENT' AND {same_abha} "
+                f"AND {today}"), {"d": digests})).scalar_one())
+            limits.append(s.ABHA_VERIFY_PATIENT_OTP_PER_ABHA_PER_DAY)
+            counts.append((await db.execute(text(
+                f"SELECT count(*) FROM abha_verification_attempts a JOIN orders po ON po.id = a.order_id WHERE "
+                f"a.initiated_by = 'PATIENT' AND po.phone_digest = :p AND {same_abha} AND {today}"),
+                {"d": digests, "p": order.phone_digest})).scalar_one())
+            limits.append(s.ABHA_VERIFY_PATIENT_OTP_PER_PHONE_PER_ABHA_PER_DAY)
         if any(n >= limit for n, limit in zip(counts, limits, strict=True)):
             raise ApiError(429, "TOO_MANY_ABHA_CODES", "Too many ABHA codes were requested today; please try again "
                            "tomorrow", None)

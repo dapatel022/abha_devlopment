@@ -149,6 +149,10 @@ class Settings(BaseSettings):
     #: (each sender also has ABHA_VERIFY_OTP_PER_ORDER_PER_DAY per order and per ABHA). The patient's own route is
     #: never counted here.
     ABHA_VERIFY_SENDER_OTP_PER_ABHA_PER_DAY: int = 10
+    #: Review C-7 (completed): PATIENT-initiated codes (through order links) to one ABHA a day across ALL orders, and per
+    #: (order phone, ABHA) — a new order never resets them; senders never use them up.
+    ABHA_VERIFY_PATIENT_OTP_PER_ABHA_PER_DAY: int = 5
+    ABHA_VERIFY_PATIENT_OTP_PER_PHONE_PER_ABHA_PER_DAY: int = 3
     ABHA_VERIFY_ATTEMPT_MINUTES: int = 10
 
     #: Where people open links (invites). The web app (plan WEB) serves /join/<token>.
@@ -507,7 +511,8 @@ class Settings(BaseSettings):
                      "ABDM_BLOCK_1027_HOURS", "ABDM_POLL_SECONDS", "ABDM_DISCOVERY_BUDGET_SECONDS",
                      "ABDM_REORDER_WAIT_SECONDS", "ABDM_TRANSFER_DEADLINE_MINUTES", "ABDM_TRANSFER_MAX_PAGE_BYTES",
                      "ABDM_LINK_TOKEN_TTL_DAYS", "ABDM_CERT_CACHE_SECONDS", "ABHA_VERIFY_OTP_PER_ORDER_PER_DAY",
-                     "ABHA_VERIFY_ATTEMPT_MINUTES", "ABHA_VERIFY_SENDER_OTP_PER_ABHA_PER_DAY"):
+                     "ABHA_VERIFY_ATTEMPT_MINUTES", "ABHA_VERIFY_SENDER_OTP_PER_ABHA_PER_DAY",
+                     "ABHA_VERIFY_PATIENT_OTP_PER_ABHA_PER_DAY", "ABHA_VERIFY_PATIENT_OTP_PER_PHONE_PER_ABHA_PER_DAY"):
             if getattr(self, name) <= 0:
                 raise ValueError(f"{name} must be positive")
         if self.ABDM_LINK_QUIET_MINUTES < 0:
