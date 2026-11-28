@@ -10,12 +10,16 @@ from app.payloads import validate_event_payload
 
 
 async def enqueue(db: AsyncSession, *, event_type: str, payload: dict | BaseModel,
-                  member_id: uuid.UUID | None = None) -> OutboxEvent:
+                  member_id: uuid.UUID | None = None, delay_seconds: float = 0) -> OutboxEvent:
     """Add an event to the caller's transaction. Never commits: the caller's
     transaction decides whether the change and its side effect both happen.
-    ``payload`` must match the schema registered for ``event_type`` (app/payloads.py)."""
+    ``payload`` must match the schema registered for ``event_type`` (app/payloads.py).
+    Plan 06: ``delay_seconds`` makes it due later — on the DATABASE clock (DONT-DO #30)."""
     event = OutboxEvent(event_type=event_type, payload=validate_event_payload(event_type, payload),
                         member_id=member_id)
+    if delay_seconds > 0:
+        from sqlalchemy import func, text
+        event.available_at = func.now() + text(f"make_interval(secs => {float(delay_seconds)})")
     db.add(event)
     await db.flush()
     return event

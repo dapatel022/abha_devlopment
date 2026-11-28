@@ -218,10 +218,13 @@ def main() -> None:
         # (its own per-destination claims: one slow member never blocks the outbox or another member) and the order
         # timers.
         # Plan 07 (P7-8): a fourth loop, the billing sweep and dues reminders — its faults never touch the others.
+        # Plan 06 (P6-32): a fifth loop, ABDM — its own ledger and inbox; it sleeps while ABDM_ENABLED is false.
+        from app.abdm import worker as abdm_worker
         from app.billing import worker as billing_worker
         from app.orders import timers
         from app.webhooks import dispatcher
-        await asyncio.gather(_run_forever(stop), dispatcher.run(stop), timers.run(stop), billing_worker.run(stop))
+        await asyncio.gather(_run_forever(stop), dispatcher.run(stop), timers.run(stop), billing_worker.run(stop),
+                             abdm_worker.run(stop))
         await dispose_engines()
         logger.info("outbox worker stopped")
 

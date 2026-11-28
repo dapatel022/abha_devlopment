@@ -1,0 +1,65 @@
+{
+  "_source": "UNCONFIRMED shape, written from docs/research/06-abdm-hiecm-v3.md \u00a72.5 (artefact fields a HIP receives) (which read /api/v3/consent/request/hip/notify); NOT copied from the page (no network access in Part A, ledger Ruling G0-1). Part B replaces it with a scrubbed sandbox exchange.",
+  "notification": {
+    "status": "GRANTED",
+    "consentId": "",
+    "consentDetail": {
+      "schemaVersion": "v3",
+      "consentId": "",
+      "createdAt": "",
+      "patient": {
+        "id": ""
+      },
+      "careContexts": [
+        {
+          "patientReference": "",
+          "careContextReference": ""
+        }
+      ],
+      "purpose": {
+        "text": "Care Management",
+        "code": "CAREMGT",
+        "refUri": ""
+      },
+      "hip": {
+        "id": "",
+        "name": "",
+        "type": "HIP"
+      },
+      "hiu": {
+        "id": "",
+        "name": "",
+        "type": "HIU"
+      },
+      "consentManager": {
+        "id": "sbx"
+      },
+      "requester": {
+        "name": "",
+        "identifier": {
+          "type": "REGNO",
+          "value": "",
+          "system": ""
+        }
+      },
+      "hiTypes": [
+        "DiagnosticReport"
+      ],
+      "permission": {
+        "accessMode": "VIEW",
+        "dateRange": {
+          "from": "",
+          "to": ""
+        },
+        "dataEraseAt": "",
+        "frequency": {
+          "unit": "HOUR",
+          "value": 1,
+          "repeats": 0
+        }
+      }
+    },
+    "signature": "",
+    "grantAcknowledgement": false
+  }
+}

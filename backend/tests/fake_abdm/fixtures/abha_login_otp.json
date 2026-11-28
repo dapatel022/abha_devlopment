@@ -1,0 +1,5 @@
+{
+  "_source": "UNCONFIRMED shape, written from docs/research/06-abdm-hiecm-v3.md \u00a72.3 (which read POST /abha/api/v3/profile/login/request/otp); NOT copied from the page (no network access in Part A, ledger Ruling G0-1). Part B replaces it with a scrubbed sandbox exchange.",
+  "txnId": "",
+  "message": "OTP sent to the mobile number registered with this ABHA"
+}

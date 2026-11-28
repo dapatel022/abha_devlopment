@@ -267,3 +267,7 @@ def _hang_guard():
     faulthandler.dump_traceback_later(TEST_HANG_SECONDS, exit=True)
     yield
     faulthandler.cancel_dump_traceback_later()
+
+
+# Plan 06: the fake ABDM gateway fixture (tests/abdm_helpers.py), available to every test module.
+from tests.abdm_helpers import fake_gateway  # noqa: E402,F401

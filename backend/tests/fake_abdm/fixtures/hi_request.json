@@ -1,0 +1,24 @@
+{
+  "_source": "UNCONFIRMED shape, written from docs/research/06-abdm-hiecm-v3.md \u00a72.4 (transactionId, consent id, date range, dataPushUrl, HIU keyMaterial) (which read /api/v3/hip/health-information/request); NOT copied from the page (no network access in Part A, ledger Ruling G0-1). Part B replaces it with a scrubbed sandbox exchange.",
+  "transactionId": "",
+  "hiRequest": {
+    "consent": {
+      "id": ""
+    },
+    "dateRange": {
+      "from": "",
+      "to": ""
+    },
+    "dataPushUrl": "",
+    "keyMaterial": {
+      "cryptoAlg": "ECDH",
+      "curve": "Curve25519",
+      "dhPublicKey": {
+        "expiry": "",
+        "parameters": "Curve25519/32byte random key",
+        "keyValue": ""
+      },
+      "nonce": ""
+    }
+  }
+}

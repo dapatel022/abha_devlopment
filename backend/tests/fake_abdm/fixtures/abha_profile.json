@@ -1,0 +1,12 @@
+{
+  "_source": "UNCONFIRMED shape, written from docs/research/06-abdm-hiecm-v3.md \u00a72.3 (name parts, DOB parts, gender, mobile, kycVerified, ABHANumber, preferredAbhaAddress, status) (which read GET /abha/api/v3/profile/account); NOT copied from the page (no network access in Part A, ledger Ruling G0-1). Part B replaces it with a scrubbed sandbox exchange.",
+  "ABHANumber": "",
+  "preferredAbhaAddress": "",
+  "firstName": "",
+  "lastName": "",
+  "gender": "",
+  "yearOfBirth": "",
+  "mobile": "",
+  "kycVerified": true,
+  "status": "ACTIVE"
+}
