@@ -542,3 +542,56 @@ of the generated SQL, before it shipped)
   FROM a key that is not current; a row on the current key is frozen until the next rotation. The remaining gap (a row
   still on the old key can be moved once with another row's ciphertext) needs the ciphertext bound to the row (AEAD
   associated data) — KNOWN-BUGS NB-025.
+
+## Repeats found in plan 05 review round 3 (each fixed test-first; the lesson above it still stands)
+- **#70 repeated:** the round-2 morning summary replaced five held texts with one sentence, "ask … to send you a new
+  link" — but for an order already at its lab no link can be sent (409), and the "please visit <lab>" of the held
+  "stalled" text was dropped. A test asserted "new link" in exactly the state where the API refuses one. Now each order
+  gets an instruction for its state AT SUMMARY TIME, and a test per state FOLLOWS the instruction through the API.
+- **#67 repeated:** the owner note said "the operator can act / can cancel" and "once it chose, cancel"; no operator
+  cancel route exists and the app may cancel at once after the holder's lab drops the order. Check the note against
+  routes, not against intentions (grep the router before writing "X can do Y").
+- **#71 repeated:** "about 2 SMS segments" for the critical text — it was 3 to 4. Now `templates.sms_segments` measures
+  it and a test pins at most 3 for the longest allowed lab name in every report state.
+- **#72 repeated inside its own fix:** the "refuse before the first step" guard returned an empty path for
+  `alembic downgrade base` (alembic passes None), and 0049's own refusal still sat inside its step. Every data-dependent
+  refusal now lives in one table in `app/migration_guard.py`, checked for the whole path before anything runs, with a
+  test for `base`, a revision and `-1`.
+- **#41 repeated:** the round-2 valve stamped a held-text group dead for good on ANY error (a deadlock between two
+  sweeps, a missing key) with no way back. Now: one sweep at a time, only true corruption is stamped, other failures are
+  retried and given up after 5 attempts, and the owner can clear a stamp.
+
+## 75. A limit that refuses the action which stops the harm (2026-11-28, plan 05 review round 3, security I-1)
+- **What:** the family app's 20-text budget refused its CANCEL too. The unwanted order stayed live and kept sending
+  reminders to the very phone the budget protects; on an app-chosen order no link existed, so nobody but the lab could
+  stop it, and the lab took a sample.
+- **Instead:** never refuse a cancel, a withdrawal of consent or a "stop" for volume. Keep the limit by dropping the
+  NOTIFICATION of the stop (recorded as suppressed), not the stop itself — and test "at the limit, the stop is 200 and
+  nothing more is sent".
+
+## 76. A trigger function that reads a table without a fixed search_path (2026-11-28, plan 05 review round 3, security M-2)
+- **What:** the key-fingerprint triggers queried `key_fingerprints` unqualified and set no `search_path`. PostgreSQL
+  searches `pg_temp` first, so a temporary table of that name (the service role may create one on the test database)
+  made a forged fingerprint "current" and the guard passed.
+- **Instead:** every trigger or function that reads a table runs with `SET search_path = pg_catalog, public, pg_temp`
+  (pg_temp LAST, or it is searched first) and names its tables `public.x`; test it with a shadowing temporary table.
+
+## 77. A budget counted by template instead of by who caused the text (2026-11-28, plan 05 review round 3, security M-6)
+- **What:** the app's budget counted every ORDER_CODE of the app's orders — including codes the phone HOLDER asked for
+  on their own page. The holder could lock the app out of its own resends and cancels; a results-link resend counted
+  nowhere.
+- **Instead:** mark the cause when the text is written (`outgoing_messages.app_action`, frozen) and count the mark;
+  test with a text of the same template caused by someone else.
+
+## 78. "Set once" when the rule is "set to the one allowed value" (2026-11-28, plan 05 review round 3, security M-1)
+- **What:** "a redaction replaces the body, once" let the service role write ANY new body (re-word a queued text before
+  sending, rewrite any unredacted history) — the database cannot compare an encrypted body with the marker.
+- **Instead:** make the allowed value checkable: a redaction sets the body to NULL (read back as the fixed marker), only
+  for a template that held a secret and only once delivered; a blank body never fills again. Try every template.
+
+## 79. A database rule whose test passes because of another rule (2026-11-28, plan 05 review round 3, data I-4)
+- **What:** the "one SELF per account" index test inserted a row that wrote the GENERATED column `patient_scope`; the
+  insert failed for that reason, so dropping the index broke no test — and under real concurrency the index is the only
+  guard (a 6-way race made two SELF patients without it).
+- **Instead:** a test of a constraint asserts the constraint's NAME in the error, and the race test is deterministic
+  (two sessions: the first not yet committed, the second must WAIT and then fail). Prove it with the constraint dropped.

@@ -510,3 +510,23 @@ QUEUED text never delivered (NB-023). Owner note §13/§14.
   cannot decrypt. Until then a compromised service role can redirect one held text or sent text that is still on the
   OLD key during a rotation window (0050 freezes rows on the current key). Needs a key-format version and a re-encrypt
   pass (the rotation command can do it).
+
+### Added by plan 05 review round 3 (2026-11-28; rulings J-1..J-10 — round-3 fixes done, awaiting the coordinator's final check)
+- **Operator cancel (J-5, owner question Q-R10):** no operator route cancels an order today. If the owner says yes: an
+  audited `POST /admin/orders/{id}/cancel` with a reason list (e.g. an app's written request when the phone holder chose
+  the lab, H-3), the order's normal "cancelled" text and webhooks, and the operator never reading patient data.
+- **One timer worker per deployment (J-8):** the summary sweep takes `pg_try_advisory_xact_lock(0x50485355)` and is
+  safe with several workers; the other timers have no leader lock — the hosting checklist must say "one timer worker"
+  until one exists.
+- **Owner runbook (J-8):** `python -m app.cli clear-unreadable-holds (--id … | --key-fingerprint FP) --actor A` with
+  `MIGRATION_DATABASE_URL`, after fixing a missing key (`phone-text-status` shows `key_not_available` first); audited.
+- **Any "stop" action (cancel, consent withdrawal, unsubscribe):** never refuse it for volume — drop its notification
+  instead, recorded (DONT-DO #75, J-1).
+- **Any new trigger or SQL function that reads a table:** `SET search_path = pg_catalog, public, pg_temp` and
+  schema-qualified names (DONT-DO #76).
+- **Any message that replaces others (summaries, merged texts):** list the facts and instructions of what it replaces,
+  and test each instruction by following it through the API in each state (DONT-DO #70, J-3).
+- **DLT template registration / SMS cost:** the family critical text is ≤ 3 GSM-7 segments only with a Latin-script lab
+  name and a web address of about 40 characters; a Hindi lab name makes it UCS-2, 5–7 segments (measured, NB-026).
+- **Web plan:** the holder's link to a CANCELLED order answers 410 `ORDER_CANCELLED` (J-1) — the page must show "this
+  order was cancelled", not "link not valid"; the adult-relative wording (J-4) also on the web pages.

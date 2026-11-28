@@ -104,7 +104,7 @@ doctor and the patient, and — if the patient agrees — into the patient's ABH
   SMS delivery; uploads over a slow network; MinIO with TLS or a KMS; production hosting/proxy; ABDM publishing (plan
   06); family orders end to end (plan 05); the web pages; the per-phone text ceiling (not built, NB-017). Before plan 05
   read the 04B section of `plan-01-carry-forward.md` and KNOWN-BUGS NB-004/NB-014/NB-015/NB-017/NB-018.
-- **2026-11-27: Plan 05 (family-ordered tests) BUILT — round-2 fixes done, awaiting round 3** — plan
+- **2026-11-27: Plan 05 (family-ordered tests) BUILT — round-3 fixes done, awaiting the coordinator's final check** — plan
   `docs/superpowers/plans/2026-11-27-plan-05-family-orders.md` (rulings P5-1..P5-23; builder rulings in the ledger
   `.superpowers/sdd/2026-11-27-plan-05-family-orders/progress.md`). An approved family (PHR) app orders through the same
   public door with no doctor and no clinic: family block (account, relationship, consent basis/time/wording version),
@@ -174,6 +174,27 @@ doctor and the patient, and — if the patient agrees — into the patient's ABH
   morning summary in a live worker; the redaction of an older dev text under the new trigger in a live worker (none was
   24 hours old; suite-tested); a real key rotation on the dev database (suite and CLI tests only); a real SMS provider;
   proxy rate limits; the lawyer's answers (Q-R1, Q-R8).
+  **Review round 3 (3 reviewers: 0 Critical, 8 Important, 18 Minor) — all fixed test-first** under the coordinator's
+  rulings J-1..J-10 (`.superpowers/sdd/2026-11-27-plan-05-family-orders/fix-r3.md`; builder rulings in the ledger; owner
+  note §13 J-n, questions Q-R10/Q-R11 in §14): the family app's CANCEL is never refused for text volume (at its 20-text
+  budget it cancels without the text, recorded as `TEXT_SUPPRESSED`; the order's link then answers 410
+  `ORDER_CANCELLED`); the budget counts only texts the app's own action caused (`outgoing_messages.app_action`: a code
+  the phone holder asks for and a results-link resend never count); the morning summary names each order with an
+  instruction that works in its state (followed through the API per state); adult relatives are told "the family member
+  who ordered this for you through <app>"; the owner note no longer promises an operator cancel (none exists); the
+  critical text measured at ≤ 3 SMS segments (UCS-2 Hindi lab name: 5–7, NB-026); every downgrade refusal checked
+  before the first step, `base` included; one summary sweep at a time, only true corruption stamped, other failures
+  retried (stamped after 5), an owner CLI to clear stamps; a redaction can only blank a delivered secret text; trigger
+  functions with a fixed `search_path`; the one-SELF index really tested. Migration 0051. **Tested:** RED on the old code
+  (34 of 46 failed; the 12 passes were missing tests, each proven by a killed mutation); the data reviewer's mutations
+  re-targeted plus 17 builder mutations: 31 of 32 killed, N11 equivalent (as ruled in round 2); two full runs at the
+  final code, 1472 passed both (run E 00:52:12–01:15:28 UTC, run F 01:15:28–02:14:06 UTC; host and MinIO clocks equal at start and end of both; pytest reported 507 s and 505 s — the longer wall time was a Docker VM shared with another project's containers); ruff clean; live `family-check.sh` (29 steps) + results 28 + orders 25 + catalogue 16 +
+  members-join 26 + foundation 14 PASSED on a fresh API + worker (dev database at 0051 with older rows; results passed on
+  a rerun alone — its first run, under concurrent mutation load, failed the verifier's 300-second signature-freshness
+  window), 0 ERROR lines; 182 older no-sender texts redacted live under the new trigger. **NOT tested:** the morning
+  summary in a live worker (suite only, 8 state tests); the owner `clear-unreadable-holds` against the dev database (suite
+  only); several real workers at once (suite: concurrent sweeps); a real SMS provider; proxy rate limits; the lawyer's
+  answers (Q-R1, Q-R8, Q-R11).
 - **No ABDM sandbox access yet** — the owner's company applies for it. Steps that need ABDM wait for it.
 - Copying from `../online-clinic/abha-identity-service` and `pharmacy-network-service` is now allowed **as the
   approved design lists** (read only there; copy, never link).

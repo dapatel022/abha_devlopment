@@ -196,7 +196,11 @@ blocks another (security C-1). **Measured in round 2 (security I-4):** round 1's
 wrong (a spray of orders, resends and cancels caused 26). Since round 2 (H-4) one family app's OWN actions may cause at
 most `APP_TEXTS_PER_PHONE_PER_DAY` = 20 texts a day to one phone — measured 20 (14 links and resends + 6 "cancelled")
 by `test_a_family_app_cannot_cause_more_than_20_non_result_texts_to_one_phone_a_day` and a probe — plus the texts labs,
-timers or results cause on those orders; every other approved app can do as much. A clinic or EHR key has NO per-phone
+timers or results cause on those orders; every other approved app can do as much. **Round 3 (J-1, J-2):** the 20 stays
+absolute, but a CANCEL is never refused — at the budget it goes through without its "cancelled" text (order event
+TEXT_SUPPRESSED); only texts MARKED as the app's own action count (`outgoing_messages.app_action`): a code the phone
+holder asks for and a results-link resend never count; measured again by
+`test_a_family_app_causes_at_most_20_texts_to_one_phone_whatever_it_does` (exactly 20). A clinic or EHR key has NO per-phone
 limit (G-1: doctor orders are never refused): 25 orders to one phone = 25 texts (measured). The operator sees
 cancellations per (sender, phone digest) (`cancelled-order-status`) but nothing alerts. **Before real use:** a per-key
 rate limit at the proxy for EVERY key kind (apps, clinics, EHRs), an operator alert on many orders or cancellations per
@@ -242,8 +246,37 @@ the dev volume before real data (as NB-021 already says).
   before `rotate-pii-keys` reached it) can be moved ONCE to the current key with another row's encrypted phone and
   digest. **Full fix (carry-forward):** bind each ciphertext to its row (AEAD associated data = table + row id), so a
   ciphertext copied to another row does not decrypt. Keep rotation windows short.
-- **The "seen in the app" mark (data M-6) and the key-fingerprint rule (security M-1) are guards, not proofs:** the
-  service role can still set the transaction-local mark, and a fingerprint the owner registered can be used by any
-  process holding the new key — the database cannot verify a decryption failed or which key encrypted a value.
+- **The unreadable-hold mark (`app.unreadable_hold`, data M-6) and the key-fingerprint rule (security M-1) are guards
+  against ACCIDENTS, not against a compromised service role** (round 3, spec M-4 / security M-3 / data M-5: earlier text
+  wrongly called it the "seen in the app" mark): the service role can set the transaction-local mark itself, and a
+  fingerprint the owner registered can be used by any process holding the new key — the database cannot verify a
+  decryption failed or which key encrypted a value. A compromised service role could silence a phone's morning summary;
+  since round 3 (J-8) the owner can clear such stamps (`clear-unreadable-holds`, audited).
 - **Dev database leftovers from round 2's live checks:** more "Family Check App/App B/Lab A/Lab B/Clinic – TEST ONLY"
   members, their family orders, patients, holds and texts (every key revoked through the API, 200 then 401).
+
+## NB-026 — Plan 05 review round 3 leftovers (2026-11-28)
+- **Spelled-out phone numbers in names (security M-4, accepted, no code).** `safe_name` counts digits, not words: "Lab
+  nine eight seven six…" or "Lab 98765 OlOlZ" is texted. Lab, clinic and app names come from joining and are approved
+  by the operator, who sees the name; doctor names come from the clinic (its own patients only). **Operator duty:**
+  refuse a name that spells or disguises a number (owner note §13, round-3 minors).
+- **A fresh account reference makes anyone "SELF" (security M-5, residual).** H-2 freezes the relationship within one
+  (app, account); a user who opens a second account in the app can order a pregnancy test or PSA "for themself" in a
+  relative's name (the sample still needs that person at the lab). The real protection is the lawyer's answer to
+  Q-R1/OD-2.
+- **Several timer workers (J-8).** The summary sweep is safe with several workers (one sweep at a time, an advisory
+  lock), but the other timers have no leader lock: run ONE timer worker per deployment until one exists.
+- **A summary may be one sweep interval late per retry (J-8):** a group whose summary failed is retried by the next
+  sweeps (given up and stamped after 5 failed attempts, reported); a row on a key the worker has not loaded is never
+  stamped, logged at ERROR each sweep ("key not available") and counted by `phone-text-status` until the key is set.
+- **The critical text in UCS-2 (J-6):** measured at most 3 SMS segments (GSM-7) for every report state with the longest
+  allowed lab name and a 40-character web address; a lab name with any non-GSM character (e.g. Hindi) makes the whole
+  text UCS-2 (67 characters a segment): measured 5 to 7 segments (an 8- or 60-character Hindi name). No fix planned before DLT template registration.
+- **No operator cancel (J-5, Q-R10):** the operator cannot cancel an order today (no route); owner question Q-R10,
+  carry-forward item.
+- **Unlimited back-and-forth on SELF and child orders (data M-4, accepted):** the app and the link may change the lab
+  without limit on the account holder's own or a child's order (no texts; one family); each move costs the labs a
+  webhook/event.
+- **A link to a CANCELLED order now says so (J-1):** a still-valid CHOICE link of a cancelled order answers 410
+  `ORDER_CANCELLED` at peek (no order detail) instead of the uniform 404 — the holder learns the order was cancelled
+  even when the app's cancel sent no text. Unknown, expired and revoked links keep the uniform answer.

@@ -263,7 +263,7 @@ Design: `docs/superpowers/specs/2026-11-23-lab-order-network-design.md`.
 SMS/WhatsApp/email provider; retention jobs (KNOWN-BUGS NB-004); editing a doctor's registration (add a new record and
 deactivate the old one).
 
-## What exists (plan 05, family orders — built, round-2 fixes done, awaiting round 3)
+## What exists (plan 05, family orders — built, round-3 fixes done, awaiting the coordinator's final check)
 Owner note (PROPOSED, decisions OD-1..OD-5 pending): `docs/superpowers/specs/2026-11-27-amendments-family.md`.
 - **Who:** an APPROVED, channel-confirmed, not-suspended `APP` member with `app_kind = PHR`, through the same
   `POST /api/v1/orders` (Idempotency-Key required). No code names a particular app (separation rule 2; a test scans
@@ -330,15 +330,26 @@ Owner note (PROPOSED, decisions OD-1..OD-5 pending): `docs/superpowers/specs/202
   order's first results link and a critical partial result); ROUTINE ones (reminder, stall, overdue, later partial
   results, "not accepted yet") above it are held without a new link (a held reminder is event `REMINDER_HELD`, webhook
   `order.reminder_held`) and summed up in ONE morning text per (sender, clinic, phone) and India day from
-  `PHONE_SUMMARY_HOUR_IST` (9, India time) — no link, "ask the app / your clinic to send you a new link" (H-8). A held-text
-  row the sweep cannot read (or whose summary cannot be queued) is stamped "unreadable" and skipped. Operator:
-  `python -m app.cli phone-text-status` (unreadable count and rows first) and `python -m app.cli cancelled-order-status`
-  (digests and counts only).
+  `PHONE_SUMMARY_HOUR_IST` (9, India time) — no link; each order the held texts were about by its short reference, with
+  an instruction that works in its state at summary time (round 3, J-3). One summary sweep at a time; a row is stamped
+  "unreadable" only when its key IS loaded and it still cannot be read; a row on a key the worker has not loaded is left
+  and counted ("key not available"); any other failure is retried and stamped only after 5 attempts (J-8). Operator:
+  `python -m app.cli phone-text-status` (unreadable and key-not-available counts first, then rows),
+  `python -m app.cli clear-unreadable-holds (--id ID … | --key-fingerprint FP) --actor A` (OWNER credentials, audited)
+  and `python -m app.cli cancelled-order-status` (digests and counts only).
+- **The app's text budget (round 2 H-4, round 3 J-1/J-2):** a family app's OWN actions cause at most
+  `APP_TEXTS_PER_PHONE_PER_DAY` (20) texts a day to one phone (`outgoing_messages.app_action`); an order, resend or lab
+  choice above it is refused (429), a cancel never is — at the budget it goes through without its text (order event
+  `TEXT_SUPPRESSED`), and the order's link then answers 410 `ORDER_CANCELLED`. A code the phone holder asks for and a
+  results-link resend never count.
 - **Records that cannot be rewritten (round 2, H-5, security M-1):** the service role may change a sent text only by
-  delivering it, redacting it once, or re-encrypting it under a REGISTERED key (trigger + exact grants); a held-text row
-  likewise. Before `rotate-pii-keys`, the owner runs `python -m app.cli register-key-fingerprints` with
+  delivering it, redacting it once — round 3 (security M-1): only BLANKING the body (NULL, read back as the fixed
+  marker) of a delivered text that held a link, code or OTP — or re-encrypting it under the CURRENT key, from one that
+  is not current (trigger + exact grants); a held-text row likewise. Every plan-05 trigger function runs with a fixed
+  `search_path` (round 3, security M-2). Before `rotate-pii-keys`, the owner runs `python -m app.cli register-key-fingerprints` with
   `MIGRATION_DATABASE_URL` (the rotation refuses to start otherwise; rows stamped unreadable are skipped and reported).
-- Migrations 0042–0049; a downgrade that would go below 0043 with family rows is refused before its first step.
+- Migrations 0042–0051; a downgrade that would lose rows (family orders, texts naming their sender or clinic, key
+  fingerprints, round-3 data) is refused before its first step, whatever the target — `base` included (round 3, J-7).
 
 ## Public endpoints and the proxy
 These routes have no authentication and **must** be rate-limited by the reverse proxy, per client address as
