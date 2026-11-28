@@ -17,6 +17,12 @@
   no longer allowed can be re-priced at ₹0 for a lab by the operator, audited (data M-6); a tax-inclusive amount
   (waivers, capped credit notes) keeps CGST = SGST on the same taxable value and caps the TAXABLE value, so its total
   may be a paisa or two under the amount asked (data M-1, accountant Q-A11).
+★ Review round 2: a statement is inserted only after ``billing_mark_issue`` (the database's issue mark: exclusive
+  billing lock + the month rules, L-5); numbers come from their own kind's counter (L-4); a credit note that closes what
+  is owed carries the ≤ 2 paise equal heads cannot reach on a ROUND-OFF line, and a remainder under
+  BILLING_MIN_CREDIT_NOTE_PAISE is folded into it — no credit note under that on its own (L-3, data M-7); a waiver may
+  name any invoice of the lab with money on it, capped by what that invoice still carries AND what the lab owes in all
+  (spec M-4, L-7), and refused as INVOICE_PAID only when the lab owes nothing.
 """
 
 from __future__ import annotations
@@ -27,13 +33,14 @@ from dataclasses import dataclass, field
 from datetime import date, timedelta
 from typing import Any
 
-from sqlalchemy import BigInteger, func, select
+from sqlalchemy import BigInteger, func, select, text
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.audit.service import actor_handle, record_for
 from app.billing import gst
 from app.billing.models import (
+    CounterKind,
     CreditNote,
     CreditNoteKind,
     DocumentCounter,
@@ -213,12 +220,34 @@ def split_amount(amount_paise: int, against: Statement) -> tuple[int, gst.TaxSpl
                                  against.sgst_rate_bp, tax_paise(taxable, against.sgst_rate_bp), 0, 0)
 
 
+def credit_note_amounts(taxable: int, outstanding: int, against: Statement) -> tuple[int, gst.TaxSplit, int] | None:
+    """A USAGE_REVERSAL credit note's parts (taxable, tax heads, round-off) for ``taxable`` credited against an invoice
+    that still carries ``outstanding`` — or None: no note (nothing left, or a note under BILLING_MIN_CREDIT_NOTE_PAISE
+    that closes nothing). Capped at ``outstanding`` (closing it exactly, the ≤ 2 paise on the round-off line, L-3); a
+    remainder under the minimum is folded into the round-off (data M-7), so no paise-sized note ever follows."""
+    minimum = get_settings().BILLING_MIN_CREDIT_NOTE_PAISE
+    if outstanding <= 0:
+        return None
+    tax = credit_tax(taxable, against)
+    total = taxable + tax.tax_paise
+    if total >= outstanding:
+        if total > outstanding:
+            taxable, tax = split_amount(outstanding, against)
+        return taxable, tax, outstanding - taxable - tax.tax_paise
+    if outstanding - total < minimum:
+        return taxable, tax, outstanding - total
+    if total < minimum:
+        return None
+    return taxable, tax, 0
+
+
 # =========================================================================== numbering
 
 
-async def next_document_no(db: AsyncSession, series: str, fy: str) -> str:
-    """The next gapless number of ``series`` in financial year ``fy`` (the counter row is locked until commit)."""
-    await db.execute(insert(DocumentCounter).values(series=series, financial_year=fy, next_no=1)
+async def next_document_no(db: AsyncSession, series: str, fy: str, kind: str) -> str:
+    """The next gapless number of ``series`` (of ``kind``: INVOICE / CREDIT_NOTE) in financial year ``fy`` (the counter
+    row is locked until commit). The document taking it must be inserted in this transaction (L-4, deferred check)."""
+    await db.execute(insert(DocumentCounter).values(series=series, financial_year=fy, next_no=1, kind=kind)
                      .on_conflict_do_nothing())
     counter = (await db.execute(select(DocumentCounter).where(DocumentCounter.series == series,
                                                               DocumentCounter.financial_year == fy)
@@ -360,9 +389,13 @@ async def _issue_one(db: AsyncSession, lab_id: uuid.UUID, month: date, who: Any,
     today = await india_today(db)
     fy = financial_year(today)
     money_due = draft.kind != DocumentKind.STATEMENT
+    # L-5: the database's issue mark — this transaction holds the exclusive billing lock and the month is the lab's next
+    # unbilled one (never after the current India month, never before its start); the statement insert requires it.
+    await db.execute(text("SELECT billing_mark_issue(:lab, :month)"), {"lab": lab_id, "month": month})
     statement = Statement(
         lab_member_id=lab_id, billing_month=month, kind=draft.kind,
-        invoice_no=await next_document_no(db, settings.BILLING_INVOICE_PREFIX, fy) if money_due else None,
+        invoice_no=await next_document_no(db, settings.BILLING_INVOICE_PREFIX, fy, CounterKind.INVOICE)
+        if money_due else None,
         financial_year=fy, issued_on=today,
         due_on=today + timedelta(days=settings.BILLING_PAYMENT_TERMS_DAYS) if money_due else None,
         plan=draft.plan.plan, trial=draft.plan.trial, price_list_version=in_force.version,
@@ -411,23 +444,22 @@ async def _usage_credit_note(db: AsyncSession, statement: Statement, against_id:
     more than the invoice still carries (earlier credit notes and waivers count first): capped, or none at all."""
     against = await db.get(Statement, against_id)
     outstanding = against.total_paise - await credited_total(db, against_id)
-    taxable = sum(unit for _usage_id, unit in credited)
-    tax = credit_tax(taxable, against)
-    total = taxable + tax.tax_paise
-    units = {usage_id: unit for usage_id, unit in credited}
-    if total > outstanding > 0:
-        taxable, tax = split_amount(outstanding, against)
-        total = taxable + tax.tax_paise
-        units = _shares(credited, taxable)          # data M-2: each usage row records its share of the capped note
-    if outstanding <= 0 or total <= 0:
+    asked = sum(unit for _usage_id, unit in credited)
+    parts = credit_note_amounts(asked, outstanding, against)
+    if parts is None:
         for usage_id, _unit in credited:
             db.add(StatementUsage(usage_event_id=usage_id, statement_id=statement.id, unit_paise=0))
         await db.flush()
         return None
-    note = CreditNote(credit_note_no=await next_document_no(db, get_settings().BILLING_CREDIT_NOTE_PREFIX, fy),
+    taxable, tax, round_off = parts
+    total = taxable + tax.tax_paise + round_off
+    units = _shares(credited, taxable) if taxable != asked else {usage_id: unit for usage_id, unit in credited}
+    note = CreditNote(credit_note_no=await next_document_no(db, get_settings().BILLING_CREDIT_NOTE_PREFIX, fy,
+                                                            CounterKind.CREDIT_NOTE),
                       financial_year=fy, lab_member_id=statement.lab_member_id, kind=CreditNoteKind.USAGE_REVERSAL,
                       against_statement_id=against_id, issued_with_statement_id=statement.id,
-                      place_of_supply=against.place_of_supply, taxable_paise=taxable, total_paise=total,
+                      place_of_supply=against.place_of_supply, taxable_paise=taxable, round_off_paise=round_off,
+                      total_paise=total,
                       issued_on=today, issued_by_actor_type=who.actor_type, issued_by=actor_handle(who),
                       **_tax_values(tax))
     db.add(note)
@@ -536,9 +568,13 @@ async def _issue_month(db_factory, lab: uuid.UUID, month: date, who: Any, *, ord
 
 async def waive(db: AsyncSession, statement_id: uuid.UUID, *, amount_paise: int, reason: WaiverReason,
                 caller: Any) -> CreditNote:
-    """P7-13: the operator takes back part of an invoice — a WAIVER credit note, never more than is outstanding.
-    Review round 1 (owner ruling): never on a PAID invoice (422 INVOICE_PAID) and never more than is still unpaid on it
-    (money applied first-in, first-out) — the network pays no refunds; a settlement is recorded outside the system."""
+    """P7-13: the operator takes back part of an invoice — a WAIVER credit note against the invoice NAMED (spec M-4: any
+    invoice of the lab with money still on it, even one that payments filled first-in-first-out — a dispute about an
+    older invoice is credited against THAT invoice; payment matching then re-runs). Capped by what the invoice still
+    carries AND by what the lab owes in all (L-7: the network pays no refunds through the system); refused as
+    INVOICE_PAID only when the lab owes nothing. A note that closes the cap carries the paise equal CGST/SGST cannot
+    reach on its round-off line (L-3), and a remainder under BILLING_MIN_CREDIT_NOTE_PAISE is folded in (data M-7); a
+    note under that minimum that closes nothing is refused (WAIVER_TOO_SMALL)."""
     from app.billing import dues
     await take_billing_lock(db)
     statement = await db.get(Statement, statement_id)
@@ -547,26 +583,34 @@ async def waive(db: AsyncSession, statement_id: uuid.UUID, *, amount_paise: int,
     if statement.kind == DocumentKind.STATEMENT:
         raise ApiError(422, "NOTHING_TO_WAIVE", "A ₹0 statement has nothing to waive", "amount_paise")
     outstanding = statement.total_paise - await credited_total(db, statement_id)
-    unpaid = next(left for invoice, left in await dues.unpaid_by_invoice(db, statement.lab_member_id)
-                  if invoice.id == statement.id)
-    if unpaid <= 0:
+    owed = sum(left for _invoice, left in await dues.unpaid_by_invoice(db, statement.lab_member_id))
+    if outstanding > 0 and owed <= 0:
         raise ApiError(422, "INVOICE_PAID", "This invoice is paid; the network makes no refunds through the system",
                        "statement_id")
-    if amount_paise <= 0 or amount_paise > min(outstanding, unpaid):
-        raise ApiError(422, "WAIVER_TOO_LARGE", "A waiver cannot exceed what is still unpaid on the invoice",
-                       "amount_paise")
+    cap = min(outstanding, owed)
+    if amount_paise <= 0 or amount_paise > cap:
+        raise ApiError(422, "WAIVER_TOO_LARGE", "A waiver cannot exceed what is still unpaid on the invoice, nor what "
+                       "the lab owes", "amount_paise")
     taxable, tax = split_amount(amount_paise, statement)
     total = taxable + tax.tax_paise
+    round_off = 0
+    if cap - total < get_settings().BILLING_MIN_CREDIT_NOTE_PAISE:
+        round_off = cap - total                     # it closes what is owed: no paisa stays (L-3, data M-7)
+    elif total < get_settings().BILLING_MIN_CREDIT_NOTE_PAISE:
+        raise ApiError(422, "WAIVER_TOO_SMALL", "A credit note this small is not issued unless it settles the invoice",
+                       "amount_paise")
+    total += round_off
     if total <= 0:
         raise ApiError(422, "WAIVER_TOO_SMALL", "The amount is too small to carry its tax", "amount_paise")
     today = await india_today(db)
     fy = financial_year(today)
-    note = CreditNote(credit_note_no=await next_document_no(db, get_settings().BILLING_CREDIT_NOTE_PREFIX, fy),
+    note = CreditNote(credit_note_no=await next_document_no(db, get_settings().BILLING_CREDIT_NOTE_PREFIX, fy,
+                                                            CounterKind.CREDIT_NOTE),
                       financial_year=fy, lab_member_id=statement.lab_member_id, kind=CreditNoteKind.WAIVER,
                       against_statement_id=statement.id, waiver_reason=reason,
-                      place_of_supply=statement.place_of_supply, taxable_paise=taxable, total_paise=total,
-                      issued_on=today, issued_by_actor_type=caller.actor_type, issued_by=actor_handle(caller),
-                      **_tax_values(tax))
+                      place_of_supply=statement.place_of_supply, taxable_paise=taxable, round_off_paise=round_off,
+                      total_paise=total, issued_on=today, issued_by_actor_type=caller.actor_type,
+                      issued_by=actor_handle(caller), **_tax_values(tax))
     db.add(note)
     await db.flush()
     await record_for(db, caller, action="billing.waiver_issued", subject_type="credit_note", subject_id=note.id,
@@ -591,7 +635,7 @@ def credit_note_out(note: CreditNote):
     return CreditNoteOut(credit_note_id=note.id, credit_note_no=note.credit_note_no, credit_note_kind=note.kind,
                          against_statement_id=note.against_statement_id, taxable_paise=note.taxable_paise,
                          cgst_paise=note.cgst_paise, sgst_paise=note.sgst_paise, igst_paise=note.igst_paise,
-                         total_paise=note.total_paise, issued_on=note.issued_on)
+                         round_off_paise=note.round_off_paise, total_paise=note.total_paise, issued_on=note.issued_on)
 
 
 async def statement_out(db: AsyncSession, s: Statement):
@@ -617,7 +661,8 @@ async def statement_out(db: AsyncSession, s: Statement):
         reverse_charge=False, sac_code=s.sac_code, price_list_version=s.price_list_version,
         credit_notes=[CreditNoteRefOut(credit_note_no=n.credit_note_no, credit_note_kind=n.kind,
                                        taxable_paise=n.taxable_paise, cgst_paise=n.cgst_paise, sgst_paise=n.sgst_paise,
-                                       igst_paise=n.igst_paise, total_paise=n.total_paise, issued_on=n.issued_on)
+                                       igst_paise=n.igst_paise, round_off_paise=n.round_off_paise,
+                                       total_paise=n.total_paise, issued_on=n.issued_on)
                       for n in notes])
 
 

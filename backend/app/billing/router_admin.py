@@ -33,6 +33,8 @@ from app.billing.schemas import (
     PriceListsOut,
     StatementOut,
     StatementsOut,
+    TdsAwaitedIn,
+    TdsAwaitedOut,
     WaiveIn,
     month_text,
 )
@@ -162,6 +164,24 @@ async def record_payment(lab_id: uuid.UUID, body: PaymentIn, caller: OperatorCal
     return out if created else JSONResponse(status_code=200, content=out.model_dump(mode="json"))
 
 
+@router.post("/labs/{lab_id}/tds-awaited", status_code=201, response_model=TdsAwaitedOut)
+async def tds_awaited(lab_id: uuid.UUID, body: TdsAwaitedIn, caller: OperatorCaller, db: DbSession,
+                      idem: IdempotencyDep):
+    """Review round 2 (spec M-5): "TDS deducted, certificate awaited" — that amount stops ageing until the quarter's
+    TDS return is due plus BILLING_TDS_CERTIFICATE_GRACE_DAYS; the certificate is recorded as a TDS_DEDUCTED payment."""
+    if idem.key is None:
+        raise ApiError(422, "IDEMPOTENCY_KEY_REQUIRED", "Recording TDS awaited needs an Idempotency-Key",
+                       "Idempotency-Key")
+    if (replay := await idem.begin(caller, body)) is not None:
+        return replay
+    row = await payments.record_tds_awaited(db, lab_id, amount_paise=body.amount_paise,
+                                            financial_year=body.financial_year, quarter=body.quarter, caller=caller)
+    return await idem.finish(201, TdsAwaitedOut(
+        tds_awaited_id=row.id, lab_id=row.lab_member_id, amount_paise=row.amount_paise,
+        financial_year=row.financial_year, quarter=row.quarter,
+        held_until=dues.tds_held_until(row.financial_year, row.quarter)))
+
+
 @router.get("/labs/{lab_id}/summary", response_model=BillingSummaryOut)
 async def lab_summary(lab_id: uuid.UUID, caller: OperatorCaller, db: DbSession):
     await plans.ensure_account(db, lab_id)
@@ -178,7 +198,8 @@ def dhis_out(report) -> DhisOut:
                          for line in report.labs],
                    network_counted=report.network_counted, network_facilities=report.network_facilities,
                    network_eligible=report.network_eligible, network_amount_paise=report.network_amount_paise,
-                   network_conditions=list(report.network_conditions))
+                   network_conditions=list(report.network_conditions), rate_category=report.rate_category,
+                   past_claim_window=report.past_claim_window)
 
 
 @router.get("/dhis", response_model=DhisOut)

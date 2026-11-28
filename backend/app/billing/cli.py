@@ -165,7 +165,8 @@ def handle(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
                       f"{line.counted}\teligible {str(line.eligible).lower()}\tamount_paise {paise(line.amount_paise)}")
             print(f"network_counted\t{r.network_counted}\nnetwork_facilities\t{r.network_facilities}\n"
                   f"network_eligible\t{str(r.network_eligible).lower()}\nnetwork_amount_paise\t"
-                  f"{paise(r.network_amount_paise)}\nnetwork_conditions\t{','.join(r.network_conditions)}")
+                  f"{paise(r.network_amount_paise)}\nnetwork_conditions\t{','.join(r.network_conditions)}\n"
+                  f"rate_category\t{r.rate_category}\npast_claim_window\t{str(r.past_claim_window).lower()}")
             return 0
         if args.command == "billing-sweep":
             totals = asyncio.run(_run(_sweep()))

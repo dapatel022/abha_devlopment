@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import uuid
 
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.outbox.models import OutboxEvent
@@ -32,9 +33,16 @@ async def _otp_requested(session: AsyncSession, event: OutboxEvent) -> None:
 
 @register("lab.unavailable")
 async def _lab_unavailable(session: AsyncSession, event: OutboxEvent) -> None:
-    """Plan 04A ruling O-8: a suspended / re-verification lab's SENT orders go back to the patients' choice."""
+    """Plan 04A ruling O-8: a suspended / re-verification lab's SENT orders go back to the patients' choice.
+
+    Plan 07 review round 2 (data M-5): the billing lock (SHARED) is taken FIRST, before any member or order row — the
+    order every billing writer takes. The usage sweep holds it exclusively while its inserts take key-share locks on
+    orders; moving orders under it in another order could deadlock. This handler waits for a running sweep instead (a
+    few seconds); the orders module itself still never imports billing (P7-8)."""
+    from app.billing.plans import BILLING_LOCK
     from app.orders.lab import make_unavailable
 
+    await session.execute(text("SELECT pg_advisory_xact_lock_shared(:k)"), {"k": BILLING_LOCK})
     await make_unavailable(session, uuid.UUID(event.payload["member_id"]))
 
 

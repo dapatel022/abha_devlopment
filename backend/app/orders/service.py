@@ -785,7 +785,7 @@ def _is_mobile(digits: str) -> bool:
     return len(digits) == 10 and digits[0] in "6789" and not digits.endswith("000000")
 
 
-def _run_is_identifier(text: str, start: int, end: int, run: str) -> bool:
+def _run_is_identifier(text: str, start: int, end: int, run: str, aadhaar: bool = True) -> bool:
     groups = _SEPARATORS.split(run)
     seps = _SEPARATORS.findall(run)
     for i in range(len(groups)):
@@ -794,7 +794,7 @@ def _run_is_identifier(text: str, start: int, end: int, run: str) -> bool:
             digits += groups[j]
             if len(digits) > 14:
                 break
-            if len(digits) == 12 and digits[0] in "23456789" and verhoeff.is_valid(digits):
+            if aadhaar and len(digits) == 12 and digits[0] in "23456789" and verhoeff.is_valid(digits):
                 return True
             number, prefixed = _strip_country(digits)
             if not _is_mobile(number):
@@ -816,11 +816,13 @@ def _run_is_identifier(text: str, start: int, end: int, run: str) -> bool:
     return False
 
 
-def refuse_identifiers_in_text(value: str | None, field: str) -> None:
+def refuse_identifiers_in_text(value: str | None, field: str, *, aadhaar: bool = True) -> None:
+    """Refuse a phone or Aadhaar number in free text. ``aadhaar=False`` (plan 07 review round 2, L-6: a bank or UPI
+    transaction reference, where 12-digit runs are the normal shape) keeps the phone check only."""
     if not value:
         return
     text = _normalise_digits(value)
-    if any(_run_is_identifier(text, m.start(), m.end(), m.group(0)) for m in _RUN.finditer(text)):
+    if any(_run_is_identifier(text, m.start(), m.end(), m.group(0), aadhaar) for m in _RUN.finditer(text)):
         raise ApiError(422, "IDENTIFIER_IN_TEXT", "Do not type a phone or Aadhaar number here", field)
 
 

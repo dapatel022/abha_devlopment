@@ -35,6 +35,8 @@ from app.india import IndianState
 
 BACKEND_ROOT = Path(__file__).resolve().parents[1]
 _DOCUMENT_PREFIX = re.compile(r"[A-Z]{1,4}")  # fullmatch (P7-14)
+_SUPPORT_PHONE = re.compile(r"\+?[0-9][0-9 -]{5,18}[0-9]")  # fullmatch (review round 2, spec M-7)
+_SUPPORT_EMAIL = re.compile(r"[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}")
 _HEX_KEY = re.compile(r"[0-9a-f]{64,}")  # used with fullmatch: "$" would accept a trailing newline
 #: Plan 04B: MinIO's root credentials are refused like the database owner's (the service uses a restricted user).
 _FORBIDDEN_IN_SERVICE_ENV = ("MIGRATION_DATABASE_URL", "NETWORK_OWNER_PASSWORD", "POSTGRES_PASSWORD", "MINIO_ROOT_USER",
@@ -239,6 +241,19 @@ class Settings(BaseSettings):
     NETWORK_GSTIN: str | None = None
     NETWORK_STATE: IndianState | None = None
     NETWORK_ADDRESS: str | None = None
+    #: Review round 2 (spec M-7): how a lab reaches the network about money — named in the billing texts. Unset = the
+    #: texts promise no contact details (they point at the lab API only).
+    NETWORK_SUPPORT_PHONE: str | None = None
+    NETWORK_SUPPORT_EMAIL: str | None = None
+    #: Review round 2 (L-3): a lab whose unpaid total (after any TDS awaiting its certificate) is below this is never
+    #: OVERDUE or PAST_GRACE, never texted about it and never eligible for a NON_PAYMENT suspension.
+    BILLING_MIN_DUE_PAISE: int = 100
+    #: Review round 2 (data M-7): no credit note below this is issued on its own; a remainder below it is folded into the
+    #: round-off of the note that would leave it (so no paisa stays owed or comes back as a paise-sized note). 1-100.
+    BILLING_MIN_CREDIT_NOTE_PAISE: int = 100
+    #: Review round 2 (spec M-5): TDS a lab deducted, recorded as "certificate awaited", stops ageing until the quarter's
+    #: TDS return is due (Income-tax Rule 31A: 31 Jul, 31 Oct, 31 Jan, 31 May) plus this many days.
+    BILLING_TDS_CERTIFICATE_GRACE_DAYS: int = 30
     #: P7-16: "manual" = the operator records bank transfers, UPI and cheques; "fake" (signed test notices) only in
     #: local/test. No online collection in release 1 (OD7-8).
     PAYMENT_PROVIDER: Literal["manual", "fake"] = "manual"
@@ -258,6 +273,14 @@ class Settings(BaseSettings):
     DHIS_NETWORK_MIN_FACILITIES: int = 10
     DHIS_SCHEME_FROM: date = date(2026, 4, 1)
     DHIS_SCHEME_UNTIL: date = date(2026, 9, 30)
+    #: Review round 2 (spec M-6): Corrigendum 7 ¶6(xiv)(a) — April–June 2026 pay the Category 2 rate (₹5 to the lab, ₹2.50
+    #: to the network) unless the network was ABDM v3 compliant then (an owner-side fact); ¶5 — claims reach back at
+    #: most this many months (older months are marked "past the claim window").
+    DHIS_CATEGORY2_UNTIL: date = date(2026, 6, 30)
+    DHIS_CATEGORY2_LAB_RATE_PAISE: int = 500
+    DHIS_CATEGORY2_NETWORK_RATE_PAISE: int = 250
+    DHIS_NETWORK_ABDM_V3_COMPLIANT: bool = False
+    DHIS_CLAIM_WINDOW_MONTHS: int = 3
 
     DB_POOL_SIZE: int = 5
     DB_MAX_OVERFLOW: int = 5
@@ -268,7 +291,8 @@ class Settings(BaseSettings):
         _refuse_owner_values_in_env_file(values.get("_env_file", self.model_config.get("env_file")))
         super().__init__(**values)
 
-    @field_validator("NETWORK_LEGAL_NAME", "NETWORK_GSTIN", "NETWORK_STATE", "NETWORK_ADDRESS", mode="before")
+    @field_validator("NETWORK_LEGAL_NAME", "NETWORK_GSTIN", "NETWORK_STATE", "NETWORK_ADDRESS", "NETWORK_SUPPORT_PHONE",
+                     "NETWORK_SUPPORT_EMAIL", mode="before")
     @classmethod
     def _blank_network_detail_is_none(cls, v: object) -> object:
         return None if isinstance(v, str) and not v.strip() else v
@@ -366,6 +390,17 @@ class Settings(BaseSettings):
             raise ValueError("replay counts and DHIS rates must not be negative")
         if self.DHIS_SCHEME_UNTIL < self.DHIS_SCHEME_FROM:
             raise ValueError("DHIS_SCHEME_UNTIL must not be before DHIS_SCHEME_FROM")
+        if not 1 <= self.BILLING_MIN_CREDIT_NOTE_PAISE <= 100:
+            raise ValueError("BILLING_MIN_CREDIT_NOTE_PAISE must be 1-100 (the round-off line holds at most 99 paise)")
+        if self.BILLING_MIN_DUE_PAISE < 0 or self.BILLING_TDS_CERTIFICATE_GRACE_DAYS < 0 \
+                or self.DHIS_CATEGORY2_LAB_RATE_PAISE < 0 or self.DHIS_CATEGORY2_NETWORK_RATE_PAISE < 0:
+            raise ValueError("billing minimums, the TDS grace and DHIS rates must not be negative")
+        if self.DHIS_CLAIM_WINDOW_MONTHS < 1:
+            raise ValueError("DHIS_CLAIM_WINDOW_MONTHS must be at least 1")
+        if self.NETWORK_SUPPORT_PHONE is not None and not _SUPPORT_PHONE.fullmatch(self.NETWORK_SUPPORT_PHONE):
+            raise ValueError("NETWORK_SUPPORT_PHONE is digits with spaces or dashes, optionally starting with +")
+        if self.NETWORK_SUPPORT_EMAIL is not None and not _SUPPORT_EMAIL.fullmatch(self.NETWORK_SUPPORT_EMAIL):
+            raise ValueError("NETWORK_SUPPORT_EMAIL is not an email address")
 
     def __repr_args__(self):
         """Plan 05 review round 1 (security M-3, NB-021, DONT-DO #59): ``repr``/``str`` of the settings — what pytest, a

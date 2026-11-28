@@ -16,6 +16,10 @@
 ★ THE NETWORK'S AMOUNT (review round 1, K-5 / spec M-5 / data M-3): the per-ABHA limits apply ACROSS the network's labs
   (one ABHA counted once a day and 5 times a month for the network, earliest first); each counted publication belongs
   to the lab that made it, and each eligible lab's first 100 are deducted from what the network counted for it.
+★ Review round 2 (spec M-6): Corrigendum 7 ¶6(xiv)(a) — transactions of April–June 2026 are paid at the Category 2 rate
+  (₹5 to the lab, ₹2.50 to the network) unless the network was ABDM v3 compliant then (DHIS_NETWORK_ABDM_V3_COMPLIANT,
+  an owner-side fact); ¶5 — claims reach back at most DHIS_CLAIM_WINDOW_MONTHS months: an older month is marked
+  ``past_claim_window`` (relative to the current India month by the database clock).
 ★ NOT KNOWABLE HERE: whether an ABHA is KYC-verified (only KYC-linked records qualify since Corrigendum 6) — plan 06.
   Until then the report counts every publication; NHA's own count decides what is paid.
 ★ ABHA DIGESTS NEVER LEAVE THIS FUNCTION: they are read to apply the per-ABHA limits and dropped; the output is counts per
@@ -65,6 +69,8 @@ class DhisReport:
     network_eligible: bool = False
     network_amount_paise: int | None = None
     network_conditions: list[str] = field(default_factory=lambda: list(NETWORK_CONDITIONS))
+    rate_category: str = "CATEGORY_1"
+    past_claim_window: bool = False
 
 
 def _capped_by(events: list[tuple[object, date, object]]) -> dict[object, int]:
@@ -98,11 +104,23 @@ def _scheme_note(month: date) -> str | None:
     return None
 
 
+def rates(month: date) -> tuple[str, int, int]:
+    """(category, lab rate, network rate) for ``month`` — Category 2 for April–June 2026 unless v3 compliant."""
+    settings = get_settings()
+    if month <= settings.DHIS_CATEGORY2_UNTIL and not settings.DHIS_NETWORK_ABDM_V3_COMPLIANT:
+        return "CATEGORY_2", settings.DHIS_CATEGORY2_LAB_RATE_PAISE, settings.DHIS_CATEGORY2_NETWORK_RATE_PAISE
+    return "CATEGORY_1", settings.DHIS_LAB_RATE_PAISE, settings.DHIS_NETWORK_RATE_PAISE
+
+
 async def dhis_report(db: AsyncSession, month: date) -> DhisReport:
+    from app.billing.plans import current_month
     settings = get_settings()
     month = month.replace(day=1)
     note = _scheme_note(month)
     active = note is None
+    category, lab_rate, network_rate = rates(month)
+    now = await current_month(db)
+    past_window = (now.year - month.year) * 12 + now.month - month.month > settings.DHIS_CLAIM_WINDOW_MONTHS
     rows = (await db.execute(
         select(UsageEvent.lab_member_id, UsageEvent.occurred_at, Order.abha_digest)
         .join(Order, Order.id == UsageEvent.order_id)
@@ -131,14 +149,14 @@ async def dhis_report(db: AsyncSession, month: date) -> DhisReport:
     for lab_id in sorted(published, key=str):
         counted = _capped(per_lab.get(lab_id, []))
         eligible = counted > minimum
-        amount = ((counted - minimum) * settings.DHIS_LAB_RATE_PAISE if eligible else 0) if active else None
+        amount = ((counted - minimum) * lab_rate if eligible else 0) if active else None
         lines.append(DhisLabLine(lab_id, hfr.get(lab_id), published[lab_id], counted, eligible, amount))
     facilities = sum(1 for line in lines if line.counted > 0)
     network_eligible = facilities >= settings.DHIS_NETWORK_MIN_FACILITIES and any(line.eligible for line in lines)
     for_network = _capped_by(network)               # each ABHA once a day / 5 a month ACROSS the network's labs
     network_amount = None
     if active:
-        network_amount = sum(max(for_network.get(line.lab_id, 0) - minimum, 0) * settings.DHIS_NETWORK_RATE_PAISE
+        network_amount = sum(max(for_network.get(line.lab_id, 0) - minimum, 0) * network_rate
                              for line in lines if line.eligible) if network_eligible else 0
     return DhisReport(month, active, note, lines, sum(for_network.values()), facilities, network_eligible,
-                      network_amount)
+                      network_amount, rate_category=category, past_claim_window=past_window)

@@ -3,13 +3,18 @@
 ★ Plans change by whole India months, no proration. The plan for month M is the assignment with the greatest
   ``effective_from ≤ M``; ties go to the highest ``seq`` (an identity column, never a timestamp — DONT-DO #54).
 ★ No feature is switched on or off by plan in release 1 (P7-7): plans are recorded, shown and billed only.
-★ Billing starts in ``lab_billing_start(lab)`` (SQL, migration 0054): the India month of the lab's FIRST approval
-  decision (the ``member.verification_decided`` APPROVE audit record); for a lab approved by owner SQL (no decision
-  record) the month of ``verified_at``; failing both, the month its account is created (ledger ruling R7-2).
+★ Billing starts in ``lab_billing_start(lab)`` (SQL, migrations 0054/0055): the India month of the lab's FIRST approval
+  decision (the ``member.verification_decided`` APPROVE audit record); failing it, the month its account is created.
+  Review round 2 (security M-1, NB-028): never ``verified_at`` — migration 0055 wrote a decision record for every
+  approved lab that had none, and the service role may set ``verified_at`` only to the present.
 ★ Review round 1 (K-8): only a lab whose CURRENT status is APPROVED has an account — never ``verified_at`` alone
   (``decide_member`` sets it on a REJECT too). The database refuses an account for any other lab, and one that starts
   before ``lab_billing_start``.
 ★ Every change takes BILLING_LOCK FIRST, then checks (DONT-DO #61).
+★ Review round 2 (data M-3): work on ONE lab's money (a payment, a reversal, a suspension, its reminders, TDS awaited)
+  takes ``take_lab_billing_lock``: the billing lock SHARED, then that lab's own lock EXCLUSIVE. Two labs never wait for
+  each other; anything that takes the billing lock exclusively (the sweep, issuing, waivers, plans, price lists) still
+  excludes them all. Lock order everywhere: the billing lock, then a lab's lock, then any row.
 """
 
 from __future__ import annotations
@@ -30,11 +35,17 @@ from app.errors import ApiError
 from app.members.models import Member, MemberKind, VerificationStatus
 
 __all__ = ["BILLING_LOCK", "PlanInMonth", "assign_plan", "current_month", "ensure_account", "india_today",
-           "plan_in_month", "take_billing_lock"]
+           "plan_in_month", "take_billing_lock", "take_lab_billing_lock"]
 
 
 async def take_billing_lock(db: AsyncSession) -> None:
     await db.execute(text("SELECT pg_advisory_xact_lock(:k)"), {"k": BILLING_LOCK})
+
+
+async def take_lab_billing_lock(db: AsyncSession, lab_id: uuid.UUID) -> None:
+    """The billing lock SHARED, then the lab's own lock (two-key advisory lock: BILLING_LOCK, a hash of the lab id)."""
+    await db.execute(text("SELECT pg_advisory_xact_lock_shared(:k)"), {"k": BILLING_LOCK})
+    await db.execute(text("SELECT pg_advisory_xact_lock(:k, hashtext(:lab))"), {"k": BILLING_LOCK, "lab": str(lab_id)})
 
 
 async def india_today(db: AsyncSession) -> date:

@@ -235,6 +235,13 @@ class SuspendedDetail(Payload):
     billing_stage: Literal["CLEAR", "DUE", "OVERDUE", "PAST_GRACE"] | None = None
 
 
+class SuspensionReasonChangedDetail(Payload):
+    """Plan 07 review round 2 (L-1): a safety reason replaced a NON_PAYMENT suspension. Codes only."""
+    from_reason: SuspensionReason
+    reason: SuspensionReason
+    billing_stage: Literal["CLEAR", "DUE", "OVERDUE", "PAST_GRACE"] | None = None
+
+
 class AcceptingOrdersDetail(Payload):
     accepting: bool
 
@@ -269,6 +276,7 @@ register_audit("doctor.login_link_skipped", DoctorLinkSkippedDetail)
 register_audit("member.verification_decided", VerificationDecidedDetail)
 register_audit("doctor.verification_decided", DoctorVerificationDecidedDetail)
 register_audit("member.suspended", SuspendedDetail)
+register_audit("member.suspension_reason_changed", SuspensionReasonChangedDetail)
 register_audit("member.unsuspended", EmptyDetail)
 register_audit("member.channel_revoked", EmptyDetail)
 register_audit("member.accepting_orders_changed", AcceptingOrdersDetail)
@@ -711,7 +719,16 @@ class PaymentReversedDetail(Payload):
     reason: ReversalReasonCode
 
 
+class TdsAwaitedRecordedDetail(Payload):
+    """Review round 2 (spec M-5): "TDS deducted, certificate awaited" — the amount and the quarter, never a reference."""
+    tds_awaited_id: uuid.UUID
+    amount_paise: Paise
+    financial_year: Annotated[str, Field(pattern=r"^[0-9]{4}-[0-9]{2}$")]
+    quarter: Annotated[int, Field(ge=1, le=4)]
+
+
 register_audit("billing.payment_recorded", PaymentRecordedDetail)
+register_audit("billing.tds_awaited_recorded", TdsAwaitedRecordedDetail)
 register_audit("billing.payment_reversed", PaymentReversedDetail)
 
 

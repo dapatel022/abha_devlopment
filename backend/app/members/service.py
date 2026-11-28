@@ -647,37 +647,60 @@ async def _non_payment_gate(db: AsyncSession, member: Member) -> None:
 
 
 async def suspend(db: AsyncSession, caller: Caller, member_id: uuid.UUID, reason: str) -> Member:
-    """R-01: stops NEW business only. Idempotent: suspending a suspended member changes nothing.
+    """R-01: stops NEW business only. Suspending a suspended member for the same kind of reason changes nothing.
 
     Review round 1: for a LAB the billing lock is taken FIRST (then the member row — the order every payment takes:
     billing lock, then the member row's key-share lock), the audit row records the lab's billing stage at that moment
     (security M-6), and a NON_PAYMENT suspension never moves an order a patient chose (K-1): orders already sent stay
-    with the lab, which may still accept them; only new orders stop."""
+    with the lab, which may still accept them; only new orders stop.
+
+    Review round 2 (L-1): a SAFETY reason (anything but NON_PAYMENT) always wins over the money reason — it REPLACES a
+    NON_PAYMENT suspension (audited ``member.suspension_reason_changed`` with the old and new reason, and its R-01
+    consequences run: waiting orders go back to their patients, texted); NON_PAYMENT never replaces a safety reason
+    (409 ``ALREADY_SUSPENDED``, naming the current reason). The lock is the LAB's billing lock (data M-3)."""
     from app.members.models import SuspensionReason
     if reason == "NON_PAYMENT" or await _is_lab(db, member_id):
-        from app.billing.plans import take_billing_lock
-        await take_billing_lock(db)
+        from app.billing.plans import take_lab_billing_lock
+        await take_lab_billing_lock(db, member_id)
     member = await get_member(db, member_id, for_update=True)
     if reason == "NON_PAYMENT" and member.kind != MemberKind.LAB:
         # Doctors, clinics and their software never pay the network (design §9.1, medical council rules).
         raise ApiError(422, "REASON_NOT_FOR_KIND", "Only labs pay the network; NON_PAYMENT applies to labs only",
                        "reason")
+    current = member.suspension_reason if member.suspended_at is not None else None
+    if reason == "NON_PAYMENT" and current not in (None, SuspensionReason.NON_PAYMENT):
+        raise ApiError(409, "ALREADY_SUSPENDED", f"This lab is already suspended for {current.value}; a suspension for "
+                       "non-payment never replaces a safety reason", "reason")
     if reason == "NON_PAYMENT":
         await _non_payment_gate(db, member)
+    if current == SuspensionReason.NON_PAYMENT and reason != "NON_PAYMENT":
+        member.suspension_reason = SuspensionReason(reason)
+        await db.flush()
+        await record_for(db, caller, action="member.suspension_reason_changed", subject_type="member",
+                         subject_id=member.id, member_id=member.id,
+                         detail={"from_reason": current.value, "reason": reason,
+                                 "billing_stage": await _billing_stage(db, member)})
+        from app.orders.lab import announce_unavailable
+        await announce_unavailable(db, member)  # the safety reason's R-01 consequences (plan 04A ruling O-8)
+        return member
     if member.suspended_at is None:
         member.suspended_at = datetime.now(timezone.utc)
         member.suspension_reason = SuspensionReason(reason)
         await db.flush()
         detail: dict = {"reason": reason}
         if member.kind == MemberKind.LAB:
-            from app.billing import dues
-            detail["billing_stage"] = (await dues.dues_for(db, member.id)).stage.value
+            detail["billing_stage"] = await _billing_stage(db, member)
         await record_for(db, caller, action="member.suspended", subject_type="member", subject_id=member.id,
                          member_id=member.id, detail=detail)
         if member.suspension_reason != SuspensionReason.NON_PAYMENT:
             from app.orders.lab import announce_unavailable
             await announce_unavailable(db, member)  # plan 04A ruling O-8
     return member
+
+
+async def _billing_stage(db: AsyncSession, member: Member) -> str:
+    from app.billing import dues
+    return (await dues.dues_for(db, member.id)).stage.value
 
 
 async def _is_lab(db: AsyncSession, member_id: uuid.UUID) -> bool:

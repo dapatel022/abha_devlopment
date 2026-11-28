@@ -35,9 +35,12 @@ async def sweep_once() -> int:
 
 
 async def reminders_once() -> dict[str, int]:
+    """Review round 2 (data M-3): one transaction per lab (each holds only that lab's billing lock)."""
     from app.billing import dues
-    async with SessionLocal() as session, session.begin():
-        return await dues.send_due_reminders(session)
+    async with SessionLocal() as session:
+        sent = await dues.send_due_reminders(session, commit_each_lab=True)
+        await session.commit()
+        return sent
 
 
 async def run(stop: asyncio.Event) -> None:

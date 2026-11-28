@@ -110,6 +110,8 @@ class CreditNoteRefOut(BaseModel):
     cgst_paise: int
     sgst_paise: int
     igst_paise: int
+    #: Review round 2 (L-3, data M-7): the round-off line (0–99 paise) of a note that closes what is owed.
+    round_off_paise: int
     total_paise: int
     issued_on: date
 
@@ -174,6 +176,7 @@ class CreditNoteOut(BaseModel):
     cgst_paise: int
     sgst_paise: int
     igst_paise: int
+    round_off_paise: int
     total_paise: int
     issued_on: date
 
@@ -224,6 +227,31 @@ class BillingSummaryOut(BaseModel):
     oldest_unpaid_due_on: date | None
     gstin: str | None
     place_of_supply_state: str | None
+    #: Review round 2 (spec M-7): prices are BEFORE GST (the rate is the price list's); a price list already loaded for
+    #: a later month is shown with the lab's plan price under it; a credit balance (negative ``balance_paise``) says
+    #: where it came from.
+    prices_before_gst: bool = True
+    gst_rate_bp: int | None
+    next_price_list_version: int | None
+    next_price_list_from: Month | None
+    next_plan_monthly_paise: int | None
+    credit_explanation: str | None
+
+
+class TdsAwaitedIn(_In):
+    """Review round 2 (spec M-5): TDS a lab deducted, its certificate (Form 16A) awaited."""
+    amount_paise: Annotated[int, Field(gt=0, le=10**13)]
+    financial_year: Annotated[str, Field(pattern=r"^[0-9]{4}-[0-9]{2}$")]
+    quarter: Annotated[int, Field(ge=1, le=4)]
+
+
+class TdsAwaitedOut(BaseModel):
+    tds_awaited_id: uuid.UUID
+    lab_id: uuid.UUID
+    amount_paise: int
+    financial_year: str
+    quarter: int
+    held_until: date
 
 
 class DuesItemOut(BaseModel):
@@ -293,6 +321,10 @@ class DhisOut(BaseModel):
     #: Review round 1 (K-5): conditions the network itself must meet to be paid anything (Corrigendum 7) — owner-side
     #: facts, listed so nobody reads an amount as payable without them.
     network_conditions: list[str]
+    #: Review round 2 (spec M-6): CATEGORY_2 for April–June 2026 unless the network was ABDM v3 compliant then (Corrigendum
+    #: 7 ¶6(xiv)(a)); a month older than DHIS_CLAIM_WINDOW_MONTHS is past the claim window (¶5).
+    rate_category: str
+    past_claim_window: bool
 
 
 #: P7-21: the distinctive names of billing response fields. No schema outside /api/v1/lab/billing and
@@ -304,4 +336,8 @@ BILLING_KEYS: frozenset[str] = frozenset({
     "igst_paise", "due_on", "document_kind", "payment_kind",
     # review round 1
     "plan_monthly_paise", "order_fee_paise", "next_billing_plan", "next_billing_plan_from", "reversal_reason",
-    "reverses_payment_id", "place_of_supply_code", "reverse_charge", "network_conditions"})
+    "reverses_payment_id", "place_of_supply_code", "reverse_charge", "network_conditions",
+    # review round 2
+    "round_off_paise", "prices_before_gst", "gst_rate_bp", "next_price_list_version", "next_price_list_from",
+    "next_plan_monthly_paise", "credit_explanation", "tds_awaited_id", "held_until", "rate_category",
+    "past_claim_window"})

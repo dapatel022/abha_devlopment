@@ -405,20 +405,44 @@ def critical_no_doctor_lab_reminder(app: str) -> str:
 NETWORK_FALLBACK = "The order network"
 
 
-def billing_statement_issued(network: str | None, month: str, amount: str, due: str) -> str:
-    return (f"{network or NETWORK_FALLBACK}: your statement for {month} is ready. Amount due {amount} by {due}. "
-            "For the details, contact the network or read it through the network's lab API.")
+def _billing_contact(contact: str | None, *, details: bool) -> str:
+    """Review round 2 (spec M-7): name the network's support phone / email when set; otherwise promise nothing."""
+    if details:
+        return (f"For the details, contact the network on {contact} or read it through the network's lab API."
+                if contact else "For the details, read it through the network's lab API.")
+    return f" Please contact the network on {contact}." if contact else ""
+
+
+def billing_statement_issued(network: str | None, month: str, amount: str | None, due: str, *,
+                             invoice_total: str | None = None, contact: str | None = None) -> str:
+    """Review round 2 (data M-4): ``amount`` is what is still DUE on the invoice after its credit notes and the money
+    already received; None = nothing is due (a credit covers it)."""
+    head = f"{network or NETWORK_FALLBACK}: your statement for {month} is ready. "
+    if amount is None:
+        due_line = (f"Nothing is due: credits or payments already cover its {invoice_total}. " if invoice_total
+                    else "Nothing is due: credits or payments already cover it. ")
+    elif invoice_total and invoice_total != amount:
+        due_line = (f"Amount due {amount} by {due} (the invoice is {invoice_total}, less what was already credited "
+                    "or paid). ")
+    else:
+        due_line = f"Amount due {amount} by {due}. "
+    return head + due_line + _billing_contact(contact, details=True)
 
 
 def billing_overdue(network: str | None, amount: str, month: str, due: str, *, suspension_possible: bool) -> str:
+    """Review round 2 (L-2): ``amount`` is only what is on invoices past their due date."""
     effect = ("Your orders and results are not affected." if suspension_possible
               else "Your orders, results and listing are not affected.")
     return f"{network or NETWORK_FALLBACK}: {amount} is overdue (the oldest part, for {month}, was due on {due}). {effect}"
 
 
-def billing_past_grace(network: str | None, amount: str, month: str, days: int, *, suspension_possible: bool) -> str:
+def billing_past_grace(network: str | None, amount: str, month: str, days: int, *, suspension_possible: bool,
+                       also_overdue: str | None = None, contact: str | None = None) -> str:
+    """Review round 2 (L-2): ``amount`` is only what is past its due date + grace; ``also_overdue`` the further amount
+    past its due date only (one text names both)."""
     effect = ("The network may stop new orders to your lab until it is paid; orders already sent to you and your "
               "results are not affected." if suspension_possible
               else "Your orders, results and listing are not affected.")
+    further = f", and a further {also_overdue} is overdue" if also_overdue else ""
     return (f"{network or NETWORK_FALLBACK}: {amount} is unpaid and more than {days} days overdue (the oldest part is "
-            f"for {month}). {effect} Please contact the network.")
+            f"for {month}){further}. {effect}{_billing_contact(contact, details=False)}")
