@@ -80,6 +80,9 @@ class PatientIn(_In):
     sex: Sex
     #: 14 digits, separators allowed. Stored protected; verification through ABDM is plan 06.
     abha_number: Annotated[str, StringConstraints(max_length=20)] | None = None
+    #: Plan 06 (P6-16): the ABHA ADDRESS (name@abdm / name@sbx), optional; stored protected, unverified until the ABHA
+    #: holder confirms it (an OTP to the ABHA's own mobile, or a link from their ABHA app).
+    abha_address: Annotated[str, StringConstraints(max_length=64)] | None = None
 
     @model_validator(mode="after")
     def _birth_date_or_age(self) -> PatientIn:
@@ -266,7 +269,9 @@ class PatientOut(BaseModel):
     phone_mask: str
     abha_mask: str | None
     abha_checksum_valid: bool | None
+    #: Plan 06 (P6-14): true once the ABHA holder verified the ABHA for THIS order.
     abha_verified: bool
+    abha_address_mask: str | None = None
 
 
 class DoctorRef(BaseModel):

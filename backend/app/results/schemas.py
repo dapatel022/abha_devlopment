@@ -314,3 +314,6 @@ class AbhaOut(BaseModel):
     abha_mask: str | None = None
     #: Plan 05 (P5-16): on a family order, the consent basis the app recorded (whose "yes" this would be).
     consent_basis: str | None = None
+    #: Plan 06 (P6-14): the ABHA holder verified the ABHA for this order; the order's ABHA address (masked).
+    abha_verified: bool = False
+    abha_address_mask: str | None = None

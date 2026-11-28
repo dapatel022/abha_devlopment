@@ -4,9 +4,7 @@
 ★ ``luhn_valid`` sits next to the Verhoeff check (``app/security/verhoeff.py``). ABDM v3 says ABHA numbers use Luhn;
   the stored ``abha_checksum_valid`` stays Verhoeff and warn-only until Part B (B3) sees real sandbox numbers.
 ★ The ABHA address is protected exactly like the number: keyed digest (purpose ``abha_address``) + encrypted value +
-  mask. ``ABHA_ADDRESS_SHAPE`` is PROVISIONAL (3–32 characters before the ``@``, lower-case letters, digits, dot and
-  underscore, starting with a letter or digit; ``@abdm`` or ``@sbx``) — the M1 address page's exact length rules were
-  not re-read (no network access, ledger Ruling G0-1); B3 confirms them.
+  mask — the rules live in ``app.security.abha_address`` (shared with the orders module) and are re-exported here.
 """
 
 from __future__ import annotations
@@ -14,9 +12,10 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
-from app.security import crypto
+from app.security.abha_address import ABHA_ADDRESS_SHAPE, digests, mask, normalise, protect
 
-ABHA_ADDRESS_SHAPE = re.compile(r"[a-z0-9][a-z0-9._]{2,31}@(abdm|sbx)")
+__all__ = ["ABHA_ADDRESS_SHAPE", "ProtectedAddress", "address_digests", "format_abha_number", "luhn_valid",
+           "mask_abha_address", "normalise_abha_address", "protect_abha_address"]
 _DIGITS = re.compile(r"[0-9]{14}")
 
 
@@ -45,15 +44,11 @@ def luhn_valid(digits: str) -> bool:
 
 
 def normalise_abha_address(raw: str) -> str:
-    value = (raw or "").strip().lower()
-    if not ABHA_ADDRESS_SHAPE.fullmatch(value):
-        raise ValueError("not an ABHA address (name@abdm or name@sbx)")
-    return value
+    return normalise(raw)
 
 
 def mask_abha_address(addr: str) -> str:
-    local, _, domain = addr.partition("@")
-    return f"{local[:1]}{'*' * (len(local) - 1)}@{domain}"
+    return mask(addr)
 
 
 @dataclass(frozen=True)
@@ -64,11 +59,8 @@ class ProtectedAddress:
 
 
 def protect_abha_address(addr: str) -> ProtectedAddress:
-    value = normalise_abha_address(addr)
-    return ProtectedAddress(crypto.lookup_digest(value, purpose="abha_address"), crypto.encrypt(value),
-                            mask_abha_address(value))
+    return ProtectedAddress(*protect(addr))
 
 
 def address_digests(addr: str) -> list[str]:
-    """Every digest a (normalised) address may be stored under — for READS."""
-    return crypto.lookup_digests(normalise_abha_address(addr), purpose="abha_address")
+    return digests(addr)

@@ -54,16 +54,16 @@ async def why_not(db: AsyncSession, order: Order) -> str | None:
     lab = await db.get(Member, order.lab_member_id) if order.lab_member_id else None
     if lab is None or not lab.hfr_id:      # the APPROVED HFR id only (a held change is not in force)
         return "LAB_HAS_NO_HFR_ID"
-    if order.abha_digest is None:
-        return "NO_ABHA_NUMBER"
+    if order.abha_digest is None and order.abha_address_digest is None:
+        return "NO_ABHA_NUMBER"     # the code stays (clients depend on it); an ABHA address alone is enough (P6-16)
     return None
 
 
 _NOT_POSSIBLE = {
     "LAB_HAS_NO_HFR_ID": "This lab is not yet connected to ABHA, so the results of this order cannot be added to your ABHA record. "
                          "You can still see and download it here.",
-    "NO_ABHA_NUMBER": "No ABHA number was given with this order, so its results cannot be added to your ABHA record. "
-                      "You can still see and download it here.",
+    "NO_ABHA_NUMBER": "No ABHA number or ABHA address was given with this order, so its results cannot be added to "
+                      "your ABHA record. You can still see and download it here.",
 }
 
 
@@ -89,16 +89,19 @@ async def publishable(db: AsyncSession, order_id: uuid.UUID) -> bool:
 
 
 async def view(db: AsyncSession, order: Order) -> AbhaOut:
+    from app.orders.service import abha_verified
     reason = await why_not(db, order)
     row = await latest(db, order.id)
     basis = order.consent_basis.value if order.consent_basis is not None else None
+    verified = await abha_verified(db, order.id)
     if reason is not None:
         return AbhaOut(can_add=False, reason=reason, question=None, message=_NOT_POSSIBLE[reason], decision=None,
-                       recorded_at=None, publish_status=None, abha_mask=order.abha_mask, consent_basis=basis)
+                       recorded_at=None, publish_status=None, abha_mask=order.abha_mask, consent_basis=basis,
+                       abha_verified=verified, abha_address_mask=order.abha_address_mask)
     return AbhaOut(can_add=True, reason=None, question=QUESTION, message=_message(row.decision if row else None),
                    decision=row.decision.value if row else None, recorded_at=row.recorded_at if row else None,
                    publish_status=_status(row.decision if row else None), abha_mask=order.abha_mask,
-                   consent_basis=basis)
+                   consent_basis=basis, abha_verified=verified, abha_address_mask=order.abha_address_mask)
 
 
 async def record(db: AsyncSession, patient: Any, order: Order, agree: bool) -> AbhaOut:
@@ -125,6 +128,15 @@ async def record_by_app(db: AsyncSession, caller: Any, order: Order, agree: bool
                          evidence={"api_key_id": caller.key_id, "declared_actor": caller.actor_user_id},
                          audit={"actor_key_id": caller.key_id, "actor_type": caller.actor_type,
                                 "actor_user_id": caller.actor_user_id, "member_id": caller.member_id})
+
+
+async def record_by_holder(db: AsyncSession, order: Order, agree: bool, *, verification_id: uuid.UUID,
+                           audit: dict) -> AbhaOut:
+    """Plan 06 (P6-15): "agree" sent WITH a successful M1 verification — the OTP went to the ABHA's own mobile, so
+    this is the ABHA HOLDER's answer (channel ABHA_HOLDER_OTP, evidence: the verification). Same rules and lock as
+    every other answer; the latest answer wins."""
+    return await _record(db, order, agree, channel=AgreementChannel.ABHA_HOLDER_OTP,
+                         evidence={"abha_verification_id": verification_id}, audit=audit)
 
 
 async def _record(db: AsyncSession, order: Order, agree: bool, *, channel: AgreementChannel, evidence: dict,

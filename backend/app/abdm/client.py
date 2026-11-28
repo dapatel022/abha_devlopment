@@ -69,7 +69,7 @@ class Exchange:
 
 
 async def call(op: Op, body: dict | None, *, request_id: uuid.UUID, facility_id: str | None = None,
-               link_token: str | None = None, x_token: str | None = None) -> Exchange:
+               link_token: str | None = None, x_token: str | None = None, t_token: str | None = None) -> Exchange:
     spec = SPECS[op]
     s = get_settings()
     url = base_url(op) + spec.path
@@ -87,6 +87,8 @@ async def call(op: Op, body: dict | None, *, request_id: uuid.UUID, facility_id:
                                     link_token=link_token, x_token=x_token)
             if content is not None:
                 headers["Content-Type"] = "application/json"
+            if t_token is not None:
+                headers["T-token"] = f"Bearer {t_token}"   # the M1 login T-token — header name UNCONFIRMED (A7-2; B3)
             try:
                 response = await http.request(spec.method, url, headers=headers, content=content)
             except httpx.HTTPError as exc:
@@ -114,7 +116,7 @@ def paused_result() -> SyncResult:
 
 
 async def send_sync(op: Op, body: dict | None, *, facility_id: str | None = None, x_token: str | None = None,
-                    order_id: uuid.UUID | None = None) -> SyncResult:
+                    t_token: str | None = None, order_id: uuid.UUID | None = None) -> SyncResult:
     from app.abdm import backoff
     from app.abdm.ledger import body_columns
     from app.abdm.models import AbdmRequest, AbdmRequestStatus
@@ -130,7 +132,7 @@ async def send_sync(op: Op, body: dict | None, *, facility_id: str | None = None
         db.add(row)
         await db.flush()
         request_id = row.id
-    exchange = await call(op, body, request_id=request_id, facility_id=facility_id, x_token=x_token)
+    exchange = await call(op, body, request_id=request_id, facility_id=facility_id, x_token=x_token, t_token=t_token)
     async with SessionLocal() as db, db.begin():
         ok = exchange.error is None and exchange.status // 100 == 2
         await db.execute(update(AbdmRequest).where(AbdmRequest.id == request_id).values(

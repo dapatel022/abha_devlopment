@@ -36,7 +36,8 @@ REGISTRATION_SYSTEM = "urn:rhx:medical-council-registration"
 HPR_SYSTEM = "https://hpr.abdm.gov.in"
 COMPOSITION_TYPE = {"system": SNOMED, "code": "721981007", "display": "Diagnostic studies report"}
 DOCUMENT_TYPE = {"system": SNOMED, "code": "4241000179101", "display": "Laboratory report"}
-_NS = uuid.UUID("5d2c7f2e-6a0b-4b8e-9a51-3c1f0d6e8a10")
+#: A fixed namespace DERIVED from a name (no literal UUID in app code: test_no_code_names_a_particular_member).
+_NS = uuid.uuid5(uuid.NAMESPACE_URL, "urn:rhx:fhir:diagnostic-report-bundle")
 _INTERPRETATIONS = {"H", "L", "HH", "LL", "N", "A", "AA"}
 
 

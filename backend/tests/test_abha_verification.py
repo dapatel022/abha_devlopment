@@ -1,0 +1,276 @@
+"""Plan 06 task A7: the ABHA address on orders (P6-16) and ABHA verification through M1 against the FAKE gateway
+(P6-7, P6-14, P6-15): an OTP to the ABHA's OWN mobile, never retried, never stored; the verified profile must match
+every identifier the order carries."""
+
+from __future__ import annotations
+
+import logging
+
+from sqlalchemy import text
+
+from tests.abdm_helpers import ABHA_ADDRESS, ABHA_NUMBER, HFR_A, lab_with_hfr, ledger
+from tests.orders_helpers import key_headers
+from tests.results_helpers import H, add_report, at_sample
+from tests.test_patient_links import open_order
+
+
+async def _order(client, make_member_key, owner_conn, phone, *, number=ABHA_NUMBER, address=ABHA_ADDRESS,
+                 report=True, **kw):
+    patient = {"full_name": "Meena Test", "phone": phone, "age_years": 42, "sex": "FEMALE"}
+    if number:
+        patient["abha_number"] = number
+    if address:
+        patient["abha_address"] = address
+    w, order_id = await at_sample(client, make_member_key, owner_conn, phone=phone, patient=patient, **kw)
+    await lab_with_hfr(owner_conn, w.near.member_id, HFR_A)
+    if report:
+        await add_report(client, H(w.near), order_id, ["CBC", "HBA1C", "LIPID"])
+    return w, order_id
+
+
+async def _start(client, headers, method="ABHA_NUMBER", **body):
+    return await client.post("/api/v1/patient/order/abha/verify/start", json={"method": method, **body},
+                             headers=headers)
+
+
+async def _confirm(client, headers, attempt_id, otp="123456", agree=None):
+    body = {"attempt_id": attempt_id, "otp": otp, **({"agree": agree} if agree is not None else {})}
+    return await client.post("/api/v1/patient/order/abha/verify/confirm", json=body, headers=headers)
+
+
+async def test_order_accepts_and_protects_abha_address(client, make_member_key, owner_conn):
+    from app.security import crypto
+    w, order_id = await _order(client, make_member_key, owner_conn, "+919812307001", address=" Meena.Test@SBX ",
+                               report=False)
+    row = (await owner_conn.execute(text("SELECT abha_address_digest, abha_address_encrypted, abha_address_mask FROM "
+                                         "orders WHERE id = :o"), {"o": order_id})).one()
+    assert row.abha_address_digest == crypto.lookup_digest(ABHA_ADDRESS, purpose="abha_address")
+    assert crypto.decrypt(row.abha_address_encrypted) == ABHA_ADDRESS and row.abha_address_mask == "m*********@sbx"
+    got = (await client.get(f"/api/v1/orders/{order_id}", headers=key_headers(w.clinic))).json()
+    assert got["patient"]["abha_address_mask"] == "m*********@sbx" and got["patient"]["abha_verified"] is False
+    assert ABHA_ADDRESS not in str(got)
+    # A bad shape is refused; an address that differs from the patient record's is a mismatch.
+    from tests.orders_helpers import body, place
+    bad = body(w.doctor_id, "PATIENT_CHOSE_IN_CLINIC", w.near, phone="+919812307002", abha_address="meena@gmail.com")
+    r = await place(client, key_headers(w.clinic), bad, expect=422)
+    assert r["detail"]["code"] == "ABHA_ADDRESS_INVALID"
+    first = body(w.doctor_id, "PATIENT_CHOSE_IN_CLINIC", w.near, phone="+919812307003", ref="MRN-ADDR-1",
+                 abha_address="first.person@sbx")
+    await place(client, key_headers(w.clinic), first)
+    other = body(w.doctor_id, "PATIENT_CHOSE_IN_CLINIC", w.near, phone="+919812307003", ref="MRN-ADDR-1",
+                 abha_address="second.person@sbx")
+    r = await place(client, key_headers(w.clinic), other, expect=409)
+    assert r["detail"]["code"] == "ABHA_MISMATCH"
+
+
+async def test_verify_by_number_happy_path(client, make_member_key, owner_conn, fake_gateway):
+    from app.security import crypto
+    phone = "+919812307011"
+    w, order_id = await _order(client, make_member_key, owner_conn, phone)
+    patient = await open_order(client, phone)
+    r = await _start(client, patient)
+    assert r.status_code == 200, r.text
+    started = r.json()
+    assert started["sent_to"] == "the mobile number registered with this ABHA" and started["expires_in_seconds"] > 0
+    [otp_call] = fake_gateway.received("ABHA_LOGIN_OTP")
+    assert otp_call.decrypted["loginId"] == "91-2345-6789-0123"           # RSA-OAEP-SHA1, with dashes
+    assert otp_call.body["loginHint"] == "abha-number" and otp_call.body["otpSystem"] == "abdm"
+    assert "91-2345" not in str(otp_call.body)
+    r = await _confirm(client, patient, started["attempt_id"])
+    assert r.status_code == 200, r.text
+    got = r.json()
+    assert got["verified"] is True and got["kyc_verified"] is True and got["abha_address_mask"] == "m*********@sbx"
+    assert got["abha"]["abha_verified"] is True
+    assert fake_gateway.received("ABHA_LOGIN_VERIFY")[0].decrypted["otpValue"] == "123456"
+    [v] = (await owner_conn.execute(text("SELECT * FROM abha_verifications WHERE order_id = :o"), {"o": order_id})
+           ).mappings().all()
+    assert v["method"] == "M1_ABHA_NUMBER_OTP" and v["kyc_verified"] is True and v["patient_session_id"] is not None
+    assert crypto.decrypt(v["abha_address_encrypted"]) == ABHA_ADDRESS and v["abha_mask"] == "XXXX-XXXX-XX-0123"
+    attempt = (await owner_conn.execute(text("SELECT txn_encrypted, closed_at, close_reason FROM "
+                                             "abha_verification_attempts WHERE order_id = :o"), {"o": order_id})).one()
+    assert attempt.txn_encrypted is None and attempt.closed_at is not None and attempt.close_reason == "VERIFIED"
+    order = (await client.get(f"/api/v1/orders/{order_id}", headers=key_headers(w.clinic))).json()
+    assert order["patient"]["abha_verified"] is True
+    audit = (await owner_conn.execute(text("SELECT detail FROM audit_events WHERE action = 'abha.verified'"))).scalar_one()
+    assert audit == {"order_id": order_id, "method": "M1_ABHA_NUMBER_OTP", "kyc_verified": True}
+    # The OTP requests and verifications are on the ledger WITHOUT a body.
+    for op in ("ABHA_LOGIN_OTP", "ABHA_LOGIN_VERIFY", "ABHA_VERIFY_USER"):
+        [row] = await ledger(owner_conn, op)
+        assert row["status"] == "DONE" and row["body_encrypted"] is None
+
+
+async def test_verify_by_address_route(client, make_member_key, owner_conn, fake_gateway):
+    phone = "+919812307021"
+    _w, order_id = await _order(client, make_member_key, owner_conn, phone, number=None)
+    patient = await open_order(client, phone)
+    r = await _start(client, patient, "ABHA_ADDRESS")
+    assert r.status_code == 200, r.text
+    assert fake_gateway.received("PHR_SEARCH")[0].body == {"abhaAddress": ABHA_ADDRESS}
+    assert fake_gateway.received("PHR_LOGIN_OTP")[0].decrypted["loginId"] == ABHA_ADDRESS
+    r = await _confirm(client, patient, r.json()["attempt_id"])
+    assert r.status_code == 200, r.text
+    v = (await owner_conn.execute(text("SELECT method, abha_mask FROM abha_verifications WHERE order_id = :o"),
+                                  {"o": order_id})).one()
+    assert v.method == "M1_ABHA_ADDRESS_OTP" and v.abha_mask == "XXXX-XXXX-XX-0123"   # the profile supplied the number
+
+
+async def test_profile_number_differs_refused(client, make_member_key, owner_conn, fake_gateway):
+    phone = "+919812307031"
+    await _order(client, make_member_key, owner_conn, phone)
+    fake_gateway.state.accounts = [{"ABHANumber": "91-1111-2222-3333", "preferredAbhaAddress": "someone@sbx"}]
+    patient = await open_order(client, phone)
+    attempt = (await _start(client, patient)).json()["attempt_id"]
+    r = await _confirm(client, patient, attempt)
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "ABHA_DIFFERS"
+    assert (await owner_conn.execute(text("SELECT count(*) FROM abha_verifications"))).scalar_one() == 0
+    assert fake_gateway.received("ABHA_VERIFY_USER") == []
+
+
+async def test_address_on_order_differs_refused(client, make_member_key, owner_conn, fake_gateway):
+    phone = "+919812307041"
+    await _order(client, make_member_key, owner_conn, phone, address="other.name@sbx")
+    patient = await open_order(client, phone)
+    attempt = (await _start(client, patient)).json()["attempt_id"]
+    r = await _confirm(client, patient, attempt)
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "ABHA_DIFFERS"
+    assert (await owner_conn.execute(text("SELECT count(*) FROM abha_verifications"))).scalar_one() == 0
+
+
+async def test_wrong_otp_not_retried(client, make_member_key, owner_conn, fake_gateway):
+    phone = "+919812307051"
+    await _order(client, make_member_key, owner_conn, phone)
+    patient = await open_order(client, phone)
+    attempt = (await _start(client, patient)).json()["attempt_id"]
+    r = await _confirm(client, patient, attempt, otp="999999")
+    assert r.status_code == 422 and r.json()["detail"]["code"] == "ABHA_OTP_WRONG"
+    assert r.json()["detail"]["field"] == "FAKE-1001"
+    assert len(fake_gateway.received("ABHA_LOGIN_VERIFY")) == 1
+    # The attempt is used up: the person asks for a new code (no automatic retry, P6-7).
+    r = await _confirm(client, patient, attempt)
+    assert r.status_code == 410 and len(fake_gateway.received("ABHA_LOGIN_VERIFY")) == 1
+
+
+async def test_daily_cap_on_otp_requests(client, make_member_key, owner_conn, fake_gateway):
+    phone = "+919812307061"
+    await _order(client, make_member_key, owner_conn, phone)
+    patient = await open_order(client, phone)
+    for _ in range(3):
+        assert (await _start(client, patient)).status_code == 200
+    r = await _start(client, patient)
+    assert r.status_code == 429 and r.json()["detail"]["code"] == "TOO_MANY_ABHA_CODES"
+    assert len(fake_gateway.received("ABHA_LOGIN_OTP")) == 3
+
+
+async def test_confirm_with_agree_records_abha_holder_channel(client, make_member_key, owner_conn, fake_gateway):
+    phone = "+919812307071"
+    _w, order_id = await _order(client, make_member_key, owner_conn, phone)
+    patient = await open_order(client, phone)
+    attempt = (await _start(client, patient)).json()["attempt_id"]
+    r = await _confirm(client, patient, attempt, agree=True)
+    assert r.status_code == 200, r.text
+    row = (await owner_conn.execute(text(
+        "SELECT a.decision, a.channel, a.abha_verification_id = v.id AS same FROM abha_agreements a JOIN "
+        "abha_verifications v ON v.order_id = a.order_id WHERE a.order_id = :o ORDER BY a.seq DESC LIMIT 1"),
+        {"o": order_id})).one()
+    assert (row.decision, row.channel, row.same) == ("AGREED", "ABHA_HOLDER_OTP", True)
+    assert r.json()["abha"]["decision"] == "AGREED"
+
+
+async def test_expired_attempt_refused(client, make_member_key, owner_conn, fake_gateway):
+    phone = "+919812307081"
+    await _order(client, make_member_key, owner_conn, phone)
+    patient = await open_order(client, phone)
+    attempt = (await _start(client, patient)).json()["attempt_id"]
+    await owner_conn.execute(text("ALTER TABLE abha_verification_attempts DISABLE TRIGGER "
+                                  "trg_abha_verification_attempts_legal"))
+    try:
+        await owner_conn.execute(text("UPDATE abha_verification_attempts SET expires_at = now() - interval '1 minute'"))
+    finally:
+        await owner_conn.execute(text("ALTER TABLE abha_verification_attempts ENABLE TRIGGER "
+                                      "trg_abha_verification_attempts_legal"))
+    r = await _confirm(client, patient, attempt)
+    assert r.status_code == 410 and r.json()["detail"]["code"] == "ABHA_ATTEMPT_EXPIRED"
+    assert fake_gateway.received("ABHA_LOGIN_VERIFY") == []
+
+
+async def test_switch_off_409(client, make_member_key, owner_conn):
+    phone = "+919812307091"
+    await _order(client, make_member_key, owner_conn, phone)
+    patient = await open_order(client, phone)
+    r = await _start(client, patient)
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "ABDM_OFF"
+
+
+async def test_family_app_verify_needs_actor(client, make_member_key, owner_conn, fake_gateway):
+    from tests.family_helpers import fam_headers, family_body, family_world, place_family
+    w = await family_world(client, make_member_key, owner_conn)
+    await lab_with_hfr(owner_conn, w.near.member_id, HFR_A)
+    body = family_body("CHOSEN_IN_APP", w.near, phone="+919812307101")
+    body["patient"]["abha_number"] = ABHA_NUMBER
+    order = await place_family(client, w.app, body)
+    r = await client.post(f"/api/v1/orders/{order['id']}/abha/verify/start", json={"method": "ABHA_NUMBER"},
+                          headers=fam_headers(w.app, None))
+    assert r.status_code == 422 and r.json()["detail"]["code"] == "ACTOR_REQUIRED"
+    r = await client.post(f"/api/v1/orders/{order['id']}/abha/verify/start", json={"method": "ABHA_NUMBER"},
+                          headers=fam_headers(w.app))
+    assert r.status_code == 200, r.text
+    r = await client.post(f"/api/v1/orders/{order['id']}/abha/verify/confirm",
+                          json={"attempt_id": r.json()["attempt_id"], "otp": "123456"}, headers=fam_headers(w.app))
+    assert r.status_code == 200, r.text
+    v = (await owner_conn.execute(text("SELECT api_key_id IS NOT NULL AS key, declared_actor FROM abha_verifications"))
+         ).one()
+    assert v.key and v.declared_actor == "acct-holder-7"
+
+
+async def test_other_sender_cannot_verify(client, make_member_key, owner_conn, fake_gateway):
+    from tests.test_lab_list import approved_clinic
+    _w, order_id = await _order(client, make_member_key, owner_conn, "+919812307111")
+    other = await approved_clinic(make_member_key, owner_conn, name="Other Clinic – TEST ONLY")
+    r = await client.post(f"/api/v1/orders/{order_id}/abha/verify/start", json={"method": "ABHA_NUMBER"},
+                          headers=key_headers(other))
+    assert r.status_code == 404
+    assert fake_gateway.received("ABHA_LOGIN_OTP") == []
+
+
+async def test_clinic_key_verifies_for_its_order(client, make_member_key, owner_conn, fake_gateway):
+    w, order_id = await _order(client, make_member_key, owner_conn, "+919812307121")
+    r = await client.post(f"/api/v1/orders/{order_id}/abha/verify/start", json={"method": "ABHA_NUMBER"},
+                          headers=key_headers(w.clinic))
+    assert r.status_code == 200, r.text
+    r = await client.post(f"/api/v1/orders/{order_id}/abha/verify/confirm",
+                          json={"attempt_id": r.json()["attempt_id"], "otp": "123456"}, headers=key_headers(w.clinic))
+    assert r.status_code == 200, r.text
+
+
+async def test_no_otp_or_token_stored_or_logged(client, make_member_key, owner_conn, fake_gateway, caplog):
+    caplog.set_level(logging.DEBUG)
+    phone = "+919812307131"
+    await _order(client, make_member_key, owner_conn, phone)
+    patient = await open_order(client, phone)
+    attempt = (await _start(client, patient)).json()["attempt_id"]
+    assert (await _confirm(client, patient, attempt, agree=True)).status_code == 200
+    secrets = ["123456", "t-token-", "x-token-", "txn-", ABHA_ADDRESS, "91-2345-6789-0123", "91234567890123"]
+    for record in caplog.records:
+        message = record.getMessage()
+        assert not any(s in message for s in secrets[1:]), message
+    tables = (await owner_conn.execute(text("SELECT tablename FROM pg_tables WHERE tablename LIKE 'abdm\\_%' OR "
+                                            "tablename LIKE 'abha\\_%'"))).scalars().all()
+    for table in tables:
+        dump = (await owner_conn.execute(text(f"SELECT coalesce(string_agg(t::text, ' '), '') FROM {table} t"))
+                ).scalar_one()
+        for s in secrets[1:]:
+            assert s not in dump, (table, s)
+        assert '"123456"' not in dump and ",123456," not in dump, table
+
+
+async def test_why_not_accepts_an_address_only_order(client, make_member_key, owner_conn):
+    phone = "+919812307141"
+    await _order(client, make_member_key, owner_conn, phone, number=None)
+    patient = await open_order(client, phone)
+    ask = (await client.get("/api/v1/patient/order/abha", headers=patient)).json()
+    assert ask["can_add"] is True and ask["reason"] is None
+    phone = "+919812307142"
+    await _order(client, make_member_key, owner_conn, phone, number=None, address=None)
+    ask = (await client.get("/api/v1/patient/order/abha", headers=await open_order(client, phone))).json()
+    assert ask["reason"] == "NO_ABHA_NUMBER"
+    assert ask["message"].startswith("No ABHA number or ABHA address was given with this order")

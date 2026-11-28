@@ -31,7 +31,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -656,6 +656,16 @@ def _protect_abha(raw: str) -> tuple[str, str, str, bool]:
             checksum_ok)
 
 
+def _protect_abha_address(raw: str) -> tuple[str, str, str]:
+    """Plan 06 (P6-16): normalised, digested (purpose ``abha_address``), encrypted, masked — like the number."""
+    from app.security.abha_address import protect
+    try:
+        return protect(raw)
+    except ValueError:
+        raise ApiError(422, "ABHA_ADDRESS_INVALID", "An ABHA address looks like name@abdm", "patient.abha_address") \
+            from None
+
+
 def _fill_patient(patient: Patient, data: PatientIn) -> None:
     """The sender's latest details for its own record. Earlier orders keep their own snapshot (round 1, C1)."""
     patient.full_name = data.full_name
@@ -669,6 +679,11 @@ def _fill_patient(patient: Patient, data: PatientIn) -> None:
             _protect_abha(data.abha_number)
         patient.hmac_key_fp, patient.enc_key_fp = hf, ef
         patient.abha_verified_at = None
+    if data.abha_address and patient.abha_address_digest is None:
+        hf, ef = contacts.current_fingerprints()
+        patient.abha_address_digest, patient.abha_address_encrypted, patient.abha_address_mask = \
+            _protect_abha_address(data.abha_address)
+        patient.hmac_key_fp, patient.enc_key_fp = hf, ef
 
 
 async def _patient_for(db: AsyncSession, owner_id: uuid.UUID, clinic_id: uuid.UUID | None, data: PatientIn,
@@ -688,6 +703,7 @@ async def _patient_for(db: AsyncSession, owner_id: uuid.UUID, clinic_id: uuid.UU
     if data.abha_number:
         _protect_abha(data.abha_number)  # validate before anything is written
         digits = verhoeff.normalise(data.abha_number)
+    address = _protect_abha_address(data.abha_address)[0] if data.abha_address else None
     if data.ref is not None:
         existing = (await db.execute(select(Patient).where(
             Patient.owner_member_id == owner_id, Patient.patient_scope == patient_scope_of(clinic_id, account_ref),
@@ -701,6 +717,11 @@ async def _patient_for(db: AsyncSession, owner_id: uuid.UUID, clinic_id: uuid.UU
                     and existing.abha_digest not in crypto.lookup_digests(digits, purpose="abha")):
                 raise ApiError(409, "ABHA_MISMATCH", "This patient reference already has a different ABHA number; "
                                "check the reference", "patient.abha_number")
+            if address is not None and existing.abha_address_digest is not None:
+                from app.security.abha_address import digests
+                if existing.abha_address_digest not in digests(data.abha_address):
+                    raise ApiError(409, "ABHA_MISMATCH", "This patient reference already has a different ABHA "
+                                   "address; check the reference", "patient.abha_address")
             _fill_patient(existing, data)
             await db.flush()
             return existing
@@ -742,6 +763,9 @@ def _snapshot(order: Order, data: PatientIn) -> None:
     if data.abha_number:
         order.abha_digest, order.abha_encrypted, order.abha_mask, order.abha_checksum_valid = \
             _protect_abha(data.abha_number)
+    if data.abha_address:
+        order.abha_address_digest, order.abha_address_encrypted, order.abha_address_mask = \
+            _protect_abha_address(data.abha_address)
 
 
 #: Free text a person types (names, notes, reasons) must not carry a phone or Aadhaar number (product rule 7; review
@@ -1404,12 +1428,19 @@ async def events_of(db: AsyncSession, order_id: uuid.UUID) -> list[EventOut]:
                                        .order_by(OrderEvent.seq))).scalars()]
 
 
-def patient_out(patient: Patient, order: Order) -> PatientOut:
+async def abha_verified(db: AsyncSession, order_id: uuid.UUID) -> bool:
+    """Plan 06 (P6-14): a verification row exists for the order. Read by SQL: the orders module never imports
+    ``app.abdm`` (P6-1)."""
+    return bool((await db.execute(text("SELECT EXISTS (SELECT 1 FROM abha_verifications WHERE order_id = :o)"),
+                                  {"o": order_id})).scalar_one())
+
+
+def patient_out(patient: Patient, order: Order, *, verified: bool = False) -> PatientOut:
     """The order's own snapshot (round 1, C1); only the reference comes from the sender's record."""
     return PatientOut(ref=patient.sender_ref, full_name=order.patient_name, birth_date=order.patient_birth_date,
                       age_years=order.patient_age_years, sex=order.patient_sex, phone_mask=order.phone_mask,
                       abha_mask=order.abha_mask, abha_checksum_valid=order.abha_checksum_valid,
-                      abha_verified=False)
+                      abha_verified=verified, abha_address_mask=order.abha_address_mask)
 
 
 async def order_out(db: AsyncSession, order: Order) -> OrderOut:
@@ -1421,7 +1452,7 @@ async def order_out(db: AsyncSession, order: Order) -> OrderOut:
     patient = await db.get(Patient, order.patient_id)
     return OrderOut(**summary.model_dump(), sender_id=order.sender_member_id, door=order.door,
                     entered_by_actor_type=order.entered_by_actor_type, tests=await tests_of(db, order.id),
-                    clinical_note=order.clinical_note, patient=patient_out(patient, order),
+                    clinical_note=order.clinical_note, patient=patient_out(patient, order, verified=await abha_verified(db, order.id)),
                     suggested_lab=_lab(order.suggested_lab_member_id, names), chosen_at=order.chosen_at,
                     cancel_reason=order.cancel_reason, event_seq=order.event_seq, fasting=order.fasting,
                     pregnancy=order.pregnancy, lmp_date=order.lmp_date,
