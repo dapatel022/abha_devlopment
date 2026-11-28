@@ -32,6 +32,10 @@
 #     refused at its text budget for a phone (429 TOO_MANY_TEXTS_FOR_PHONE, nothing stored); H-6 the critical text says
 #     "all your results are ready", and a critical CORRECTION texts "corrected"; H-9 the operator's reason code says what
 #     the operator can do, and the operator list shows the alert's kind;
+#   - review round 3: J-1 at its text budget the app's CANCEL still goes through (200) without a text, recorded as
+#     TEXT_SUPPRESSED, and the holder's link answers 410 ORDER_CANCELLED; security M-1 as the service role a delivered
+#     non-secret text cannot be redacted and a redaction can only blank a body (never write a new one); the paused
+#     notice of an adult relative's order names "the family member who ordered this for you through <app>" (J-4);
 #   - the operator suspends the app → new order 403; order 3 still readable, its webhook still delivered; the patient
 #     page says "contact the app you ordered through";
 #   - signed webhooks (clinic_id / doctor_id null); no name, phone, value, OTP, token, account ref or consent detail in
@@ -524,6 +528,27 @@ expect 429; [[ "$(field .detail.code)" == "TOO_MANY_TEXTS_FOR_PHONE" ]] || fail 
 [[ "$(counts)" == "$BEFORE" && "$(owner_sql "SELECT count(*) FROM patient_links WHERE order_id = '$OBB1'")" == "$LINKS_BEFORE" ]] || fail "a refused action stored something (H-4)"
 sleep 2; [[ "$(cli messages-list --to "$BUDGET" --limit 100 | awk -F'\t' '$3 != "OTP"' | wc -l | tr -d ' ')" == "6" ]] || fail "not exactly 6 texts to the budget phone"
 
+step "J-1 (round 3): at its text budget app B's CANCEL still goes through (200, CANCELLED) WITHOUT a text; the suppression is an order event; the holder's link says 'cancelled' (410)"
+OBB1_LINK_ID=$(cli messages-list --to "$BUDGET" --limit 100 | awk -F'\t' '$3 == "ORDER_LINK"' | sed -n 3p | cut -f1)
+OBB1_LINK=$(cli messages-show "$OBB1_LINK_ID" | grep -oE 'onp_[A-Za-z0-9_-]+' | head -1); remember "$OBB1_LINK"
+call POST /api/v1/patient-links/peek none "{\"token\":\"$OBB1_LINK\"}"; expect 200        # order 1 of app B is open
+call POST "/api/v1/orders/$OBB1/cancel" "app:$APP_B_KEY" '{}'; expect 200
+[[ "$(field .status)" == "CANCELLED" ]] || fail "the app's cancel at its budget did not cancel (J-1)"
+sleep 2; [[ "$(cli messages-list --to "$BUDGET" --limit 100 | awk -F'\t' '$3 != "OTP"' | wc -l | tr -d ' ')" == "6" ]] || fail "a text was sent above the budget (J-1)"
+[[ "$(owner_sql "SELECT kind || '|' || reason FROM order_events WHERE order_id = '$OBB1' ORDER BY seq DESC LIMIT 1")" == "TEXT_SUPPRESSED|APP_TEXT_BUDGET" ]] || fail "the suppressed text was not recorded (J-1)"
+call POST /api/v1/patient-links/peek none "{\"token\":\"$OBB1_LINK\"}"; expect 410
+[[ "$(field .detail.code)" == "ORDER_CANCELLED" ]] || fail "the holder's link does not say the order was cancelled (J-1)"
+
+step "security M-1 (round 3): as the SERVICE role, a delivered 'cancelled' text cannot be redacted and a delivered link text cannot get a new body — only blanked"
+CANCELLED_MSG=$(owner_sql "SELECT id FROM outgoing_messages WHERE template = 'ORDER_CANCELLED' AND status = 'DELIVERED' AND created_at > '$RUN_START' LIMIT 1")
+LINK_MSG=$(owner_sql "SELECT id FROM outgoing_messages WHERE template = 'ORDER_LINK' AND status = 'DELIVERED' AND redacted_at IS NULL AND created_at > '$RUN_START' LIMIT 1")
+[[ -n "$CANCELLED_MSG" && -n "$LINK_MSG" ]] || fail "no delivered texts to probe"
+OUT=$(pg "$APP_URL" -tA -c "UPDATE outgoing_messages SET body_encrypted = NULL, redacted_at = now() WHERE id = '$CANCELLED_MSG'" 2>&1)
+grep -q "only a text that held a link, code or OTP is redacted" <<<"$OUT" || fail "a non-secret text was redacted: $OUT"
+OUT=$(pg "$APP_URL" -tA -c "UPDATE outgoing_messages SET body_encrypted = 'forged', redacted_at = now() WHERE id = '$LINK_MSG'" 2>&1)
+grep -q "a redaction blanks the body; it never writes a new one" <<<"$OUT" || fail "a redaction wrote a new body: $OUT"
+[[ "$(owner_sql "SELECT (redacted_at IS NULL)::text || '|' || (body_encrypted IS NOT NULL)::text FROM outgoing_messages WHERE id = '$LINK_MSG'")" == "true|true" ]] || fail "the probed text changed"
+
 step "G-3: the app chooses, then re-chooses, a lab for an adult relative's order (their own phone) → each time that phone gets ORDER_SENT with a link"
 call POST /api/v1/orders "app:$APP_KEY" "$(family_body "$RELATIVE" "${NAMES[3]}" m-father "$ACCOUNT" PARENT ADULT_PATIENT_AGREED 72 DECIDE_LATER '' '["TSH"]')" "Idempotency-Key: fc-$RUN_ID-r7"
 expect 201; O6=$(field .id)
@@ -568,6 +593,9 @@ done
 open_order "$OTHER" ORDER_LINK
 call GET /api/v1/patient/order "patient:$PATIENT"; expect 200
 [[ "$(field .notice)" == "This order can't be sent right now. Please contact the app you ordered through." ]] || fail "paused notice"
+open_order "$RELATIVE" ORDER_SENT      # J-4 (round 3): an adult relative's order (the father's, at lab A, not accepted)
+call GET /api/v1/patient/order "patient:$PATIENT"; expect 200
+[[ "$(field .notice)" == "This order can't be sent right now. Please contact the family member who ordered this for you through $APP_TEXT." ]] || fail "the relative's paused notice (J-4): $(field .notice)"
 
 step "every webhook signature verifies; clinic_id and doctor_id are null; no name, phone, value, OTP, token, account or consent in stored rows or payloads"
 for _ in $(seq 1 40); do
