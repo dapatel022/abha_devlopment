@@ -201,6 +201,12 @@ def make_fake(state: FakeState, *, our_app=None, our_base_url: str | None = None
         status = await post_to_us(CallbackKind.HI_REQUEST, data, hip=body["hip_id"], request_id=body.get("request_id"))
         return {"status": status, "transaction_id": data["transactionId"]}
 
+    @app.post("/_control/profile")
+    async def set_profile(body: dict):
+        """Which TEST ABHA the next M1 login verifies (ABHANumber, preferredAbhaAddress, …)."""
+        state.profile.update(body)
+        return {"ok": True}
+
     @app.post("/_hiu/push")
     async def hiu_push(request: Request):
         """The fake HIU's dataPushUrl (tests and the live check)."""

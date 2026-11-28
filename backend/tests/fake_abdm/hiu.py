@@ -40,5 +40,12 @@ class FakeHiu:
         return self.answer_status
 
     def summary(self) -> dict:
+        """For the live check: counts and bundle SHAPES only (version, resource types, statuses) — never a value."""
+        shapes = {t: [{"care_context": ref, "version": b.get("meta", {}).get("versionId"),
+                       "types": sorted({e["resource"]["resourceType"] for e in b.get("entry", [])}),
+                       "statuses": sorted({str(e["resource"].get("status")) for e in b.get("entry", [])
+                                           if e["resource"]["resourceType"] in ("Composition", "DiagnosticReport")})}
+                      for ref, b, _plain in entries] for t, entries in self.bundles.items()}
         return {"transactions": len(self.keys), "pages": {t: len(p) for t, p in self.pages.items()},
-                "entries": {t: len(b) for t, b in self.bundles.items()}, "checksum_failures": self.checksum_failures}
+                "entries": {t: len(b) for t, b in self.bundles.items()}, "bundles": shapes,
+                "checksum_failures": self.checksum_failures}
