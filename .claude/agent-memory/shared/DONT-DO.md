@@ -676,3 +676,59 @@ of the generated SQL, before it shipped)
   first-in-first-out and last-in-first-out: texting every unpaid invoice, and applying money newest-first, both passed.
 - **Instead:** a rule about "the oldest", "one per X" or an order needs a test with SEVERAL whose answer differs under the
   wrong rule (pay 2,500 against 1,000 + 2,000; two unpaid invoices → exactly one text) — and a killed mutation as proof.
+
+## Repeats found in plan 07 review round 2 (each fixed test-first; the lesson above it still stands)
+- **#87 repeated (again):** the "one overdue text per lab" test gave its two invoices the SAME issue day, so "everything
+  unpaid" and "everything overdue" were equal and the wrong amount passed; "the FIRST approval" and "the EARLIEST price
+  list" were each tested with one record. Round 2's tests use three invoices of different amounts AND due dates (a real
+  monthly cycle, the dates moved by the owner in the test), two decisions in different months plus a REJECT, two price
+  lists — and each is proven by a killed mutation.
+- **#53 repeated (INSERT shape, round 2):** a number was checked against *some* counter (a credit note could take the
+  invoice series' number), a counter could move with no document (a gap), and a ₹0 statement for 2099-12 or one linking
+  another lab's usage could be inserted. Tie each row to the row that justifies it in the SAME transaction (deferred
+  constraint trigger for "a counter moves only with its document"; an issue mark written only by a SECURITY DEFINER
+  function the trigger checks) and to its own kind and lab.
+- **#67 repeated:** the owner note said "orders patients sent stay with the lab" without the patient's side (24 h before
+  an alert, 72 h before the order returns if the lab has stopped working). The box now says it.
+
+## 88. An idempotent "already done → change nothing" that hides a stronger reason (2026-11-28, plan 07 review round 2, L-1)
+- **What:** `suspend` was "idempotent: suspending a suspended member changes nothing". Harmless while the reason changed
+  nothing — then K-1 made the reason decide whether patients' orders move. A COMPLAINT after a NON_PAYMENT suspension
+  answered 200 and changed nothing: an unsafe lab kept, and could accept, the patients' waiting orders.
+- **Instead:** when a field starts to decide behaviour, re-read every "already in that state → return" shortcut on it.
+  Rank the values (a safety reason beats a money reason), let the stronger replace the weaker (audited, with its
+  consequences), refuse the weaker with 409 naming the current value — and test the two orders of arrival.
+
+## 89. A rounding shortfall that the system then chases (2026-11-28, plan 07 review round 2, L-3 / data M-7)
+- **What:** equal CGST/SGST made a waiver up to 2 paise short of the amount asked. "Waive everything still unpaid" left
+  ₹0.01–₹0.02 owed — which aged into "overdue" and "past grace" texts and made the lab eligible for suspension; a later
+  reversal then produced a ₹0.01 credit note.
+- **Instead:** an operation meant to CLOSE an amount must close it exactly (a round-off line), remainders below a useful
+  minimum are folded in rather than left, and anything that chases money needs a floor below which it never chases —
+  test "close exactly" with amounts the arithmetic cannot reach (odd and even), and "a 1-paisa balance never ages".
+
+## 90. A document that names its target, pooled with everything else (2026-11-28, plan 07 review round 2, L-7)
+- **What:** credit notes (each NAMES its invoice) went into the first-in-first-out pool with payments: waiving the newer
+  invoice filled the older one, the older one then read "paid" (422 INVOICE_PAID) though nobody paid anything, and the
+  remaining debt could never be waived; the reminders named a fully waived invoice.
+- **Instead:** apply what is addressed to an item to THAT item first; pool only what is unaddressed (payments). Then
+  "paid" means paid by money, and a test of "waive B fully, then A" leaves ₹0 owed.
+
+## 91. One global lock where each entity needs its own (2026-11-28, plan 07 review round 2, data M-3)
+- **What:** the reminder pass held the ONE exclusive billing lock while it scanned every lab, so every payment, reversal
+  and suspension for any lab waited for the whole scan — growing with the number of labs.
+- **Instead:** a hierarchy — the global lock SHARED plus the entity's own lock EXCLUSIVE for per-entity work, the global
+  lock EXCLUSIVE only for work that spans entities (sweep, issue); commit per entity in a pass; and test that entity B's
+  write is not blocked while entity A's is held (and that A's own write IS).
+
+## 92. A migration that UPDATEs a guarded table, tested only on an empty database (2026-11-28, plan 07 review round 2, live migration)
+- **What:** 0055 backfilled `document_counters.kind` with an UPDATE; the table's gapless trigger refuses every UPDATE that
+  is not `next_no + 1`. The suite rebuilds an EMPTY database, so the UPDATE touched nothing and passed; the dev database
+  (with counters) refused the migration ("a document counter only moves up by one").
+- **Instead:** a migration that rewrites existing rows of a table with an UPDATE/DELETE guard lifts that guard for its own
+  statement (DISABLE/ENABLE TRIGGER inside the migration), and a test downgrades, writes such a row, and upgrades again;
+  run every new migration against the dev database (with older rows) before calling it done.
+- **#45 shape (round 2, found by a full run):** the fake payment provider made its reference `fake_` + a random uuid
+  hex, then sent it through the reference identifier check; about 1 run in 50 the hex held a 12- or 14-digit run and the
+  test failed at random. A value the SERVER generates that later passes a caller-text check is generated in a shape that
+  can never match (letters only), with a deterministic test that pins a uuid holding such a run.

@@ -351,7 +351,20 @@ Owner note (PROPOSED, decisions OD-1..OD-5 pending): `docs/superpowers/specs/202
 - Migrations 0042–0051; a downgrade that would lose rows (family orders, texts naming their sender or clinic, key
   fingerprints, round-3 data) is refused before its first step, whatever the target — `base` included (round 3, J-7).
 
-## What exists (plan 07, money — BUILT, round-1 fixes done, awaiting round 2)
+## What exists (plan 07, money — BUILT, round-2 fixes done, awaiting round 3)
+Review round 2 (rulings L-1..L-8, migration 0055): a safety suspension replaces NON_PAYMENT (never the reverse: 409
+`ALREADY_SUSPENDED`); overdue texts name only overdue money, one text per lab per pass; credit notes carry a
+`round_off_paise` line so a write-off of everything owed leaves ₹0, and an unpaid total under `BILLING_MIN_DUE_PAISE`
+never ages; invoice and credit-note numbers come from their own kind's counter (`document_counters.kind`) and a counter
+moves only with its document (deferred trigger); statements are inserted only after `billing_mark_issue` (exclusive
+billing lock + the month rules in the database; `billing_issue_policy` is an OWNER-only switch for test databases — never
+create a row in production); a credit note reduces the invoice it names and a waiver may name any invoice of the lab,
+capped by what the lab owes; UPI / bank / cheque references accept 12-digit runs (ABHA shapes refused for every method);
+references are unique per lab and method; per-lab billing locks; "TDS deducted, certificate awaited"
+(`POST /api/v1/admin/billing/labs/{id}/tds-awaited`, Idempotency-Key; held until the quarter's TDS return is due + 30
+days); DHIS `rate_category` (Category 2 for April–June 2026 unless `DHIS_NETWORK_ABDM_V3_COMPLIANT`) and
+`past_claim_window`; the lab summary's `prices_before_gst`, next price list and `credit_explanation`; the billing texts
+name `NETWORK_SUPPORT_PHONE` / `NETWORK_SUPPORT_EMAIL` when set; billing starts only from the APPROVE decision record.
 Owner note (PROPOSED, decisions OD7-1..OD7-11 pending; lawyer and accountant questions):
 `docs/superpowers/specs/2026-11-28-amendments-money.md`. Module `app/billing/`; nothing on the order, result, list,
 messaging or webhook paths imports it (a static test). **Nothing is charged:** price list v1 is ₹0 and the per-order fee

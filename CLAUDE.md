@@ -195,7 +195,7 @@ doctor and the patient, and — if the patient agrees — into the patient's ABH
   summary in a live worker (suite only, 8 state tests); the owner `clear-unreadable-holds` against the dev database (suite
   only); several real workers at once (suite: concurrent sweeps); a real SMS provider; proxy rate limits; the lawyer's
   answers (Q-R1, Q-R8, Q-R11).
-- **2026-11-28: Plan 07 (money) BUILT, round-1 fixes done, awaiting round 2** — plan `docs/superpowers/plans/2026-11-28-plan-07-money.md`
+- **2026-11-28: Plan 07 (money) BUILT, round-2 fixes done, awaiting round 3** — plan `docs/superpowers/plans/2026-11-28-plan-07-money.md`
   (rulings P7-1..P7-27; builder rulings in the ledger `.superpowers/sdd/2026-11-28-plan-07-money/progress.md`). Module
   `backend/app/billing/` (nothing on the order/result/list/messaging/webhook paths imports it — static test): versioned
   price lists (v1 = ₹0; `load-price-list`), plan assignments by whole India month, an append-only usage ledger written by
@@ -231,6 +231,25 @@ doctor and the patient, and — if the patient agrees — into the patient's ABH
   migrated to 0054), 0 ERROR / 0 WARNING lines. **NOT tested:** K-1 live (a lab past grace cannot be made live — suite
   only); a real payment provider; real ABHA publications (plan 06); a PDF invoice; the accountant's and lawyer's answers
   (Q-A9..Q-A12, Q-L1..Q-L6); production hosting. KNOWN-BUGS NB-028 lists the round-1 leftovers.
+  **Review round 2 (3 reviewers: 0 Critical, 9 Important, 18 Minor) — all fixed test-first** under the coordinator's
+  rulings L-1..L-8 (`.superpowers/sdd/2026-11-28-plan-07-money/fix-r2.md`; builder rulings R2-1..R2-24 in the ledger;
+  owner note §8–§9): a safety suspension replaces NON_PAYMENT and returns the waiting orders, never the reverse (409
+  ALREADY_SUSPENDED, L-1); the overdue texts name only what is overdue, one text per lab per pass (L-2); a write-off of
+  everything owed leaves ₹0 (a round-off line) and under ₹1 never ages (L-3); numbers from their own kind's counter and a
+  counter moves only with its document (L-4); statements only from the issue path with the month rules in the database
+  (L-5); bank/UPI/cheque references accept 12-digit runs, ABHA shapes refused (L-6); a credit note reduces the invoice it
+  names (L-7); the surviving mutations pinned (L-8); plus TDS "certificate awaited", DHIS Category 2 + claim window, the
+  lab view's prices/credit/contact, the net amount in the statement text, per-lab billing locks, billing start only from
+  the decision record (NB-028 closed), ABHA facts only with the patient's yes. Migration 0055.
+  **Tested:** RED first (`round2-red.log`: on the old code every new behaviour test failed for its reason; 12
+  missing-test items passed and are each proven by a killed mutation); mutations at the final code: 80 — 77 killed, 3 proven equivalent (C01, D17, E16; the data reviewer's 16 survivors and the security reviewer's 1 are all killed or equivalent); two full runs at the final code, 1687 passed both (12:06–12:21 and 12:21–12:33 UTC; host = MinIO clock at each start and end; an earlier pair found one flaky test — the fake provider's random reference — fixed test-first); ruff clean; live
+  `money-check.sh` (31 steps) + family 29 + results 28 + orders 25 + catalogue 16 + members-join 26 + foundation 14
+  PASSED on a fresh API + worker (dev DB migrated 0054 → 0055 — the live migration found a backfill bug the suite could
+  not, DONT-DO #92), 0 ERROR / 0 WARNING lines, 0 unreconciled labs. **NOT tested:** L-1's NON_PAYMENT → COMPLAINT and
+  the overdue texts across due dates live (the database clock cannot move — suite only); TDS awaited and the round-off of
+  an intra-state invoice live (suite only); a real payment provider; real ABHA publications (plan 06); a PDF invoice; the
+  accountant's and lawyer's answers (Q-A13..Q-A15 added); production hosting. KNOWN-BUGS NB-029 lists the round-2
+  leftovers (a compromised service login can still issue a ₹0 next-month statement through the full issue sequence).
 - **No ABDM sandbox access yet** — the owner's company applies for it. Steps that need ABDM wait for it.
 - Copying from `../online-clinic/abha-identity-service` and `pharmacy-network-service` is now allowed **as the
   approved design lists** (read only there; copy, never link).

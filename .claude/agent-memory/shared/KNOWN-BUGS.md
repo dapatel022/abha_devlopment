@@ -294,14 +294,14 @@ the dev volume before real data (as NB-021 already says).
 - **No operator route to change a lab's billing start month** (an approval time corrected later does not move it): a
   new plan assignment or a waiver is the remedy.
 
-## NB-028 — Plan 07 review round 1 leftovers (2026-11-28)
-- **The service role can UPDATE `members.verified_at`** (table-level UPDATE on members since plan 02). For a lab with no
-  APPROVE decision record (approved by owner SQL), `lab_billing_start` falls back to `verified_at`, so a forged earlier
-  time would let an account start earlier. Labs approved through the operator's route have the audit record and are not
-  affected. Fix with a members column trigger when plan WEB or hosting reviews members' grants.
-- **A capped USAGE_REVERSAL credit note on an invoice that was already PAID** still credits the lab (the waiver rule
-  `INVOICE_PAID` covers waivers only): the lab's balance goes below zero and nothing refunds it. Rare (a completion
-  billed, paid, then reversed); the balance is used against later invoices. Owner decision with Q-W1.
+## NB-028 — Plan 07 review round 1 leftovers (2026-11-28; the `verified_at` item CLOSED in review round 2)
+- ~~The service role can UPDATE `members.verified_at`~~ — **closed (review round 2, security M-1):** billing starts only
+  from the APPROVE decision record (migration 0055 wrote one for every approved lab without it, dated by its approval
+  time), and a trigger lets the service role set `verified_at` only to the present (never moved or cleared).
+- **A capped USAGE_REVERSAL credit note on an invoice that was already PAID** still credits the lab (waivers cannot:
+  `INVOICE_PAID` / the lab-debt cap): the lab's balance goes below zero and nothing refunds it. Rare (a completion
+  billed, paid, then reversed); the balance is used against later invoices and the lab's summary now explains it
+  ("credit from credit note …", spec M-7). Owner decision with Q-W1.
 - **No operator route to replay a webhook delivery** after its 3 member replays (spec M-6): the message tells the member
   to read the order through the API. Carry-forward for plan WEB / operations.
 - **K-1 is tested in the suite only**: a lab past grace cannot be produced live (the database clock cannot move).
@@ -310,4 +310,24 @@ the dev volume before real data (as NB-021 already says).
 - **`members-join-check.sh` leaves the EHR app key it creates ACTIVE** (it never revokes it; seen in the round-1 live
   run, revoked by hand: 200, confirmed inactive by SQL — the raw key is never printed, so no 401 probe). Pre-existing;
   the script should revoke it in its last step as money-check does.
+
+## NB-029 — Plan 07 review round 2 leftovers (2026-11-28)
+- **A compromised service login can still issue a ₹0 statement for a lab's NEXT month** by running the whole issue
+  sequence itself (exclusive billing lock → `billing_mark_issue` → insert): the database cannot tell it from a real
+  issue, so that month's plan fee is waived with no audit row (L-5 residual; owner Q-S2: a separate issuing login when
+  hosting is designed). A bare INSERT, a later month, a month after the current one, or another lab's usage are refused.
+- **The database does not know the configured webhook attempt limit** (`WEBHOOK_MAX_ATTEMPTS` is a setting; the suite
+  lowers it to 2): it lets PENDING → FAILED only after one recorded failed attempt. A compromised service login could mark
+  such a row FAILED early, which unlocks the member's own replays (at most 3; security M-4 ruling R2-10).
+- **TDS certificates are matched to "certificate awaited" records by time** (a TDS_DEDUCTED payment recorded at or after
+  an awaited record settles it, oldest first) — there is no explicit link; a certificate for an older deduction recorded
+  late can release a newer one's hold early (spec M-5 ruling R2-18; accountant Q-A13).
+- **One suspension reason at a time:** after a complaint replaced non-payment and is lifted, the lab is active again even
+  if it still owes (L-1 ruling R2-1; owner Q-5).
+- **A 12-digit UPI / bank reference that is also a +91 mobile number shape** (91 then 6–9) is still refused by the phone
+  check and must be reworded; two operators typing one reference differently still record two payments (K-7 matches the
+  text; Q-2's digest alternative is open).
+- **Dev database leftovers from the round-2 money-check run:** lab B's UPI payment `412345678902`, a ₹200.00 waiver
+  credit note, a COMPLAINT suspension and its lifting; the decision records written by migration 0055 for approved dev
+  labs without one (`actor_user_id` `migration:0055`). Harmless test data.
 

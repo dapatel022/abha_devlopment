@@ -531,7 +531,7 @@ QUEUED text never delivered (NB-023). Owner note §13/§14.
 - **Web plan:** the holder's link to a CANCELLED order answers 410 `ORDER_CANCELLED` (J-1) — the page must show "this
   order was cancelled", not "link not valid"; the adult-relative wording (J-4) also on the web pages.
 
-### Added by plan 07 (2026-11-28, money — built; review round 1 fixes done, awaiting round 2)
+### Added by plan 07 (2026-11-28, money — built; review rounds 1 and 2 fixes done, awaiting round 3)
 Owner note (PROPOSED): `docs/superpowers/specs/2026-11-28-amendments-money.md` (OD7-1..OD7-11, Q-L1..Q-L6, Q-A1..Q-A12,
 round-1 owner questions Q-1..Q-4 and Q-W1).
 
@@ -565,3 +565,20 @@ round-1 owner questions Q-1..Q-4 and Q-W1).
   `NETWORK_STATE`, `NETWORK_ADDRESS` (and `NETWORK_GSTIN` if registered) set; then `load-price-list`.
 - DLT registration of the three billing texts (BILLING_STATEMENT_ISSUED, BILLING_OVERDUE, BILLING_PAST_GRACE).
 - One worker per deployment runs the billing loop (it is safe with several: the billing lock serialises it).
+
+#### Added by plan 07 review round 2 (2026-11-28; rulings L-1..L-8)
+- **Plan 06:** the database now refuses an `abha_publications` row unless the order's LATEST ABHA answer is AGREED, its root
+  report was never withdrawn and the order has a current report (security M-3). Call `record_publication` only after
+  `publishable` passed under the order lock (as planned); a refusal there is a bug in the publish path, not a billing one.
+  For DHIS: record whether the ABHA was KYC-verified (still open), and `DHIS_NETWORK_ABDM_V3_COMPLIANT` is the owner's fact
+  that turns April–June 2026 from the Category 2 to the Category 1 rate.
+- **Web plan:** the lab's billing page shows `prices_before_gst`/`gst_rate_bp`, the next price list (`next_price_list_from`,
+  `next_plan_monthly_paise`) and `credit_explanation`; credit notes carry `round_off_paise` (a round-off line); the
+  operator's screens need the TDS "certificate awaited" action (`POST /admin/billing/labs/{id}/tds-awaited`) and must show
+  409 ALREADY_SUSPENDED (a safety suspension is never replaced by NON_PAYMENT).
+- **Hosting:** a separate database login for issuing statements (NB-029: the service login can still run the whole issue
+  sequence for a ₹0 next-month statement); set `NETWORK_SUPPORT_PHONE` / `NETWORK_SUPPORT_EMAIL` before any real lab is
+  texted; never create a `billing_issue_policy` row in production (it lets a database issue future months — tests only).
+- **Every billing writer** takes the billing lock (exclusive, or shared + the lab's own lock) BEFORE any member/order row;
+  a migration that UPDATEs a guarded table on existing rows must lift that guard for its own statement (the suite migrates
+  an empty database and cannot see it — the 0055 counter backfill was found by the live migration).
