@@ -264,6 +264,8 @@ class UsageEvent(Base):
 
 
 _TAX_TOTAL = "total_paise = taxable_paise + cgst_paise + sgst_paise + igst_paise"
+#: Review round 2 (L-3, data M-7): a credit note's total also carries its round-off line (0–99 paise).
+_CREDIT_TOTAL = "total_paise = taxable_paise + cgst_paise + sgst_paise + igst_paise + round_off_paise"
 _TAX_NON_NEGATIVE = ("taxable_paise >= 0 AND cgst_paise >= 0 AND sgst_paise >= 0 AND igst_paise >= 0 AND "
                      "cgst_rate_bp >= 0 AND sgst_rate_bp >= 0 AND igst_rate_bp >= 0")
 
@@ -375,10 +377,14 @@ class CreditNote(Base):
     issued_by: Mapped[str] = mapped_column(String(128), nullable=False)
     #: Review round 1 (K-4): stamped by trigger ``credit_notes_legal`` (which also checks lab, kind, cap and number).
     issue_xact: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    #: Review round 2 (L-3, data M-7): the paise a note that closes what is owed cannot carry as equal CGST/SGST (≤ 2),
+    #: plus any remainder under BILLING_MIN_CREDIT_NOTE_PAISE it folds in, so no paisa is left owed or later credited.
+    round_off_paise: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("0"))
 
     __table_args__ = (
         CheckConstraint(_TAX_NON_NEGATIVE, name="ck_credit_notes_non_negative"),
-        CheckConstraint(_TAX_TOTAL, name="ck_credit_notes_total"),
+        CheckConstraint(_CREDIT_TOTAL, name="ck_credit_notes_total"),
+        CheckConstraint("round_off_paise BETWEEN 0 AND 99", name="ck_credit_notes_round_off"),
         CheckConstraint("total_paise > 0", name="ck_credit_notes_positive"),
         CheckConstraint("(kind = 'WAIVER') = (waiver_reason IS NOT NULL)", name="ck_credit_notes_waiver"),
         CheckConstraint("(kind = 'USAGE_REVERSAL') = (issued_with_statement_id IS NOT NULL)",
@@ -416,8 +422,17 @@ class DocumentCounter(Base):
     series: Mapped[str] = mapped_column(String(8), primary_key=True)
     financial_year: Mapped[str] = mapped_column(String(7), primary_key=True)
     next_no: Mapped[int] = mapped_column(Integer, nullable=False)
+    #: Review round 2 (L-4): INVOICE or CREDIT_NOTE — one kind per series; a number comes from its own kind's counter,
+    #: and a counter moves only in the transaction that inserts the document taking that number (deferred trigger).
+    kind: Mapped[str] = mapped_column(String(12), nullable=False)
 
-    __table_args__ = (CheckConstraint("next_no >= 1", name="ck_document_counters_next"),)
+    __table_args__ = (CheckConstraint("next_no >= 1", name="ck_document_counters_next"),
+                      CheckConstraint("kind IN ('INVOICE', 'CREDIT_NOTE')", name="ck_document_counters_kind"))
+
+
+class CounterKind:
+    INVOICE = "INVOICE"
+    CREDIT_NOTE = "CREDIT_NOTE"
 
 
 class Payment(Base):
@@ -439,8 +454,9 @@ class Payment(Base):
     recorded_by_actor_type: Mapped[str] = mapped_column(String(16), nullable=False)
     recorded_by: Mapped[str] = mapped_column(String(128), nullable=False)
     recorded_at: Mapped[datetime] = _clock()
-    #: Review round 1 (K-7): the n-th PAYMENT with this (provider, reference) — set by trigger ``payments_legal``, which
-    #: allows a new one only when every earlier one was REVERSED (a re-presented cheque). A reversal copies its payment's.
+    #: Review round 1 (K-7): the n-th PAYMENT with this (provider, lab, method, reference) — set by trigger
+    #: ``payments_legal``, which allows a new one only when every earlier one was REVERSED (a re-presented cheque). A
+    #: reversal copies its payment's. Review round 2 (data M-2): a reference is unique per lab and method, not globally.
     occurrence: Mapped[int] = mapped_column(SmallInteger, nullable=False, server_default=text("1"))
 
     __table_args__ = (
@@ -449,7 +465,7 @@ class Payment(Base):
         CheckConstraint("provider_ref ~ '^[A-Za-z0-9/_.-]{1,64}$'", name="ck_payments_ref"),
         CheckConstraint("(kind = 'REVERSAL') = (reverses_payment_id IS NOT NULL) AND "
                         "(kind = 'REVERSAL') = (reversal_reason IS NOT NULL)", name="ck_payments_reversal"),
-        Index("uq_payments_ref", "provider", "provider_ref", "occurrence", unique=True,
+        Index("uq_payments_ref", "provider", "lab_member_id", "method", "provider_ref", "occurrence", unique=True,
               postgresql_where=text("kind = 'PAYMENT'")),
         Index("uq_payments_reverses", "reverses_payment_id", unique=True, postgresql_where=text("kind = 'REVERSAL'")),
         Index("ix_payments_lab", "lab_member_id"),
@@ -472,6 +488,50 @@ class BillingReminder(Base):
         UniqueConstraint("statement_id", "kind", name="uq_billing_reminders_kind"),
         CheckConstraint("(outcome = 'QUEUED') = (message_id IS NOT NULL)", name="ck_billing_reminders_message"),
     )
+
+
+class TdsAwaited(Base):
+    """Review round 2 (spec M-5): "TDS deducted, certificate awaited" — the operator's record that a lab deducted TDS
+    (``amount_paise``) for a financial quarter. That amount stops ageing until the quarter's TDS return is due plus
+    BILLING_TDS_CERTIFICATE_GRACE_DAYS; a TDS_DEDUCTED payment (the certificate) settles it. Append-only."""
+    __tablename__ = "tds_awaited"
+    __mapper_args__: ClassVar[dict] = _EAGER
+
+    id: Mapped[uuid.UUID] = _id()
+    lab_member_id: Mapped[uuid.UUID] = _lab_fk()
+    amount_paise: Mapped[int] = _paise()
+    financial_year: Mapped[str] = mapped_column(String(7), nullable=False)
+    quarter: Mapped[int] = mapped_column(SmallInteger, nullable=False)
+    recorded_by_actor_type: Mapped[str] = mapped_column(String(16), nullable=False)
+    recorded_by: Mapped[str] = mapped_column(String(128), nullable=False)
+    recorded_at: Mapped[datetime] = _clock()
+
+    __table_args__ = (
+        CheckConstraint("amount_paise > 0", name="ck_tds_awaited_amount"),
+        CheckConstraint("quarter BETWEEN 1 AND 4", name="ck_tds_awaited_quarter"),
+        CheckConstraint("financial_year ~ '^[0-9]{4}-[0-9]{2}$'", name="ck_tds_awaited_fy"),
+        Index("ix_tds_awaited_lab", "lab_member_id", "recorded_at"),
+    )
+
+
+class BillingIssueMark(Base):
+    """Review round 2 (L-5): written ONLY by ``billing_mark_issue`` (SECURITY DEFINER, owner role) — the service role has
+    no privilege on this table; the statements trigger requires the mark of its own transaction."""
+    __tablename__ = "billing_issue_marks"
+
+    xact: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    lab_member_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
+    billing_month: Mapped[date] = mapped_column(Date, primary_key=True)
+    marked_at: Mapped[datetime] = _clock()
+
+
+class BillingIssuePolicy(Base):
+    """Review round 2 (L-5): owner-only. A row with ``future_months_allowed`` lets a TEST database issue statements for
+    months after the current India month (the database clock cannot move); production has no row."""
+    __tablename__ = "billing_issue_policy"
+
+    id: Mapped[int] = mapped_column(SmallInteger, primary_key=True)
+    future_months_allowed: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("false"))
 
 
 #: Every billing table (migration 0052, the neutrality related-rows test and the privilege allow-list use it).

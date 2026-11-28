@@ -358,4 +358,4 @@ def downgrade() -> None:
                      "credit_notes_legal()", "statements_legal()", "billing_number_from_counter(text, text)"):
         op.execute(f"DROP FUNCTION IF EXISTS public.{function}")
     # The payment_method value TDS_DEDUCTED stays (PostgreSQL cannot drop an enum value); 0054's refusal keeps rows
-    # that need it from a downgrade.
+    # that need it from a downgrade (app.migration_guard: TDS_DEDUCTED payments — added in review round 2, data M-1).
