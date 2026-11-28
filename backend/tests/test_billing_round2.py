@@ -1061,3 +1061,33 @@ async def test_spec_m7_the_texts_use_the_support_settings(client, operator_key, 
     await _remind(s.issued_on + timedelta(days=50))
     texts = dict(await messages_to(LAB_PHONE))
     assert "080 4000 1234" in texts["BILLING_STATEMENT_ISSUED"] and "billing@example.org" in texts["BILLING_PAST_GRACE"]
+
+
+async def test_c08_a_lab_whose_publications_carry_no_abha_is_not_a_linking_facility(make_member_key, owner_conn,
+                                                                                     monkeypatch):
+    """C08 (data reviewer's near-equivalent survivor): the network's facility count is labs with COUNTED records — a lab
+    whose only publication's order carries no ABHA number links nothing (reachable only by data written directly)."""
+    from app.config import get_settings
+    from tests.billing_helpers import published_reports
+    monkeypatch.setattr(get_settings(), "DHIS_NETWORK_MIN_FACILITIES", 2)
+    month = date(2026, 7, 1)
+    a = await approved_lab(make_member_key, owner_conn, name="DHIS C08 Lab A – TEST ONLY")
+    b = await approved_lab(make_member_key, owner_conn, name="DHIS C08 Lab B – TEST ONLY")
+    await published_reports(owner_conn, a.member_id, [
+        (_digest(f"c08-{i}"), datetime(2026, 7, 1 + i % 25, 6, tzinfo=timezone.utc)) for i in range(101)])
+    await published_reports(owner_conn, b.member_id, [(None, datetime(2026, 7, 3, 6, tzinfo=timezone.utc))])
+    report = await _dhis(month)
+    assert sorted(line.published for line in report.labs) == [1, 101]
+    assert (report.network_facilities, report.network_eligible, report.network_amount_paise) == (1, False, 0)
+
+
+async def test_a_fake_provider_reference_never_looks_like_an_identifier(monkeypatch):
+    """Found by full run B (a flaky failure of test_fake_provider_notice_round_trip): the fake provider's reference was
+    'fake_' + a random uuid hex, whose digit runs sometimes look like an Aadhaar or ABHA number and were refused."""
+    from app.billing import payments
+    from app.billing.models import PaymentMethod
+    monkeypatch.setattr(payments.uuid, "uuid4", lambda: uuid.UUID("41234567-8902-abcd-8def-abcdefabcdef"))
+    request = await payments.FakeProvider().request_payment(lab_id=uuid.uuid4(), statement_id=uuid.uuid4(),
+                                                            amount_paise=100)
+    assert request.provider_ref.startswith("fake_")
+    payments.refuse_identifiers_in_reference(request.provider_ref, PaymentMethod.PROVIDER)

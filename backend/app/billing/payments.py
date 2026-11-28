@@ -50,6 +50,7 @@ TWELVE_DIGITS = re.compile(r"(?<![0-9])[0-9]{12}(?![0-9])")
 #: Review round 2 (security M-2): an ABHA number — 14 digits, bare or written 2-4-4-4 with any separator people type.
 ABHA_NUMBER = re.compile(r"(?<![0-9])(?:[0-9]{14}|[0-9]{2}[^0-9A-Za-z]{1,3}[0-9]{4}[^0-9A-Za-z]{1,3}[0-9]{4}"
                          r"[^0-9A-Za-z]{1,3}[0-9]{4})(?![0-9])")
+_NO_DIGITS = str.maketrans("0123456789", "ghijklmnop")
 #: TEST-ONLY signing secret of FakeProvider (local/test). Not a credential: nothing real is ever signed with it.
 FAKE_PROVIDER_SECRET = b"order-network-fake-payment-provider-test-only"
 
@@ -104,7 +105,9 @@ class FakeProvider:
 
     async def request_payment(self, *, lab_id: uuid.UUID, statement_id: uuid.UUID, amount_paise: int
                               ) -> PaymentRequest:
-        return PaymentRequest(provider=self.name, provider_ref=f"fake_{uuid.uuid4().hex}", pay_url=None,
+        # letters only (review round 2): a random hex's digit runs could look like an Aadhaar or ABHA number
+        return PaymentRequest(provider=self.name, provider_ref=f"fake_{uuid.uuid4().hex.translate(_NO_DIGITS)}",
+                              pay_url=None,
                               instructions="Test provider: no money moves.")
 
     def verify_notice(self, headers: Mapping[str, str], body: bytes) -> PaymentNotice:

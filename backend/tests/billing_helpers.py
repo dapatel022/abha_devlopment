@@ -122,7 +122,9 @@ async def published_reports(owner_conn, lab_id, rows: list[tuple[str, datetime]]
                 "enc_key_fp, status, choice_mode, patient_name, patient_sex, patient_age_years, abha_digest, "
                 "abha_encrypted, abha_mask, abha_checksum_valid) VALUES (:c, 'CLINIC', :c, :d, :p, 'DASHBOARD', "
                 "'API_KEY', 'x', 'ROUTINE', 'd', 'e', '******0000', 'kf', 'kf', 'AWAITING_PATIENT_CHOICE', "
-                "'PATIENT_CHOSE_IN_CLINIC', 'Test Patient', 'FEMALE', 40, :a, 'x', 'XX-XXXX-XXXX-0000', true) "
+                "'PATIENT_CHOSE_IN_CLINIC', 'Test Patient', 'FEMALE', 40, CAST(:a AS varchar), CASE WHEN CAST(:a AS varchar) "
+                "IS NULL THEN NULL ELSE 'x' END, CASE WHEN CAST(:a AS varchar) IS NULL THEN NULL ELSE 'XX-XXXX-XXXX-0000' END, "
+                "CASE WHEN CAST(:a AS varchar) IS NULL THEN NULL ELSE true END) "
                 "RETURNING id"), {"c": clinic, "d": doctor, "p": patient, "a": digest})).scalar_one()
             send_id = (await owner_conn.execute(text(
                 "INSERT INTO order_sends (order_id, seq_no, lab_member_id, choice_mode, chosen_by, evidence, "
