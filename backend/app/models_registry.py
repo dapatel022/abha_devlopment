@@ -2,6 +2,7 @@
 
 Add one import line here whenever a new models module is created.
 """
+import app.abdm.models
 import app.audit.models
 import app.auth.models
 import app.billing.models

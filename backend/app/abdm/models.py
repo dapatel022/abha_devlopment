@@ -1,0 +1,461 @@
+"""Every ABDM table (plan 06, migration 0057). The migration is the authority for grants and triggers; these classes map
+the columns.
+
+★ ENCRYPTED AT REST: request and callback bodies, link tokens, transfer push URLs and HIU keys, consent artefacts' raw
+  JSON, every ABHA number and address (keyed digest + encrypted value + mask). Each such row carries ``hmac_key_fp`` /
+  ``enc_key_fp`` and ``rotate-pii-keys`` converts it (P6-34). A protected value changes ONLY with a key rotation, to the
+  current fingerprint (the 0050 rule, generalised by 0057).
+★ APPEND-ONLY: link tokens, care-context events, consent artefacts (insert-only) and events, transfer items,
+  verifications. Granted UPDATE columns of the other tables are guarded by transition triggers (DONT-DO #53).
+★ NEVER in these rows: an OTP, a session token, a body in plain text, a ``dataPushUrl`` path (only its host).
+"""
+
+from __future__ import annotations
+
+import enum
+import uuid
+from datetime import date, datetime
+
+from sqlalchemy import (
+    BigInteger,
+    Boolean,
+    Date,
+    DateTime,
+    ForeignKey,
+    Identity,
+    Index,
+    Integer,
+    SmallInteger,
+    String,
+    Text,
+    UniqueConstraint,
+    text,
+)
+from sqlalchemy import Enum as SAEnum
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB, UUID
+from sqlalchemy.orm import Mapped, mapped_column
+
+from app.abdm.operations import CallbackKind, Op
+from app.db import Base
+
+
+class AbdmRequestStatus(enum.StrEnum):
+    QUEUED = "QUEUED"
+    SENDING = "SENDING"
+    ACCEPTED = "ACCEPTED"          # 202: the answer comes as a callback
+    ANSWERED = "ANSWERED"          # the callback came
+    DONE = "DONE"                  # a sync call answered 2xx
+    FAILED = "FAILED"
+    DROPPED_BY_GATE = "DROPPED_BY_GATE"   # the pre-send gate refused: never sent
+    NO_ANSWER = "NO_ANSWER"        # ACCEPTED, but no callback within ABDM_CALLBACK_WAIT_MINUTES
+
+
+class AbdmCallbackStatus(enum.StrEnum):
+    PENDING = "PENDING"
+    DONE = "DONE"
+    DROPPED = "DROPPED"
+    FAILED = "FAILED"
+
+
+class AbdmDropReason(enum.StrEnum):
+    NO_BEARER = "NO_BEARER"
+    FOREIGN_FACILITY = "FOREIGN_FACILITY"
+    UNKNOWN_REQUEST = "UNKNOWN_REQUEST"
+    ALREADY_ANSWERED = "ALREADY_ANSWERED"
+    FACILITY_MISMATCH = "FACILITY_MISMATCH"
+    BAD_BODY = "BAD_BODY"
+    TOO_LARGE = "TOO_LARGE"
+    LATE = "LATE"
+
+
+class CareContextState(enum.StrEnum):
+    PENDING_TOKEN = "PENDING_TOKEN"
+    PENDING_LINK = "PENDING_LINK"
+    LINKING = "LINKING"
+    LINKED = "LINKED"
+    LINK_FAILED = "LINK_FAILED"
+
+
+class CareContextEventKind(enum.StrEnum):
+    LINK_REQUESTED = "LINK_REQUESTED"
+    LINKED = "LINKED"
+    LINK_FAILED = "LINK_FAILED"
+    NOTIFIED = "NOTIFIED"
+    SERVING_STOPPED_WITHDRAWN = "SERVING_STOPPED_WITHDRAWN"
+    SERVING_STOPPED_DECLINED = "SERVING_STOPPED_DECLINED"
+
+
+class ConsentStatus(enum.StrEnum):
+    GRANTED = "GRANTED"
+    REVOKED = "REVOKED"
+    EXPIRED = "EXPIRED"
+
+
+class TransferStatus(enum.StrEnum):
+    QUEUED = "QUEUED"
+    REFUSED = "REFUSED"
+    PUSHING = "PUSHING"
+    TRANSFERRED = "TRANSFERRED"
+    FAILED = "FAILED"
+
+
+class HiItemStatus(enum.StrEnum):
+    DELIVERED = "DELIVERED"
+    ERRORED = "ERRORED"
+
+
+class HiItemReason(enum.StrEnum):
+    NOT_OURS = "NOT_OURS"
+    NO_CURRENT_REPORT = "NO_CURRENT_REPORT"
+    DECLINED = "DECLINED"
+    WITHDRAWN = "WITHDRAWN"
+    PUSH_FAILED = "PUSH_FAILED"
+
+
+class VerificationMethod(enum.StrEnum):
+    M1_ABHA_NUMBER_OTP = "M1_ABHA_NUMBER_OTP"
+    M1_ABHA_ADDRESS_OTP = "M1_ABHA_ADDRESS_OTP"
+    DISCOVERY_LINK = "DISCOVERY_LINK"
+
+
+def _id() -> Mapped[uuid.UUID]:
+    return mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4,
+                         server_default=text("gen_random_uuid()"))
+
+
+def _fk(table: str, nullable: bool = True) -> Mapped:
+    return mapped_column(UUID(as_uuid=True), ForeignKey(f"{table}.id", ondelete="RESTRICT"), nullable=nullable)
+
+
+def _ts(nullable: bool = True, default: str | None = None) -> Mapped:
+    return mapped_column(DateTime(timezone=True), nullable=nullable,
+                         server_default=text(default) if default else None)
+
+
+def _fps(nullable: bool = True) -> tuple[Mapped, Mapped]:
+    return (mapped_column(String(16), nullable=nullable), mapped_column(String(16), nullable=nullable))
+
+
+def _enum(cls: type[enum.Enum], name: str, **kw) -> Mapped:
+    return mapped_column(SAEnum(cls, name=name), nullable=False, **kw)
+
+
+class AbdmRequest(Base):
+    """The request ledger = ABDM's outbox (P6-3). ``id`` IS the ``REQUEST-ID`` header."""
+    __tablename__ = "abdm_requests"
+
+    id: Mapped[uuid.UUID] = _id()
+    seq: Mapped[int] = mapped_column(BigInteger, Identity(always=True), nullable=False)
+    op: Mapped[Op] = _enum(Op, "abdm_op")
+    facility_id: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    order_id: Mapped[uuid.UUID | None] = _fk("orders")
+    care_context_id: Mapped[uuid.UUID | None] = _fk("abdm_care_contexts")
+    root_report_id: Mapped[uuid.UUID | None] = _fk("order_reports")
+    consent_artefact_id: Mapped[uuid.UUID | None] = _fk("abdm_consent_artefacts")
+    transfer_id: Mapped[uuid.UUID | None] = _fk("abdm_hi_transfers")
+    link_token_id: Mapped[uuid.UUID | None] = _fk("abdm_link_tokens")
+    retry_of_request_id: Mapped[uuid.UUID | None] = _fk("abdm_requests")
+    #: NULL for a NO_RETRY (OTP) op: an OTP is never stored anywhere (P6-7).
+    body_encrypted: Mapped[str | None] = mapped_column(Text, nullable=True)
+    body_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    hmac_key_fp, enc_key_fp = _fps()
+    status: Mapped[AbdmRequestStatus] = _enum(AbdmRequestStatus, "abdm_request_status", default=AbdmRequestStatus.QUEUED,
+                                              server_default="QUEUED")
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default=text("0"))
+    available_at: Mapped[datetime] = _ts(False, "now()")
+    leased_until: Mapped[datetime | None] = _ts()
+    http_status: Mapped[int | None] = mapped_column(SmallInteger, nullable=True)
+    error_code: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    error_action: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    #: The class of a local error only (never a message: messages carry values).
+    last_error: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    #: What the callback said, as a code (e.g. SUCCESS / ERRORED for the SMS notify; the error code otherwise).
+    answer_status: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    created_at: Mapped[datetime] = _ts(False, "now()")
+    sent_at: Mapped[datetime | None] = _ts()
+    answered_at: Mapped[datetime | None] = _ts()
+    answered_by_callback_id: Mapped[uuid.UUID | None] = _fk("abdm_callbacks")
+
+    __table_args__ = (UniqueConstraint("seq", name="uq_abdm_requests_seq"),
+                      Index("ix_abdm_requests_due", "status", "available_at"),
+                      Index("ix_abdm_requests_order", "order_id"),
+                      Index("ix_abdm_requests_care_context", "care_context_id"))
+
+
+class AbdmCallback(Base):
+    """The inbox (P6-4): a checked callback, body encrypted, answered 202 at once, processed by the ABDM loop."""
+    __tablename__ = "abdm_callbacks"
+
+    id: Mapped[uuid.UUID] = _id()
+    #: The callback's own REQUEST-ID header (deduplication, P6-4).
+    request_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    response_request_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    kind: Mapped[CallbackKind] = _enum(CallbackKind, "abdm_callback_kind")
+    facility_header: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    bearer_present: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    body_encrypted: Mapped[str | None] = mapped_column(Text, nullable=True)
+    body_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    hmac_key_fp, enc_key_fp = _fps()
+    received_at: Mapped[datetime] = _ts(False, "now()")
+    status: Mapped[AbdmCallbackStatus] = _enum(AbdmCallbackStatus, "abdm_callback_status",
+                                               default=AbdmCallbackStatus.PENDING, server_default="PENDING")
+    drop_reason: Mapped[AbdmDropReason | None] = mapped_column(SAEnum(AbdmDropReason, name="abdm_drop_reason"),
+                                                               nullable=True)
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default=text("0"))
+    available_at: Mapped[datetime] = _ts(False, "now()")
+    leased_until: Mapped[datetime | None] = _ts()
+    processed_at: Mapped[datetime | None] = _ts()
+    last_error: Mapped[str | None] = mapped_column(String(200), nullable=True)
+
+    __table_args__ = (UniqueConstraint("request_id", name="uq_abdm_callbacks_request_id"),
+                      Index("ix_abdm_callbacks_due", "status", "received_at"),
+                      Index("ix_abdm_callbacks_response", "response_request_id"))
+
+
+class AbdmHostPause(Base):
+    """A host paused after ABDM-1022 / ABDM-1027 (P6-8) — shared by the API and the worker."""
+    __tablename__ = "abdm_host_pauses"
+
+    host: Mapped[str] = mapped_column(String(16), primary_key=True)
+    paused_until: Mapped[datetime | None] = _ts()
+    reason_code: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    consecutive_1022: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default=text("0"))
+
+
+class AbdmLinkToken(Base):
+    """One link token per (lab, verified ABHA address), valid ABDM_LINK_TOKEN_TTL_DAYS (P6-17). Append-only."""
+    __tablename__ = "abdm_link_tokens"
+
+    id: Mapped[uuid.UUID] = _id()
+    lab_member_id: Mapped[uuid.UUID] = _fk("members", nullable=False)
+    abha_address_digest: Mapped[str] = mapped_column(String(64), nullable=False)
+    abha_address_encrypted: Mapped[str] = mapped_column(Text, nullable=False)
+    token_encrypted: Mapped[str] = mapped_column(Text, nullable=False)
+    hmac_key_fp, enc_key_fp = _fps(False)
+    obtained_at: Mapped[datetime] = _ts(False, "now()")
+    expires_at: Mapped[datetime] = _ts(False)
+    request_id: Mapped[uuid.UUID | None] = _fk("abdm_requests")
+
+    __table_args__ = (Index("ix_abdm_link_tokens_lab_address", "lab_member_id", "abha_address_digest", "expires_at"),)
+
+
+class AbdmPatientRef(Base):
+    """The opaque patient reference at one HIP (P6-11): one per (lab, verified ABHA address)."""
+    __tablename__ = "abdm_patient_refs"
+
+    id: Mapped[uuid.UUID] = _id()
+    lab_member_id: Mapped[uuid.UUID] = _fk("members", nullable=False)
+    abha_address_digest: Mapped[str] = mapped_column(String(64), nullable=False)
+    abha_address_encrypted: Mapped[str] = mapped_column(Text, nullable=False)
+    hmac_key_fp, enc_key_fp = _fps(False)
+    reference: Mapped[str] = mapped_column(String(16), nullable=False)
+    created_at: Mapped[datetime] = _ts(False, "now()")
+
+    __table_args__ = (UniqueConstraint("lab_member_id", "abha_address_digest", name="uq_abdm_patient_refs_lab_address"),
+                      UniqueConstraint("reference", name="uq_abdm_patient_refs_reference"))
+
+
+class AbdmCareContext(Base):
+    """One care context per (order, lab) (P6-11). ``reference`` is opaque; ``display`` never names a test."""
+    __tablename__ = "abdm_care_contexts"
+
+    id: Mapped[uuid.UUID] = _id()
+    order_id: Mapped[uuid.UUID] = _fk("orders", nullable=False)
+    lab_member_id: Mapped[uuid.UUID] = _fk("members", nullable=False)
+    reference: Mapped[str] = mapped_column(String(16), nullable=False)
+    display: Mapped[str] = mapped_column(String(80), nullable=False)
+    hi_type: Mapped[str] = mapped_column(String(32), nullable=False, default="DiagnosticReport",
+                                         server_default="DiagnosticReport")
+    patient_ref_id: Mapped[uuid.UUID | None] = _fk("abdm_patient_refs")
+    abha_address_digest: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    abha_address_encrypted: Mapped[str | None] = mapped_column(Text, nullable=True)
+    hmac_key_fp, enc_key_fp = _fps()
+    state: Mapped[CareContextState] = _enum(CareContextState, "abdm_care_context_state")
+    linked_at: Mapped[datetime | None] = _ts()
+    created_at: Mapped[datetime] = _ts(False, "now()")
+
+    __table_args__ = (UniqueConstraint("reference", name="uq_abdm_care_contexts_reference"),
+                      UniqueConstraint("order_id", "lab_member_id", name="uq_abdm_care_contexts_order_lab"),
+                      Index("ix_abdm_care_contexts_lab_address", "lab_member_id", "abha_address_digest"))
+
+
+class AbdmCareContextEvent(Base):
+    __tablename__ = "abdm_care_context_events"
+
+    id: Mapped[uuid.UUID] = _id()
+    seq: Mapped[int] = mapped_column(BigInteger, Identity(always=True), nullable=False)
+    care_context_id: Mapped[uuid.UUID] = _fk("abdm_care_contexts", nullable=False)
+    kind: Mapped[CareContextEventKind] = _enum(CareContextEventKind, "abdm_care_context_event_kind")
+    root_report_id: Mapped[uuid.UUID | None] = _fk("order_reports")
+    request_id: Mapped[uuid.UUID | None] = _fk("abdm_requests")
+    callback_id: Mapped[uuid.UUID | None] = _fk("abdm_callbacks")
+    recorded_at: Mapped[datetime] = _ts(False, "clock_timestamp()")
+
+    __table_args__ = (UniqueConstraint("seq", name="uq_abdm_care_context_events_seq"),
+                      Index("ix_abdm_care_context_events_cc", "care_context_id", "seq"))
+
+
+class AbdmConsentArtefact(Base):
+    """A consent artefact as ABDM sent it on GRANTED (research §2.5; P6-18). Insert-only; the signature is stored
+    UNVERIFIED until Part B (B8)."""
+    __tablename__ = "abdm_consent_artefacts"
+
+    id: Mapped[uuid.UUID] = _id()
+    consent_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    lab_member_id: Mapped[uuid.UUID] = _fk("members", nullable=False)
+    facility_id: Mapped[str] = mapped_column(String(20), nullable=False)
+    #: The artefact's own ``hip.id`` (may differ from the header: then nothing in it is usable).
+    hip_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    schema_version: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    purpose_code: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    hiu_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    hi_types: Mapped[list[str]] = mapped_column(ARRAY(String(32)), nullable=False)
+    access_mode: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    date_from: Mapped[datetime | None] = _ts()
+    date_to: Mapped[datetime | None] = _ts()
+    data_erase_at: Mapped[datetime | None] = _ts()
+    frequency: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True), nullable=True)
+    patient_abha_address_digest: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    patient_abha_address_encrypted: Mapped[str | None] = mapped_column(Text, nullable=True)
+    #: [{patient_reference, care_context_reference}] — references only.
+    care_contexts: Mapped[list] = mapped_column(JSONB, nullable=False)
+    signature: Mapped[str | None] = mapped_column(Text, nullable=True)
+    raw_encrypted: Mapped[str] = mapped_column(Text, nullable=False)
+    hmac_key_fp, enc_key_fp = _fps(False)
+    created_at_abdm: Mapped[datetime | None] = _ts()
+    received_at: Mapped[datetime] = _ts(False, "now()")
+    callback_id: Mapped[uuid.UUID | None] = _fk("abdm_callbacks")
+    ack_request_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+
+    __table_args__ = (UniqueConstraint("consent_id", name="uq_abdm_consent_artefacts_consent"),)
+
+
+class AbdmConsentEvent(Base):
+    """GRANTED / REVOKED / EXPIRED, append-only. ``consent_id`` is not a foreign key: a REVOKED notice may arrive before
+    its GRANTED (P6-21). A terminal event wins whatever the order of arrival (P6-18)."""
+    __tablename__ = "abdm_consent_events"
+
+    id: Mapped[uuid.UUID] = _id()
+    seq: Mapped[int] = mapped_column(BigInteger, Identity(always=True), nullable=False)
+    consent_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    status: Mapped[ConsentStatus] = _enum(ConsentStatus, "abdm_consent_status")
+    callback_id: Mapped[uuid.UUID | None] = _fk("abdm_callbacks")
+    recorded_at: Mapped[datetime] = _ts(False, "clock_timestamp()")
+
+    __table_args__ = (UniqueConstraint("seq", name="uq_abdm_consent_events_seq"),
+                      Index("ix_abdm_consent_events_consent", "consent_id", "seq"))
+
+
+class AbdmHiTransfer(Base):
+    """One health-information request and its transfer (P6-19, P6-20). ``dataPushUrl`` encrypted; only its host here."""
+    __tablename__ = "abdm_hi_transfers"
+
+    id: Mapped[uuid.UUID] = _id()
+    transaction_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    consent_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    consent_artefact_id: Mapped[uuid.UUID | None] = _fk("abdm_consent_artefacts")
+    lab_member_id: Mapped[uuid.UUID] = _fk("members", nullable=False)
+    callback_id: Mapped[uuid.UUID | None] = _fk("abdm_callbacks")
+    date_from: Mapped[datetime | None] = _ts()
+    date_to: Mapped[datetime | None] = _ts()
+    push_host: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    push_url_encrypted: Mapped[str | None] = mapped_column(Text, nullable=True)
+    hiu_key_encrypted: Mapped[str | None] = mapped_column(Text, nullable=True)
+    hiu_nonce: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    hiu_key_expiry: Mapped[datetime | None] = _ts()
+    hmac_key_fp, enc_key_fp = _fps()
+    status: Mapped[TransferStatus] = _enum(TransferStatus, "abdm_transfer_status")
+    refuse_code: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    pages_total: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    pages_sent: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default=text("0"))
+    deadline_at: Mapped[datetime] = _ts(False)
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default=text("0"))
+    leased_until: Mapped[datetime | None] = _ts()
+    started_at: Mapped[datetime | None] = _ts()
+    finished_at: Mapped[datetime | None] = _ts()
+    notify_request_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    created_at: Mapped[datetime] = _ts(False, "now()")
+
+    __table_args__ = (UniqueConstraint("transaction_id", name="uq_abdm_hi_transfers_transaction"),
+                      Index("ix_abdm_hi_transfers_due", "status", "created_at"))
+
+
+class AbdmHiTransferItem(Base):
+    __tablename__ = "abdm_hi_transfer_items"
+
+    id: Mapped[uuid.UUID] = _id()
+    transfer_id: Mapped[uuid.UUID] = _fk("abdm_hi_transfers", nullable=False)
+    care_context_reference: Mapped[str] = mapped_column(String(64), nullable=False)
+    hi_status: Mapped[HiItemStatus] = _enum(HiItemStatus, "abdm_hi_item_status")
+    reason: Mapped[HiItemReason | None] = mapped_column(SAEnum(HiItemReason, name="abdm_hi_item_reason"),
+                                                        nullable=True)
+    root_report_ids: Mapped[list[uuid.UUID]] = mapped_column(ARRAY(UUID(as_uuid=True)), nullable=False)
+    recorded_at: Mapped[datetime] = _ts(False, "clock_timestamp()")
+
+    __table_args__ = (Index("ix_abdm_hi_transfer_items_transfer", "transfer_id"),)
+
+
+class AbhaVerification(Base):
+    """Proof that the ABHA holder controls the ABHA for one order (P6-14). Append-only; the latest row (``seq``) wins."""
+    __tablename__ = "abha_verifications"
+
+    id: Mapped[uuid.UUID] = _id()
+    seq: Mapped[int] = mapped_column(BigInteger, Identity(always=True), nullable=False)
+    order_id: Mapped[uuid.UUID] = _fk("orders", nullable=False)
+    method: Mapped[VerificationMethod] = _enum(VerificationMethod, "abha_verification_method")
+    abha_digest: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    abha_encrypted: Mapped[str | None] = mapped_column(Text, nullable=True)
+    abha_mask: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    abha_address_digest: Mapped[str] = mapped_column(String(64), nullable=False)
+    abha_address_encrypted: Mapped[str] = mapped_column(Text, nullable=False)
+    abha_address_mask: Mapped[str] = mapped_column(String(40), nullable=False)
+    #: ABDM's ``kycVerified`` (DHIS Corrigendum 7 counts KYC-verified ABHAs only).
+    kyc_verified: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    patient_session_id: Mapped[uuid.UUID | None] = _fk("patient_sessions")
+    member_session_id: Mapped[uuid.UUID | None] = _fk("user_sessions")
+    api_key_id: Mapped[uuid.UUID | None] = _fk("api_keys")
+    declared_actor: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    callback_id: Mapped[uuid.UUID | None] = _fk("abdm_callbacks")
+    hmac_key_fp, enc_key_fp = _fps(False)
+    verified_at: Mapped[datetime] = _ts(False, "clock_timestamp()")
+
+    __table_args__ = (UniqueConstraint("seq", name="uq_abha_verifications_seq"),
+                      Index("ix_abha_verifications_order", "order_id", "seq"))
+
+
+class AbhaVerificationAttempt(Base):
+    """One "send me a code" for one order (P6-7): the ABDM ``txnId`` only, encrypted. The T-token and X-token of the
+    confirm step are held in memory for that request and never stored (ledger Ruling A2-2)."""
+    __tablename__ = "abha_verification_attempts"
+
+    id: Mapped[uuid.UUID] = _id()
+    order_id: Mapped[uuid.UUID] = _fk("orders", nullable=False)
+    method: Mapped[VerificationMethod] = _enum(VerificationMethod, "abha_verification_method")
+    txn_encrypted: Mapped[str | None] = mapped_column(Text, nullable=True)
+    #: The address route's address (given at start or on the order).
+    abha_address_digest: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    abha_address_encrypted: Mapped[str | None] = mapped_column(Text, nullable=True)
+    hmac_key_fp, enc_key_fp = _fps()
+    expires_at: Mapped[datetime] = _ts(False)
+    otp_requested_at: Mapped[datetime | None] = _ts()
+    created_at: Mapped[datetime] = _ts(False, "now()")
+    closed_at: Mapped[datetime | None] = _ts()
+    close_reason: Mapped[str | None] = mapped_column(String(16), nullable=True)
+
+    __table_args__ = (Index("ix_abha_verification_attempts_order", "order_id", "created_at"),)
+
+
+class LabAbdmProfile(Base):
+    """The operator's readiness INPUTS for one lab (P6-29). Readiness itself is computed fresh, never stored."""
+    __tablename__ = "lab_abdm_profiles"
+
+    lab_member_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("members.id", ondelete="RESTRICT"),
+                                                     primary_key=True)
+    hip_name: Mapped[str | None] = mapped_column(String(15), nullable=True)
+    bridge_is_hip: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=text("false"))
+    bridge_checked_at: Mapped[datetime | None] = _ts()
+    dpa_signed_on: Mapped[date | None] = mapped_column(Date, nullable=True)
+    dpa_reference: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    updated_at: Mapped[datetime] = _ts(False, "now()")
+
+    __table_args__ = (UniqueConstraint("hip_name", name="uq_lab_abdm_profiles_hip_name"),)

@@ -73,14 +73,28 @@ PROTECTED_TABLES: tuple[ProtectedTable, ...] = (
                    encrypted_only=("body_encrypted",)),
     ProtectedTable("otp_challenges", (ProtectedValue("destination", "channel"),)),
     # Plan 04A: the order's phone (links and OTPs go there) and the patient's ABHA number.
-    ProtectedTable("orders", (ProtectedValue("phone", "phone"), ProtectedValue("abha", "abha"))),
-    ProtectedTable("patients", (ProtectedValue("abha", "abha"),)),
+    ProtectedTable("orders", (ProtectedValue("phone", "phone"), ProtectedValue("abha", "abha"),
+                              ProtectedValue("abha_address", "abha_address"))),
+    ProtectedTable("patients", (ProtectedValue("abha", "abha"), ProtectedValue("abha_address", "abha_address"))),
     # Plan 05 (P5-19): the phone a held routine text was for (its morning summary goes there).
     ProtectedTable("phone_text_holds", (ProtectedValue("phone", "phone"),), skip_when="unreadable_at IS NOT NULL"),
     # Plan 04A: webhook signing secrets (encrypted only: we sign with them).
     ProtectedTable("member_webhook_secrets", (), encrypted_only=("secret_encrypted",)),
     # Plan 04B: each report file's data key (wrapped with the PII encryption key; re-wrapping never touches the object).
     ProtectedTable("report_files", (), encrypted_only=("data_key_encrypted",)),
+    # Plan 06 (P6-34): every ABDM protected value — bodies, tokens, push URLs, HIU keys, artefacts, ABHA addresses.
+    ProtectedTable("abdm_requests", (), encrypted_only=("body_encrypted",)),
+    ProtectedTable("abdm_callbacks", (), encrypted_only=("body_encrypted",)),
+    ProtectedTable("abdm_link_tokens", (ProtectedValue("abha_address", "abha_address"),),
+                   encrypted_only=("token_encrypted",)),
+    ProtectedTable("abdm_patient_refs", (ProtectedValue("abha_address", "abha_address"),)),
+    ProtectedTable("abdm_care_contexts", (ProtectedValue("abha_address", "abha_address"),)),
+    ProtectedTable("abdm_consent_artefacts", (ProtectedValue("patient_abha_address", "abha_address"),),
+                   encrypted_only=("raw_encrypted",)),
+    ProtectedTable("abdm_hi_transfers", (), encrypted_only=("push_url_encrypted", "hiu_key_encrypted")),
+    ProtectedTable("abha_verifications", (ProtectedValue("abha", "abha"), ProtectedValue("abha_address", "abha_address"))),
+    ProtectedTable("abha_verification_attempts", (ProtectedValue("abha_address", "abha_address"),),
+                   encrypted_only=("txn_encrypted",)),
 )
 
 

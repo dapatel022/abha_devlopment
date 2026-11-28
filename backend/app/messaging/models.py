@@ -75,6 +75,8 @@ class MessageTemplate(enum.StrEnum):
     BILLING_STATEMENT_ISSUED = "BILLING_STATEMENT_ISSUED"
     BILLING_OVERDUE = "BILLING_OVERDUE"
     BILLING_PAST_GRACE = "BILLING_PAST_GRACE"
+    #: Plan 06 (P6-24): the code to link an order's report from the patient's ABHA app (to the ORDER's phone).
+    ABDM_LINK_OTP = "ABDM_LINK_OTP"
 
 
 class MessageStatus(enum.StrEnum):

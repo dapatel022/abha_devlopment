@@ -51,6 +51,20 @@ CLINIC_CLASH_SQL = ("SELECT count(*) FROM (SELECT 1 FROM phone_text_holds GROUP 
 #: whose downgrade would lose the data. The whole path is checked BEFORE its first step (alembic/env.py), so nothing is
 #: undone and committed before a refusal. The steps keep their own checks as backstops.
 DOWNGRADE_REFUSALS: dict[str, tuple[tuple[str, str], ...]] = {
+    # Plan 06: below 0057 the ABDM ledger, inbox, verifications, care contexts, consent artefacts and transfers (the HRP's
+    # audit trail, P6-36), the ABHA addresses on orders and the pathologist/conclusion of reports are lost.
+    "0057_abdm": (
+        ("SELECT (SELECT count(*) FROM abdm_requests) + (SELECT count(*) FROM abdm_callbacks) + (SELECT count(*) FROM "
+         "abha_verifications) + (SELECT count(*) FROM abdm_care_contexts) + (SELECT count(*) FROM "
+         "abdm_consent_artefacts) + (SELECT count(*) FROM abdm_hi_transfers) + (SELECT count(*) FROM "
+         "lab_abdm_profiles)", "ABDM requests, callbacks, verifications, care contexts, consent artefacts, transfers "
+         "or lab ABDM profiles are recorded"),
+        ("SELECT (SELECT count(*) FROM orders WHERE abha_address_digest IS NOT NULL) + (SELECT count(*) FROM patients "
+         "WHERE abha_address_digest IS NOT NULL) + (SELECT count(*) FROM order_reports WHERE interpreter_name IS NOT "
+         "NULL OR conclusion IS NOT NULL) + (SELECT count(*) FROM abha_agreements WHERE channel::text IN "
+         "('ABHA_HOLDER_OTP', 'ABDM_PHR_LINK'))", "ABHA addresses, report pathologists/conclusions or ABDM-channel "
+         "answers are recorded"),
+    ),
     # Plan 07 review round 3: below 0056 a cancel row would read as a NEW hold, and a certificate's quarter is lost.
     "0056_money_round3": (
         ("SELECT count(*) FROM tds_awaited WHERE cancels_id IS NOT NULL", "TDS holds were cancelled (cancel rows)"),

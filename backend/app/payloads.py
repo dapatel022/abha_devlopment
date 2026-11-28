@@ -766,3 +766,53 @@ class WebhookDeliveryReplayedDetail(Payload):
 
 
 register_audit("webhook.delivery_replayed", WebhookDeliveryReplayedDetail)
+
+
+# =========================================================================== plan 06: the ABDM connector
+#: The lab profile fields the operator may set (NAMES only, never the values: no hip name, no DPA reference).
+AbdmProfileField = Literal["hip_name", "dpa_signed_on", "dpa_reference"]
+
+
+class AbdmLabProfileUpdatedDetail(Payload):
+    """P6-29: which lab, which readiness inputs changed — never the HFR id or the values."""
+    member_id: uuid.UUID
+    fields: Annotated[list[AbdmProfileField], Field(max_length=3)]
+
+
+class AbdmBridgeCheckDetail(Payload):
+    """P6-29: the bridge check ran — how many labs are now linked as HIP, how many changed."""
+    labs_as_hip: Count
+    labs_changed: Count
+
+
+class AbdmRequestRefDetail(Payload):
+    """P6-33: a ledger row queued by the operator (bridge URL) — its id only."""
+    request_id: uuid.UUID
+
+
+class AbdmRequestRetriedDetail(Payload):
+    """P6-33: the operator re-sent a FAILED / NO_ANSWER request as a NEW row."""
+    request_id: uuid.UUID
+    new_request_id: uuid.UUID
+
+
+class AbdmRequeuedWaitingDetail(Payload):
+    """P6-30: ``abdm-requeue-waiting`` — how many publish requests were queued (optionally for one lab or order)."""
+    queued: Count
+    lab_id: uuid.UUID | None = None
+    order_id: uuid.UUID | None = None
+
+
+class AbhaVerifiedDetail(Payload):
+    """P6-14: the ABHA of an order was verified — the order, the method and ABDM's KYC flag only (never the ABHA)."""
+    order_id: uuid.UUID
+    method: Literal["M1_ABHA_NUMBER_OTP", "M1_ABHA_ADDRESS_OTP", "DISCOVERY_LINK"]
+    kyc_verified: bool | None = None
+
+
+register_audit("abdm.lab_profile_updated", AbdmLabProfileUpdatedDetail)
+register_audit("abdm.bridge_check_requested", AbdmBridgeCheckDetail)
+register_audit("abdm.bridge_url_requested", AbdmRequestRefDetail)
+register_audit("abdm.request_retried", AbdmRequestRetriedDetail)
+register_audit("abdm.requeued_waiting", AbdmRequeuedWaitingDetail)
+register_audit("abha.verified", AbhaVerifiedDetail)

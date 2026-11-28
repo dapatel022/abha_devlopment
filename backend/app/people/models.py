@@ -79,6 +79,8 @@ class OtpPurpose(enum.StrEnum):
     ORDER_ACCESS = "ORDER_ACCESS"
     #: Plan 04A: a lab redeems a "decide later" code; the patient reads this code to the lab.
     ORDER_CODE_AT_LAB = "ORDER_CODE_AT_LAB"
+    #: Plan 06 (P6-24): a code to the ORDER's phone to link that order's report from the patient's ABHA app.
+    ABDM_LINK = "ABDM_LINK"
 
 
 class Membership(Base):
@@ -147,7 +149,7 @@ class OtpChallenge(Base):
     __table_args__ = (
         Index("ix_otp_challenges_destination", "destination_digest", "created_at"),
         Index("ix_otp_challenges_lab", "requested_by_member_id", "created_at"),
-        CheckConstraint("(purpose::text IN ('ORDER_ACCESS', 'ORDER_CODE_AT_LAB')) = (order_id IS NOT NULL)",
+        CheckConstraint("(purpose::text IN ('ORDER_ACCESS', 'ORDER_CODE_AT_LAB', 'ABDM_LINK')) = (order_id IS NOT NULL)",
                         name="ck_otp_challenges_order"),
         CheckConstraint("(purpose::text = 'ORDER_ACCESS') = (patient_link_id IS NOT NULL)", name="ck_otp_challenges_link"),
         CheckConstraint("(purpose::text = 'ORDER_CODE_AT_LAB') = (requested_by_member_id IS NOT NULL)",

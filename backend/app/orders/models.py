@@ -141,6 +141,10 @@ class Patient(Base):
     abha_mask: Mapped[str | None] = mapped_column(String(20), nullable=True)
     abha_checksum_valid: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     abha_verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    #: Plan 06 (P6-16): the ABHA ADDRESS, protected like the number (digest purpose ``abha_address``); unverified.
+    abha_address_digest: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    abha_address_encrypted: Mapped[str | None] = mapped_column(Text, nullable=True)
+    abha_address_mask: Mapped[str | None] = mapped_column(String(40), nullable=True)
     hmac_key_fp: Mapped[str | None] = mapped_column(String(16), nullable=True)
     enc_key_fp: Mapped[str | None] = mapped_column(String(16), nullable=True)
     created_at: Mapped[datetime] = _created()
@@ -229,6 +233,10 @@ class Order(Base):
     abha_encrypted: Mapped[str | None] = mapped_column(Text, nullable=True)
     abha_mask: Mapped[str | None] = mapped_column(String(20), nullable=True)
     abha_checksum_valid: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    #: Plan 06 (P6-16): the ABHA ADDRESS as sent with this order — protected, unverified until P6-14.
+    abha_address_digest: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    abha_address_encrypted: Mapped[str | None] = mapped_column(Text, nullable=True)
+    abha_address_mask: Mapped[str | None] = mapped_column(String(40), nullable=True)
     # ---- the order's phone: where the patient's link and OTPs go (protected)
     phone_digest: Mapped[str] = mapped_column(String(64), nullable=False)
     phone_encrypted: Mapped[str] = mapped_column(Text, nullable=False)

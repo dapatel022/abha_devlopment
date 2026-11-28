@@ -87,12 +87,24 @@ class AgreementChannel(enum.StrEnum):
     #: PATIENT_LINK by migration 0047 (stored rows follow the rename).
     ORDER_PHONE_LINK = "ORDER_PHONE_LINK"
     FAMILY_APP = "FAMILY_APP"       # plan 05: the family app records it for its user
+    #: Plan 06 (P6-15): "agree" sent with a successful M1 verification — the OTP went to the ABHA's OWN mobile, so the
+    #: ABHA holder decided (the only answer that counts on an adult relative's order, with ABDM_PHR_LINK).
+    ABHA_HOLDER_OTP = "ABHA_HOLDER_OTP"
+    #: Plan 06 (P6-24): the patient linked the order from their own ABHA app (discovery + OTP), under
+    #: ABDM_DISCOVERY_POLICY=STRICT_UNLESS_DECLINED.
+    ABDM_PHR_LINK = "ABDM_PHR_LINK"
 
 
 class PublishStatus(enum.StrEnum):
-    """DERIVED, never stored (round 1, I-1): the order's LATEST answer decides; plan 06 re-checks it at send time."""
+    """DERIVED, never stored (round 1, I-1): the order's LATEST answer decides; plan 06 re-checks it at send time.
+    Plan 06 (P6-31) adds the states of the ABDM path."""
     WAITING_FOR_ABDM = "WAITING_FOR_ABDM"   # latest answer AGREED; ABDM is switched off (R-03)
     NOT_REQUESTED = "NOT_REQUESTED"         # latest answer DECLINED
+    WAITING_FOR_ABHA_CHECK = "WAITING_FOR_ABHA_CHECK"   # no verified ABHA address for the order yet (P6-14)
+    WAITING_FOR_LAB = "WAITING_FOR_LAB"     # the lab is not ready for ABDM (P6-29)
+    ADDING = "ADDING"                       # a link is in flight
+    ADDED = "ADDED"                         # ABDM confirmed the link
+    STOPPED_AFTER_ADDING = "STOPPED_AFTER_ADDING"   # "no" after linking: serving stopped (OD6-7)
 
 
 class WithdrawalReason(enum.StrEnum):
@@ -231,6 +243,12 @@ class OrderReport(Base):
     withdrawn_by: Mapped[str | None] = mapped_column(String(128), nullable=True)
     created_by_actor_type: Mapped[str] = mapped_column(String(16), nullable=False)
     created_by: Mapped[str] = mapped_column(String(128), nullable=False)
+    # ---- plan 06 (P6-28, OD6-8): the signing pathologist and a short conclusion, for a structured ABDM record. Shown to
+    #: the clinic and the lab; NEVER on the patient's own pages (E-1) — the conclusion does reach the patient's ABHA app.
+    interpreter_name: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    interpreter_registration: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    interpreter_hpr_id: Mapped[str | None] = mapped_column(String(14), nullable=True)
+    conclusion: Mapped[str | None] = mapped_column(String(300), nullable=True)
     door: Mapped[Door] = mapped_column(SAEnum(Door, name="order_door"), nullable=False)
     created_at: Mapped[datetime] = _db_now()
 
@@ -386,9 +404,19 @@ class CriticalAlert(Base):
     )
 
 
-#: Plan 05: each channel carries its own evidence, and only its own.
-ABHA_EVIDENCE_SQL = ("(channel = 'ORDER_PHONE_LINK') = (patient_link_id IS NOT NULL AND patient_session_id IS NOT NULL) "
-                     "AND (channel = 'FAMILY_APP') = (api_key_id IS NOT NULL AND declared_actor IS NOT NULL)")
+#: Plan 05: each channel carries its own evidence; plan 06 (migration 0057): ONLY its own (the carry-forward tightening:
+#: an ORDER_PHONE_LINK row can no longer carry an api key), plus the two ABDM channels.
+ABHA_EVIDENCE_SQL = (
+    "CASE channel::text "
+    "WHEN 'ORDER_PHONE_LINK' THEN num_nonnulls(patient_link_id, patient_session_id) = 2 "
+    "AND num_nonnulls(api_key_id, declared_actor, abha_verification_id, callback_id) = 0 "
+    "WHEN 'FAMILY_APP' THEN num_nonnulls(api_key_id, declared_actor) = 2 "
+    "AND num_nonnulls(patient_link_id, patient_session_id, abha_verification_id, callback_id) = 0 "
+    "WHEN 'ABHA_HOLDER_OTP' THEN abha_verification_id IS NOT NULL "
+    "AND num_nonnulls(patient_link_id, patient_session_id, api_key_id, declared_actor, callback_id) = 0 "
+    "WHEN 'ABDM_PHR_LINK' THEN callback_id IS NOT NULL "
+    "AND num_nonnulls(patient_link_id, patient_session_id, api_key_id, declared_actor, abha_verification_id) = 0 "
+    "ELSE false END")
 
 
 class AbhaAgreement(Base):
@@ -407,6 +435,9 @@ class AbhaAgreement(Base):
     #: each channel carry its own evidence (link + session, or key + person).
     api_key_id: Mapped[uuid.UUID | None] = _fk("api_keys", nullable=True)
     declared_actor: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    #: Plan 06: the evidence of the two ABDM channels (ABHA_HOLDER_OTP, ABDM_PHR_LINK).
+    abha_verification_id: Mapped[uuid.UUID | None] = _fk("abha_verifications", nullable=True)
+    callback_id: Mapped[uuid.UUID | None] = _fk("abdm_callbacks", nullable=True)
     #: Round 2 (security N-4): stamped when the row is written, AFTER the order lock — so the answer that commits last
     #: has the highest ``seq`` (the decision is the row with the highest seq), and ``recorded_at`` is that moment.
     recorded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False,
