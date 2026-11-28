@@ -23,6 +23,7 @@ SECRET_TEMPLATES = frozenset({
     MessageTemplate.ORDER_REMINDER, MessageTemplate.ORDER_CHOOSE_AGAIN, MessageTemplate.ORDER_CODE,
     MessageTemplate.RESULT_READY, MessageTemplate.RESULT_CORRECTED,
     MessageTemplate.CRITICAL_RESULT_PATIENT,      # plan 05 review round 1 (G-5): carries the order's results link
+    MessageTemplate.ABDM_LINK_OTP,                # plan 06: the code that links a lab report to an ABHA app
 })
 REDACTED_BODY = "[redacted: this message held a one-time link or code]"
 

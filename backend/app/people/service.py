@@ -198,6 +198,12 @@ async def revoke_membership(db: AsyncSession, caller: Any, member_id: uuid.UUID,
 # =========================================================================== OTP sign-in
 
 
+#: Plan 06 (Task A11): purposes whose code text another module words — purpose → (async wording(db, challenge) →
+#: (code → text) or None to send nothing, template). Registered by that module (app.abdm.discovery for ABDM_LINK), so
+#: app.people never imports it; an unregistered purpose sends nothing.
+CODE_WORDINGS: dict = {}
+
+
 def _allowance(purpose: OtpPurpose) -> tuple[tuple[OtpPurpose, ...], int, int]:
     """Which purposes share one per-destination allowance, and its limits (plan 04A round 1, I5): staff sign-in and
     email confirmation; a patient opening their own order link; a lab asking for a code at the counter. A lab can never
@@ -205,6 +211,8 @@ def _allowance(purpose: OtpPurpose) -> tuple[tuple[OtpPurpose, ...], int, int]:
     s = get_settings()
     if purpose == OtpPurpose.ORDER_ACCESS:
         return (OtpPurpose.ORDER_ACCESS,), s.PATIENT_OTP_MAX_PER_DESTINATION_15MIN, s.PATIENT_OTP_MAX_PER_DESTINATION_DAY
+    if purpose == OtpPurpose.ABDM_LINK:       # plan 06: ORDER_ACCESS's limits, as its own group
+        return (OtpPurpose.ABDM_LINK,), s.PATIENT_OTP_MAX_PER_DESTINATION_15MIN, s.PATIENT_OTP_MAX_PER_DESTINATION_DAY
     if purpose == OtpPurpose.ORDER_CODE_AT_LAB:
         return ((OtpPurpose.ORDER_CODE_AT_LAB,), s.CODE_AT_LAB_OTP_MAX_PER_DESTINATION_15MIN,
                 s.CODE_AT_LAB_OTP_MAX_PER_DESTINATION_DAY)
@@ -283,6 +291,17 @@ async def issue_code(db: AsyncSession, challenge_id: uuid.UUID) -> None:
             or challenge.expires_at <= _now()):
         return
     destination = crypto.decrypt(challenge.destination_encrypted)
+    if challenge.purpose == OtpPurpose.ABDM_LINK:
+        registered = CODE_WORDINGS.get(challenge.purpose)
+        wording = await registered[0](db, challenge) if registered else None
+        if wording is None:
+            return
+        code = f"{secrets.randbelow(1_000_000):06d}"
+        challenge.code_hash = otp_code_hash(challenge.id, code)
+        challenge.expires_at = _now() + timedelta(seconds=get_settings().OTP_TTL_SECONDS)
+        await queue_message(db, template=registered[1], channel=challenge.channel, destination=destination,
+                            body=wording(code))
+        return
     if challenge.purpose in (OtpPurpose.ORDER_ACCESS, OtpPurpose.ORDER_CODE_AT_LAB):
         # Plan 04A: a patient's code for ONE order; the order module decides whether it may be issued.
         from app.orders.patients import order_code_text
