@@ -125,28 +125,43 @@ async def test_dropped_rows_are_capped_and_counted_per_minute(fake_gateway, make
     assert (rows, counted) == (5, 30)
 
 
-async def test_failed_posts_are_limited_per_source_address(fake_gateway, make_member_key, owner_conn, monkeypatch):
-    """Security minor: after ABDM_CALLBACK_FAILED_PER_IP_PER_MINUTE failed posts from one address, its further posts
-    are dropped RATE_LIMITED without even checking the token; another address is not affected."""
-    from app.abdm import tokens
+async def test_a_valid_revoke_is_processed_after_a_thousand_bad_posts_from_its_address(fake_gateway, make_member_key,
+                                                                                       owner_conn, monkeypatch):
+    """Coordinator ruling C-12: the limit never drops a post whose token is valid — genuine ABDM traffic shares its
+    source with attackers (a proxy, ABDM's few gateway addresses). Junk past the limit only costs no rows."""
+    from app.abdm import inbox
     from app.config import get_settings
     await _lab(make_member_key, owner_conn)
     monkeypatch.setattr(get_settings(), "ABDM_CALLBACK_FAILED_PER_IP_PER_MINUTE", 3)
-    checked = []
-    real = tokens.JwtVerifier.verify
-
-    async def counting(self, token):
-        checked.append(1)
-        return await real(self, token)
-    monkeypatch.setattr(tokens.JwtVerifier, "verify", counting)
-    for _ in range(6):
+    for _ in range(1000):
         await _post(fake_gateway, CONSENT_PATH, _revoke_body("c"), token="garbage.token.here", client_ip="198.51.100.9")
-    assert len(checked) == 3
-    reasons = dict((await owner_conn.execute(text(
+    assert await _post(fake_gateway, CONSENT_PATH, _revoke_body("consent-c12"), client_ip="198.51.100.9") == 202
+    await inbox.run_once()
+    assert await _events(owner_conn, "consent-c12") == ["REVOKED"]
+    rows = (await owner_conn.execute(text("SELECT count(*) FROM abdm_callbacks WHERE status = 'DROPPED'"))).scalar_one()
+    counts = dict((await owner_conn.execute(text(
         "SELECT reason, sum(count) FROM abdm_callback_drop_counts GROUP BY reason"))).all())
-    assert reasons == {"BAD_TOKEN": 3, "RATE_LIMITED": 3}
-    await _post(fake_gateway, CONSENT_PATH, _revoke_body("consent-other-ip"), client_ip="192.0.2.44")
-    assert len(checked) == 4
+    assert rows == 3 and counts == {"BAD_TOKEN": 3, "RATE_LIMITED": 997}
+
+
+async def test_the_limit_keys_on_the_forwarded_address_only_behind_a_trusted_proxy(fake_gateway, make_member_key,
+                                                                                   owner_conn, monkeypatch):
+    """C-12: X-Forwarded-For counts only when the connecting hop is a configured trusted proxy; the proxy's own address
+    (no forwarded hop) is never limited (fail open); a forged X-Forwarded-For from an untrusted hop is ignored."""
+    from app.abdm.callbacks import source_address
+    from app.config import get_settings
+    monkeypatch.setattr(get_settings(), "ABDM_TRUSTED_PROXIES", ["10.0.0.1"])
+
+    class _Req:
+        def __init__(self, peer, xff=None):
+            self.client = type("C", (), {"host": peer})() if peer else None
+            self.headers = {"x-forwarded-for": xff} if xff else {}
+    assert source_address(_Req("10.0.0.1", "198.51.100.9")) == "198.51.100.9"
+    assert source_address(_Req("10.0.0.1", "198.51.100.9, 10.0.0.1")) == "198.51.100.9"
+    assert source_address(_Req("10.0.0.1")) is None                     # the proxy itself: not limited
+    assert source_address(_Req("203.0.113.5", "198.51.100.9")) == "203.0.113.5"   # a forged header is ignored
+    assert source_address(_Req(None)) is None
+    assert source_address(_Req("10.0.0.1", "not-an-address")) is None
 
 
 # ================================================================================================ P-13

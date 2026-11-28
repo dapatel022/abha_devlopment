@@ -153,6 +153,9 @@ class Settings(BaseSettings):
     #: Review round 1 (security minors / data M-10): failed callback posts allowed per source address a minute (then
     #: dropped RATE_LIMITED without a token check), and metadata rows kept per (minute, reason) — every drop is counted.
     ABDM_CALLBACK_FAILED_PER_IP_PER_MINUTE: int = 60
+    #: Coordinator ruling C-12: the proxies (exact addresses) whose X-Forwarded-For names the real caller. Empty: the
+    #: connecting address is the caller. The limit above never applies to a post with a valid token.
+    ABDM_TRUSTED_PROXIES: Annotated[list[str], NoDecode] = []
     ABDM_DROPPED_ROWS_PER_MINUTE: int = 20
     ABDM_DROP_COUNTS_RETENTION_DAYS: int = 30
     #: Review round 1 (security minor M-4): processed DISCOVER / LINK_INIT bodies are purged after this many days.
@@ -403,6 +406,13 @@ class Settings(BaseSettings):
         if not _DOCUMENT_PREFIX.fullmatch(v):
             raise ValueError("a document prefix is 1-4 capital letters A-Z")
         return v
+
+    @field_validator("ABDM_TRUSTED_PROXIES", mode="before")
+    @classmethod
+    def _proxies(cls, value):
+        if isinstance(value, str):
+            return [v.strip() for v in value.split(",") if v.strip()]
+        return value
 
     @field_validator("ABDM_CALLBACK_TOKEN_PUBLIC_KEYS", mode="before")
     @classmethod

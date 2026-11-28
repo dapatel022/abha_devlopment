@@ -12,9 +12,14 @@ paths in ``operations.CALLBACK_PATHS``) — outside ``/api/v1`` and out of the p
   NOTHING): a repeat writes nothing; a DROPPED one never uses up its id (review round 1, P-12) — ABDM's genuine delivery
   or retry with that id is processed.
 ★ DROPS ARE BOUNDED (review round 1, security minors / data M-10): every drop is counted per (minute, kind, reason) in
-  ``abdm_callback_drop_counts``; only the first ABDM_DROPPED_ROWS_PER_MINUTE of a (minute, reason) keep a metadata row;
-  a source address with more than ABDM_CALLBACK_FAILED_PER_IP_PER_MINUTE failed posts a minute is dropped RATE_LIMITED
-  without its token being checked (``request.client`` — never a forwarded header; the proxy limit stays the first line).
+  ``abdm_callback_drop_counts``; only the first ABDM_DROPPED_ROWS_PER_MINUTE of a (minute, reason) keep a metadata row.
+★ NEVER LIMITED BEFORE AUTHENTICATION (coordinator ruling C-12): the token is ALWAYS verified, and a post whose token is
+  valid always proceeds — genuine ABDM traffic (a revocation included) shares its source with attackers behind a proxy
+  or ABDM's few gateway addresses. The per-source limit only cuts what a FAILED post costs us: past
+  ABDM_CALLBACK_FAILED_PER_IP_PER_MINUTE failed posts a minute from one source, a further failed post writes no
+  metadata row and no log line (it is counted as RATE_LIMITED). The source is ``request.client`` unless that hop is a
+  configured ABDM_TRUSTED_PROXIES address, then the nearest untrusted X-Forwarded-For hop; unknown, or the proxy's own
+  address → no limiting (fail open). The proxy's own rate limit stays the first line.
 ★ The body is stored ENCRYPTED; the ABDM loop processes it later (``inbox``).
 ★ Public endpoints: the proxy must rate-limit ``/abdm/*`` per address and cap bodies at 256 KB (backend/README.md).
 """
@@ -66,6 +71,28 @@ def _note_failure(address: str) -> None:
     _failed_by_address[address] = (now, count + 1 if minute == now else 1)
 
 
+def source_address(request: Request) -> str | None:
+    """C-12: the caller's address for the failure limit — ``request.client`` unless that hop is a TRUSTED proxy
+    (ABDM_TRUSTED_PROXIES), then the nearest X-Forwarded-For hop that is not a trusted proxy. None (no limiting) when
+    it cannot be known or is a proxy's own address."""
+    import ipaddress
+    trusted = set(get_settings().ABDM_TRUSTED_PROXIES)
+    peer = request.client.host if request.client else None
+    if not peer:
+        return None
+    if peer not in trusted:
+        return peer
+    hops = [h.strip() for h in (request.headers.get("x-forwarded-for") or "").split(",") if h.strip()]
+    for hop in reversed(hops):
+        if hop in trusted:
+            continue
+        try:
+            return str(ipaddress.ip_address(hop))
+        except ValueError:
+            return None                                    # unreadable: fail open
+    return None
+
+
 def reset_limits_for_tests() -> None:
     _failed_by_address.clear()
 
@@ -105,14 +132,12 @@ async def receive(kind: CallbackKind, request: Request) -> Response:
     token = auth[7:].strip() if auth[:7].lower() == "bearer " else ""
     header_id = (request.headers.get("request-id") or "").strip()[:64]
     facility = (request.headers.get("x-hip-id") or request.headers.get("x-hiu-id") or "").strip()[:64] or None
-    address = request.client.host if request.client else "unknown"
-    reason: AbdmDropReason | None
-    if _over_limit(address):
-        reason = AbdmDropReason.RATE_LIMITED               # not even the token is checked
-    else:
-        reason = AbdmDropReason.NO_BEARER if not token else await verifier().verify(token)
-        if reason in UNAUTHENTICATED:
-            _note_failure(address)
+    source = source_address(request)
+    reason: AbdmDropReason | None = AbdmDropReason.NO_BEARER if not token else await verifier().verify(token)
+    quiet = False                     # C-12: a failed post from a source over its limit costs no row and no log line
+    if reason in UNAUTHENTICATED and source is not None:
+        quiet = _over_limit(source)
+        _note_failure(source)
     if reason is None and not header_id:
         reason = AbdmDropReason.BAD_BODY
     if reason is None:
@@ -155,12 +180,14 @@ async def receive(kind: CallbackKind, request: Request) -> Response:
                           body_sha256=hashlib.sha256(raw).hexdigest(), hmac_key_fp=hf, enc_key_fp=ef)
             await db.execute(insert(AbdmCallback).values(**values).on_conflict_do_nothing(
                 index_elements=["request_id"], index_where=text("status <> 'DROPPED'")))
+        elif quiet:
+            await count_drop(db, kind, AbdmDropReason.RATE_LIMITED.value)
         else:
             counted = await count_drop(db, kind, reason.value)
             if counted <= get_settings().ABDM_DROPPED_ROWS_PER_MINUTE:
                 values.update(status=AbdmCallbackStatus.DROPPED, drop_reason=reason)
                 await db.execute(insert(AbdmCallback).values(**values))
-    if reason is not None:
+    if reason is not None and not quiet:
         logger.info("abdm callback %s dropped: %s", kind.value, reason.value)
     return Response(status_code=202)
 

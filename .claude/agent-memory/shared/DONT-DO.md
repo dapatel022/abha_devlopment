@@ -843,3 +843,13 @@ of the generated SQL, before it shipped)
   deliberately in the same task.
 - **#C2 repeated (plan 04A webhooks, round 1):** the ABDM client relied on httpx's per-read timeout; a gateway that
   never answered held the ABDM loop 30 s per row. Every outbound call gets ONE overall deadline (`asyncio.timeout`).
+
+## 102. Rate-limiting BEFORE authentication on a channel where genuine traffic shares its source with attackers (2026-11-29, plan 06 review round 1, coordinator ruling C-12)
+- **What:** round 1's per-address limit on ABDM callbacks dropped a post as RATE_LIMITED before its token was checked,
+  keyed on `request.client.host`. Behind a proxy (one address for everyone) or with ABDM's few gateway addresses, a
+  stream of junk posts would have dropped ABDM's GENUINE callbacks — a revocation among them: a denial of service on
+  consent withdrawal, built as a "security" measure.
+- **Instead:** authenticate first; a request that authenticates is never limited by what unauthenticated requests from
+  the same source did. Let the limit only cut what FAILED requests cost (rows, log lines, work). Take the caller's
+  address from a forwarded header only when the connecting hop is a configured trusted proxy; when the address cannot
+  be known, fail OPEN for genuine traffic. Test with many bad requests then a valid one from the same source.
