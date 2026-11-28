@@ -108,3 +108,6 @@ tmp/handoff-*.md
 # uv's project lock: this project pins with backend/requirements.lock and installs with `uv pip install`; a
 # `uv run` creates uv.lock as a side effect (plan 04B review round 1).
 backend/uv.lock
+
+# Plan 06: test-time tools fetched by scripts/abdm/fetch-tools.sh (never committed)
+backend/.tools/
