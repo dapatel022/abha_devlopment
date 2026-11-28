@@ -25,6 +25,11 @@
 # (spec M-4); DHIS follows Corrigendum 7 (June 2026 inside, October 2026 ended; the network's conditions listed, K-5).
 # K-1 (a NON_PAYMENT suspension never moves a SENT order) needs a lab past grace — the database clock cannot be moved
 # live, so it is tested in the suite only (tests/test_billing_round1.py).
+# Review round 2 (2026-11-28) added: a UPI payment with a bare 12-digit reference is recorded and an ABHA-shaped one is
+# refused (L-6, security M-2); waiving exactly what lab B still owes leaves ₹0 (L-3); a COMPLAINT suspension is never
+# replaced by NON_PAYMENT (409 ALREADY_SUSPENDED, L-1). Suite only: NON_PAYMENT → COMPLAINT (needs past grace), the
+# overdue texts across due dates (L-2; the database clock cannot move), the equal-heads round-off on an intra-state
+# invoice, TDS awaited, the issue-path and counter rules as the service role (tests/test_billing_round2.py).
 #
 # Needs: OPERATOR_KEY, API_LOG, WORKER_LOG; API_BASE default http://127.0.0.1:8300. Run the API with
 #   BILLING_PER_ORDER_FEE_ALLOWED=true NETWORK_LEGAL_NAME="Order Network – TEST ONLY" NETWORK_GSTIN=29AAACN1234Q1Z6
@@ -482,6 +487,31 @@ echo "→ billing keys in the EHR's stored webhook payloads: $STORED_KEYS"; [[ "
 grep -qF "$INV_A" "$HOOKS" && fail "an invoice number reached a webhook"
 echo "→ none"
 
+# ============================================================================================== review round 2
+step "lab B pays by UPI with a bare 12-digit reference as the bank shows it (Aadhaar-checksum-valid) → 201; an ABHA-shaped reference → 422 (review round 2, L-6 / security M-2)"
+SB_ON=$(owner_sql "SELECT issued_on FROM statements WHERE id = '$SB'")
+call POST "/api/v1/admin/billing/labs/$LAB_B/payments" op "{\"amount_paise\":215882,\"method\":\"UPI\",\"reference\":\"412345678902\",\"received_on\":\"$SB_ON\"}"
+expect 201
+call POST "/api/v1/admin/billing/labs/$LAB_B/payments" op "{\"amount_paise\":100,\"method\":\"UPI\",\"reference\":\"12-3456-7890-1234\",\"received_on\":\"$SB_ON\"}"
+expect 422; [[ "$(code)" == "IDENTIFIER_IN_TEXT" ]] || fail "an ABHA-shaped reference was accepted"
+call GET /api/v1/lab/billing/summary "bearer:$LAB_B_TOKEN"; expect 200
+[[ "$(field .balance_paise)" == "20000" ]] || fail "lab B should owe ₹200.00"
+
+step "the operator waives EXACTLY what lab B still owes (₹200.00) → a note of exactly ₹200.00; lab B owes ₹0, CLEAR (review round 2, L-3)"
+call POST "/api/v1/admin/billing/statements/$SB/waive" op '{"amount_paise":20000,"reason":"GOODWILL"}' "Idempotency-Key: mc-l3-$RUN_ID"
+expect 201
+[[ "$(field '"\(.total_paise)|\(.taxable_paise + .cgst_paise + .sgst_paise + .igst_paise + .round_off_paise)"')" == "20000|20000" ]] || fail "the note does not close the debt"
+call GET /api/v1/lab/billing/summary "bearer:$LAB_B_TOKEN"; expect 200
+[[ "$(field '"\(.balance_paise)|\(.billing_stage)"')" == "0|CLEAR" ]] || fail "lab B still owes"
+
+step "lab B suspended for COMPLAINT → 200; NON_PAYMENT afterwards → 409 ALREADY_SUSPENDED naming COMPLAINT, the reason unchanged; lifted → 200 (review round 2, L-1)"
+call POST "/api/v1/admin/members/$LAB_B/suspend" op '{"reason":"COMPLAINT"}'; expect 200
+call POST "/api/v1/admin/members/$LAB_B/suspend" op '{"reason":"NON_PAYMENT"}'; expect 409
+[[ "$(code)" == "ALREADY_SUSPENDED" ]] || fail "not ALREADY_SUSPENDED"; grep -q "COMPLAINT" <<<"$(field .detail.message)" || fail "the reason is not named"
+[[ "$(owner_sql "SELECT suspension_reason FROM members WHERE id = '$LAB_B'")" == "COMPLAINT" ]] || fail "the reason changed"
+call POST "/api/v1/admin/members/$LAB_B/unsuspend" op; expect 200
+echo "→ a safety suspension is never replaced by the money reason (NON_PAYMENT → COMPLAINT needs a lab past grace: suite only)"
+
 step "the DHIS report (Corrigendum 7, review round 1 K-5): $MONTH and 2026-10 ended — counts only, amounts null; 2026-06 inside the window; the network's conditions listed"
 cli dhis-report --month "$MONTH" | tee "$WORK/dhis" | sed 's/^/→ /'
 grep -q "^scheme_active	false	note	SCHEME_PERIOD_ENDED" "$WORK/dhis" && grep -q "^network_amount_paise	null" "$WORK/dhis" || fail "DHIS"
@@ -489,6 +519,9 @@ grep -q "^network_conditions	WASA_SECURITY_AUDIT,ABDM_V3_COMPLIANCE" "$WORK/dhis
 cli dhis-report --month 2026-10 | grep -q "^scheme_active	false	note	SCHEME_PERIOD_ENDED" || fail "October 2026"
 cli dhis-report --month 2026-06 | tee "$WORK/dhis-june" | sed 's/^/→ /'
 grep -q "^scheme_active	true	note	-" "$WORK/dhis-june" && grep -q "^network_amount_paise	0" "$WORK/dhis-june" || fail "June 2026"
+# review round 2 (spec M-6): April–June 2026 at the Category 2 rate (the network was not ABDM v3 compliant then); June
+# 2026 is more than 3 months before this month, so past the claim window
+grep -q "^rate_category	CATEGORY_2" "$WORK/dhis-june" && grep -q "^past_claim_window	true" "$WORK/dhis-june" || fail "June 2026 rate / window"
 
 # ============================================================================================== webhook replay
 step "webhook replay: the EHR's receiver refuses (400) → the delivery FAILS after 3 attempts → the EHR replays it → delivered, signed"

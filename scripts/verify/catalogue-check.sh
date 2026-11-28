@@ -121,7 +121,9 @@ mine() { jq -c --arg a "${LAB_A:-}" --arg b "${LAB_B:-}" '[.items[] | select(.la
 # (NB-014), and this run's labs may sit beyond the first 50 (plan 04B round 2 found 50+ in the dev database).
 lab_list() {
   local url=$1 auth=$2 all='[]' off=0 total=1
-  while (( off < total )); do
+  # the list shows at most its first 200 labs (PAGE_TOO_DEEP beyond, by design); by plan 07 review round 2 the dev
+  # database held more than 200 test labs near the seed pincode, so the paging stops there
+  while (( off < total && off < 200 )); do
     call GET "$url&offset=$off" "$auth"; expect 200
     all=$(jq -c --argjson a "$all" '$a + .items' <<<"$BODY"); total=$(field .total); off=$((off + LIST_LIMIT))
   done

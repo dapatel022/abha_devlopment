@@ -614,10 +614,20 @@ while IFS= read -r secret; do
   for q in "SELECT detail::text FROM audit_events" "SELECT payload::text FROM outbox_events" \
            "SELECT row_to_json(e)::text FROM order_events e" "SELECT payload::text FROM webhook_deliveries" \
            "SELECT coalesce(response_body::text, '') FROM idempotency_keys"; do
-    n=$(printf "SELECT count(*) FROM (%s) x(v) WHERE strpos(v, '%s') > 0;" "$q" "${secret//\'/\'\'}" | pg "$OWNER_URL" -tA -v ON_ERROR_STOP=1)
+    if [[ "$secret" =~ ^[0-9.]+$ ]]; then
+      # a number (a result value): never inside a longer number — "6.3579" is in the timestamp "…:36.357914Z" (plan 07
+      # review round 2: a false leak seen in the live run)
+      n=$(printf "SELECT count(*) FROM (%s) x(v) WHERE v ~ '(^|[^0-9])%s([^0-9]|\$)';" "$q" "${secret//./\\.}" | pg "$OWNER_URL" -tA -v ON_ERROR_STOP=1)
+    else
+      n=$(printf "SELECT count(*) FROM (%s) x(v) WHERE strpos(v, '%s') > 0;" "$q" "${secret//\'/\'\'}" | pg "$OWNER_URL" -tA -v ON_ERROR_STOP=1)
+    fi
     if [[ "$n" != "0" ]]; then echo "  leak: a secret of length ${#secret} in: ${q%% FROM*} …"; HITS=$((HITS + n)); fi
   done
-  grep -qF -- "$secret" "$HOOKS" && { echo "  leak: a secret of length ${#secret} in a webhook body"; HITS=$((HITS + 1)); }
+  if [[ "$secret" =~ ^[0-9.]+$ ]]; then
+    grep -qE -- "(^|[^0-9])${secret//./\\.}([^0-9]|\$)" "$HOOKS" && { echo "  leak: a number of length ${#secret} in a webhook body"; HITS=$((HITS + 1)); }
+  else
+    grep -qF -- "$secret" "$HOOKS" && { echo "  leak: a secret of length ${#secret} in a webhook body"; HITS=$((HITS + 1)); }
+  fi
 done < "$SECRETS"
 [[ "$HITS" == "0" ]] || fail "$HITS leaks"
 echo "→ none found"
