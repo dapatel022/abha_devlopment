@@ -3,6 +3,7 @@
     python -m app.cli load-price-list --file F --actor A [--dry-run]   a price-list version from a JSON file
     python -m app.cli billing-issue-statements --through YYYY-MM --actor A [--lab ID] [--allow-open-month]
                                                         issue monthly statements (one line per lab-month)
+    python -m app.cli dhis-report --month YYYY-MM       the DHIS incentive counts (never an ABHA digest)
     python -m app.cli billing-sweep                     turn order history into usage-ledger rows now (counts)
     python -m app.cli billing-status                    price list in force, ledger rows this India month, labs whose
                                                         ledger does not reconcile (ids only)
@@ -41,11 +42,20 @@ def add_parsers(sub) -> None:
     issue.add_argument("--actor", required=True, help="opaque id of the person issuing, e.g. ops:asha")
     issue.add_argument("--lab", default=None, help="one lab's member id (default: every lab with an account)")
     issue.add_argument("--allow-open-month", action="store_true", help="local/test only: issue the current month")
+    report = sub.add_parser("dhis-report", help="the DHIS incentive counts for a month (counts and amounts only)")
+    report.add_argument("--month", required=True, help="YYYY-MM")
     sub.add_parser("billing-sweep", help="write usage-ledger rows from order history now (counts only)")
     sub.add_parser("billing-status", help="price list in force, ledger rows this India month, unreconciled labs (ids)")
 
 
-COMMANDS = frozenset({"load-price-list", "billing-sweep", "billing-status", "billing-issue-statements"})
+COMMANDS = frozenset({"load-price-list", "billing-sweep", "billing-status", "billing-issue-statements", "dhis-report"})
+
+
+async def _dhis(month: str):
+    from app.billing import dhis
+    from app.billing.money import parse_month
+    async with SessionLocal() as session:
+        return await dhis.dhis_report(session, parse_month(month))
 
 
 async def _issue(through: str, actor: str, lab: str | None, allow_open_month: bool) -> list:
@@ -134,6 +144,18 @@ def handle(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
                 print(f"{r.lab_id}\t{r.month:%Y-%m}\t{state}\t{r.statement_id or '-'}\tcredit_notes "
                       f"{len(r.credit_note_ids)}")
             return 1 if failed else 0
+        if args.command == "dhis-report":
+            r = asyncio.run(_run(_dhis(args.month)))
+            def paise(v):
+                return "null" if v is None else str(v)
+            print(f"month\t{r.month:%Y-%m}\nscheme_active\t{str(r.scheme_active).lower()}\tnote\t{r.note or '-'}")
+            for line in r.labs:
+                print(f"lab {line.lab_id}\thfr {line.hfr_id or '-'}\tpublished {line.published}\tcounted "
+                      f"{line.counted}\teligible {str(line.eligible).lower()}\tamount_paise {paise(line.amount_paise)}")
+            print(f"network_counted\t{r.network_counted}\nnetwork_facilities\t{r.network_facilities}\n"
+                  f"network_eligible\t{str(r.network_eligible).lower()}\nnetwork_amount_paise\t"
+                  f"{paise(r.network_amount_paise)}")
+            return 0
         if args.command == "billing-sweep":
             totals = asyncio.run(_run(_sweep()))
             for key, n in totals.items():

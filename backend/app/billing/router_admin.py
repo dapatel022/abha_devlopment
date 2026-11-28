@@ -9,12 +9,14 @@ from fastapi import APIRouter, Query
 from fastapi.responses import JSONResponse
 
 from app.auth.deps import OperatorCaller
-from app.billing import dues, payments, plans, prices, statements, views
+from app.billing import dhis, dues, payments, plans, prices, statements, views
 from app.billing.models import PaymentMethod, Statement
 from app.billing.money import parse_month
 from app.billing.schemas import (
     BillingSummaryOut,
     CreditNoteOut,
+    DhisLabOut,
+    DhisOut,
     DuesItemOut,
     DuesOut,
     IssueIn,
@@ -147,3 +149,20 @@ async def record_payment(lab_id: uuid.UUID, body: PaymentIn, caller: OperatorCal
 async def lab_summary(lab_id: uuid.UUID, caller: OperatorCaller, db: DbSession):
     await plans.ensure_account(db, lab_id)
     return await views.billing_summary(db, lab_id)
+
+
+# ---- DHIS (Task 8)
+
+
+def dhis_out(report) -> DhisOut:
+    return DhisOut(billing_month=month_text(report.month), scheme_active=report.scheme_active, note=report.note,
+                   labs=[DhisLabOut(lab_id=line.lab_id, hfr_id=line.hfr_id, published=line.published,
+                                    counted=line.counted, eligible=line.eligible, amount_paise=line.amount_paise)
+                         for line in report.labs],
+                   network_counted=report.network_counted, network_facilities=report.network_facilities,
+                   network_eligible=report.network_eligible, network_amount_paise=report.network_amount_paise)
+
+
+@router.get("/dhis", response_model=DhisOut)
+async def dhis_report(caller: OperatorCaller, db: DbSession, month: str = Query(max_length=7)):
+    return dhis_out(await dhis.dhis_report(db, parse_month(month)))

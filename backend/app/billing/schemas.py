@@ -247,3 +247,25 @@ class BillingProfileIn(_In):
 class BillingProfileOut(BaseModel):
     gstin: str | None
     place_of_supply_state: str | None
+
+
+
+# ---- DHIS (Task 8): counts only, never an ABHA digest
+class DhisLabOut(BaseModel):
+    lab_id: uuid.UUID
+    hfr_id: str | None
+    published: int
+    counted: int
+    eligible: bool
+    amount_paise: int | None
+
+
+class DhisOut(BaseModel):
+    billing_month: Month
+    scheme_active: bool
+    note: str | None
+    labs: list[DhisLabOut]
+    network_counted: int
+    network_facilities: int
+    network_eligible: bool
+    network_amount_paise: int | None

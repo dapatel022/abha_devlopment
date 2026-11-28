@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import itertools
-from datetime import date
+from datetime import date, datetime
 
 from sqlalchemy import text
 
@@ -89,3 +89,60 @@ def set_network(monkeypatch):
     for name, value in NETWORK.items():
         monkeypatch.setattr(s, name, IndianState(value) if name == "NETWORK_STATE" else value)
     return s
+
+
+async def published_reports(owner_conn, lab_id, rows: list[tuple[str, datetime]], *, hfr_id: str | None = None):
+    """Plan 07 Task 8: ABHA publications for DHIS tests. Orders with the given ABHA digests (one per digest) and one
+    report per publication are written by SQL (as the neutrality test does), then each is recorded through
+    ``usage.record_abha_publication`` — the one writer plan 06 will call."""
+    import uuid as _uuid
+
+    from app.billing import usage
+    from app.db import SessionLocal
+    if hfr_id is not None:
+        await owner_conn.execute(text("UPDATE members SET hfr_id = :h WHERE id = :l"), {"h": hfr_id, "l": lab_id})
+    clinic = (await owner_conn.execute(text(
+        "INSERT INTO members (kind, legal_name, verification_status) VALUES ('CLINIC', 'DHIS Clinic – TEST ONLY', "
+        "'APPROVED') RETURNING id"))).scalar_one()
+    doctor = (await owner_conn.execute(text(
+        "INSERT INTO doctors (member_id, full_name, council, registration_number, verification_status) "
+        "VALUES (:m, 'Dr. Test Rao', 'NMC', 'R/1', 'APPROVED') RETURNING id"), {"m": clinic})).scalar_one()
+    patient = (await owner_conn.execute(text(
+        "INSERT INTO patients (owner_member_id, clinic_member_id, full_name, age_years, sex) VALUES (:m, :m, "
+        "'Test Patient', 40, 'FEMALE') RETURNING id"), {"m": clinic})).scalar_one()
+    orders: dict[str, tuple] = {}
+    versions: dict[str, int] = {}
+    publications = []
+    for digest, published_at in rows:
+        if digest not in orders:
+            order_id = (await owner_conn.execute(text(
+                "INSERT INTO orders (sender_member_id, sender_kind, clinic_member_id, doctor_id, patient_id, door, "
+                "entered_by_actor_type, entered_by, urgency, phone_digest, phone_encrypted, phone_mask, hmac_key_fp, "
+                "enc_key_fp, status, choice_mode, patient_name, patient_sex, patient_age_years, abha_digest, "
+                "abha_encrypted, abha_mask, abha_checksum_valid) VALUES (:c, 'CLINIC', :c, :d, :p, 'DASHBOARD', "
+                "'API_KEY', 'x', 'ROUTINE', 'd', 'e', '******0000', 'kf', 'kf', 'AWAITING_PATIENT_CHOICE', "
+                "'PATIENT_CHOSE_IN_CLINIC', 'Test Patient', 'FEMALE', 40, :a, 'x', 'XX-XXXX-XXXX-0000', true) "
+                "RETURNING id"), {"c": clinic, "d": doctor, "p": patient, "a": digest})).scalar_one()
+            send_id = (await owner_conn.execute(text(
+                "INSERT INTO order_sends (order_id, seq_no, lab_member_id, choice_mode, chosen_by, evidence, "
+                "evidence_actor_type, evidence_actor, total_price_paise) VALUES (:o, 1, :l, 'PATIENT_CHOSE_IN_CLINIC', "
+                "'PATIENT', 'CLINIC_RECORDED_PATIENT_CHOICE', 'API_KEY', 'x', 100) RETURNING id"),
+                {"o": order_id, "l": lab_id})).scalar_one()
+            orders[digest] = (order_id, send_id)
+        order_id, send_id = orders[digest]
+        versions[digest] = versions.get(digest, 0) + 1
+        file_id = (await owner_conn.execute(text(
+            "INSERT INTO report_files (order_id, lab_member_id, object_key, size_bytes, sha256, data_key_encrypted, "
+            "hmac_key_fp, enc_key_fp, uploaded_by_actor_type, uploaded_by) VALUES (:o, :l, :k, 10, :h, 'x', 'kf', "
+            "'kf', 'API_KEY', 'x') RETURNING id"),
+            {"o": order_id, "l": lab_id, "k": f"report-files/{_uuid.uuid4()}", "h": "0" * 64})).scalar_one()
+        report_id = (await owner_conn.execute(text(
+            "INSERT INTO order_reports (order_id, send_id, lab_member_id, version, file_id, kind, created_by_actor_type, "
+            "created_by, door) VALUES (:o, :s, :l, :v, :f, 'ORIGINAL', 'API_KEY', 'x', 'API') RETURNING id"),
+            {"o": order_id, "s": send_id, "l": lab_id, "v": versions[digest], "f": file_id})).scalar_one()
+        publications.append((order_id, report_id, published_at))
+    async with SessionLocal() as s:
+        for order_id, report_id, published_at in publications:
+            assert await usage.record_abha_publication(s, lab_id=lab_id, order_id=order_id, root_report_id=report_id,
+                                                       published_at=published_at)
+        await s.commit()
