@@ -1,0 +1,225 @@
+"""The operator's ABDM API (P6-33): readiness inputs, the bridge check and URL, dropped/failed callbacks, failed and
+NO_ANSWER requests (re-sent as a NEW row), and the lists of reports stopped after linking. ``OperatorCaller``
+(X-Actor-Id) on every route; literal routes before ``/{id}``; lists carry ids, operation names, error codes and HFR ids
+ONLY — never a name, phone, ABHA value, OTP, token or body. Not in the public API schema."""
+
+from __future__ import annotations
+
+import uuid
+from datetime import date, datetime, timezone
+from typing import Annotated, Literal
+
+from fastapi import APIRouter, Query
+from pydantic import BaseModel, ConfigDict, StringConstraints
+from sqlalchemy import func, select, text
+
+from app.abdm import backoff, readiness
+from app.abdm.models import (
+    AbdmCallback,
+    AbdmCallbackStatus,
+    AbdmRequest,
+    AbdmRequestStatus,
+    LabAbdmProfile,
+)
+from app.audit.service import AuditService
+from app.auth.deps import OperatorCaller
+from app.config import get_settings
+from app.db import DbSession
+from app.errors import ApiError
+from app.idempotency import IdempotencyDep
+from app.members.models import Member, MemberKind
+
+router = APIRouter(prefix="/api/v1/admin/abdm", include_in_schema=False)
+
+
+def _audit(caller) -> dict:
+    return {"actor_key_id": caller.key_id, "actor_type": caller.actor_type, "actor_user_id": caller.actor_user_id,
+            "member_id": None}
+
+
+class LabProfileIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    hip_name: Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9 ]{1,15}$")] | None = None
+    dpa_signed_on: date | None = None
+    dpa_reference: Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9._/-]{1,64}$")] | None = None
+
+
+@router.get("/status")
+async def status(caller: OperatorCaller, db: DbSession):
+    s = get_settings()
+    db_now = (await db.execute(text("SELECT now()"))).scalar_one()
+    gap = (datetime.now(timezone.utc) - db_now).total_seconds()
+    requests = {st.value: 0 for st in AbdmRequestStatus}
+    for st, n in (await db.execute(select(AbdmRequest.status, func.count()).group_by(AbdmRequest.status))).all():
+        requests[st.value] = n
+    dropped = {reason.value: n for reason, n in (await db.execute(
+        select(AbdmCallback.drop_reason, func.count()).where(
+            AbdmCallback.status == AbdmCallbackStatus.DROPPED,
+            AbdmCallback.received_at > func.now() - text("interval '24 hours'"))
+        .group_by(AbdmCallback.drop_reason))).all()}
+    waiting = (await db.execute(text(
+        "SELECT count(*) FROM order_reports r WHERE r.kind = 'ORIGINAL' AND r.withdrawn_at IS NULL "
+        "AND NOT EXISTS (SELECT 1 FROM abha_publications p WHERE p.root_report_id = r.id) "
+        "AND (SELECT g.decision::text FROM abha_agreements g WHERE g.order_id = r.order_id ORDER BY g.seq DESC "
+        "LIMIT 1) = 'AGREED'"))).scalar_one()
+    return {"enabled": s.ABDM_ENABLED, "environment": s.ABDM_ENVIRONMENT, "hosts": await backoff.host_status(db),
+            "host_db_clock_gap_seconds": round(float(gap), 3), "requests": requests, "dropped_last_24h": dropped,
+            "waiting_publications": waiting, "callback_token_verify": s.ABDM_CALLBACK_TOKEN_VERIFY}
+
+
+@router.get("/labs")
+async def labs(caller: OperatorCaller, db: DbSession):
+    items = []
+    for lab in (await db.execute(select(Member).where(Member.kind == MemberKind.LAB).order_by(Member.id))).scalars():
+        r = await readiness.lab_readiness(db, lab)
+        p = await db.get(LabAbdmProfile, lab.id)
+        items.append({"member_id": lab.id, "facility_id": lab.hfr_id, "ready": r.ready, "missing": r.missing,
+                      "hip_name_set": bool(p and p.hip_name), "bridge_is_hip": bool(p and p.bridge_is_hip),
+                      "bridge_checked_at": p.bridge_checked_at if p else None,
+                      "dpa_recorded": bool(p and p.dpa_signed_on and p.dpa_reference)})
+    return {"items": items, "total": len(items)}
+
+
+@router.put("/labs/{member_id}")
+async def set_lab_profile(member_id: uuid.UUID, body: LabProfileIn, caller: OperatorCaller, db: DbSession):
+    """The readiness INPUTS (P6-29), each audited by field NAME only; a lab that became ready has its waiting reports
+    re-queued (P6-30)."""
+    from sqlalchemy.dialects.postgresql import insert
+    from sqlalchemy.exc import IntegrityError
+
+    from app.orders.service import refuse_identifiers_in_text
+    lab = await db.get(Member, member_id)
+    if lab is None or lab.kind != MemberKind.LAB:
+        raise ApiError(404, "LAB_NOT_FOUND", "No such lab", None)
+    refuse_identifiers_in_text(body.dpa_reference, "dpa_reference")
+    fields = [name for name in ("hip_name", "dpa_signed_on", "dpa_reference") if name in body.model_fields_set]
+    if not fields:
+        raise ApiError(422, "NOTHING_TO_CHANGE", "Send hip_name and/or the DPA (dpa_signed_on + dpa_reference)", None)
+    if ("dpa_signed_on" in fields) != ("dpa_reference" in fields):
+        raise ApiError(422, "DPA_INCOMPLETE", "A data-processing agreement is its signing date AND its reference",
+                       "dpa_reference")
+    values = {name: getattr(body, name) for name in fields}
+    try:
+        async with db.begin_nested():
+            await db.execute(insert(LabAbdmProfile).values(lab_member_id=member_id, **values).on_conflict_do_update(
+                index_elements=["lab_member_id"], set_={**values, "updated_at": func.now()}))
+    except IntegrityError as exc:
+        if "uq_lab_abdm_profiles_hip_name" in str(exc.orig):
+            raise ApiError(409, "HIP_NAME_TAKEN", "Another lab uses this patient-facing name", "hip_name") from None
+        raise
+    await AuditService(db).record(**_audit(caller), action="abdm.lab_profile_updated", subject_type="member",
+                                  subject_id=str(member_id), detail={"member_id": member_id, "fields": fields})
+    from app.abdm import publish
+    await publish.requeue_waiting(db, lab_id=member_id)
+    db.expire_all()
+    r = await readiness.lab_readiness(db, await db.get(Member, member_id))
+    return {"member_id": member_id, "ready": r.ready, "missing": r.missing}
+
+
+@router.post("/bridge/check")
+async def bridge_check(caller: OperatorCaller, db: DbSession):
+    await db.commit()                       # nothing open while ABDM is called (DONT-DO #46)
+    hip, changed, became_ready = await readiness.run_bridge_check(db)
+    await AuditService(db).record(**_audit(caller), action="abdm.bridge_check_requested", subject_type="abdm",
+                                  subject_id="bridge", detail={"labs_as_hip": hip, "labs_changed": changed})
+    from app.abdm import publish
+    for lab_id in became_ready:
+        await publish.requeue_waiting(db, lab_id=lab_id)
+    return {"labs_as_hip": hip, "labs_changed": changed}
+
+
+@router.post("/bridge/url", status_code=201)
+async def bridge_url(caller: OperatorCaller, db: DbSession):
+    """Queues ``PATCH bridge/url`` with ABDM_CALLBACK_PUBLIC_BASE_URL (re-register after a tunnel restart)."""
+    from app.abdm.ledger import queue_call
+    from app.abdm.operations import Op
+    base = get_settings().ABDM_CALLBACK_PUBLIC_BASE_URL
+    if not base:
+        raise ApiError(409, "NO_CALLBACK_URL", "Set ABDM_CALLBACK_PUBLIC_BASE_URL first", None)
+    row = await queue_call(db, Op.BRIDGE_URL, {"url": base}, facility_id=None)
+    await AuditService(db).record(**_audit(caller), action="abdm.bridge_url_requested", subject_type="abdm",
+                                  subject_id="bridge", detail={"request_id": row.id})
+    return {"request_id": row.id}
+
+
+@router.get("/callbacks")
+async def callbacks(caller: OperatorCaller, db: DbSession,
+                    status: Annotated[Literal["DROPPED", "FAILED"], Query()] = "DROPPED",
+                    since: Annotated[datetime | None, Query()] = None):
+    q = select(AbdmCallback).where(AbdmCallback.status == AbdmCallbackStatus(status))
+    if since is not None:
+        q = q.where(AbdmCallback.received_at >= since)
+    rows = (await db.execute(q.order_by(AbdmCallback.received_at.desc()).limit(500))).scalars().all()
+    items = [{"id": c.id, "kind": c.kind.value, "status": c.status.value,
+              "drop_reason": c.drop_reason.value if c.drop_reason else None, "facility_header": c.facility_header,
+              "received_at": c.received_at, "request_id": c.request_id, "response_request_id": c.response_request_id,
+              "attempts": c.attempts, "last_error": c.last_error} for c in rows]
+    return {"items": items, "total": len(items)}
+
+
+@router.get("/requests")
+async def requests(caller: OperatorCaller, db: DbSession,
+                   status: Annotated[Literal["FAILED", "NO_ANSWER", "DROPPED_BY_GATE"], Query()] = "FAILED"):
+    rows = (await db.execute(select(AbdmRequest).where(AbdmRequest.status == AbdmRequestStatus(status))
+                             .order_by(AbdmRequest.seq.desc()).limit(500))).scalars().all()
+    items = [{"id": r.id, "op": r.op.value, "status": r.status.value, "facility_id": r.facility_id,
+              "order_id": r.order_id, "attempts": r.attempts, "http_status": r.http_status, "error_code": r.error_code,
+              "error_action": r.error_action, "last_error": r.last_error, "created_at": r.created_at,
+              "sent_at": r.sent_at, "retry_of_request_id": r.retry_of_request_id} for r in rows]
+    return {"items": items, "total": len(items)}
+
+
+@router.get("/linked-then-withdrawn")
+async def linked_then_withdrawn(caller: OperatorCaller, db: DbSession):
+    """P6-26: linked care contexts whose report was withdrawn — WRONG_PATIENT first (its display stays in the wrong
+    person's ABHA app)."""
+    rows = (await db.execute(text(
+        "SELECT e.care_context_id, c.order_id, c.lab_member_id, e.root_report_id, e.recorded_at, "
+        "(SELECT r.withdrawal_reason::text FROM order_reports r WHERE r.id = e.root_report_id) AS reason "
+        "FROM abdm_care_context_events e JOIN abdm_care_contexts c ON c.id = e.care_context_id "
+        "WHERE e.kind = 'SERVING_STOPPED_WITHDRAWN' "
+        "ORDER BY (SELECT r.withdrawal_reason::text FROM order_reports r WHERE r.id = e.root_report_id) "
+        "= 'WRONG_PATIENT' DESC, e.recorded_at DESC LIMIT 500"))).mappings().all()
+    items = [{"care_context_id": r["care_context_id"], "order_id": r["order_id"], "lab_id": r["lab_member_id"],
+              "root_report_id": r["root_report_id"], "withdrawal_reason": r["reason"], "at": r["recorded_at"]}
+             for r in rows]
+    return {"items": items, "total": len(items)}
+
+
+@router.get("/declined-after-link")
+async def declined_after_link(caller: OperatorCaller, db: DbSession):
+    rows = (await db.execute(text(
+        "SELECT e.care_context_id, c.order_id, c.lab_member_id, e.recorded_at FROM abdm_care_context_events e "
+        "JOIN abdm_care_contexts c ON c.id = e.care_context_id WHERE e.kind = 'SERVING_STOPPED_DECLINED' "
+        "ORDER BY e.recorded_at DESC LIMIT 500"))).mappings().all()
+    items = [{"care_context_id": r["care_context_id"], "order_id": r["order_id"], "lab_id": r["lab_member_id"],
+              "at": r["recorded_at"]} for r in rows]
+    return {"items": items, "total": len(items)}
+
+
+@router.post("/requests/{request_id}/retry", status_code=201)
+async def retry(request_id: uuid.UUID, caller: OperatorCaller, db: DbSession, idem: IdempotencyDep):
+    """A FAILED or NO_ANSWER request is re-sent as a NEW row (a new REQUEST-ID, ``retry_of_request_id``)."""
+    from app.abdm.dispatcher import retry_as_new_row
+    from app.abdm.operations import NO_RETRY
+    if idem.key is None:
+        raise ApiError(422, "IDEMPOTENCY_KEY_REQUIRED", "Retrying a request needs an Idempotency-Key",
+                       "Idempotency-Key")
+    if (replay := await idem.begin(caller, {"request_id": str(request_id)})) is not None:
+        return replay
+    old = (await db.execute(select(AbdmRequest).where(AbdmRequest.id == request_id).with_for_update())
+           ).scalar_one_or_none()
+    if old is None:
+        raise ApiError(404, "REQUEST_NOT_FOUND", "No such ABDM request", None)
+    if old.status not in (AbdmRequestStatus.FAILED, AbdmRequestStatus.NO_ANSWER) or old.op in NO_RETRY:
+        raise ApiError(409, "NOT_RETRYABLE", "Only a FAILED or NO_ANSWER request can be re-sent (never an OTP call)",
+                       None)
+    new = await retry_as_new_row(db, old.id)
+    await AuditService(db).record(**_audit(caller), action="abdm.request_retried", subject_type="abdm_request",
+                                  subject_id=str(old.id), detail={"request_id": old.id, "new_request_id": new.id})
+    return await idem.finish(201, RetryOut(request_id=new.id, retry_of_request_id=old.id))
+
+
+class RetryOut(BaseModel):
+    request_id: uuid.UUID
+    retry_of_request_id: uuid.UUID

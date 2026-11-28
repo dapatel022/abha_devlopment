@@ -407,9 +407,13 @@ def main(argv: list[str] | None = None) -> int:
     obj.add_argument("file_id")
     from app.billing import cli as billing_cli
     billing_cli.add_parsers(sub)   # plan 07 (ledger ruling R7-4)
+    from app.abdm import cli as abdm_cli
+    abdm_cli.add_parsers(sub)      # plan 06
     args = parser.parse_args(argv)
     if args.command in billing_cli.COMMANDS:
         return billing_cli.handle(args, parser)
+    if args.command in abdm_cli.COMMANDS:
+        return abdm_cli.handle(args, parser)
 
     if args.command == "create-operator-key":
         name = args.name.strip()
