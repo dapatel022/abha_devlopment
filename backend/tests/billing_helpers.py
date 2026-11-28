@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import itertools
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 
 from sqlalchemy import text
 
@@ -146,6 +146,15 @@ async def published_reports(owner_conn, lab_id, rows: list[tuple[str, datetime]]
         publications.append((order_id, report_id, published_at))
     for order_id, _send_id in orders.values():        # review round 2 (security M-3): only with the patient's yes
         await agree_abha(owner_conn, order_id, "AGREED")
+    # review round 3 (security M-3): a publication lies between its order's creation and now — these orders stand for
+    # orders placed before the (back-dated) publications, so the owner dates them so (the guard lifted for this only)
+    earliest = min(published_at for _d, published_at in rows)
+    await owner_conn.execute(text("ALTER TABLE orders DISABLE TRIGGER USER"))
+    try:
+        await owner_conn.execute(text("UPDATE orders SET created_at = :t WHERE id = ANY(:ids)"),
+                                 {"t": earliest - timedelta(days=1), "ids": [o for o, _s in orders.values()]})
+    finally:
+        await owner_conn.execute(text("ALTER TABLE orders ENABLE TRIGGER USER"))
     async with SessionLocal() as s:
         for order_id, report_id, published_at in publications:
             assert await abha.record_publication(s, lab_id=lab_id, order_id=order_id, root_report_id=report_id,

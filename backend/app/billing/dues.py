@@ -20,16 +20,27 @@
 ★ Review round 2 (data M-3): the pass takes each LAB's billing lock in turn (the worker commits per lab), so a payment
   for one lab never waits while another is being reminded.
 ★ Review round 1 (spec M-2): the overdue / past-grace wording follows BILLING_NON_PAYMENT_SUSPENSION_ALLOWED — "listing
-  not affected" is promised only while suspension for non-payment is switched off. Review round 2 (spec M-7): the
-  network's support phone / email are named when set; otherwise no contact details are promised.
+  not affected" is promised only while suspension for non-payment is switched off. Review round 3 (spec M-7): every
+  billing text names the network's support phone / email when set, else "contact the network team" (never an API).
+★ Review round 3 (N-1): the ₹1 floor (BILLING_MIN_DUE_PAISE) is applied to the money each stage CHASES, never to the
+  lab's total (``chase``): PAST_GRACE (stage, text, NON_PAYMENT gate) only when the money past due date + grace is at
+  least the floor; OVERDUE only when the money past its due date is; otherwise DUE. A text never names an amount under
+  the floor ("a further ₹Y is overdue" is dropped when Y is under it). Paise left by round-rupee payments on an older
+  invoice never age once a newer invoice exists.
+★ Review round 3 (N-3 / data M-1): a TDS hold is settled by a certificate of ITS financial year and quarter (never by the
+  order the rows were recorded in); a cancelled hold holds nothing; the hold and its end show in the summaries and the
+  dues list (``Dues.tds_held_paise`` / ``tds_held_until`` / ``stage_note``).
+★ Review round 3 (data M-3): a lab whose reminders fail is skipped (savepoint), its id and the error's class logged and
+  counted (``FAILED``); every later lab is still reminded (DONT-DO #41).
 """
 
 from __future__ import annotations
 
 import enum
+import logging
 import uuid
 from dataclasses import dataclass
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 
 from sqlalchemy import BigInteger, exists, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -51,6 +62,9 @@ from app.billing.models import (
 from app.billing.money import day_label, format_inr, month_label
 from app.billing.plans import india_today, take_lab_billing_lock
 from app.config import get_settings
+from app.errors import describe_exception
+
+logger = logging.getLogger(__name__)
 
 
 class DuesStage(enum.StrEnum):
@@ -66,6 +80,11 @@ class Dues:
     stage: DuesStage
     oldest_unpaid_statement_id: uuid.UUID | None
     oldest_unpaid_due_on: date | None
+    #: Review round 3 (N-3): TDS awaiting its certificate (it does not age until ``tds_held_until``, the earliest end
+    #: among the holds still holding money) and a code explaining the stage: TDS_AWAITED, BELOW_MINIMUM or None.
+    tds_held_paise: int = 0
+    tds_held_until: date | None = None
+    stage_note: str | None = None
 
 
 async def _clock_today(db: AsyncSession) -> date:
@@ -126,29 +145,58 @@ def tds_held_until(financial_year: str, quarter: int) -> date:
         days=get_settings().BILLING_TDS_CERTIFICATE_GRACE_DAYS)
 
 
-async def tds_held(db: AsyncSession, lab_id: uuid.UUID, today: date) -> int:
-    """TDS recorded as awaiting its certificate and still inside its window, less the certificates (live TDS_DEDUCTED
-    payments) recorded at or after it — matched oldest first."""
-    awaited = list((await db.execute(select(TdsAwaited).where(TdsAwaited.lab_member_id == lab_id)
-                                     .order_by(TdsAwaited.recorded_at, TdsAwaited.id))).scalars())
-    if not awaited:
-        return 0
+@dataclass
+class TdsHold:
+    """One "TDS awaited" row as the operator sees it (review round 3): cancelled or not, what its quarter's certificates
+    settled, what it still holds today and until when."""
+    id: uuid.UUID
+    lab_id: uuid.UUID
+    amount_paise: int
+    financial_year: str
+    quarter: int
+    recorded_at: datetime
+    held_until: date
+    cancelled: bool
+    cancel_id: uuid.UUID | None
+    certified_paise: int = 0
+    held_paise: int = 0
+
+
+async def tds_holds(db: AsyncSession, lab_id: uuid.UUID, today: date) -> list[TdsHold]:
+    """Every hold of the lab, oldest first. Review round 3 (data M-1): a certificate (a LIVE ``TDS_DEDUCTED`` payment)
+    settles the holds of ITS financial year and quarter only — oldest hold first, whatever the order the rows were
+    recorded in; a cancelled hold holds nothing; a hold holds nothing after its window's last day (inclusive)."""
+    rows = list((await db.execute(select(TdsAwaited).where(TdsAwaited.lab_member_id == lab_id)
+                                  .order_by(TdsAwaited.recorded_at, TdsAwaited.id))).scalars())
+    cancels = {row.cancels_id: row.id for row in rows if row.cancels_id is not None}
+    holds = [TdsHold(row.id, row.lab_member_id, row.amount_paise, row.financial_year, row.quarter, row.recorded_at,
+                     tds_held_until(row.financial_year, row.quarter), row.id in cancels, cancels.get(row.id))
+             for row in rows if row.cancels_id is None]
+    if not holds:
+        return []
     reversal = aliased(Payment)
-    certificates = (await db.execute(select(Payment.recorded_at, Payment.amount_paise).where(
-        Payment.lab_member_id == lab_id, Payment.kind == PaymentKind.PAYMENT,
-        Payment.method == PaymentMethod.TDS_DEDUCTED, ~exists().where(reversal.reverses_payment_id == Payment.id))
-        .order_by(Payment.recorded_at))).all()
-    remaining = [row.amount_paise for row in awaited]
-    for recorded_at, amount in certificates:
-        for n, row in enumerate(awaited):
-            if amount <= 0:
-                break
-            if row.recorded_at <= recorded_at and remaining[n] > 0:
-                used = min(amount, remaining[n])
-                remaining[n] -= used
-                amount -= used
-    return sum(left for row, left in zip(awaited, remaining, strict=True)
-               if today <= tds_held_until(row.financial_year, row.quarter))
+    certified: dict[tuple[str, int], int] = {}
+    for fy, quarter, amount in (await db.execute(
+            select(Payment.tds_financial_year, Payment.tds_quarter, Payment.amount_paise).where(
+                Payment.lab_member_id == lab_id, Payment.kind == PaymentKind.PAYMENT,
+                Payment.method == PaymentMethod.TDS_DEDUCTED, Payment.tds_financial_year.is_not(None),
+                ~exists().where(reversal.reverses_payment_id == Payment.id)))).all():
+        certified[(fy, quarter)] = certified.get((fy, quarter), 0) + amount
+    for hold in holds:
+        if hold.cancelled:
+            continue
+        left = certified.get((hold.financial_year, hold.quarter), 0)
+        hold.certified_paise = min(left, hold.amount_paise)
+        certified[(hold.financial_year, hold.quarter)] = left - hold.certified_paise
+        if today <= hold.held_until:
+            hold.held_paise = hold.amount_paise - hold.certified_paise
+    return holds
+
+
+async def tds_held(db: AsyncSession, lab_id: uuid.UUID, today: date) -> tuple[int, date | None]:
+    """(TDS still held today, the earliest end among the holds still holding money)."""
+    holding = [h for h in await tds_holds(db, lab_id, today) if h.held_paise > 0]
+    return sum(h.held_paise for h in holding), min((h.held_until for h in holding), default=None)
 
 
 def ageing(unpaid: list[tuple[Statement, int]], held: int) -> list[tuple[Statement, int]]:
@@ -161,14 +209,34 @@ def ageing(unpaid: list[tuple[Statement, int]], held: int) -> list[tuple[Stateme
     return out
 
 
-def _stage(balance: int, due_on: date | None, today: date) -> DuesStage:
-    if balance <= 0 or due_on is None:
-        return DuesStage.CLEAR
-    if today > due_on + timedelta(days=get_settings().BILLING_GRACE_DAYS):
-        return DuesStage.PAST_GRACE
-    if today > due_on:
-        return DuesStage.OVERDUE
-    return DuesStage.DUE
+@dataclass(frozen=True)
+class Chase:
+    """Review round 3 (N-1): what a lab's dues stage chases — each stage needs its OWN money to reach the floor."""
+    stage: DuesStage                          # DUE, OVERDUE or PAST_GRACE (CLEAR is decided by the balance)
+    overdue: list                             # (invoice, ageing paise) past their due date, oldest first
+    past_grace: list                          # those also past due date + grace
+    overdue_paise: int
+    past_grace_paise: int
+    further_paise: int                        # overdue but not yet past grace
+    further_named: bool                       # "a further ₹Y is overdue" only when Y reaches the floor
+
+
+def chase(aged: list, today: date) -> Chase:
+    """PURE: the stage and the amounts the texts name, from what AGES on each invoice (``ageing``)."""
+    settings = get_settings()
+    minimum, grace = settings.BILLING_MIN_DUE_PAISE, timedelta(days=settings.BILLING_GRACE_DAYS)
+    overdue = [(i, left) for i, left in aged if left > 0 and today > i.due_on]
+    past_grace = [(i, left) for i, left in overdue if today > i.due_on + grace]
+    overdue_paise = sum(left for _i, left in overdue)
+    past_grace_paise = sum(left for _i, left in past_grace)
+    if past_grace_paise >= minimum:
+        stage = DuesStage.PAST_GRACE
+    elif overdue_paise >= minimum:
+        stage = DuesStage.OVERDUE
+    else:
+        stage = DuesStage.DUE
+    further = overdue_paise - past_grace_paise
+    return Chase(stage, overdue, past_grace, overdue_paise, past_grace_paise, further, further >= minimum)
 
 
 async def dues_for(db: AsyncSession, lab_id: uuid.UUID, *, today: date | None = None) -> Dues:
@@ -176,14 +244,19 @@ async def dues_for(db: AsyncSession, lab_id: uuid.UUID, *, today: date | None = 
     unpaid = await unpaid_by_invoice(db, lab_id)
     balance = await balance_of(db, lab_id)
     oldest = next((i for i, left in unpaid if left > 0), None) if balance > 0 else None
-    aged = ageing(unpaid, await tds_held(db, lab_id, today))
+    held, held_until = await tds_held(db, lab_id, today)
+    note = None
     if balance <= 0:
         stage = DuesStage.CLEAR
-    elif sum(left for _i, left in aged) < get_settings().BILLING_MIN_DUE_PAISE:
-        stage = DuesStage.DUE                               # L-3: never ages (nor TDS awaiting its certificate)
     else:
-        stage = _stage(balance, next(i for i, left in aged if left > 0).due_on, today)
-    return Dues(balance, stage, oldest.id if oldest else None, oldest.due_on if oldest else None)
+        found = chase(ageing(unpaid, held), today)
+        stage = found.stage
+        if held > 0:
+            note = "TDS_AWAITED"
+        elif stage == DuesStage.DUE and found.overdue_paise > 0:
+            note = "BELOW_MINIMUM"                    # under ₹1 past its due date: never chased (N-1, L-3)
+    return Dues(balance, stage, oldest.id if oldest else None, oldest.due_on if oldest else None, held, held_until,
+                note)
 
 
 async def labs_in_stage(db: AsyncSession, stage: DuesStage | None, *, today: date | None = None
@@ -252,30 +325,26 @@ async def remind_lab(db: AsyncSession, lab_id: uuid.UUID, *, today: date) -> dic
                 day_label(invoice.due_on), invoice_total=format_inr(invoice.total_paise), contact=contact)
             counts[await _queue(db, lab_id, MessageTemplate.BILLING_STATEMENT_ISSUED, text,
                                 [(invoice, ReminderKind.STATEMENT_ISSUED)])] += 1
-    aged = [(i, left) for i, left in ageing(unpaid, await tds_held(db, lab_id, today)) if left > 0]
-    if sum(left for _i, left in aged) < settings.BILLING_MIN_DUE_PAISE:
-        return counts                                       # L-3: a balance under ₹1 never ages
-    grace = timedelta(days=settings.BILLING_GRACE_DAYS)
-    overdue = [(i, left) for i, left in aged if today > i.due_on]
-    past_grace = [(i, left) for i, left in overdue if today > i.due_on + grace]
-    only_overdue = [(i, left) for i, left in overdue if today <= i.due_on + grace]
+    found = chase(ageing(unpaid, (await tds_held(db, lab_id, today))[0]), today)
+    if found.stage == DuesStage.DUE:
+        return counts                             # N-1: under ₹1 past its due date never ages, never texted
     possible = settings.BILLING_NON_PAYMENT_SUSPENSION_ALLOWED
-    marks = [(i, ReminderKind.PAST_GRACE) for i, _l in past_grace if (i.id, ReminderKind.PAST_GRACE) not in sent]
-    if marks:
-        also = sum(left for _i, left in only_overdue)
+    marks = [(i, ReminderKind.PAST_GRACE) for i, _l in found.past_grace
+             if (i.id, ReminderKind.PAST_GRACE) not in sent]
+    if found.stage == DuesStage.PAST_GRACE and marks:
         text = templates.billing_past_grace(
-            _network_name(), format_inr(sum(left for _i, left in past_grace)), month_label(past_grace[0][0].billing_month),
-            settings.BILLING_GRACE_DAYS, suspension_possible=possible, also_overdue=format_inr(also) if also else None,
-            contact=contact)
-        marks += [(i, ReminderKind.OVERDUE) for i, _l in overdue if (i.id, ReminderKind.OVERDUE) not in sent]
+            _network_name(), format_inr(found.past_grace_paise), month_label(found.past_grace[0][0].billing_month),
+            settings.BILLING_GRACE_DAYS, suspension_possible=possible,
+            also_overdue=format_inr(found.further_paise) if found.further_named else None, contact=contact)
+        marks += [(i, ReminderKind.OVERDUE) for i, _l in found.overdue if (i.id, ReminderKind.OVERDUE) not in sent]
         counts[await _queue(db, lab_id, MessageTemplate.BILLING_PAST_GRACE, text, marks)] += 1
-    elif any((i.id, ReminderKind.OVERDUE) not in sent for i, _l in overdue):
-        oldest = overdue[0][0]
-        text = templates.billing_overdue(_network_name(), format_inr(sum(left for _i, left in overdue)),
+    elif any((i.id, ReminderKind.OVERDUE) not in sent for i, _l in found.overdue):
+        oldest = found.overdue[0][0]
+        text = templates.billing_overdue(_network_name(), format_inr(found.overdue_paise),
                                          month_label(oldest.billing_month), day_label(oldest.due_on),
-                                         suspension_possible=possible)
+                                         suspension_possible=possible, contact=contact)
         counts[await _queue(db, lab_id, MessageTemplate.BILLING_OVERDUE, text,
-                            [(i, ReminderKind.OVERDUE) for i, _l in overdue
+                            [(i, ReminderKind.OVERDUE) for i, _l in found.overdue
                              if (i.id, ReminderKind.OVERDUE) not in sent])] += 1
     return counts
 
@@ -283,13 +352,20 @@ async def remind_lab(db: AsyncSession, lab_id: uuid.UUID, *, today: date) -> dic
 async def send_due_reminders(db: AsyncSession, *, today: date | None = None, commit_each_lab: bool = False
                              ) -> dict[str, int]:
     """Every lab with an invoice, one at a time (``remind_lab``). The worker commits after each lab, so each lab's lock
-    is held only while that lab is reminded (data M-3)."""
+    is held only while that lab is reminded (data M-3). A lab that fails is skipped and counted as FAILED (round 3)."""
     today = today or await _clock_today(db)
-    counts = {"QUEUED": 0, "NO_CONTACT": 0}
+    counts = {"QUEUED": 0, "NO_CONTACT": 0, "FAILED": 0}
     labs = (await db.execute(select(Statement.lab_member_id).where(Statement.kind != DocumentKind.STATEMENT)
                              .distinct().order_by(Statement.lab_member_id))).scalars().all()
     for lab_id in labs:
-        for outcome, n in (await remind_lab(db, lab_id, today=today)).items():
+        try:
+            async with db.begin_nested():                 # data M-3: one lab's failure undoes only that lab's texts
+                got = await remind_lab(db, lab_id, today=today)
+        except Exception as exc:                          # never stops the pass for the labs after it (DONT-DO #41)
+            logger.error("billing reminders: lab %s skipped: %s", lab_id, describe_exception(exc))
+            counts["FAILED"] += 1
+            got = {}
+        for outcome, n in got.items():
             counts[outcome] += n
         if commit_each_lab:
             await db.commit()

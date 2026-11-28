@@ -401,16 +401,16 @@ def critical_no_doctor_lab_reminder(app: str) -> str:
 # YYYY). Review round 1: an overdue / past-grace text names everything still unpaid (one text per lab, not per
 # invoice) and the month of the oldest unpaid invoice; "listing not affected" is promised only while suspension for
 # non-payment is switched off (``suspension_possible`` = BILLING_NON_PAYMENT_SUSPENSION_ALLOWED; spec M-2); no text
-# points at a dashboard that does not exist yet.
+# points at a dashboard or an API (review round 3, spec M-7).
 NETWORK_FALLBACK = "The order network"
 
 
 def _billing_contact(contact: str | None, *, details: bool) -> str:
-    """Review round 2 (spec M-7): name the network's support phone / email when set; otherwise promise nothing."""
-    if details:
-        return (f"For the details, contact the network on {contact} or read it through the network's lab API."
-                if contact else "For the details, read it through the network's lab API.")
-    return f" Please contact the network on {contact}." if contact else ""
+    """Review round 3 (spec M-7): name the network's support phone / email when set; otherwise "contact the network
+    team" — never an API (a lab without software has none). A price list with any price needs a support setting
+    (``prices.load_price_list``), so money texts normally carry it."""
+    who = f"contact the network on {contact}" if contact else "contact the network team"
+    return f"For the details, {who}." if details else f" For questions or to pay, please {who}."
 
 
 def billing_statement_issued(network: str | None, month: str, amount: str | None, due: str, *,
@@ -429,11 +429,14 @@ def billing_statement_issued(network: str | None, month: str, amount: str | None
     return head + due_line + _billing_contact(contact, details=True)
 
 
-def billing_overdue(network: str | None, amount: str, month: str, due: str, *, suspension_possible: bool) -> str:
-    """Review round 2 (L-2): ``amount`` is only what is on invoices past their due date."""
+def billing_overdue(network: str | None, amount: str, month: str, due: str, *, suspension_possible: bool,
+                    contact: str | None = None) -> str:
+    """Review round 2 (L-2): ``amount`` is only what is on invoices past their due date. Review round 3 (spec M-7): the
+    support contact (or "the network team")."""
     effect = ("Your orders and results are not affected." if suspension_possible
               else "Your orders, results and listing are not affected.")
-    return f"{network or NETWORK_FALLBACK}: {amount} is overdue (the oldest part, for {month}, was due on {due}). {effect}"
+    return (f"{network or NETWORK_FALLBACK}: {amount} is overdue (the oldest part, for {month}, was due on {due}). "
+            f"{effect}{_billing_contact(contact, details=False)}")
 
 
 def billing_past_grace(network: str | None, amount: str, month: str, days: int, *, suspension_possible: bool,

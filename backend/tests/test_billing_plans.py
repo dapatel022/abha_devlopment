@@ -76,6 +76,10 @@ async def test_per_order_fee_needs_the_environment_switch(owner_conn, monkeypatc
     assert (caught.value.status_code, caught.value.code) == (422, "PER_ORDER_FEE_NOT_ALLOWED")
     assert await _latest(owner_conn) == base
     monkeypatch.setattr(get_settings(), "BILLING_PER_ORDER_FEE_ALLOWED", True)
+    with pytest.raises(ApiError) as caught:                       # review round 3 (spec M-7): a price needs a contact
+        await _load(data)
+    assert (caught.value.status_code, caught.value.code) == (409, "SUPPORT_CONTACT_MISSING")
+    monkeypatch.setattr(get_settings(), "NETWORK_SUPPORT_EMAIL", "billing@example.org")
     assert await _load(data) == (base + 1, True)
 
 

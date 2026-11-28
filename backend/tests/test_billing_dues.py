@@ -216,33 +216,34 @@ async def test_non_payment_suspension_needs_past_grace_when_switched_on(client, 
 def test_the_reminder_texts():
     """Review round 1 (spec M-2, K-10): no dashboard promise; the month of the oldest part; "listing not affected" only
     while suspension for non-payment is switched off. Review round 2: the overdue texts name only what is overdue (L-2,
-    the caller's amounts); the support contact only when set (spec M-7); the net amount due (data M-4)."""
+    the caller's amounts); the support contact only when set (spec M-7); the net amount due (data M-4). Review round 3
+    (spec M-7): every text names the contact or "the network team" — never an API."""
     from app.messaging import templates
     issued = templates.billing_statement_issued("Order Network – TEST", "November 2026", "₹1,202.42", "13 Dec 2026",
                                                 contact="080 4000 1234")
     assert issued == ("Order Network – TEST: your statement for November 2026 is ready. Amount due ₹1,202.42 by "
-                      "13 Dec 2026. For the details, contact the network on 080 4000 1234 or read it through the "
-                      "network's lab API.")
+                      "13 Dec 2026. For the details, contact the network on 080 4000 1234.")
     net = templates.billing_statement_issued("N", "November 2026", "₹1,182.44", "13 Dec 2026",
                                              invoice_total="₹1,202.42")
     assert net == ("N: your statement for November 2026 is ready. Amount due ₹1,182.44 by 13 Dec 2026 (the invoice is "
-                   "₹1,202.42, less what was already credited or paid). For the details, read it through the network's "
-                   "lab API.")
+                   "₹1,202.42, less what was already credited or paid). For the details, contact the network team.")
     nothing = templates.billing_statement_issued("N", "November 2026", None, "13 Dec 2026", invoice_total="₹1,178.82")
     assert nothing.startswith("N: your statement for November 2026 is ready. Nothing is due: credits or payments "
                               "already cover its ₹1,178.82.")
     overdue = templates.billing_overdue(None, "₹1,202.42", "November 2026", "13 Dec 2026", suspension_possible=False)
     assert overdue == ("The order network: ₹1,202.42 is overdue (the oldest part, for November 2026, was due on "
-                       "13 Dec 2026). Your orders, results and listing are not affected.")
+                       "13 Dec 2026). Your orders, results and listing are not affected. For questions or to pay, please contact "
+                       "the network team.")
     grace = templates.billing_past_grace("N", "₹1.00", "November 2026", 30, suspension_possible=False)
     assert grace == ("N: ₹1.00 is unpaid and more than 30 days overdue (the oldest part is for November 2026). Your "
-                     "orders, results and listing are not affected.")
+                     "orders, results and listing are not affected. For questions or to pay, please contact the network "
+                     "team.")
     grace_on = templates.billing_past_grace("N", "₹1.00", "November 2026", 30, suspension_possible=True,
                                             also_overdue="₹2.00", contact="billing@example.org")
     assert grace_on == ("N: ₹1.00 is unpaid and more than 30 days overdue (the oldest part is for November 2026), and a "
                         "further ₹2.00 is overdue. The network may stop new orders to your lab until it is paid; orders "
-                        "already sent to you and your results are not affected. Please contact the network on "
-                        "billing@example.org.")
+                        "already sent to you and your results are not affected. For questions or to pay, please contact "
+                        "the network on billing@example.org.")
 
 
 @pytest.mark.parametrize("stage", ["DUE", "NOPE"])

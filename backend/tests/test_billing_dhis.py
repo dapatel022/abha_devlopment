@@ -18,6 +18,14 @@ from tests.catalogue_helpers import OP
 MONTH = date(2026, 7, 1)          # inside the scheme window of Corrigendum 7, at the Category 1 rate (review round 2)
 
 
+@pytest.fixture(autouse=True)
+def _v3_compliant_from_july(monkeypatch):
+    """Review round 3 (spec M-3): July 2026 pays the Category 1 rate only for a network v3 compliant from July — these
+    tests are about the counting rules, so the network is compliant from MONTH (the not-compliant months: round 3)."""
+    from app.config import get_settings
+    monkeypatch.setattr(get_settings(), "DHIS_NETWORK_V3_COMPLIANT_FROM", "2026-07")
+
+
 def _digest(tag: str) -> str:
     return hashlib.sha256(f"dhis-test-{tag}".encode()).hexdigest()
 

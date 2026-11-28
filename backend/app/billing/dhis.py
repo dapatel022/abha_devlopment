@@ -17,9 +17,13 @@
   (one ABHA counted once a day and 5 times a month for the network, earliest first); each counted publication belongs
   to the lab that made it, and each eligible lab's first 100 are deducted from what the network counted for it.
 ★ Review round 2 (spec M-6): Corrigendum 7 ¶6(xiv)(a) — transactions of April–June 2026 are paid at the Category 2 rate
-  (₹5 to the lab, ₹2.50 to the network) unless the network was ABDM v3 compliant then (DHIS_NETWORK_ABDM_V3_COMPLIANT,
-  an owner-side fact); ¶5 — claims reach back at most DHIS_CLAIM_WINDOW_MONTHS months: an older month is marked
-  ``past_claim_window`` (relative to the current India month by the database clock).
+  (₹5 to the lab, ₹2.50 to the network) while the network is not ABDM v3 compliant; ¶5 — claims reach back at most
+  DHIS_CLAIM_WINDOW_MONTHS months: an older month is marked ``past_claim_window`` (relative to the current India month
+  by the database clock).
+★ Review round 3 (spec M-3): v3 compliance is a MONTH, not a yes/no (DHIS_NETWORK_V3_COMPLIANT_FROM, the first month at
+  Category 1 — the month after compliance was completed, as the notice's illustration 8 says). Before it: Category 2 up
+  to DHIS_CATEGORY2_UNTIL, and from July 2026 NOTHING (the table's "July 2026 onwards | Not compliant | No incentives to
+  DSC and Facility") — shown as ₹0 with the note NETWORK_NOT_V3_COMPLIANT (``rate_category`` NONE).
 ★ NOT KNOWABLE HERE: whether an ABHA is KYC-verified (only KYC-linked records qualify since Corrigendum 6) — plan 06.
   Until then the report counts every publication; NHA's own count decides what is paid.
 ★ ABHA DIGESTS NEVER LEAVE THIS FUNCTION: they are read to apply the per-ABHA limits and dropped; the output is counts per
@@ -104,12 +108,22 @@ def _scheme_note(month: date) -> str | None:
     return None
 
 
+#: Review round 3 (spec M-3): a month after DHIS_CATEGORY2_UNTIL before the network was v3 compliant pays nothing.
+NOT_COMPLIANT = "NETWORK_NOT_V3_COMPLIANT"
+
+
 def rates(month: date) -> tuple[str, int, int]:
-    """(category, lab rate, network rate) for ``month`` — Category 2 for April–June 2026 unless v3 compliant."""
+    """(category, lab rate, network rate) for ``month`` (review round 3, spec M-3; Corrigendum 7's table): from the
+    month DHIS_NETWORK_V3_COMPLIANT_FROM on, Category 1; before it, Category 2 up to DHIS_CATEGORY2_UNTIL and nothing
+    after it (category NONE)."""
+    from app.billing.money import parse_month
     settings = get_settings()
-    if month <= settings.DHIS_CATEGORY2_UNTIL and not settings.DHIS_NETWORK_ABDM_V3_COMPLIANT:
+    compliant_from = settings.DHIS_NETWORK_V3_COMPLIANT_FROM
+    if compliant_from is not None and month >= parse_month(compliant_from):
+        return "CATEGORY_1", settings.DHIS_LAB_RATE_PAISE, settings.DHIS_NETWORK_RATE_PAISE
+    if month <= settings.DHIS_CATEGORY2_UNTIL:
         return "CATEGORY_2", settings.DHIS_CATEGORY2_LAB_RATE_PAISE, settings.DHIS_CATEGORY2_NETWORK_RATE_PAISE
-    return "CATEGORY_1", settings.DHIS_LAB_RATE_PAISE, settings.DHIS_NETWORK_RATE_PAISE
+    return "NONE", 0, 0
 
 
 async def dhis_report(db: AsyncSession, month: date) -> DhisReport:
@@ -119,6 +133,8 @@ async def dhis_report(db: AsyncSession, month: date) -> DhisReport:
     note = _scheme_note(month)
     active = note is None
     category, lab_rate, network_rate = rates(month)
+    if active and category == "NONE":
+        note = NOT_COMPLIANT                  # amounts are ₹0 with this reason (still within the scheme period)
     now = await current_month(db)
     past_window = (now.year - month.year) * 12 + now.month - month.month > settings.DHIS_CLAIM_WINDOW_MONTHS
     rows = (await db.execute(

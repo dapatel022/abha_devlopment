@@ -274,12 +274,17 @@ class Settings(BaseSettings):
     DHIS_SCHEME_FROM: date = date(2026, 4, 1)
     DHIS_SCHEME_UNTIL: date = date(2026, 9, 30)
     #: Review round 2 (spec M-6): Corrigendum 7 ¶6(xiv)(a) — April–June 2026 pay the Category 2 rate (₹5 to the lab, ₹2.50
-    #: to the network) unless the network was ABDM v3 compliant then (an owner-side fact); ¶5 — claims reach back at
-    #: most this many months (older months are marked "past the claim window").
+    #: to the network) while the network is not ABDM v3 compliant; ¶5 — claims reach back at most this many months
+    #: (older months are marked "past the claim window").
     DHIS_CATEGORY2_UNTIL: date = date(2026, 6, 30)
     DHIS_CATEGORY2_LAB_RATE_PAISE: int = 500
     DHIS_CATEGORY2_NETWORK_RATE_PAISE: int = 250
-    DHIS_NETWORK_ABDM_V3_COMPLIANT: bool = False
+    #: Review round 3 (spec M-3) — replaces the yes/no DHIS_NETWORK_ABDM_V3_COMPLIANT: the FIRST month (YYYY-MM) at the
+    #: full Category 1 rate, i.e. the month after the network completed ABDM v3 compliance (Corrigendum 7's table and
+    #: illustration 8: compliant on 25 April → April still Category 2, May Category 1). Empty = not compliant: months
+    #: up to DHIS_CATEGORY2_UNTIL pay Category 2, later months pay NOTHING ("no incentives to DSC and Facility till the
+    #: DSC gets compliant"). An owner-side fact; the report is advisory (NHA's count pays).
+    DHIS_NETWORK_V3_COMPLIANT_FROM: str | None = None
     DHIS_CLAIM_WINDOW_MONTHS: int = 3
 
     DB_POOL_SIZE: int = 5
@@ -290,6 +295,15 @@ class Settings(BaseSettings):
     def __init__(self, **values: Any) -> None:
         _refuse_owner_values_in_env_file(values.get("_env_file", self.model_config.get("env_file")))
         super().__init__(**values)
+
+    @field_validator("DHIS_NETWORK_V3_COMPLIANT_FROM", mode="before")
+    @classmethod
+    def _compliance_month(cls, v: object) -> object:
+        if isinstance(v, str) and not v.strip():
+            return None
+        if v is not None and not (isinstance(v, str) and re.fullmatch(r"[0-9]{4}-(0[1-9]|1[0-2])", v.strip())):
+            raise ValueError("DHIS_NETWORK_V3_COMPLIANT_FROM is a month written YYYY-MM, or empty")
+        return v.strip() if isinstance(v, str) else v
 
     @field_validator("NETWORK_LEGAL_NAME", "NETWORK_GSTIN", "NETWORK_STATE", "NETWORK_ADDRESS", "NETWORK_SUPPORT_PHONE",
                      "NETWORK_SUPPORT_EMAIL", mode="before")

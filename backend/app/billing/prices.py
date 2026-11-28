@@ -65,9 +65,15 @@ def fee_not_allowed() -> ApiError:
 
 async def load_price_list(db: AsyncSession, data: PriceListIn, *, actor_type: str, actor: str
                           ) -> tuple[PriceList, bool]:
+    from app.billing.dues import support_contact
     await take_billing_lock(db)
     if data.per_order_fee_enabled and not get_settings().BILLING_PER_ORDER_FEE_ALLOWED:
         raise fee_not_allowed()
+    if any((data.standard_monthly_paise, data.api_monthly_paise, data.order_completed_paise, data.abha_report_paise,
+            data.api_order_paise)) and support_contact() is None:
+        # Review round 3 (spec M-7): a lab texted about money must have someone to ask — never "read the API".
+        raise ApiError(409, "SUPPORT_CONTACT_MISSING", "Set NETWORK_SUPPORT_PHONE or NETWORK_SUPPORT_EMAIL before "
+                       "loading a price list with any price above ₹0", "standard_monthly_paise")
     sha = content_sha256(data)
     latest = (await db.execute(select(PriceList).order_by(PriceList.version.desc()).limit(1))).scalar_one_or_none()
     if latest is not None and latest.content_sha256 == sha:
