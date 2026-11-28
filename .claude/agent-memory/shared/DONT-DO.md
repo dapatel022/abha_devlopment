@@ -799,3 +799,13 @@ of the generated SQL, before it shipped)
   start with ABDM on and presence-only checking outside local/test. Do the cheap header checks first, refuse a declared
   Content-Length over the cap unread, then read in chunks and stop at the cap; mark such a route so no app-wide
   dependency reads its body first (`__raw_body__`). Test with a raw ASGI request that counts the bytes handed over.
+
+## 99. A cache or a parser on the unauthenticated path that is not fail-closed (2026-11-29, plan 06 security review C-4 / C-5)
+- **What:** the callback-token verifier (#98) refetched the JWKS for every token with an unknown key id and did not
+  remember FAILED fetches — a stream of forged tokens turned our server into an amplifier against the key endpoint
+  (and a slow one stalled every callback) — and a `kid` that was a list or an object raised `TypeError` (a 500).
+- **Instead:** every input of an unauthenticated request goes through a fail-closed path, caches included: time EVERY
+  fetch attempt (success or failure), refetch at most once a minute and only for a STRING key id not yet cached, one
+  fetch in flight (a lock); type-check every header and claim before use; and wrap the whole check so any unexpected
+  exception is the refusal (BAD_TOKEN), logged as its class only. Test with 100 forged key ids against a working AND a
+  failing endpoint, and with numeric, list and object `kid`s, a missing `alg`, `alg: none` and a non-JSON header.

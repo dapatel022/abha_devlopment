@@ -60,6 +60,8 @@ class FakeState:
     callback_key: rsa.RSAPrivateKey = field(default_factory=_rsa_key)
     token_issuer: str = "https://fake-abdm.test/gateway"
     token_audience: str = "rhx-bridge-test"
+    jwks_fetches: int = 0
+    jwks_down: bool = False
     #: The fake HIU (tests/fake_abdm/hiu.py) — what it received and decrypted.
     hiu: Any = None
 

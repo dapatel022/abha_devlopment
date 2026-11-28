@@ -216,3 +216,71 @@ async def test_header_checks_run_before_the_body_is_read(fake_gateway, make_memb
         status, handed = await _asgi_post(fake_gateway.our_app, headers, [b'{"transactionId": "t"}'] * 3)
         assert status == 202 and handed == [], reason
         assert (await _last(owner_conn)).drop_reason == reason
+
+
+# --------------------------------------------------------------------------- review C-4 / C-5 (the verifier itself)
+def _raw_jwt(key, header: object, claims: dict) -> str:
+    head = _b64(json.dumps(header).encode()) if not isinstance(header, bytes) else _b64(header)
+    body = _b64(json.dumps(claims).encode())
+    sig = key.sign(f"{head}.{body}".encode(), padding.PKCS1v15(), hashes.SHA256())
+    return f"{head}.{body}.{_b64(sig)}"
+
+
+async def _jwks_mode(monkeypatch):
+    from app.abdm import tokens
+    from app.config import get_settings
+    monkeypatch.setattr(get_settings(), "ABDM_CALLBACK_TOKEN_PUBLIC_KEYS", [])
+    monkeypatch.setattr(get_settings(), "ABDM_CALLBACK_JWKS_URL", "http://fake-abdm.test/_test/jwks")
+    tokens.reset_cache()
+
+
+@pytest.mark.parametrize("down", [False, True])
+async def test_forged_kids_cause_at_most_one_key_fetch_a_minute(fake_gateway, monkeypatch, down):
+    import asyncio
+
+    from app.abdm.models import AbdmDropReason
+    from app.abdm.tokens import JwtVerifier
+    await _jwks_mode(monkeypatch)
+    fake_gateway.state.jwks_down = down
+    other = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    forged = [_jwt(other, _claims(fake_gateway), kid=f"kid-{uuid.uuid4().hex}") for _ in range(100)]
+    results = await asyncio.gather(*(JwtVerifier().verify(t) for t in forged[:50]))
+    results += [await JwtVerifier().verify(t) for t in forged[50:]]
+    assert set(results) == {AbdmDropReason.BAD_TOKEN}
+    assert fake_gateway.state.jwks_fetches == 1
+    # A minute later one more fetch is allowed — still only one for many forged tokens.
+    from app.abdm import tokens
+    tokens._jwks._fetched -= 61
+    await asyncio.gather(*(JwtVerifier().verify(t) for t in forged[:20]))
+    assert fake_gateway.state.jwks_fetches == 2
+    # A non-string kid never triggers a fetch.
+    tokens._jwks._fetched -= 61
+    await JwtVerifier().verify(_raw_jwt(other, {"alg": "RS256", "kid": 7}, _claims(fake_gateway)))
+    assert fake_gateway.state.jwks_fetches == 2
+
+
+@pytest.mark.parametrize("header", [{"alg": "RS256", "kid": 7}, {"alg": "RS256", "kid": ["a", "b"]},
+                                    {"alg": "RS256", "kid": {"x": 1}}, {"kid": "fake-1"}, {"alg": "none"},
+                                    {"alg": ["RS256"]}, b"not json at all", b"[1, 2]", "a string header"])
+async def test_malformed_headers_are_bad_token_never_an_error(fake_gateway, make_member_key, owner_conn,
+                                                              monkeypatch, header):
+    from app.abdm.models import AbdmDropReason
+    from app.abdm.tokens import JwtVerifier
+    token = _raw_jwt(fake_gateway.state.callback_key, header, _claims(fake_gateway))
+    assert await JwtVerifier().verify(token) == AbdmDropReason.BAD_TOKEN
+    await _jwks_mode(monkeypatch)
+    assert await JwtVerifier().verify(token) == AbdmDropReason.BAD_TOKEN
+    await _lab(make_member_key, owner_conn)
+    await _post(fake_gateway, "Bearer " + token)          # 202, never a 500
+    assert (await _last(owner_conn)).drop_reason == "BAD_TOKEN"
+
+
+@pytest.mark.parametrize("claims", [[1, 2], "x", {"iss": 5, "aud": {"a": 1}, "exp": "soon"}, {"exp": [1]}])
+async def test_malformed_claims_never_raise(fake_gateway, claims):
+    from app.abdm.models import AbdmDropReason
+    from app.abdm.tokens import JwtVerifier
+    head = _b64(json.dumps({"alg": "RS256", "kid": "fake-1"}).encode())
+    body = _b64(json.dumps(claims).encode())
+    sig = fake_gateway.state.callback_key.sign(f"{head}.{body}".encode(), padding.PKCS1v15(), hashes.SHA256())
+    got = await JwtVerifier().verify(f"{head}.{body}.{_b64(sig)}")
+    assert isinstance(got, AbdmDropReason)

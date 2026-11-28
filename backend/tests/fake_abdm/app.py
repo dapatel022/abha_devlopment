@@ -95,6 +95,9 @@ def make_fake(state: FakeState, *, our_app=None, our_base_url: str | None = None
 
     @app.get("/_test/jwks")
     async def jwks():
+        state.jwks_fetches += 1
+        if state.jwks_down:
+            return JSONResponse({"error": "down"}, 503)
         return state.jwks()
 
     @app.get("/_test/callback-key")

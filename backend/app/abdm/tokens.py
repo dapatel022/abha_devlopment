@@ -12,8 +12,10 @@ No JWT library is installed and none was added (the plan names no new runtime de
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
+import logging
 import time
 from typing import Protocol
 
@@ -24,6 +26,8 @@ from cryptography.hazmat.primitives.asymmetric import padding, rsa
 
 from app.abdm.models import AbdmDropReason
 from app.config import get_settings
+
+logger = logging.getLogger(__name__)
 
 ALLOWED_ALGS = frozenset({"RS256"})
 
@@ -59,27 +63,52 @@ def _jwk_key(jwk: dict) -> rsa.RSAPublicKey | None:
 
 
 class _Jwks:
-    def __init__(self) -> None:
-        self._keys: dict[str | None, rsa.RSAPublicKey] = {}
-        self._fetched = 0.0
+    """The JWKS cache (review C-4): EVERY fetch attempt — success or failure — is timed, at most one fetch runs at a
+    time (a lock), and a refresh happens only for a STRING key id not already cached, at most once a minute. A stream of
+    forged tokens with random key ids therefore costs at most one fetch per minute, even while the endpoint is down."""
 
-    async def keys(self, *, refresh: bool = False) -> dict[str | None, rsa.RSAPublicKey]:
+    MIN_REFETCH_SECONDS = 60
+
+    def __init__(self) -> None:
+        self._keys: dict[str, rsa.RSAPublicKey] = {}
+        self._fetched = 0.0          # the time of the last ATTEMPT (monotonic), successful or not
+        self._lock = asyncio.Lock()
+
+    def cached(self) -> dict[str, rsa.RSAPublicKey]:
+        return self._keys
+
+    async def keys(self, *, want_kid: str | None = None) -> dict[str, rsa.RSAPublicKey]:
         s = get_settings()
         if not s.ABDM_CALLBACK_JWKS_URL:
             return {}
-        age = time.monotonic() - self._fetched
-        if self._fetched and age < s.ABDM_CERT_CACHE_SECONDS and not (refresh and age > 60):
+        if not self._due(want_kid):
             return self._keys
-        from app.abdm.client import transport
-        try:
-            async with httpx.AsyncClient(transport=transport(), timeout=s.ABDM_HTTP_TIMEOUT_SECONDS,
-                                         follow_redirects=False) as http:
-                data = (await http.get(s.ABDM_CALLBACK_JWKS_URL)).json()
-            found = {jwk.get("kid"): key for jwk in data.get("keys", []) if (key := _jwk_key(jwk)) is not None}
-        except (httpx.HTTPError, ValueError, AttributeError):
-            return self._keys           # keep the last good set (fail closed when empty)
-        self._keys, self._fetched = found, time.monotonic()
-        return self._keys
+        async with self._lock:
+            if not self._due(want_kid):          # another request fetched while this one waited
+                return self._keys
+            self._fetched = time.monotonic()
+            from app.abdm.client import transport
+            try:
+                async with httpx.AsyncClient(transport=transport(), timeout=s.ABDM_HTTP_TIMEOUT_SECONDS,
+                                             follow_redirects=False) as http:
+                    response = await http.get(s.ABDM_CALLBACK_JWKS_URL)
+                data = response.json() if response.status_code == 200 else {}
+                found = {jwk["kid"]: key for jwk in (data.get("keys") or []) if isinstance(jwk, dict)
+                         and isinstance(jwk.get("kid"), str) and (key := _jwk_key(jwk)) is not None}
+            except Exception as exc:
+                logger.warning("abdm callback JWKS fetch failed (%s)", type(exc).__name__)
+                return self._keys       # keep the last good set; the attempt is still timed
+            if found:
+                self._keys = found
+            return self._keys
+
+    def _due(self, want_kid: str | None) -> bool:
+        if not self._fetched:
+            return True                                  # never tried yet
+        age = time.monotonic() - self._fetched
+        if age >= get_settings().ABDM_CERT_CACHE_SECONDS:
+            return True
+        return want_kid is not None and want_kid not in self._keys and age >= self.MIN_REFETCH_SECONDS
 
 
 _jwks = _Jwks()
@@ -97,6 +126,15 @@ class PresenceVerifier:
 
 class JwtVerifier:
     async def verify(self, token: str) -> AbdmDropReason | None:
+        """Review C-5: the header and claims are attacker-controlled. ANY unexpected exception is BAD_TOKEN, logged as
+        its class only (never the token)."""
+        try:
+            return await self._verify(token)
+        except Exception as exc:
+            logger.error("abdm callback token check failed unexpectedly (%s): BAD_TOKEN", type(exc).__name__)
+            return AbdmDropReason.BAD_TOKEN
+
+    async def _verify(self, token: str) -> AbdmDropReason | None:
         s = get_settings()
         if not token:
             return AbdmDropReason.NO_BEARER
@@ -109,14 +147,18 @@ class JwtVerifier:
             signature = _b64url(parts[2])
         except (ValueError, UnicodeDecodeError):
             return AbdmDropReason.BAD_TOKEN
-        if not isinstance(header, dict) or not isinstance(claims, dict) or header.get("alg") not in ALLOWED_ALGS:
+        if not isinstance(header, dict) or not isinstance(claims, dict):
+            return AbdmDropReason.BAD_TOKEN
+        alg, kid = header.get("alg"), header.get("kid")
+        if not isinstance(alg, str) or alg not in ALLOWED_ALGS or (kid is not None and not isinstance(kid, str)):
             return AbdmDropReason.BAD_TOKEN
         signed = f"{parts[0]}.{parts[1]}".encode("ascii")
-        kid = header.get("kid")
         static = [load_public_key(k) for k in s.ABDM_CALLBACK_TOKEN_PUBLIC_KEYS]
-        verified = self._signed_by(signed, signature, static + self._pick(await _jwks.keys(), kid))
-        if not verified and s.ABDM_CALLBACK_JWKS_URL:      # an unknown key: refresh the JWKS once (rate-limited)
-            verified = self._signed_by(signed, signature, self._pick(await _jwks.keys(refresh=True), kid))
+        jwks = await _jwks.keys()
+        verified = self._signed_by(signed, signature, static + self._pick(jwks, kid))
+        if not verified and s.ABDM_CALLBACK_JWKS_URL and kid is not None and kid not in jwks:
+            # An unknown STRING key id: one refresh, at most once a minute for everyone (review C-4).
+            verified = self._signed_by(signed, signature, self._pick(await _jwks.keys(want_kid=kid), kid))
         if not verified:
             return AbdmDropReason.BAD_TOKEN
         if claims.get("iss") != s.ABDM_CALLBACK_TOKEN_ISSUER:
@@ -128,14 +170,14 @@ class JwtVerifier:
         exp, nbf = claims.get("exp"), claims.get("nbf")
         if not isinstance(exp, (int, float)) or isinstance(exp, bool) or now > exp + leeway:
             return AbdmDropReason.TOKEN_EXPIRED
-        if nbf is not None and (not isinstance(nbf, (int, float)) or now + leeway < nbf):
+        if nbf is not None and (not isinstance(nbf, (int, float)) or isinstance(nbf, bool) or now + leeway < nbf):
             return AbdmDropReason.TOKEN_EXPIRED
         return None
 
     @staticmethod
-    def _pick(keys: dict, kid) -> list:
-        if kid is not None and kid in keys:
-            return [keys[kid]]
+    def _pick(keys: dict, kid: str | None) -> list:
+        if kid is not None:
+            return [keys[kid]] if kid in keys else []
         return list(keys.values())
 
     @staticmethod
