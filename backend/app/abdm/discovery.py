@@ -1,9 +1,10 @@
 """User-initiated discovery and OTP linking (P6-24, OD6-3; Task A11).
 
-★ STRICT matcher over this lab's orders that have a current report and whose latest answer the discovery policy
-  allows: (a) the order's VERIFIED ABHA address equals the request's, or (b) ALL of: the verified mobile's digest equals
-  the order's phone digest, the normalised full name, the gender and the year of birth equal the order's (an order with
-  only an age never matches by demographics). An ABHA number on both sides must be equal.
+★ STRICT matcher over this lab's orders that have a current report and pass THE shared gate (policy.order_gate,
+  review C-9/C-11): the discovery policy, the answer's channel, the adult-relative rule, the lab's readiness, and an M1
+  verification (OTP to the ABHA's own mobile) of EXACTLY the requested ABHA address. Demographics alone never match
+  (C-11 replaces P6-24's demographic branch: our product rule, stricter than ABDM's minimum). An ABHA number on both
+  sides must be equal.
 ★ NO ORACLE: "no such patient" and "matched but declined / not allowed" give the SAME no-match answer.
 ★ LATE IS WORSE THAN NONE: a DISCOVER processed (or an ON_DISCOVER about to be sent) after
   ABDM_DISCOVERY_BUDGET_SECONDS is dropped (LATE / DROPPED_BY_GATE).
@@ -16,7 +17,6 @@
 from __future__ import annotations
 
 import json
-import unicodedata
 import uuid
 from dataclasses import dataclass
 
@@ -46,7 +46,6 @@ from app.security import contacts, crypto
 #: such patient" and "matched but not allowed" (no oracle).
 NO_MATCH = {"code": "ABDM-1010", "message": "No matching records found"}
 LINK_REFUSED = {"code": "ABDM-1011", "message": "The link could not be completed"}      # UNCONFIRMED code (B3)
-GENDER = {"F": "FEMALE", "M": "MALE", "O": "OTHER", "FEMALE": "FEMALE", "MALE": "MALE", "OTHER": "OTHER"}
 
 
 @dataclass
@@ -74,30 +73,14 @@ class DiscoverRequest:
                    verified_mobile=ids.get("MOBILE") or None, abha_number=ids.get("ABHA_NUMBER") or None)
 
 
-def normalise_name(name: str) -> str:
-    return " ".join(unicodedata.normalize("NFKC", name).casefold().split())
-
-
-def _mobile_digests(mobile: str | None) -> list[str]:
-    if not mobile:
-        return []
-    digits = "".join(ch for ch in mobile if ch.isdigit())
-    if len(digits) == 10:
-        digits = "91" + digits
-    try:
-        return contacts.phone_digests(contacts.normalise_phone("+" + digits))
-    except Exception:
-        return []
-
-
 def _abha_digits(value: str) -> str:
     return "".join(ch for ch in value if ch.isdigit())
 
 
-async def _allowed(db: AsyncSession, order) -> bool:
+async def _allowed(db: AsyncSession, order, address: str) -> bool:
     """Review C-9: the SAME gate as publishing (policy.order_allowed): the decision, its channel and the adult-relative
     rule — for match, link init and link confirm alike."""
-    return await policy.order_allowed(db, order, gate="discovery")
+    return await policy.order_allowed(db, order, gate="discovery", address=address)
 
 
 async def match(db: AsyncSession, lab: Member, req: DiscoverRequest) -> list[AbdmCareContext]:
@@ -105,31 +88,20 @@ async def match(db: AsyncSession, lab: Member, req: DiscoverRequest) -> list[Abd
     from app.abdm.models import LabAbdmProfile
     from app.abdm.policy import care_context_display
     from app.abdm.publish import current_roots, opaque_reference
-    from app.abdm.verification import latest_verification
     from app.orders.models import Order
     if get_settings().ABDM_DISCOVERY_POLICY == "OFF" or not req.abha_address:
         return []
-    address_digests = set(crypto.lookup_digests(req.abha_address, purpose="abha_address"))
-    mobiles = set(_mobile_digests(req.verified_mobile))
-    name = normalise_name(req.name)
-    sex = GENDER.get(req.gender)
     number_digests = set(crypto.lookup_digests(_abha_digits(req.abha_number), purpose="abha")) \
         if req.abha_number else set()
     orders = (await db.execute(select(Order).where(Order.lab_member_id == lab.id).order_by(Order.created_at))
               ).scalars().all()
     matched = []
     for order in orders:
-        if not await current_roots(db, order.id, lab.id) or not await _allowed(db, order):
-            continue
         if number_digests and order.abha_digest and order.abha_digest not in number_digests:
             continue
-        verification = await latest_verification(db, order.id)
-        by_address = verification is not None and verification.abha_address_digest in address_digests
-        by_demographics = (bool(mobiles) and order.phone_digest in mobiles and bool(name)
-                           and normalise_name(order.patient_name) == name and sex == order.patient_sex.value
-                           and order.patient_birth_date is not None and req.year_of_birth is not None
-                           and order.patient_birth_date.year == req.year_of_birth)
-        if by_address or by_demographics:
+        # Review C-11: the ONE gate with the requested address — a match needs an M1 verification of EXACTLY this
+        # ABHA address on the order (demographics alone never bind an order to an ABHA).
+        if await current_roots(db, order.id, lab.id) and await _allowed(db, order, req.abha_address):
             matched.append(order)
     out = []
     profile = await db.get(LabAbdmProfile, lab.id)
@@ -237,7 +209,12 @@ async def on_link_init(db: AsyncSession, row: AbdmCallback, body: dict) -> None:
     ccs = await _requested(db, lab, body)
     orders = [await db.get(Order, c.order_id) for c in ccs]
     phones = {o.phone_digest for o in orders}
-    allowed = ccs and len(phones) == 1 and all([await _allowed(db, o) for o in orders])
+    from app.abdm.abha_ids import normalise_abha_address
+    try:
+        address = normalise_abha_address(str(body.get("abhaAddress") or ""))
+    except ValueError:
+        address = ""
+    allowed = bool(address) and ccs and len(phones) == 1 and all([await _allowed(db, o, address) for o in orders])
     answer: dict = {"transactionId": txn, **_reply(row)}
     if not allowed:
         answer["error"] = dict(NO_MATCH)
@@ -348,7 +325,7 @@ async def on_link_confirm(db: AsyncSession, row: AbdmCallback, body: dict) -> No
         await orders_service.lock_parties(db, order)
         order = await orders_service.lock_order(db, order.id)
         await db.refresh(cc)
-        if not await _allowed(db, order) or not await current_roots(db, order.id, lab.id):
+        if not await _allowed(db, order, address) or not await current_roots(db, order.id, lab.id):
             continue
         mine = crypto.lookup_digests(address, purpose="abha_address")
         if order.abha_address_digest and order.abha_address_digest not in mine:

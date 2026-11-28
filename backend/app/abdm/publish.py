@@ -81,19 +81,14 @@ async def valid_token(db: AsyncSession, lab_id: uuid.UUID, address_digests: list
 
 async def _gate_state(db: AsyncSession, order) -> tuple:
     """(decision row, allows_link, sms_allowed, lab ready, lab, profile, verification) for a LOCKED order."""
-    from app.abdm.readiness import lab_readiness
-    from app.abdm.verification import latest_verification
     from app.members.models import Member
-    from app.orders.service import adult_relative
     from app.results.abha import latest
     row = await latest(db, order.id)
     decision = row.decision if row else None
-    allowed = policy.order_allows(decision, row.channel if row else None, adult_relative=adult_relative(order),
-                                  gate="link")
+    g = await policy.order_gate(db, order, gate="link")      # the ONE gate (C-9, C-11): binding = M1 only
     lab = await db.get(Member, order.lab_member_id) if order.lab_member_id else None
-    ready = lab is not None and (await lab_readiness(db, lab)).ready
     profile = await db.get(LabAbdmProfile, lab.id) if lab is not None else None
-    return row, allowed, policy.sms_allowed(decision), ready, lab, profile, await latest_verification(db, order.id)
+    return row, g.agreed, policy.sms_allowed(decision), g.lab_ready, lab, profile, g.binding
 
 
 async def _locked(db: AsyncSession, order_id: uuid.UUID):
@@ -239,7 +234,10 @@ async def serving_stopped(db: AsyncSession, care_context_id: uuid.UUID) -> bool:
     """A "no" after linking stops serving and notifying (OD6-7) — the shared gate (policy.order_allowed, C-9)."""
     from app.orders.models import Order
     cc = await db.get(AbdmCareContext, care_context_id)
-    return not await policy.order_allowed(db, await db.get(Order, cc.order_id), gate="link")
+    address = crypto.decrypt(cc.abha_address_encrypted) if cc.abha_address_encrypted else None
+    if address is None:
+        return True
+    return not await policy.order_allowed(db, await db.get(Order, cc.order_id), gate="link", address=address)
 
 
 # ------------------------------------------------------------------------------------ the gate again, at sending

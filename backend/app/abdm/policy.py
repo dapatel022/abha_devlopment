@@ -49,13 +49,54 @@ def allows_link(decision, channel, *, adult_relative: bool) -> bool:
     return order_allows(decision, channel, adult_relative=adult_relative, gate="link")
 
 
-async def order_allowed(db, order, *, gate: str) -> bool:
-    """``order_allows`` for an order's LATEST answer (the caller holds the order lock where it matters)."""
+class OrderGate:
+    """Review C-11: the ONE gate, two separate questions.
+    ``agreed`` — whose yes counts (order_allows: the policy, the answer's channel, the adult-relative rule);
+    ``binding`` — WHICH ABHA the record may go to: ALWAYS the latest M1 verification (an OTP sent to the ABHA's own
+    mobile) on this order, and when ``address`` is given, of exactly that address — a phone OTP (the order link or a
+    discovery code) NEVER binds an order to an ABHA; ``lab_ready`` — the lab's readiness (P6-29)."""
+    __slots__ = ("agreed", "binding", "lab_ready")
+
+    def __init__(self, agreed: bool, binding, lab_ready: bool) -> None:
+        self.agreed, self.binding, self.lab_ready = agreed, binding, lab_ready
+
+    @property
+    def ok(self) -> bool:
+        return self.agreed and self.binding is not None and self.lab_ready
+
+
+async def m1_binding(db, order_id):
+    """The latest M1 verification of the order (never a DISCOVERY_LINK row: a phone OTP proves no ABHA)."""
+    from sqlalchemy import select
+
+    from app.abdm.models import AbhaVerification, VerificationMethod
+    return (await db.execute(select(AbhaVerification).where(
+        AbhaVerification.order_id == order_id,
+        AbhaVerification.method.in_((VerificationMethod.M1_ABHA_NUMBER_OTP, VerificationMethod.M1_ABHA_ADDRESS_OTP)))
+        .order_by(AbhaVerification.seq.desc()).limit(1))).scalar_one_or_none()
+
+
+async def order_gate(db, order, *, gate: str, address: str | None = None) -> OrderGate:
+    """Used by publishing, the send-time gate, serving, and discovery match / link init / link confirm (C-9, C-11)."""
+    from app.abdm.readiness import lab_readiness
+    from app.members.models import Member
     from app.orders.service import adult_relative
     from app.results.abha import latest
+    from app.security import crypto
     row = await latest(db, order.id)
-    return order_allows(row.decision if row else None, row.channel if row else None,
-                        adult_relative=adult_relative(order), gate=gate)
+    agreed = order_allows(row.decision if row else None, row.channel if row else None,
+                          adult_relative=adult_relative(order), gate=gate)
+    binding = await m1_binding(db, order.id)
+    if binding is not None and address is not None and binding.abha_address_digest not in crypto.lookup_digests(
+            address, purpose="abha_address"):
+        binding = None
+    lab = await db.get(Member, order.lab_member_id) if order.lab_member_id else None
+    ready = lab is not None and (await lab_readiness(db, lab)).ready
+    return OrderGate(agreed, binding, ready)
+
+
+async def order_allowed(db, order, *, gate: str, address: str | None = None) -> bool:
+    return (await order_gate(db, order, gate=gate, address=address)).ok
 
 
 def sms_allowed(decision) -> bool:
