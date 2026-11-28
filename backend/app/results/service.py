@@ -59,6 +59,7 @@ from app.results.schemas import (
     CorrectedMark,
     CorrectionIn,
     CriticalAlertOut,
+    InterpreterOut,
     NotPerformedOut,
     PatientCorrectionOut,
     PatientReportOut,
@@ -347,7 +348,11 @@ async def _write(db: AsyncSession, caller: Any, order: Order, file: ReportFile, 
                          correction_note=getattr(data, "note", None) if corrects else None,
                          critical_ticked=data.critical and critical, critical=critical, completes_order=completes,
                          comment=data.comment, created_by_actor_type=caller.actor_type,
-                         created_by=actor_handle(caller), door=actor.door)
+                         created_by=actor_handle(caller), door=actor.door,
+                         interpreter_name=data.interpreter.name if data.interpreter else None,
+                         interpreter_registration=data.interpreter.registration_number if data.interpreter else None,
+                         interpreter_hpr_id=data.interpreter.hpr_id if data.interpreter else None,
+                         conclusion=data.conclusion)
     db.add(report)
     await db.flush()
     if corrects is not None:
@@ -514,6 +519,25 @@ async def _after_report(db: AsyncSession, caller: Any, order: Order, lab: Member
     await abha.queue_publish_if_agreed(db, order, [report.id])
 
 
+def _check_structured_inputs(data: ReportIn | CorrectionIn) -> None:
+    """Plan 06 (P6-28): the pathologist's name and registration and the conclusion are free text that reaches ABDM —
+    the same identifier guard as every other free text (phones, ABHA, Aadhaar; NB-019: not names)."""
+    orders.refuse_identifiers_in_text(data.conclusion, "conclusion")
+    if data.interpreter is not None:
+        orders.refuse_identifiers_in_text(data.interpreter.name, "interpreter.name")
+        orders.refuse_identifiers_in_text(data.interpreter.registration_number, "interpreter.registration_number")
+
+
+def _require_structured(lab: Any, data: ReportIn | CorrectionIn) -> None:
+    """OD6-8: with ``ABDM_STRUCTURED_REPORTS=REQUIRED`` a lab with an approved HFR id sends the pathologist and the
+    conclusion with every report and correction."""
+    from app.config import get_settings
+    if (get_settings().ABDM_STRUCTURED_REPORTS == "REQUIRED" and lab.hfr_id
+            and (data.interpreter is None or not data.conclusion)):
+        raise ApiError(422, "INTERPRETER_REQUIRED", "Send the signing pathologist (interpreter) and a short conclusion "
+                       "with this report: this lab's reports reach ABHA as structured records", "interpreter")
+
+
 async def add_report(db: AsyncSession, caller: Any, order_id: uuid.UUID, data: ReportIn
                      ) -> tuple[OrderReport, list[str]]:
     """Returns the report and the tests it REPEATED (ruling O-3: identical values of already-reported tests in a
@@ -521,7 +545,9 @@ async def add_report(db: AsyncSession, caller: Any, order_id: uuid.UUID, data: R
     Round 2: a test marked not performed may still be reported — the report clears the mark (ruling D-4), even in a
     COMPLETED order (which stays completed); a CLOSED_NOT_PERFORMED order is closed."""
     orders.refuse_identifiers_in_text(data.comment, "comment")
+    _check_structured_inputs(data)
     order, lab = await _locked_at_lab(db, caller, order_id)
+    _require_structured(lab, data)
     if order.status == OrderStatus.CLOSED_NOT_PERFORMED:
         raise _closed(order)
     if order.status not in REPORTABLE | {OrderStatus.COMPLETED}:
@@ -664,7 +690,9 @@ async def correct_report(db: AsyncSession, caller: Any, order_id: uuid.UUID, rep
     like a report's repeats and recorded, so a later correction of those tests marks it."""
     orders.refuse_identifiers_in_text(data.comment, "comment")
     orders.refuse_identifiers_in_text(data.note, "note")
+    _check_structured_inputs(data)
     order, lab = await _locked_at_lab(db, caller, order_id)
+    _require_structured(lab, data)
     if order.status not in (OrderStatus.REPORT_READY, OrderStatus.COMPLETED):
         raise ApiError(409, "ORDER_STATE_CONFLICT", "Only a reported order can have a corrected report", None)
     old = await _report_for_change(db, caller, order, report_id)
@@ -875,7 +903,11 @@ async def report_outs(db: AsyncSession, order_id: uuid.UUID, *, viewer_lab_id: u
             lab=LabRef(id=r.lab_member_id, name=names.get(r.lab_member_id, "")), created_at=r.created_at,
             values=[] if masked else values[r.id], repeated_tests=[c for _t, c, _m in repeats[r.id]],
             corrected_later=marks(r) if status(r) == "CURRENT" else [], withdrawn_at=r.withdrawn_at,
-            withdrawal_reason=r.withdrawal_reason, withdrawal_note=None if masked else r.withdrawal_note))
+            withdrawal_reason=r.withdrawal_reason, withdrawal_note=None if masked else r.withdrawal_note,
+            interpreter=None if masked or r.interpreter_name is None else InterpreterOut(
+                name=r.interpreter_name, registration_number=r.interpreter_registration,
+                hpr_id=r.interpreter_hpr_id),
+            conclusion=None if masked else r.conclusion))
     return out
 
 

@@ -65,6 +65,26 @@ class ValueIn(_In):
         return self
 
 
+class InterpreterIn(_In):
+    """Plan 06 (P6-28, OD6-8): the signing pathologist — needed for a structured ABDM record (DiagnosticReportLab
+    ``resultsInterpreter``). Shown to the clinic and the lab; never on the patient's own pages."""
+    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120), AfterValidator(_note)]
+    registration_number: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=40),
+                                   AfterValidator(_note)]
+    hpr_id: Annotated[str, StringConstraints(pattern=r"^[0-9]{14}$")] | None = None
+
+
+#: Plan 06 (P6-28): a short conclusion — it DOES reach the patient's ABHA app (an exception to E-1, OD6-8), never our
+#: own patient pages. Identifier-guarded like every free text.
+Conclusion = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=300), AfterValidator(_note)]
+
+
+class InterpreterOut(BaseModel):
+    name: str
+    registration_number: str
+    hpr_id: str | None = None
+
+
 class ReportIn(_In):
     #: From ``POST /lab/orders/{id}/report-files``.
     file_id: uuid.UUID
@@ -74,6 +94,8 @@ class ReportIn(_In):
     #: The lab's "critical" tick (design §4.2a).
     critical: bool = False
     comment: ReportComment | None = None
+    interpreter: InterpreterIn | None = None
+    conclusion: Conclusion | None = None
 
     @model_validator(mode="after")
     def _distinct(self) -> ReportIn:
@@ -92,6 +114,8 @@ class CorrectionIn(_In):
     comment: ReportComment | None = None
     reason: CorrectionReason
     note: Comment | None = None
+    interpreter: InterpreterIn | None = None
+    conclusion: Conclusion | None = None
 
 
 class WithdrawIn(_In):
@@ -185,6 +209,9 @@ class ReportOut(BaseModel):
     withdrawn_at: datetime | None = None
     withdrawal_reason: WithdrawalReason | None = None
     withdrawal_note: str | None = None
+    #: Plan 06 (P6-28): the signing pathologist and the conclusion (clinic and lab only; never the patient's pages).
+    interpreter: InterpreterOut | None = None
+    conclusion: str | None = None
 
 
 class ResultsOut(BaseModel):
