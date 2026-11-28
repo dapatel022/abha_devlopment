@@ -531,7 +531,7 @@ class Settings(BaseSettings):
         if not self.ABDM_CALLBACK_TOKEN_PUBLIC_KEYS and not self.ABDM_CALLBACK_JWKS_URL:
             raise ValueError("ABDM_CALLBACK_TOKEN_VERIFY=JWT needs ABDM_CALLBACK_TOKEN_PUBLIC_KEYS or "
                              "ABDM_CALLBACK_JWKS_URL")
-        from app.abdm.tokens import load_public_key
+        from app.security.rsa_keys import load_public_key
         for key in self.ABDM_CALLBACK_TOKEN_PUBLIC_KEYS:
             try:
                 load_public_key(key)

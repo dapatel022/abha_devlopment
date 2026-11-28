@@ -70,6 +70,20 @@ class Exchange:
 
 async def call(op: Op, body: dict | None, *, request_id: uuid.UUID, facility_id: str | None = None,
                link_token: str | None = None, x_token: str | None = None, t_token: str | None = None) -> Exchange:
+    """Task A12: ONE deadline (ABDM_HTTP_TIMEOUT_SECONDS) over the session and the request — httpx's own timeout is per
+    read, so a gateway that drips bytes could otherwise hold the ABDM loop indefinitely."""
+    import asyncio
+    try:
+        async with asyncio.timeout(float(get_settings().ABDM_HTTP_TIMEOUT_SECONDS)):
+            return await _call(op, body, request_id=request_id, facility_id=facility_id, link_token=link_token,
+                               x_token=x_token, t_token=t_token)
+    except TimeoutError:
+        logger.warning("abdm %s: no answer within the deadline", op.value)
+        return Exchange(0, None, timeout_error())
+
+
+async def _call(op: Op, body: dict | None, *, request_id: uuid.UUID, facility_id: str | None,
+                link_token: str | None, x_token: str | None, t_token: str | None) -> Exchange:
     spec = SPECS[op]
     s = get_settings()
     url = base_url(op) + spec.path

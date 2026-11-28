@@ -46,7 +46,8 @@ def _imports_billing(path: Path) -> list[str]:
 def test_list_and_order_paths_never_import_billing():
     """P7-8: nothing on the list, order, result, critical-alert, messaging or webhook paths imports billing — a billing
     fault can never fail them, and no plan can reach them (including imports inside functions)."""
-    files = [p for d in ("catalogue", "orders", "results", "messaging", "webhooks") for p in (APP / d).rglob("*.py")]
+    files = [p for d in ("catalogue", "orders", "results", "messaging", "webhooks", "abdm", "fhir")  # + plan 06 (K-6)
+             for p in (APP / d).rglob("*.py")]
     files.append(APP / "members" / "eligibility.py")
     assert len(files) > 30
     offenders = {str(p.relative_to(APP)): found for p in files if (found := _imports_billing(p))}

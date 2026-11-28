@@ -17,6 +17,9 @@ from tests.abdm_helpers import HFR_A, ledger, move_ledger_due
 TS = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z")
 
 
+pytestmark = pytest.mark.usefixtures("no_publish_gates")
+
+
 async def _queue(op="LINK_CARE_CONTEXT", body=None, **kw):
     from app.abdm.ledger import queue_call
     from app.abdm.operations import Op
@@ -307,3 +310,28 @@ async def test_enqueue_delay_uses_the_database_clock(owner_conn):
 def test_bodies_are_canonical_json():
     from app.abdm.ledger import canonical
     assert canonical({"b": 1, "a": "x"}) == json.dumps({"a": "x", "b": 1}, separators=(",", ":"))
+
+
+async def test_one_deadline_for_the_whole_call(fake_gateway, monkeypatch):
+    """Task A12 (found by the outage test): a gateway that accepts and then never answers (or drips) cannot hold the
+    ABDM loop longer than ABDM_HTTP_TIMEOUT_SECONDS — one deadline over session + request, like the webhook push
+    (DONT-DO: httpx's own timeout is per read)."""
+    import asyncio
+    import time
+    import uuid
+
+    import httpx
+
+    from app.abdm import client
+    from app.abdm.operations import Op
+    from app.config import get_settings
+
+    async def never(request):
+        await asyncio.sleep(30)
+        return httpx.Response(202)
+    monkeypatch.setattr(get_settings(), "ABDM_HTTP_TIMEOUT_SECONDS", 0.3)
+    client.set_transport_for_tests(httpx.MockTransport(never))
+    started = time.monotonic()
+    ex = await client.call(Op.BRIDGE_SERVICES, None, request_id=uuid.uuid4())
+    assert time.monotonic() - started < 2.0
+    assert ex.status == 0 and ex.error is not None
