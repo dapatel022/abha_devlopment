@@ -142,6 +142,12 @@ class Settings(BaseSettings):
     ABDM_REORDER_WAIT_SECONDS: int = 30
     ABDM_TRANSFER_DEADLINE_MINUTES: int = 20
     ABDM_TRANSFER_MAX_PAGE_BYTES: int = 4_000_000
+    #: Review round 1 (security minor, owner Q3): refuse a second record request inside the artefact's frequency window.
+    #: Default false until B5 confirms what ABDM's ``frequency`` means; the frequency is recorded either way.
+    ABDM_ENFORCE_CONSENT_FREQUENCY: bool = False
+    #: Review round 1 (P-18): a lab missing from ABDM's bridge list stops being SERVED only after this many hours of
+    #: confirmed absence (one missed check never cuts off a patient's linked records); visible to the operator.
+    ABDM_BRIDGE_REMOVAL_GRACE_HOURS: int = 72
     ABDM_LINK_TOKEN_TTL_DAYS: int = 180
     ABDM_CERT_CACHE_SECONDS: int = 3600
     ABHA_VERIFY_OTP_PER_ORDER_PER_DAY: int = 3

@@ -93,6 +93,10 @@ class AgreementChannel(enum.StrEnum):
     #: Plan 06 (P6-24): the patient linked the order from their own ABHA app (discovery + OTP), under
     #: ABDM_DISCOVERY_POLICY=STRICT_UNLESS_DECLINED.
     ABDM_PHR_LINK = "ABDM_PHR_LINK"
+    #: Review round 1 (P-3, migration 0062): a CLINIC sender (dashboard or key, an EHR acting for it) sent "agree"
+    #: together with a successful M1 code — the sender's answer (evidence: the verification, which names who acted),
+    #: never the ABHA holder's. It counts on a clinic order under the per-order rule; never on a family order.
+    CLINIC = "CLINIC"
 
 
 class PublishStatus(enum.StrEnum):

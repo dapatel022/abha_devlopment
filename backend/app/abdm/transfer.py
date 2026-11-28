@@ -1,21 +1,33 @@
-"""Requests for records and the encrypted transfer (P6-19, P6-20, P6-21, P6-27; Task A10).
+"""Requests for records and the encrypted transfer (P6-19, P6-20, P6-21, P6-27; Task A10; review round 1).
 
 ★ VALIDATED, NEVER TRIMMED (P6-19): an unknown artefact (after the reorder wait), one not GRANTED or expired, a date
-  range outside the artefact's, an expired HIU key, an artefact for another HIP, no ``DiagnosticReport`` — refused on
-  ``hip/on-request``; nothing is pushed.
-★ ONE fresh key pair + 32-byte nonce per transfer; each entry: Fidelius-encrypted canonical FHIR JSON + MD5 checksum of
-  the plaintext; pages of at most ABDM_TRANSFER_MAX_PAGE_BYTES of encrypted content; the push goes through the egress
-  checks (pinned address, no redirects, one deadline per page, the body never read); the whole job within
+  range outside the artefact's, an expired or unreadable HIU key, an artefact for another HIP or without a readable
+  patient, no ``DiagnosticReport`` — refused on ``hip/on-request``; nothing is pushed. The same transaction id again is
+  answered again with the first outcome (data M-7), never a second transfer.
+★ RE-CHECKED BEFORE EVERY PAGE (review round 1, P-9 — DONT-DO #37 at the push): at every pick-up (a lapsed lease
+  included) and immediately before EACH page, under the transfer's row lock: the artefact is GRANTED and not expired,
+  the deadline has not passed, the lab is still served, and the page's care context still passes the shared gate's
+  agreement and binding (``publish.serving_reason``). Any failure stops the transfer: no further push, a FAILED notify
+  that names the reason. A REVOKED / EXPIRED notice cancels the consent's queued and in-flight transfers in its own
+  transaction (``cancel_for_consent``).
+★ ONE ENTRY PER PAGE, A FRESH KEY PAIR AND NONCE PER PAGE (review round 1, P-11): no AES-GCM key and IV pair is ever
+  used twice (the HIU reads ``keyMaterial`` per page — whether every HIU accepts per-page key material is UNCONFIRMED,
+  Part B B5). Each entry: Fidelius-encrypted canonical FHIR JSON + MD5 checksum of the plaintext. The push goes through
+  the egress checks (pinned address, no redirects, one deadline per page, the body never read); the whole job within
   ABDM_TRANSFER_DEADLINE_MINUTES of receipt, else FAILED. ``dataPushUrl`` encrypted; only its host in rows and logs.
-★ Served only: care contexts in the artefact AND ours at that lab AND linked, whose order's latest answer still allows
-  serving (OD6-7), and only CURRENT reports (a withdrawn one never — or as entered-in-error, OD6-5).
+★ Served only: care contexts in the artefact AND ours at that lab AND LINKED AND bound to the artefact's patient (fail
+  closed: no readable patient → nothing), whose order still passes the gate (OD6-7), and only CURRENT reports older than
+  the quiet period (P-4). The PDFs are read with no database transaction open (data M-1).
 """
 
 from __future__ import annotations
 
 import asyncio
+import base64
+import json
 import logging
 import uuid
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from urllib.parse import urlsplit
 
@@ -48,12 +60,18 @@ LEASE_SECONDS = 120
 #: ABDM's own code for a date range outside the consent (research §2.4); the other refusal codes are ours (UNCONFIRMED
 #: which code ABDM expects for each — Part B, B5).
 OUTSIDE_RANGE = "ABDM-1063"
+#: The consent ``frequency`` units we read (UNCONFIRMED: B5) — seconds per unit.
+FREQUENCY_UNITS = {"HOUR": 3600, "DAY": 86_400, "WEEK": 604_800, "MONTH": 2_592_000, "YEAR": 31_536_000}
 
 
 class PushFailed(Exception):
     def __init__(self, code: str) -> None:
         super().__init__(code)
         self.code = code
+
+
+class LeaseLost(Exception):
+    """A fenced update matched no row: another worker owns the transfer, or a revocation finished it."""
 
 
 # ------------------------------------------------------------------------------------------------ the request
@@ -67,6 +85,37 @@ async def _on_request(db: AsyncSession, row: AbdmCallback, facility_id: str, txn
     await queue_call(db, Op.HI_ON_REQUEST, body, facility_id=facility_id)
 
 
+def _key_readable(key_b64: object, nonce_b64: object) -> bool:
+    """Security minor M-2: the HIU's key decodes to a Curve25519 public key and its nonce to 32 bytes."""
+    if not isinstance(key_b64, str) or not isinstance(nonce_b64, str):
+        return False
+    try:
+        fidelius._peer_public(key_b64)
+        return len(base64.b64decode(nonce_b64, validate=True)) == fidelius.NONCE_BYTES
+    except (ValueError, TypeError):
+        return False
+
+
+async def _frequency_refusal(db: AsyncSession, artefact: AbdmConsentArtefact) -> tuple[str, str] | None:
+    """Security minor (owner Q3): only with ABDM_ENFORCE_CONSENT_FREQUENCY. At most ``1 + repeats`` accepted requests
+    per ``value`` × ``unit`` window (our reading — UNCONFIRMED until B5); an unreadable frequency is refused."""
+    if not get_settings().ABDM_ENFORCE_CONSENT_FREQUENCY:
+        return None
+    f = artefact.frequency or {}
+    unit = FREQUENCY_UNITS.get(str(f.get("unit") or "").upper())
+    value, repeats = f.get("value"), f.get("repeats", 0)
+    if (unit is None or not isinstance(value, int) or isinstance(value, bool) or value <= 0
+            or not isinstance(repeats, int) or isinstance(repeats, bool) or repeats < 0):
+        return "FREQUENCY_UNKNOWN", "The consent's frequency cannot be read"
+    used = (await db.execute(text(
+        "SELECT count(*) FROM abdm_hi_transfers WHERE consent_id = :c AND status <> 'REFUSED' "
+        "AND created_at > now() - make_interval(secs => :s)"), {"c": artefact.consent_id, "s": unit * value})
+    ).scalar_one()
+    if used >= 1 + repeats:
+        return "FREQUENCY_EXCEEDED", "The consent's frequency allows no more requests in this window"
+    return None
+
+
 async def _refuse_reason(db: AsyncSession, artefact: AbdmConsentArtefact | None, row: AbdmCallback, *,
                          date_from, date_to, key_expiry) -> tuple[str, str] | None:
     if artefact is None:
@@ -78,6 +127,9 @@ async def _refuse_reason(db: AsyncSession, artefact: AbdmConsentArtefact | None,
         return "CONSENT_EXPIRED", "The consent has expired"
     if artefact.hip_id != row.facility_header or artefact.facility_id != row.facility_header:
         return "HIP_MISMATCH", "The consent is for another HIP"
+    if artefact.patient_abha_address_digest is None:
+        # Review round 1 (P-10): fail closed — an artefact whose patient we cannot read serves nothing.
+        return "PATIENT_UNKNOWN", "The consent names no patient we can read"
     if "DiagnosticReport" not in (artefact.hi_types or []):
         return "HI_TYPE_NOT_SERVED", "This HIP serves DiagnosticReport only"
     if (date_from is None or date_to is None or artefact.date_from is None or artefact.date_to is None
@@ -103,8 +155,15 @@ async def on_hi_request(db: AsyncSession, row: AbdmCallback, body: dict) -> None
     if not isinstance(txn, str) or not txn or not isinstance(consent_id, str) or not consent_id:
         raise Drop(AbdmDropReason.BAD_BODY)
     txn, consent_id = txn[:64], consent_id[:64]
-    if (await db.execute(select(AbdmHiTransfer.id).where(AbdmHiTransfer.transaction_id == txn))).first():
-        return                                       # the same request again: answered once
+    earlier = (await db.execute(select(AbdmHiTransfer.status, AbdmHiTransfer.refuse_code).where(
+        AbdmHiTransfer.transaction_id == txn))).first()
+    if earlier is not None:
+        # Data M-7: the same request again — our first answer may have been lost. Answer again with the first outcome;
+        # never a second transfer.
+        refused = earlier.status == TransferStatus.REFUSED
+        await _on_request(db, row, lab.hfr_id, txn,
+                          (earlier.refuse_code, "This request was refused") if refused else None)
+        return
     artefact = (await db.execute(select(AbdmConsentArtefact).where(
         AbdmConsentArtefact.consent_id == consent_id))).scalar_one_or_none()
     if artefact is None:                             # P6-21: the GRANTED notice may still be on its way
@@ -121,6 +180,10 @@ async def on_hi_request(db: AsyncSession, row: AbdmCallback, body: dict) -> None
     host = urlsplit(push_url).hostname if isinstance(push_url, str) else None
     if error is None and (not host or not isinstance(dh.get("keyValue"), str) or not isinstance(km.get("nonce"), str)):
         error = ("BAD_REQUEST", "dataPushUrl and keyMaterial are required")
+    if error is None and not _key_readable(dh.get("keyValue"), km.get("nonce")):
+        error = ("BAD_KEY", "The HIU key material cannot be read")          # refused once, never re-queued
+    if error is None:
+        error = await _frequency_refusal(db, artefact)
     values = dict(transaction_id=txn, consent_id=consent_id, consent_artefact_id=artefact.id if artefact else None,
                   lab_member_id=lab.id, callback_id=row.id, date_from=date_from, date_to=date_to,
                   # the receipt time is the database's own (abdm_callbacks.received_at)
@@ -141,8 +204,6 @@ async def on_hi_request(db: AsyncSession, row: AbdmCallback, body: dict) -> None
 async def push_page(url: str, body: dict) -> int:
     """POST one page through the egress checks: pinned address, no redirects, ONE deadline for DNS + connect + send +
     the response head, the response body never read; a non-2xx is an error (PushFailed)."""
-    import json
-
     from app.abdm import client
     from app.security.egress import Refused, resolve_target
     budget = float(get_settings().ABDM_HTTP_TIMEOUT_SECONDS)
@@ -169,7 +230,7 @@ async def push_page(url: str, body: dict) -> int:
 
 async def _claim() -> tuple[uuid.UUID, int] | None:
     async with SessionLocal() as db, db.begin():
-        # A transfer whose worker died mid-push goes back to the queue (its lease expired).
+        # A transfer whose worker died mid-push goes back to the queue (its lease expired); it is re-checked at once.
         await db.execute(update(AbdmHiTransfer).where(
             AbdmHiTransfer.status == TransferStatus.PUSHING, AbdmHiTransfer.leased_until < func.now())
             .values(status=TransferStatus.QUEUED, leased_until=None))
@@ -197,47 +258,106 @@ async def _past_deadline(transfer_id: uuid.UUID) -> bool:
                                       {"t": transfer_id})).scalar_one())
 
 
-async def _prepare(transfer_id: uuid.UUID) -> tuple[dict, list[dict], list[tuple[str, HiItemStatus, HiItemReason | None,
-                                                                                  list]]]:
-    """(transfer facts, entries to push, item outcomes) — read in one short session; the bundles are built here."""
-    from app.abdm.bundles import bundles_for_care_context
-    from app.abdm.publish import serving_stopped
+_LOST = "LOST"
+
+
+async def _transfer_stop(db: AsyncSession, t: AbdmHiTransfer | None, attempts: int) -> HiItemReason | str | None:
+    """The transfer-level checks (caller holds the row lock): _LOST, a reason to stop, or None."""
+    from app.abdm.readiness import lab_served
+    if t is None or t.status != TransferStatus.PUSHING or t.attempts != attempts:
+        return _LOST
+    state = await artefact_state(db, t.consent_id)
+    if state.status == "REVOKED":
+        return HiItemReason.CONSENT_REVOKED
+    if state.status != "GRANTED" or not state.usable:
+        return HiItemReason.CONSENT_EXPIRED
+    if await _past_deadline(t.id):
+        return HiItemReason.DEADLINE_PASSED
+    if not await lab_served(db, t.lab_member_id):
+        return HiItemReason.LAB_NOT_SERVED
+    return None
+
+
+async def _check(transfer_id: uuid.UUID, attempts: int, care_context_id: uuid.UUID | None = None
+                 ) -> HiItemReason | str | None:
+    """P-9: under the transfer's row lock (a revocation's cancel waits for it, or it for the cancel), the transfer- and
+    care-context-level checks; on success the lease is renewed (data M-2: a long push is never taken over)."""
+    from app.abdm.publish import serving_reason
+    async with SessionLocal() as db, db.begin():
+        t = (await db.execute(select(AbdmHiTransfer).where(AbdmHiTransfer.id == transfer_id).with_for_update())
+             ).scalar_one_or_none()
+        stop = await _transfer_stop(db, t, attempts)
+        if stop is None and care_context_id is not None:
+            stop = await serving_reason(db, await db.get(AbdmCareContext, care_context_id))
+        if stop is None:
+            await db.execute(_fenced(transfer_id, attempts).values(
+                leased_until=func.now() + text(f"interval '{LEASE_SECONDS} seconds'")))
+        return stop
+
+
+@dataclass
+class _Entry:
+    ref: str
+    care_context_id: uuid.UUID
+    root_id: uuid.UUID
+    plain: bytes = field(repr=False)
+
+
+@dataclass
+class _Plan:
+    facts: dict
+    #: care context reference → (status, reason, roots) for those refused before anything is pushed
+    refused: dict = field(default_factory=dict)
+    #: care context reference → its entries, in order
+    entries: list[_Entry] = field(default_factory=list)
+
+
+async def _prepare(transfer_id: uuid.UUID) -> _Plan:
+    """Phase 1 reads rows in ONE short session (no PDF); phase 2 reads the PDFs and builds the bundles with no
+    transaction open (data M-1)."""
+    from app.abdm.bundles import plan_care_context, render
+    from app.abdm.publish import serving_reason
+    from app.members.models import Member
+    minutes = int(get_settings().ABDM_LINK_QUIET_MINUTES)
+    planned: list[tuple[str, uuid.UUID, list]] = []
     async with SessionLocal() as db:
         t = await db.get(AbdmHiTransfer, transfer_id)
         artefact = await db.get(AbdmConsentArtefact, t.consent_artefact_id)
-        facts = {"transaction_id": t.transaction_id, "consent_id": t.consent_id,
-                 "push_url": crypto.decrypt(t.push_url_encrypted), "hiu_key": crypto.decrypt(t.hiu_key_encrypted),
-                 "hiu_nonce": t.hiu_nonce, "lab_id": t.lab_member_id}
-        from app.members.models import Member
-        facts["facility_id"] = (await db.get(Member, t.lab_member_id)).hfr_id
-        ours = fidelius.generate_key_material()
-        facts["ours"] = ours
-        entries, items = [], []
+        plan = _Plan(facts={"transaction_id": t.transaction_id, "consent_id": t.consent_id,
+                            "push_url": crypto.decrypt(t.push_url_encrypted),
+                            "hiu_key": crypto.decrypt(t.hiu_key_encrypted), "hiu_nonce": t.hiu_nonce,
+                            "lab_id": t.lab_member_id, "expiry": t.hiu_key_expiry, "pages_total": t.pages_total,
+                            "facility_id": (await db.get(Member, t.lab_member_id)).hfr_id,
+                            "refs": [c["care_context_reference"] for c in artefact.care_contexts]})
+        ready_before = (await db.execute(text("SELECT now() - make_interval(mins => :m)"), {"m": max(minutes, 0)})
+                        ).scalar_one() if minutes > 0 else None
         for c in artefact.care_contexts:
             ref = c["care_context_reference"]
             cc = (await db.execute(select(AbdmCareContext).where(
                 AbdmCareContext.reference == ref, AbdmCareContext.lab_member_id == t.lab_member_id,
                 AbdmCareContext.state == CareContextState.LINKED))).scalar_one_or_none()
-            if cc is None or (artefact.patient_abha_address_digest is not None and cc.abha_address_digest is not None
-                              and artefact.patient_abha_address_digest not in crypto.lookup_digests(
-                                  crypto.decrypt(cc.abha_address_encrypted), purpose="abha_address")):
-                items.append((ref, HiItemStatus.ERRORED, HiItemReason.NOT_OURS, []))
+            # P-10: fail closed — the artefact's patient must be readable AND equal the address this care context is
+            # bound to.
+            if (cc is None or artefact.patient_abha_address_digest is None or cc.abha_address_encrypted is None
+                    or artefact.patient_abha_address_digest not in crypto.lookup_digests(
+                        crypto.decrypt(cc.abha_address_encrypted), purpose="abha_address")):
+                plan.refused[ref] = (HiItemStatus.ERRORED, HiItemReason.NOT_OURS, [])
                 continue
-            if await serving_stopped(db, cc.id):
-                items.append((ref, HiItemStatus.ERRORED, HiItemReason.DECLINED, []))
+            reason = await serving_reason(db, cc)
+            if reason is not None:
+                plan.refused[ref] = (HiItemStatus.ERRORED, reason, [])
                 continue
-            bundles = await bundles_for_care_context(db, cc, date_from=t.date_from, date_to=t.date_to)
-            if not bundles:
-                items.append((ref, HiItemStatus.ERRORED, HiItemReason.NO_CURRENT_REPORT, []))
+            items, held = await plan_care_context(db, cc, date_from=t.date_from, date_to=t.date_to,
+                                                  ready_before=ready_before)
+            if not items:
+                plan.refused[ref] = (HiItemStatus.ERRORED, HiItemReason.NOT_YET_AVAILABLE if held
+                                     else HiItemReason.NO_CURRENT_REPORT, [])
                 continue
-            for _root, plain in bundles:
-                entries.append({"content": fidelius.encrypt(plain, ours=ours, peer_public_key_b64=facts["hiu_key"],
-                                                            peer_nonce_b64=facts["hiu_nonce"]),
-                                "media": "application/fhir+json", "checksum": fidelius.checksum(plain),
-                                "careContextReference": ref})
-            items.append((ref, HiItemStatus.DELIVERED, None, [root for root, _p in bundles]))
-        facts["expiry"] = t.hiu_key_expiry
-        return facts, entries, items
+            planned.append((ref, cc.id, items))
+    for ref, cc_id, items in planned:                     # no session: the PDFs are streamed here
+        for root, plain in await render(items):
+            plan.entries.append(_Entry(ref, cc_id, root, plain))
+    return plan
 
 
 def _key_material(ours: fidelius.KeyMaterial, expiry: datetime | None) -> dict:
@@ -248,76 +368,128 @@ def _key_material(ours: fidelius.KeyMaterial, expiry: datetime | None) -> dict:
             "nonce": ours.nonce_b64}
 
 
-async def _finish(transfer_id: uuid.UUID, attempts: int, facts: dict, items: list, ok: bool) -> None:
-    """Items (append-only), the HI_NOTIFY row and the final status, in one fenced transaction. When the push failed,
-    every care context that would have been delivered is ERRORED PUSH_FAILED."""
+def _page(plan: _Plan, number: int, total: int, entry: _Entry) -> dict:
+    """P-11: a FRESH key pair and nonce for this page (one entry): no key and IV pair is ever used twice."""
+    ours = fidelius.generate_key_material()
+    f = plan.facts
+    return {"pageNumber": number, "pageCount": total, "transactionId": f["transaction_id"],
+            "entries": [{"content": fidelius.encrypt(entry.plain, ours=ours, peer_public_key_b64=f["hiu_key"],
+                                                     peer_nonce_b64=f["hiu_nonce"]),
+                         "media": "application/fhir+json", "checksum": fidelius.checksum(entry.plain),
+                         "careContextReference": entry.ref}],
+            "keyMaterial": _key_material(ours, f["expiry"])}
+
+
+def _outcomes(plan: _Plan, sent: int, stop: HiItemReason | None) -> list[tuple]:
+    """Per care context of the artefact: refused ones keep their reason; one whose pages ALL went is DELIVERED; any
+    other is ERRORED with ``stop`` (the transfer ended early). Order: the artefact's."""
+    by_ref: dict[str, list[_Entry]] = {}
+    for e in plan.entries:
+        by_ref.setdefault(e.ref, []).append(e)
+    positions = {id(e): n for n, e in enumerate(plan.entries, start=1)}
+    out = []
+    for ref in plan.facts["refs"]:
+        if ref in plan.refused:
+            out.append((ref, *plan.refused[ref]))
+            continue
+        mine = by_ref.get(ref, [])
+        if mine and all(positions[id(e)] <= sent for e in mine):
+            out.append((ref, HiItemStatus.DELIVERED, None, list(dict.fromkeys(e.root_id for e in mine))))
+        else:
+            out.append((ref, HiItemStatus.ERRORED, stop or HiItemReason.PUSH_FAILED, []))
+    return out
+
+
+def _notify_body(facts: dict, items: list[tuple], ok: bool) -> dict:
     from app.abdm.headers import format_timestamp
+    return {"notification": {
+        "consentId": facts["consent_id"], "transactionId": facts["transaction_id"],
+        "doneAt": format_timestamp(datetime.now(timezone.utc)),
+        "notifier": {"type": "HIP", "id": facts["facility_id"]},
+        "statusNotification": {
+            "sessionStatus": "TRANSFERRED" if ok else "FAILED", "hipId": facts["facility_id"],
+            "statusResponses": [{"careContextReference": r, "hiStatus": s.value,
+                                 "description": why.value if why else "OK"} for r, s, why, _x in items]}}}
+
+
+async def _finish(transfer_id: uuid.UUID, attempts: int, facts: dict, items: list, ok: bool) -> None:
+    """Items (append-only), the HI_NOTIFY row and the final status, in one FENCED transaction: if the fence matches no
+    row (the lease was lost, or a revocation finished the transfer) NOTHING is written (data M-2) — LeaseLost."""
     from app.abdm.ledger import queue_call
-    final = [(r, s, why, roots) if ok or s != HiItemStatus.DELIVERED else
-             (r, HiItemStatus.ERRORED, HiItemReason.PUSH_FAILED, []) for r, s, why, roots in items]
     async with SessionLocal() as db, db.begin():
-        for ref, status, reason, roots in final:
+        for ref, status, reason, roots in items:
             db.add(AbdmHiTransferItem(transfer_id=transfer_id, care_context_reference=ref, hi_status=status,
                                       reason=reason, root_report_ids=roots))
-        notify = await queue_call(db, Op.HI_NOTIFY, {"notification": {
-            "consentId": facts["consent_id"], "transactionId": facts["transaction_id"],
-            "doneAt": format_timestamp(datetime.now(timezone.utc)),
-            "notifier": {"type": "HIP", "id": facts["facility_id"]},
-            "statusNotification": {
-                "sessionStatus": "TRANSFERRED" if ok else "FAILED", "hipId": facts["facility_id"],
-                "statusResponses": [{"careContextReference": r, "hiStatus": s.value,
-                                     "description": why.value if why else "OK"} for r, s, why, _x in final]}}},
-            facility_id=facts["facility_id"])
-        await db.execute(_fenced(transfer_id, attempts).values(
+        notify = await queue_call(db, Op.HI_NOTIFY, _notify_body(facts, items, ok), facility_id=facts["facility_id"])
+        result = await db.execute(_fenced(transfer_id, attempts).values(
             status=TransferStatus.TRANSFERRED if ok else TransferStatus.FAILED, finished_at=func.now(),
             leased_until=None, notify_request_id=notify.id))
+        if result.rowcount != 1:
+            raise LeaseLost(str(transfer_id))
 
 
-async def _basic_facts(transfer_id: uuid.UUID) -> tuple[dict, list]:
-    """What a FAILED notify needs, without building anything (used when the deadline passed before the work)."""
+async def _basic_facts(transfer_id: uuid.UUID) -> tuple[dict, list[str]]:
+    """What a FAILED notify needs, without building anything (a stop before any page)."""
     from app.members.models import Member
     async with SessionLocal() as db:
         t = await db.get(AbdmHiTransfer, transfer_id)
         artefact = await db.get(AbdmConsentArtefact, t.consent_artefact_id)
         facts = {"transaction_id": t.transaction_id, "consent_id": t.consent_id,
                  "facility_id": (await db.get(Member, t.lab_member_id)).hfr_id}
-        items = [(c["care_context_reference"], HiItemStatus.ERRORED, HiItemReason.PUSH_FAILED, [])
-                 for c in artefact.care_contexts]
-        return facts, items
+        return facts, [c["care_context_reference"] for c in artefact.care_contexts]
+
+
+async def _stop_now(transfer_id: uuid.UUID, attempts: int, reason: HiItemReason) -> None:
+    facts, refs = await _basic_facts(transfer_id)
+    await _finish(transfer_id, attempts, facts, [(r, HiItemStatus.ERRORED, reason, []) for r in refs], ok=False)
 
 
 async def _process(transfer_id: uuid.UUID, attempts: int) -> None:
-    if await _past_deadline(transfer_id):
-        await _finish(transfer_id, attempts, *await _basic_facts(transfer_id), ok=False)
+    stop = await _check(transfer_id, attempts)                      # P-9: at pick-up (a lapsed lease included)
+    if stop == _LOST:
         return
-    facts, entries, items = await _prepare(transfer_id)
-    sizes = [len(p) for p in fidelius.paginate([e["content"].encode() for e in entries],
-                                               int(get_settings().ABDM_TRANSFER_MAX_PAGE_BYTES))]
-    pages, start = [], 0
-    for n in sizes:
-        pages.append(entries[start:start + n])
-        start += n
+    if stop is not None:
+        logger.info("abdm transfer %s stopped before any page: %s", transfer_id, stop.value)
+        await _stop_now(transfer_id, attempts, stop)
+        return
+    plan = await _prepare(transfer_id)
+    total = len(plan.entries)                                       # P-11: one entry per page
+    limit = int(get_settings().ABDM_TRANSFER_MAX_PAGE_BYTES)
+    if plan.facts["pages_total"] is not None and plan.facts["pages_total"] != total:
+        # Data M-8: a re-push must send what the first attempt announced; the content changed meanwhile.
+        logger.warning("abdm transfer %s: page count changed on a re-push", transfer_id)
+        await _finish(transfer_id, attempts, plan.facts, _outcomes(plan, 0, HiItemReason.CONTENT_CHANGED), ok=False)
+        return
     async with SessionLocal() as db, db.begin():
-        await db.execute(_fenced(transfer_id, attempts).values(pages_total=func.coalesce(
-            AbdmHiTransfer.pages_total, len(pages))))
-    key_material = _key_material(facts["ours"], facts["expiry"])
-    for number, page in enumerate(pages, start=1):
-        if await _past_deadline(transfer_id):
-            logger.warning("abdm transfer %s stopped at its deadline (page %d of %d)", transfer_id, number, len(pages))
-            await _finish(transfer_id, attempts, facts, items, ok=False)
+        result = await db.execute(_fenced(transfer_id, attempts).values(pages_total=func.coalesce(
+            AbdmHiTransfer.pages_total, total)))
+        if result.rowcount != 1:
             return
+    for number, entry in enumerate(plan.entries, start=1):
+        stop = await _check(transfer_id, attempts, entry.care_context_id)   # P-9: immediately before EACH page
+        if stop == _LOST:
+            logger.info("abdm transfer %s ended elsewhere before page %d", transfer_id, number)
+            return
+        if stop is not None:
+            logger.info("abdm transfer %s stopped before page %d of %d: %s", transfer_id, number, total, stop.value)
+            await _finish(transfer_id, attempts, plan.facts, _outcomes(plan, number - 1, stop), ok=False)
+            return
+        body = _page(plan, number, total, entry)
+        if len(json.dumps(body, separators=(",", ":"))) > limit:
+            logger.warning("abdm transfer %s page %d is larger than the page limit (sent alone)", transfer_id, number)
         try:
-            await push_page(facts["push_url"], {"pageNumber": number, "pageCount": len(pages),
-                                                "transactionId": facts["transaction_id"], "entries": page,
-                                                "keyMaterial": key_material})
+            await push_page(plan.facts["push_url"], body)
         except PushFailed as failed:
             logger.warning("abdm transfer %s page %d refused or failed: %s", transfer_id, number, failed.code)
-            await _finish(transfer_id, attempts, facts, items, ok=False)
+            await _finish(transfer_id, attempts, plan.facts, _outcomes(plan, number - 1, HiItemReason.PUSH_FAILED),
+                          ok=False)
             return
         async with SessionLocal() as db, db.begin():
-            await db.execute(_fenced(transfer_id, attempts).values(
+            result = await db.execute(_fenced(transfer_id, attempts).values(
                 pages_sent=func.greatest(AbdmHiTransfer.pages_sent, number)))
-    await _finish(transfer_id, attempts, facts, items, ok=True)
+            if result.rowcount != 1:
+                return
+    await _finish(transfer_id, attempts, plan.facts, _outcomes(plan, total, None), ok=True)
 
 
 async def run_once(limit: int = 2) -> int:
@@ -330,6 +502,35 @@ async def run_once(limit: int = 2) -> int:
         done += 1
         try:
             await _process(*claimed)
+        except LeaseLost:
+            logger.info("abdm transfer %s: finished elsewhere (lease lost); nothing written", claimed[0])
         except Exception as exc:
             logger.error("abdm transfer %s failed: %s", claimed[0], describe_exception(exc))
     return done
+
+
+# ------------------------------------------------------------------------------------------------ revocation
+async def cancel_for_consent(db: AsyncSession, consent_id: str, reason: HiItemReason) -> int:
+    """P-9: a REVOKED / EXPIRED notice cancels the consent's QUEUED and PUSHING transfers IN THE NOTICE'S OWN
+    TRANSACTION: FAILED, every care context of the artefact ERRORED with the reason, one HI_NOTIFY. A worker mid-push
+    finds its fence gone before its next page and stops (it writes nothing more). Returns how many were cancelled."""
+    from app.abdm.ledger import queue_call
+    from app.members.models import Member
+    rows = (await db.execute(select(AbdmHiTransfer).where(
+        AbdmHiTransfer.consent_id == consent_id,
+        AbdmHiTransfer.status.in_((TransferStatus.QUEUED, TransferStatus.PUSHING)))
+        .order_by(AbdmHiTransfer.created_at).with_for_update())).scalars().all()
+    for t in rows:
+        artefact = await db.get(AbdmConsentArtefact, t.consent_artefact_id) if t.consent_artefact_id else None
+        refs = [c["care_context_reference"] for c in (artefact.care_contexts if artefact else [])]
+        items = [(r, HiItemStatus.ERRORED, reason, []) for r in refs]
+        facts = {"transaction_id": t.transaction_id, "consent_id": t.consent_id,
+                 "facility_id": (await db.get(Member, t.lab_member_id)).hfr_id}
+        for ref, status, why, roots in items:
+            db.add(AbdmHiTransferItem(transfer_id=t.id, care_context_reference=ref, hi_status=status, reason=why,
+                                      root_report_ids=roots))
+        notify = await queue_call(db, Op.HI_NOTIFY, _notify_body(facts, items, False),
+                                  facility_id=facts["facility_id"])
+        await db.execute(update(AbdmHiTransfer).where(AbdmHiTransfer.id == t.id).values(
+            status=TransferStatus.FAILED, finished_at=func.now(), leased_until=None, notify_request_id=notify.id))
+    return len(rows)

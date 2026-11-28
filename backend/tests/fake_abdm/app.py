@@ -168,13 +168,15 @@ def make_fake(state: FakeState, *, our_app=None, our_base_url: str | None = None
             d["patient"]["id"] = body.get("patient", "meena.test@sbx")
             d["careContexts"] = [{"patientReference": c.get("patient_reference", "RHXPATIENTREF"),
                                   "careContextReference": c["reference"]} for c in body.get("care_contexts", [])]
-            d["hip"].update(id=body["hip_id"], name="Fake HIP")
+            d["hip"].update(id=body.get("artefact_hip_id", body["hip_id"]), name="Fake HIP")
             d["hiu"].update(id=body.get("hiu_id", "FAKE-HIU-1"), name="Fake HIU")
             d["requester"]["name"] = "Dr Fake Requester"
             d["hiTypes"] = body.get("hi_types", ["DiagnosticReport"])
             d["permission"]["dateRange"] = {"from": body.get("date_from", format_timestamp(now - timedelta(days=365))),
                                             "to": body.get("date_to", format_timestamp(now + timedelta(days=1)))}
             d["permission"]["dataEraseAt"] = body.get("erase_at", format_timestamp(now + timedelta(days=30)))
+            if "frequency" in body:
+                d["permission"]["frequency"] = body["frequency"]
             n["signature"] = "fake-unverified-signature"
         else:
             n.pop("consentDetail", None)
@@ -195,9 +197,10 @@ def make_fake(state: FakeState, *, our_app=None, our_base_url: str | None = None
         h["dateRange"] = {"from": body["date_from"], "to": body["date_to"]}
         h["dataPushUrl"] = body.get("push_url", state.hiu.push_url)
         km = state.hiu.new_key_material(data["transactionId"])
-        h["keyMaterial"]["dhPublicKey"]["keyValue"] = km["public_key"]
-        h["keyMaterial"]["dhPublicKey"]["expiry"] = format_timestamp(datetime.now(timezone.utc) + timedelta(hours=1))
-        h["keyMaterial"]["nonce"] = km["nonce"]
+        h["keyMaterial"]["dhPublicKey"]["keyValue"] = body.get("key_value", km["public_key"])
+        h["keyMaterial"]["dhPublicKey"]["expiry"] = body.get(
+            "key_expiry", format_timestamp(datetime.now(timezone.utc) + timedelta(hours=1)))
+        h["keyMaterial"]["nonce"] = body.get("nonce", km["nonce"])
         status = await post_to_us(CallbackKind.HI_REQUEST, data, hip=body["hip_id"], request_id=body.get("request_id"))
         return {"status": status, "transaction_id": data["transactionId"]}
 

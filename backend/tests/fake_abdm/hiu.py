@@ -17,6 +17,8 @@ class FakeHiu:
     pages: dict = field(default_factory=dict)             # transaction id → [(pageNumber, pageCount)]
     bundles: dict = field(default_factory=dict)           # transaction id → [(careContextReference, bundle dict)]
     hip_keys: dict = field(default_factory=dict)          # transaction id → {(public key, nonce)} the HIP used
+    #: transaction id → [(ciphertext b64, public key, nonce)] as pushed (review r1 P-11: key/IV reuse probes).
+    ciphertexts: dict = field(default_factory=dict)
     checksum_failures: int = 0
     answer_status: int = 202
 
@@ -33,6 +35,7 @@ class FakeHiu:
         self.hip_keys.setdefault(txn, set()).add((peer, nonce))
         self.pages.setdefault(txn, []).append((body["pageNumber"], body["pageCount"]))
         for entry in body["entries"]:
+            self.ciphertexts.setdefault(txn, []).append((entry["content"], peer, nonce))
             plain = fidelius.decrypt(entry["content"], ours=km, peer_public_key_b64=peer, peer_nonce_b64=nonce)
             if fidelius.checksum(plain) != entry["checksum"]:
                 self.checksum_failures += 1

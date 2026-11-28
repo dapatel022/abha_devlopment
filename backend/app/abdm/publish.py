@@ -240,6 +240,35 @@ async def serving_stopped(db: AsyncSession, care_context_id: uuid.UUID) -> bool:
     return not await policy.order_allowed(db, await db.get(Order, cc.order_id), gate="link", address=address)
 
 
+async def serving_reason(db: AsyncSession, cc: AbdmCareContext):
+    """Review round 1 (P-9, P-18): may this LINKED care context's records be served now — None, or the honest reason
+    why not. The gate's AGREEMENT and BINDING questions (C-11), and whether the lab is still SERVED; never its
+    readiness for new linking (a suspended lab, a missing DPA or one missed bridge check never cut a patient off, Q-1).
+    DECLINED only when the patient's latest answer IS a "no"; NOT_AGREED when the agreement no longer counts otherwise."""
+    from app.abdm.models import HiItemReason
+    from app.abdm.readiness import lab_served
+    from app.orders.models import Order
+    from app.orders.service import adult_relative
+    from app.results.abha import latest
+    from app.results.models import AbhaDecision
+    order = await db.get(Order, cc.order_id)
+    row = await latest(db, order.id)
+    decision = row.decision if row else None
+    if decision == AbhaDecision.DECLINED:
+        return HiItemReason.DECLINED
+    if not policy.order_allows(decision, row.channel if row else None, adult_relative=adult_relative(order),
+                               gate="link"):
+        return HiItemReason.NOT_AGREED
+    address = crypto.decrypt(cc.abha_address_encrypted) if cc.abha_address_encrypted else None
+    binding = await policy.m1_binding(db, order.id)
+    if address is None or binding is None or binding.abha_address_digest not in crypto.lookup_digests(
+            address, purpose="abha_address"):
+        return HiItemReason.NOT_OURS
+    if not await lab_served(db, cc.lab_member_id):
+        return HiItemReason.LAB_NOT_SERVED
+    return None
+
+
 # ------------------------------------------------------------------------------------ the gate again, at sending
 async def _gate(db: AsyncSession, req: AbdmRequest, *, sms: bool = False) -> bool:
     if req.order_id is None:

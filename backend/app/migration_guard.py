@@ -51,6 +51,21 @@ CLINIC_CLASH_SQL = ("SELECT count(*) FROM (SELECT 1 FROM phone_text_holds GROUP 
 #: whose downgrade would lose the data. The whole path is checked BEFORE its first step (alembic/env.py), so nothing is
 #: undone and committed before a refusal. The steps keep their own checks as backstops.
 DOWNGRADE_REFUSALS: dict[str, tuple[tuple[str, str], ...]] = {
+    # Plan 06 review round 1 (P-18): below 0063 a lab's confirmed absence from ABDM's bridge list is forgotten.
+    "0063_abdm_r1_transfer": (
+        ("SELECT count(*) FROM lab_abdm_profiles WHERE bridge_missing_since IS NOT NULL",
+         "labs are recorded as missing from ABDM's bridge list"),
+    ),
+    # Plan 06 review round 1: code below 0062 cannot load the round-1 reasons, statuses, methods and channels.
+    "0062_abdm_r1_values": (
+        ("SELECT (SELECT count(*) FROM abdm_hi_transfer_items WHERE reason::text IN ('CONSENT_REVOKED', "
+         "'CONSENT_EXPIRED', 'DEADLINE_PASSED', 'NOT_YET_AVAILABLE', 'LAB_NOT_SERVED', 'NOT_AGREED', 'CONTENT_CHANGED'))"
+         " + (SELECT count(*) FROM abdm_callbacks WHERE drop_reason::text IN ('KIND_MISMATCH', 'TOKEN_LIFETIME')) + "
+         "(SELECT count(*) FROM abdm_requests WHERE status::text = 'EXPIRED_THROTTLED') + (SELECT count(*) FROM "
+         "abha_verifications WHERE method::text = 'ABDM_LOGIN_DISCOVERY') + (SELECT count(*) FROM abha_agreements "
+         "WHERE channel::text = 'CLINIC')",
+         "transfer items, callbacks, requests, verifications or ABHA answers use the round-1 values"),
+    ),
     # Plan 06 security review C-7: below 0060 the ABHA-code budgets cannot tell patients' codes from senders'.
     "0060_abha_attempt_initiator": (
         ("SELECT count(*) FROM abha_verification_attempts", "ABHA verification attempts are recorded"),

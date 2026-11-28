@@ -48,6 +48,8 @@ class AbdmRequestStatus(enum.StrEnum):
     FAILED = "FAILED"
     DROPPED_BY_GATE = "DROPPED_BY_GATE"   # the pre-send gate refused: never sent
     NO_ANSWER = "NO_ANSWER"        # ACCEPTED, but no callback within ABDM_CALLBACK_WAIT_MINUTES
+    #: Review round 1 (P-19, migration 0062): ABDM kept throttling (1022) past ABDM_THROTTLE_CAP_MINUTES — never sent.
+    EXPIRED_THROTTLED = "EXPIRED_THROTTLED"
 
 
 class AbdmCallbackStatus(enum.StrEnum):
@@ -71,6 +73,10 @@ class AbdmDropReason(enum.StrEnum):
     TOKEN_EXPIRED = "TOKEN_EXPIRED"
     TOKEN_WRONG_AUDIENCE = "TOKEN_WRONG_AUDIENCE"
     TOKEN_WRONG_ISSUER = "TOKEN_WRONG_ISSUER"
+    #: Review round 1 (migration 0062): the kind is not the answer kind of the request it names (P-16); a token without
+    #: ``iat``, issued in the future, or living longer than ABDM_CALLBACK_TOKEN_MAX_LIFETIME_SECONDS (P-13).
+    KIND_MISMATCH = "KIND_MISMATCH"
+    TOKEN_LIFETIME = "TOKEN_LIFETIME"
 
 
 class CareContextState(enum.StrEnum):
@@ -115,12 +121,25 @@ class HiItemReason(enum.StrEnum):
     DECLINED = "DECLINED"
     WITHDRAWN = "WITHDRAWN"
     PUSH_FAILED = "PUSH_FAILED"
+    #: Review round 1 (migration 0062) — each reason told as it is (P-9, P-4, P-18, data M-8); DECLINED is said only
+    #: when the patient's latest answer IS a "no".
+    CONSENT_REVOKED = "CONSENT_REVOKED"
+    CONSENT_EXPIRED = "CONSENT_EXPIRED"
+    DEADLINE_PASSED = "DEADLINE_PASSED"
+    NOT_YET_AVAILABLE = "NOT_YET_AVAILABLE"
+    LAB_NOT_SERVED = "LAB_NOT_SERVED"
+    NOT_AGREED = "NOT_AGREED"
+    CONTENT_CHANGED = "CONTENT_CHANGED"
 
 
 class VerificationMethod(enum.StrEnum):
     M1_ABHA_NUMBER_OTP = "M1_ABHA_NUMBER_OTP"
     M1_ABHA_ADDRESS_OTP = "M1_ABHA_ADDRESS_OTP"
+    #: A phone OTP through discovery — NEVER binds an order to an ABHA (C-11). Rows from before review round 1.
     DISCOVERY_LINK = "DISCOVERY_LINK"
+    #: Review round 1 (P-1, migration 0062): ABDM's own login of THIS ABHA address (a verified discovery callback), the
+    #: strict demographic match with the order's patient and phone, and the order phone's code — binds like M1.
+    ABDM_LOGIN_DISCOVERY = "ABDM_LOGIN_DISCOVERY"
 
 
 def _id() -> Mapped[uuid.UUID]:
@@ -465,6 +484,8 @@ class LabAbdmProfile(Base):
     hip_name: Mapped[str | None] = mapped_column(String(15), nullable=True)
     bridge_is_hip: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=text("false"))
     bridge_checked_at: Mapped[datetime | None] = _ts()
+    #: Review round 1 (P-18, migration 0063): the first bridge check that did NOT list the lab (cleared when listed).
+    bridge_missing_since: Mapped[datetime | None] = _ts()
     dpa_signed_on: Mapped[date | None] = mapped_column(Date, nullable=True)
     dpa_reference: Mapped[str | None] = mapped_column(String(64), nullable=True)
     updated_at: Mapped[datetime] = _ts(False, "now()")

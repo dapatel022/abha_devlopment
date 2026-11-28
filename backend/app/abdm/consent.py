@@ -6,6 +6,11 @@
   terminal notice for an unknown consent id is stored as an orphan event and applies when the GRANTED arrives (P6-21).
 ★ Usable only while GRANTED and the DATABASE time is before ``permission.dataEraseAt`` (UNCONFIRMED as the expiry; B5).
 ★ An artefact whose ``hip.id`` is not the facility it was sent to is stored with NO usable care contexts.
+★ Review round 1 (P-10, fail closed): an artefact whose patient id is missing, empty or not an ABHA address we can read
+  is stored with NO usable care contexts (and its requests are refused PATIENT_UNKNOWN); serving checks again that each
+  care context is bound to the artefact's patient.
+★ Review round 1 (P-9): a REVOKED / EXPIRED notice cancels the consent's queued and in-flight transfers in the SAME
+  transaction (``transfer.cancel_for_consent``); every push re-checks the artefact anyway.
 """
 
 from __future__ import annotations
@@ -111,8 +116,9 @@ async def on_hip_notify(db: AsyncSession, row: AbdmCallback, body: dict) -> None
             frequency=permission.get("frequency") if isinstance(permission.get("frequency"), dict) else None,
             patient_abha_address_digest=crypto.lookup_digest(address, purpose="abha_address") if address else None,
             patient_abha_address_encrypted=crypto.encrypt(address) if address else None,
-            # The artefact's hip must be the facility it was sent to; otherwise nothing in it is usable.
-            care_contexts=_care_contexts(detail) if hip_id == lab.hfr_id else [],
+            # The artefact's hip must be the facility it was sent to, and its patient readable (P-10); otherwise nothing
+            # in it is usable.
+            care_contexts=_care_contexts(detail) if hip_id == lab.hfr_id and address else [],
             signature=str(notification.get("signature") or "")[:4000] or None,
             raw_encrypted=crypto.encrypt(json.dumps(body, sort_keys=True)), hmac_key_fp=hf, enc_key_fp=ef,
             created_at_abdm=parse_time(detail.get("createdAt")), callback_id=row.id)
@@ -122,5 +128,10 @@ async def on_hip_notify(db: AsyncSession, row: AbdmCallback, body: dict) -> None
             db.add(AbdmConsentEvent(consent_id=consent_id, status=ConsentStatus.GRANTED, callback_id=row.id))
     else:
         db.add(AbdmConsentEvent(consent_id=consent_id, status=ConsentStatus(status), callback_id=row.id))
+        await db.flush()
+        from app.abdm.models import HiItemReason
+        from app.abdm.transfer import cancel_for_consent
+        await cancel_for_consent(db, consent_id, HiItemReason.CONSENT_REVOKED if status == "REVOKED"
+                                 else HiItemReason.CONSENT_EXPIRED)
     await db.flush()
     await _ack(db, row, lab.hfr_id, consent_id)

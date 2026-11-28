@@ -82,11 +82,37 @@ async def run_bridge_check(db: AsyncSession) -> tuple[int, int, list]:
         hip_count += flag
         if bool(profile and profile.bridge_is_hip) != flag:
             changed += 1
+        # Review round 1 (P-18): when the lab is absent, keep the FIRST check that missed it (cleared when listed).
+        missing = None if flag else func.coalesce(LabAbdmProfile.bridge_missing_since, func.now())
         await db.execute(insert(LabAbdmProfile).values(
-            lab_member_id=lab_id, bridge_is_hip=flag, bridge_checked_at=func.now())
+            lab_member_id=lab_id, bridge_is_hip=flag, bridge_checked_at=func.now(),
+            bridge_missing_since=None if flag else func.now())
             .on_conflict_do_update(index_elements=["lab_member_id"], set_={
-                "bridge_is_hip": flag, "bridge_checked_at": func.now(), "updated_at": func.now()}))
+                "bridge_is_hip": flag, "bridge_checked_at": func.now(), "updated_at": func.now(),
+                "bridge_missing_since": missing}))
         db.expire_all()
         if not before.ready and (await lab_readiness(db, await db.get(Member, lab_id))).ready:
             became_ready.append(lab_id)
     return hip_count, changed, became_ready
+
+
+async def lab_served(db: AsyncSession, lab_id) -> bool:
+    """Review round 1 (P-18, owner Q-1): may this lab's ALREADY-LINKED records still be served? A different question
+    from readiness (which gates NEW linking): suspension, a missing DPA or ONE missed bridge check never cut a patient
+    off. Only these do: the lab is no longer the approved lab for its approved HFR id, or ABDM's bridge list has not
+    listed it for ABDM_BRIDGE_REMOVAL_GRACE_HOURS (a confirmed removal, shown to the operator in the readiness view)."""
+    from app.abdm.models import LabAbdmProfile
+    from app.config import get_settings
+    lab = await db.get(Member, lab_id)
+    if lab is None or not lab.hfr_id:
+        return False
+    served = await served_facility(db, lab.hfr_id)
+    if served is None or served.id != lab.id:
+        return False
+    profile = await db.get(LabAbdmProfile, lab.id)
+    if profile is None or profile.bridge_missing_since is None:
+        return True
+    from sqlalchemy import text
+    grace = int(get_settings().ABDM_BRIDGE_REMOVAL_GRACE_HOURS)
+    return not bool((await db.execute(text("SELECT :t < now() - make_interval(hours => :h)"),
+                                     {"t": profile.bridge_missing_since, "h": grace})).scalar_one())
