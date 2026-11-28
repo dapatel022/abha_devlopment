@@ -299,8 +299,12 @@ def make_fake(state: FakeState, *, our_app=None, our_base_url: str | None = None
             return fixture("abha_cert") | {"publicKey": state.public_key_b64("abha" if op == Op.ABHA_CERT else "phr")}
         if op == Op.ABHA_LOGIN_OTP:
             entry.decrypted["loginId"] = _decrypt(state, body["loginId"])
+            if state.known_numbers is not None and entry.decrypted["loginId"] not in state.known_numbers:
+                return JSONResponse({"error": {"code": "FAKE-404", "message": "ABHA not found"}}, 400)
             return fixture("abha_login_otp") | {"txnId": state.next_id("txn")}
         if op == Op.PHR_SEARCH:
+            if state.known_addresses is not None and body.get("abhaAddress") not in state.known_addresses:
+                return JSONResponse({"error": {"code": "FAKE-404", "message": "ABHA address not found"}}, 404)
             return fixture("phr_search") | {"abhaAddress": body.get("abhaAddress", "")}
         if op == Op.PHR_LOGIN_OTP:
             entry.decrypted["loginId"] = _decrypt(state, body["loginId"], "phr")

@@ -53,6 +53,9 @@ class FakeState:
         "ABHANumber": "91-2345-6789-0123", "preferredAbhaAddress": "meena.test@sbx", "firstName": "Meena",
         "lastName": "Test", "gender": "F", "yearOfBirth": "1984", "mobile": "9812300401", "kycVerified": True,
         "status": "ACTIVE"})
+    #: C-7: the ABHAs this fake ABDM knows (None = every one); others are "not found" on search / OTP request.
+    known_addresses: set[str] | None = None
+    known_numbers: set[str] | None = None
     #: The accounts LOGIN_VERIFY returns (default: the profile's own number).
     accounts: list[dict] | None = None
     counter: int = 0

@@ -809,3 +809,20 @@ of the generated SQL, before it shipped)
   fetch in flight (a lock); type-check every header and claim before use; and wrap the whole check so any unexpected
   exception is the refusal (BAD_TOKEN), logged as its class only. Test with 100 forged key ids against a working AND a
   failing endpoint, and with numeric, list and object `kid`s, a missing `alg`, `alg: none` and a non-JSON header.
+
+## Repeats found in plan 06 security review (each fixed test-first; the lesson above it still stands)
+- **#61 repeated (C-6):** ABHA verification read "is this attempt open?" and then called ABDM with the code; two
+  concurrent submissions both passed the read and both reached ABDM (two single-use OTP checks, the path to ABDM's
+  24-hour block). A check-then-act on a single-use value must CLAIM it atomically first (`UPDATE … WHERE … AND
+  otp_submitted_at IS NULL RETURNING …`), and the database must refuse a second claim; test with two concurrent calls.
+- **#38 / #17 shape (C-7):** a sender could type ANY ABHA address and have ABDM text codes to its owner, and the
+  "address not found" answer told it which addresses exist. Send codes only to an identifier the order carries (a
+  request-supplied one only to cross-check another), cap per IDENTIFIER across every order and sender (not only per
+  order), and give "not found" exactly the "found" answer (the confirm then answers "not accepted").
+
+## 100. A new action route that re-writes the access rule instead of calling the one its siblings use (2026-11-29, plan 06 security review C-8)
+- **What:** `/orders/{id}/abha/verify/*` used `visible_order(...)` without `own_only=True` and its own "X-Actor-Id"
+  check. A doctor who may SEE colleagues' orders (the clinic setting) could act on them, and the family-app error
+  differed from the other sender routes.
+- **Instead:** a new route that acts on an order calls exactly the helpers its siblings call (`visible_order(…,
+  own_only=True)`, `require_family_actor`), and its test compares it with a sibling (same status, code and field).

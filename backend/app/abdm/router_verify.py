@@ -56,12 +56,12 @@ async def patient_verify_confirm(body: VerifyConfirmIn, patient: PatientDep, db:
 
 
 async def _sender_order(db, caller, order_id: uuid.UUID) -> uuid.UUID:
-    from app.members.models import MemberKind
+    """Review C-8: a sender ACTION like cancel and resend-link — ``own_only`` (a doctor acts only on orders in their own
+    name, even when the clinic lets doctors see all its orders) and the family-app actor rule, the same calls."""
     from app.orders import service as orders
     _on()
-    order = await orders.visible_order(db, caller, order_id)
-    if caller.member_kind == MemberKind.APP and caller.actor_user_id is None:
-        raise ApiError(422, "ACTOR_REQUIRED", "Send X-Actor-Id naming the person who verifies", "X-Actor-Id")
+    order = await orders.visible_order(db, caller, order_id, own_only=True)
+    orders.require_family_actor(caller, order, "verifies the ABHA")
     await db.commit()
     return order.id
 

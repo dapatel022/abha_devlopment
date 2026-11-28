@@ -443,6 +443,8 @@ class AbhaVerificationAttempt(Base):
     hmac_key_fp, enc_key_fp = _fps()
     expires_at: Mapped[datetime] = _ts(False)
     otp_requested_at: Mapped[datetime | None] = _ts()
+    #: Review C-6 (migration 0059): the code was submitted — the attempt is CLAIMED before ABDM is called.
+    otp_submitted_at: Mapped[datetime | None] = _ts()
     created_at: Mapped[datetime] = _ts(False, "now()")
     closed_at: Mapped[datetime | None] = _ts()
     close_reason: Mapped[str | None] = mapped_column(String(16), nullable=True)

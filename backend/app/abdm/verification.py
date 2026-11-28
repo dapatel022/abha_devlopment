@@ -86,6 +86,11 @@ async def latest_verification(db, order_id: uuid.UUID) -> AbhaVerification | Non
 
 async def start(order_id: uuid.UUID, *, method: Literal["ABHA_NUMBER", "ABHA_ADDRESS"], abha_address: str | None,
                 evidence: VerifyEvidence) -> VerifyStartOut:
+    """Review C-7: a code goes only to an ABHA the ORDER carries. The address route uses the order's address; a
+    request-supplied address is accepted only for an order with an ABHA number to cross-check (and must equal the
+    order's address when it has one). At most ABHA_VERIFY_OTP_PER_ORDER_PER_DAY codes a day per ORDER and per ABHA
+    (number or address digest, across every order and sender). An ABHA that ABDM does not know gets the SAME answer as
+    one it knows (no code is sent; the confirm then answers "not accepted")."""
     from app.orders.models import Order
     s = get_settings()
     route = VerificationMethod.M1_ABHA_NUMBER_OTP if method == "ABHA_NUMBER" else VerificationMethod.M1_ABHA_ADDRESS_OTP
@@ -98,36 +103,55 @@ async def start(order_id: uuid.UUID, *, method: Literal["ABHA_NUMBER", "ABHA_ADD
             except ValueError:
                 raise ApiError(422, "ABHA_ADDRESS_INVALID", "An ABHA address looks like name@abdm",
                                "abha_address") from None
-            if order.abha_address_digest is not None and order.abha_address_digest not in crypto.lookup_digests(
-                    given, purpose="abha_address"):
-                raise ApiError(409, "ABHA_MISMATCH", "This order carries a different ABHA address", "abha_address")
         number = crypto.decrypt(order.abha_encrypted) if order.abha_encrypted else None
-        address = given or (crypto.decrypt(order.abha_address_encrypted) if order.abha_address_encrypted else None)
-        if (route == VerificationMethod.M1_ABHA_NUMBER_OTP and number is None) or (
-                route == VerificationMethod.M1_ABHA_ADDRESS_OTP and address is None):
-            raise ApiError(409, "ABHA_NOT_ON_ORDER", "This order carries no ABHA number" if method == "ABHA_NUMBER"
-                           else "Give the ABHA address to verify", "method")
-        # One order at a time, so the daily cap cannot be raced past; counted BEFORE anything is sent (#38).
-        await db.execute(text("SELECT pg_advisory_xact_lock(hashtext(:k))"), {"k": f"abha-verify:{order_id}"})
-        today = ("(now() AT TIME ZONE 'Asia/Kolkata')::date")
-        used = (await db.execute(text(
-            f"SELECT count(*) FROM abha_verification_attempts WHERE order_id = :o AND "
-            f"(created_at AT TIME ZONE 'Asia/Kolkata')::date = {today}"), {"o": order_id})).scalar_one()
-        if used >= s.ABHA_VERIFY_OTP_PER_ORDER_PER_DAY:
-            raise ApiError(429, "TOO_MANY_ABHA_CODES", "Too many ABHA codes were requested for this order today; "
-                           "please try again tomorrow", None)
+        on_order = crypto.decrypt(order.abha_address_encrypted) if order.abha_address_encrypted else None
+        if route == VerificationMethod.M1_ABHA_NUMBER_OTP:
+            if number is None:
+                raise ApiError(409, "ABHA_NOT_ON_ORDER", "This order carries no ABHA number", "method")
+            address, identifier = None, crypto.lookup_digest(_digits(number), purpose="abha")
+        else:
+            if on_order is not None and given is not None and given != on_order:
+                raise ApiError(409, "ABHA_MISMATCH", "This order carries a different ABHA address", "abha_address")
+            if on_order is None and (given is None or number is None):
+                raise ApiError(409, "ABHA_NOT_ON_ORDER", "This order carries no ABHA address (an address may be given "
+                               "here only for an order that carries an ABHA number)", "method")
+            address = on_order or given
+            identifier = crypto.lookup_digest(address, purpose="abha_address")
+        # Serialised per order AND per ABHA, counted BEFORE anything is sent (DONT-DO #38).
+        for key in sorted((f"abha-verify:{order_id}", f"abha-verify:{identifier}")):
+            await db.execute(text("SELECT pg_advisory_xact_lock(hashtext(:k))"), {"k": key})
+        today = "(now() AT TIME ZONE 'Asia/Kolkata')::date"
+        created_today = f"(a.created_at AT TIME ZONE 'Asia/Kolkata')::date = {today}"
+        per_order = (await db.execute(text(
+            f"SELECT count(*) FROM abha_verification_attempts a WHERE a.order_id = :o AND {created_today}"),
+            {"o": order_id})).scalar_one()
+        if route == VerificationMethod.M1_ABHA_NUMBER_OTP:
+            per_abha = (await db.execute(text(
+                f"SELECT count(*) FROM abha_verification_attempts a JOIN orders o ON o.id = a.order_id WHERE "
+                f"a.method = 'M1_ABHA_NUMBER_OTP' AND o.abha_digest = ANY(:d) AND {created_today}"),
+                {"d": crypto.lookup_digests(_digits(number), purpose="abha")})).scalar_one()
+        else:
+            per_abha = (await db.execute(text(
+                f"SELECT count(*) FROM abha_verification_attempts a WHERE a.method = 'M1_ABHA_ADDRESS_OTP' AND "
+                f"a.abha_address_digest = ANY(:d) AND {created_today}"),
+                {"d": crypto.lookup_digests(address, purpose="abha_address")})).scalar_one()
+        if max(per_order, per_abha) >= s.ABHA_VERIFY_OTP_PER_ORDER_PER_DAY:
+            raise ApiError(429, "TOO_MANY_ABHA_CODES", "Too many ABHA codes were requested today; please try again "
+                           "tomorrow", None)
         if await backoff.paused_until(db, "abha") is not None:
             raise ApiError(503, "ABDM_PAUSED", "ABDM is not taking requests right now; please try again later", None)
         hf, ef = contacts.current_fingerprints()
         attempt = AbhaVerificationAttempt(order_id=order_id, method=route,
                                           expires_at=func.now() + timedelta(minutes=s.ABHA_VERIFY_ATTEMPT_MINUTES))
-        if route == VerificationMethod.M1_ABHA_ADDRESS_OTP:
+        if address is not None:
             p = protect_abha_address(address)
             attempt.abha_address_digest, attempt.abha_address_encrypted = p.digest, p.encrypted
             attempt.hmac_key_fp, attempt.enc_key_fp = hf, ef
         db.add(attempt)
         await db.flush()
         attempt_id = attempt.id
+    started = VerifyStartOut(attempt_id=attempt_id, expires_in_seconds=s.ABHA_VERIFY_ATTEMPT_MINUTES * 60,
+                             sent_to=SENT_TO)
     # ---- ABDM, once, no transaction open
     if route == VerificationMethod.M1_ABHA_NUMBER_OTP:
         key = await _cache().get("abha")
@@ -135,15 +159,15 @@ async def start(order_id: uuid.UUID, *, method: Literal["ABHA_NUMBER", "ABHA_ADD
             "scope": ["abha-login", "mobile-verify"], "loginHint": "abha-number",
             "loginId": encrypt_oaep_sha1(format_abha_number(number), key), "otpSystem": "abdm"}, order_id=order_id)
     else:
-        search = await send_sync(Op.PHR_SEARCH, {"abhaAddress": address}, order_id=order_id)
-        if search.error is not None:
-            await _close(attempt_id, "OTP_FAILED")
-            raise _abdm_failed(search)
-        key = await _cache().get("phr")
-        result = await send_sync(Op.PHR_LOGIN_OTP, {
-            "scope": ["abha-address-login", "mobile-verify"], "loginHint": "abha-address",
-            "loginId": encrypt_oaep_sha1(address, key), "otpSystem": "abdm"}, order_id=order_id)
+        result = await send_sync(Op.PHR_SEARCH, {"abhaAddress": address}, order_id=order_id)
+        if result.error is None:
+            key = await _cache().get("phr")
+            result = await send_sync(Op.PHR_LOGIN_OTP, {
+                "scope": ["abha-address-login", "mobile-verify"], "loginHint": "abha-address",
+                "loginId": encrypt_oaep_sha1(address, key), "otpSystem": "abdm"}, order_id=order_id)
     txn = (result.json or {}).get("txnId") if isinstance(result.json, dict) else None
+    if result.error is not None and 400 <= result.status < 500 and result.error.code != "ABDM_PAUSED":
+        return started          # not found (or refused): the SAME answer; no code was sent; confirm says "not accepted"
     if result.error is not None or not isinstance(txn, str) or not txn:
         await _close(attempt_id, "OTP_FAILED")
         raise _abdm_failed(result)
@@ -151,8 +175,7 @@ async def start(order_id: uuid.UUID, *, method: Literal["ABHA_NUMBER", "ABHA_ADD
         hf, ef = contacts.current_fingerprints()
         await db.execute(update(AbhaVerificationAttempt).where(AbhaVerificationAttempt.id == attempt_id).values(
             txn_encrypted=crypto.encrypt(txn), otp_requested_at=func.now(), hmac_key_fp=hf, enc_key_fp=ef))
-    return VerifyStartOut(attempt_id=attempt_id, expires_in_seconds=s.ABHA_VERIFY_ATTEMPT_MINUTES * 60,
-                          sent_to=SENT_TO)
+    return started
 
 
 async def _close(attempt_id: uuid.UUID, reason: str) -> None:
@@ -168,23 +191,35 @@ async def confirm(order_id: uuid.UUID, *, attempt_id: uuid.UUID, otp: str, agree
     from app.orders.models import Order
     from app.results import abha as results_abha
     async with SessionLocal() as db, db.begin():
-        row = (await db.execute(select(AbhaVerificationAttempt, (AbhaVerificationAttempt.expires_at <= func.now())
-                                       .label("expired")).where(
-            AbhaVerificationAttempt.id == attempt_id, AbhaVerificationAttempt.order_id == order_id))).first()
-        if row is None:
-            raise ApiError(404, "ATTEMPT_NOT_FOUND", "No such verification attempt for this order", "attempt_id")
-        attempt, expired = row
-        if attempt.closed_at is not None or attempt.txn_encrypted is None:
+        # Review C-6: CLAIM the attempt atomically before anything reaches ABDM (DONT-DO #61): a second, concurrent
+        # submission finds it claimed and gets 410.
+        claimed = (await db.execute(
+            update(AbhaVerificationAttempt).where(
+                AbhaVerificationAttempt.id == attempt_id, AbhaVerificationAttempt.order_id == order_id,
+                AbhaVerificationAttempt.closed_at.is_(None), AbhaVerificationAttempt.otp_submitted_at.is_(None))
+            .values(otp_submitted_at=func.now())
+            .returning(AbhaVerificationAttempt.method, AbhaVerificationAttempt.txn_encrypted,
+                       AbhaVerificationAttempt.abha_address_encrypted,
+                       (AbhaVerificationAttempt.expires_at <= func.now()).label("expired")))).first()
+        if claimed is None:
+            exists = (await db.execute(select(AbhaVerificationAttempt.id).where(
+                AbhaVerificationAttempt.id == attempt_id, AbhaVerificationAttempt.order_id == order_id))).first()
+            if exists is None:
+                raise ApiError(404, "ATTEMPT_NOT_FOUND", "No such verification attempt for this order", "attempt_id")
             raise ApiError(410, "ABHA_ATTEMPT_USED", "This code was already used or failed; ask for a new code",
                            "attempt_id")
-        method, txn = attempt.method, crypto.decrypt(attempt.txn_encrypted)
-        attempt_address = crypto.decrypt(attempt.abha_address_encrypted) if attempt.abha_address_encrypted else None
+        method, txn_encrypted, address_encrypted, expired = claimed
+        txn = crypto.decrypt(txn_encrypted) if txn_encrypted else None
+        attempt_address = crypto.decrypt(address_encrypted) if address_encrypted else None
         order = await db.get(Order, order_id)
         order_number = _digits(crypto.decrypt(order.abha_encrypted)) if order.abha_encrypted else None
         order_address = crypto.decrypt(order.abha_address_encrypted) if order.abha_address_encrypted else None
     if expired:
         await _close(attempt_id, "EXPIRED")
         raise ApiError(410, "ABHA_ATTEMPT_EXPIRED", "This code has expired; ask for a new one", "attempt_id")
+    if txn is None:
+        await _close(attempt_id, "OTP_WRONG")       # no code was sent (an ABHA ABDM does not know): the same answer
+        raise _otp_wrong()
     # ---- ABDM: verify the code (once), then the profile
     if method == VerificationMethod.M1_ABHA_NUMBER_OTP:
         key = await _cache().get("abha")
@@ -195,7 +230,7 @@ async def confirm(order_id: uuid.UUID, *, attempt_id: uuid.UUID, otp: str, agree
         if login.error is not None:
             await _close(attempt_id, "OTP_WRONG" if login.status // 100 == 4 else "FAILED")
             if login.status // 100 == 4 and login.error.code != "ABDM_PAUSED":
-                raise ApiError(422, "ABHA_OTP_WRONG", "The code was not accepted; ask for a new code", login.error.code)
+                raise _otp_wrong()
             raise _abdm_failed(login)
         data = login.json if isinstance(login.json, dict) else {}
         t_token = data.get("token")
@@ -224,7 +259,7 @@ async def confirm(order_id: uuid.UUID, *, attempt_id: uuid.UUID, otp: str, agree
         if login.error is not None:
             await _close(attempt_id, "OTP_WRONG" if login.status // 100 == 4 else "FAILED")
             if login.status // 100 == 4 and login.error.code != "ABDM_PAUSED":
-                raise ApiError(422, "ABHA_OTP_WRONG", "The code was not accepted; ask for a new code", login.error.code)
+                raise _otp_wrong()
             raise _abdm_failed(login)
         profile = (login.json or {}).get("profile") if isinstance(login.json, dict) else None
         if not isinstance(profile, dict):
@@ -278,6 +313,11 @@ async def confirm(order_id: uuid.UUID, *, attempt_id: uuid.UUID, otp: str, agree
         view = await results_abha.view(db, order)
         return VerifyOut(verified=True, abha_mask=v.abha_mask, abha_address_mask=v.abha_address_mask,
                          kyc_verified=kyc, abha=view)
+
+
+def _otp_wrong() -> ApiError:
+    """Never ABDM's own code in the answer (review C-7): a wrong code and an ABHA ABDM does not know look the same."""
+    return ApiError(422, "ABHA_OTP_WRONG", "The code was not accepted; ask for a new code", "otp")
 
 
 def _differs() -> ApiError:

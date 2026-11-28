@@ -143,7 +143,7 @@ async def test_wrong_otp_not_retried(client, make_member_key, owner_conn, fake_g
     attempt = (await _start(client, patient)).json()["attempt_id"]
     r = await _confirm(client, patient, attempt, otp="999999")
     assert r.status_code == 422 and r.json()["detail"]["code"] == "ABHA_OTP_WRONG"
-    assert r.json()["detail"]["field"] == "FAKE-1001"
+    assert r.json()["detail"]["field"] == "otp"          # never ABDM's code: a not-found ABHA answers the same (C-7)
     assert len(fake_gateway.received("ABHA_LOGIN_VERIFY")) == 1
     # The attempt is used up: the person asks for a new code (no automatic retry, P6-7).
     r = await _confirm(client, patient, attempt)
@@ -274,3 +274,120 @@ async def test_why_not_accepts_an_address_only_order(client, make_member_key, ow
     ask = (await client.get("/api/v1/patient/order/abha", headers=await open_order(client, phone))).json()
     assert ask["reason"] == "NO_ABHA_NUMBER"
     assert ask["message"].startswith("No ABHA number or ABHA address was given with this order")
+
+
+# --------------------------------------------------------------------------- security review C-6 / C-7 / C-8
+async def test_two_concurrent_submissions_reach_abdm_once(client, make_member_key, owner_conn, fake_gateway):
+    """C-6: the attempt is CLAIMED atomically before ABDM is called; the second submission gets 410 (DONT-DO #61)."""
+    import asyncio
+    phone = "+919812307201"
+    await _order(client, make_member_key, owner_conn, phone)
+    patient = await open_order(client, phone)
+    attempt = (await _start(client, patient)).json()["attempt_id"]
+    first, second = await asyncio.gather(_confirm(client, patient, attempt), _confirm(client, patient, attempt))
+    assert sorted([first.status_code, second.status_code]) == [200, 410]
+    assert len(fake_gateway.received("ABHA_LOGIN_VERIFY")) == 1
+    assert (await owner_conn.execute(text("SELECT count(*) FROM abha_verifications"))).scalar_one() == 1
+
+
+async def test_a_foreign_address_sends_no_otp(client, make_member_key, owner_conn, fake_gateway):
+    """C-7: the address route uses the address the order carries; a request-supplied one only to cross-check an order
+    that carries an ABHA NUMBER (the profile must then match it)."""
+    phone = "+919812307211"
+    await _order(client, make_member_key, owner_conn, phone)                 # carries meena.test@sbx
+    patient = await open_order(client, phone)
+    r = await _start(client, patient, "ABHA_ADDRESS", abha_address="stranger.person@sbx")
+    assert r.status_code == 409
+    phone = "+919812307212"
+    await _order(client, make_member_key, owner_conn, phone, number=None, address=None)
+    patient = await open_order(client, phone)
+    r = await _start(client, patient, "ABHA_ADDRESS", abha_address="stranger.person@sbx")
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "ABHA_NOT_ON_ORDER"
+    assert fake_gateway.received("PHR_SEARCH") == [] and fake_gateway.received("PHR_LOGIN_OTP") == []
+    # With an ABHA number on the order, a supplied address is accepted (the number is cross-checked at confirm).
+    phone = "+919812307213"
+    await _order(client, make_member_key, owner_conn, phone, address=None)
+    patient = await open_order(client, phone)
+    assert (await _start(client, patient, "ABHA_ADDRESS", abha_address=ABHA_ADDRESS)).status_code == 200
+
+
+async def test_the_daily_cap_holds_per_address_across_orders(client, make_member_key, owner_conn, fake_gateway):
+    """C-7: at most ABHA_VERIFY_OTP_PER_ORDER_PER_DAY codes a day to one ABHA, whichever orders and senders ask."""
+    from tests.orders_helpers import body, place
+    phone = "+919812307221"
+    w, order_id = await _order(client, make_member_key, owner_conn, phone, number=None)
+    starts = []
+    for n in range(4):
+        p = f"+91981230723{n}"
+        o = await place(client, key_headers(w.clinic), body(w.doctor_id, "PATIENT_CHOSE_IN_CLINIC", w.near, phone=p,
+                                                            abha_address=ABHA_ADDRESS))
+        for step in ("accept", "sample-collected"):
+            await client.post(f"/api/v1/lab/orders/{o['id']}/{step}", headers=H(w.near))
+        await add_report(client, H(w.near), o["id"], ["CBC", "HBA1C", "LIPID"])
+        starts.append(await _start(client, await open_order(client, p), "ABHA_ADDRESS"))
+    assert [s.status_code for s in starts] == [200, 200, 200, 429]
+    assert starts[3].json()["detail"]["code"] == "TOO_MANY_ABHA_CODES"
+    assert len(fake_gateway.received("PHR_LOGIN_OTP")) == 3
+    # The same cap for an ABHA NUMBER typed on several orders.
+    fake_gateway.state.requests.clear()
+    numbers = []
+    for n in range(4):
+        p = f"+91981230724{n}"
+        o = await place(client, key_headers(w.clinic), body(w.doctor_id, "PATIENT_CHOSE_IN_CLINIC", w.near, phone=p,
+                                                            abha_number=ABHA_NUMBER))
+        for step in ("accept", "sample-collected"):
+            await client.post(f"/api/v1/lab/orders/{o['id']}/{step}", headers=H(w.near))
+        await add_report(client, H(w.near), o["id"], ["CBC", "HBA1C", "LIPID"])
+        numbers.append((await _start(client, await open_order(client, p))).status_code)
+    assert numbers == [200, 200, 200, 429] and len(fake_gateway.received("ABHA_LOGIN_OTP")) == 3
+    del order_id
+
+
+async def test_found_and_not_found_answers_look_alike(client, make_member_key, owner_conn, fake_gateway):
+    """C-7: no enumeration — an ABHA that ABDM does not know gets the same answers as one it does."""
+    fake_gateway.state.known_addresses = {"meena.test@sbx"}
+    known, unknown = "+919812307251", "+919812307252"
+    await _order(client, make_member_key, owner_conn, known, number=None)
+    await _order(client, make_member_key, owner_conn, unknown, number=None, address="nobody.here@sbx")
+    answers = {}
+    for phone in (known, unknown):
+        patient = await open_order(client, phone)
+        r = await _start(client, patient, "ABHA_ADDRESS")
+        assert r.status_code == 200, r.text
+        started = r.json()
+        wrong = await _confirm(client, patient, started["attempt_id"], otp="999999")
+        answers[phone] = (set(started), started["sent_to"], started["expires_in_seconds"], wrong.status_code,
+                          wrong.json())
+    assert answers[known] == answers[unknown]
+    assert answers[known][3] == 422 and answers[known][4]["detail"]["code"] == "ABHA_OTP_WRONG"
+    assert len(fake_gateway.received("PHR_LOGIN_OTP")) == 1          # only the known ABHA got a code
+
+
+async def test_only_the_sender_may_verify(client, make_member_key, owner_conn, fake_gateway):
+    """C-8: like cancel and resend-link, verification is a sender ACTION: own_only, and the family-app actor rule."""
+    from tests.orders_helpers import B, body, place, staff_session
+    from tests.test_shortlist import add_doctor, doctor_session
+    w, _o = await _order(client, make_member_key, owner_conn, "+919812307261", report=False)
+    _mine, doctor = await doctor_session(client, owner_conn, w.clinic.member_id, "9000078261", registration="KA/C8/1")
+    other = await add_doctor(owner_conn, w.clinic.member_id, registration="KA/C8/2")
+    staff = await staff_session(client, w.clinic.member_id)
+    theirs = await place(client, B(staff), body(other, phone="+919812307262", abha_number=ABHA_NUMBER))
+    await client.put("/api/v1/members/me/order-visibility", json={"doctors_see_all_clinic_orders": True},
+                     headers=H(w.clinic))
+    assert (await client.get(f"/api/v1/orders/{theirs['id']}", headers=B(doctor))).status_code == 200
+    r = await client.post(f"/api/v1/orders/{theirs['id']}/abha/verify/start", json={"method": "ABHA_NUMBER"},
+                          headers=B(doctor))
+    assert r.status_code == 404
+    assert fake_gateway.received("ABHA_LOGIN_OTP") == []
+    # A family app without X-Actor-Id: the same error as on the other sender routes.
+    from tests.family_helpers import fam_headers, family_body, family_world, place_family
+    fw = await family_world(client, make_member_key, owner_conn, name="Family App C8 – TEST ONLY")
+    fb = family_body("CHOSEN_IN_APP", fw.near, phone="+919812307263")
+    fb["patient"]["abha_number"] = ABHA_NUMBER
+    order = await place_family(client, fw.app, fb)
+    verify = await client.post(f"/api/v1/orders/{order['id']}/abha/verify/start", json={"method": "ABHA_NUMBER"},
+                               headers=fam_headers(fw.app, None))
+    cancel = await client.post(f"/api/v1/orders/{order['id']}/cancel", json={}, headers=fam_headers(fw.app, None))
+    assert verify.status_code == cancel.status_code == 422
+    assert (verify.json()["detail"]["code"], verify.json()["detail"]["field"]) == (
+        cancel.json()["detail"]["code"], cancel.json()["detail"]["field"])
