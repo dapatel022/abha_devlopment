@@ -71,6 +71,10 @@ class MessageTemplate(enum.StrEnum):
     CRITICAL_NO_DOCTOR_LAB_REMINDER = "CRITICAL_NO_DOCTOR_LAB_REMINDER"
     #: Plan 05 (P5-19): ONE morning text per phone about yesterday's held routine texts (no link).
     PHONE_DAILY_SUMMARY = "PHONE_DAILY_SUMMARY"
+    #: Plan 07 (P7-17): to a LAB's contact about its own invoice — issued, overdue, past the grace period.
+    BILLING_STATEMENT_ISSUED = "BILLING_STATEMENT_ISSUED"
+    BILLING_OVERDUE = "BILLING_OVERDUE"
+    BILLING_PAST_GRACE = "BILLING_PAST_GRACE"
 
 
 class MessageStatus(enum.StrEnum):

@@ -1,0 +1,452 @@
+"""Billing tables (plan 07; design §9). Labs, and only labs, are billed.
+
+★ APPEND-ONLY. Price lists, plan assignments, the usage ledger, statements, their lines, credit notes, the usage each
+  statement settled, payments and reminders are never rewritten or deleted (``append_only_guard`` trigger, no UPDATE or
+  DELETE grant). A mistake is corrected by a NEW row: a new price-list version or plan assignment from an unbilled
+  month, a credit note, a payment REVERSAL.
+★ Only two columns are writable by the service: ``lab_billing_accounts.gstin`` (the lab's own GSTIN; a trigger bumps
+  ``profile_version``) and ``document_counters.next_no`` (a trigger lets it grow by exactly one: gapless numbers).
+★ Every ``lab_member_id`` is a LAB (``billing_lab_only`` trigger, P7-22). No billing table points at a doctor.
+★ Money is BIGINT paise (P7-15). India months are DATE (the 1st), computed by ``india_month(ts)`` in the database.
+★ No names, GSTINs, references or digests in logs, audit details or outbox payloads — ids, months, codes, paise only.
+"""
+
+from __future__ import annotations
+
+import enum
+import uuid
+from datetime import date, datetime
+
+from sqlalchemy import (
+    BigInteger,
+    Boolean,
+    CheckConstraint,
+    Date,
+    DateTime,
+    ForeignKey,
+    Identity,
+    Index,
+    Integer,
+    SmallInteger,
+    String,
+    UniqueConstraint,
+    text,
+)
+from sqlalchemy import Enum as SAEnum
+from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy.orm import Mapped, mapped_column
+
+from app.db import Base
+
+#: P7-24: ONE transaction advisory lock serialises the ledger sweep, statement issuance, waivers and price-list/plan
+#: changes. Usage inserts take it SHARED (trigger, migration 0052 keeps a frozen copy of the number). "ONBL".
+BILLING_LOCK = 0x4F4E424C
+
+
+class LabPlan(enum.StrEnum):
+    FREE = "FREE"
+    STANDARD = "STANDARD"
+    API = "API"
+
+
+class UsageType(enum.StrEnum):
+    ORDER_COMPLETED = "ORDER_COMPLETED"
+    ORDER_COMPLETED_REVERSED = "ORDER_COMPLETED_REVERSED"   # P7-10: a billed order later ENDED without a result
+    REPORT_PUBLISHED_TO_ABHA = "REPORT_PUBLISHED_TO_ABHA"   # P7-3: counted, never priced in release 1
+    API_ORDER_RECEIVED = "API_ORDER_RECEIVED"               # P7-3/P7-4: counted, never priced in release 1
+
+
+class DocumentKind(enum.StrEnum):
+    TAX_INVOICE = "TAX_INVOICE"   # money due and the network is GST-registered
+    INVOICE = "INVOICE"           # money due, network not registered: no GST shown or charged
+    STATEMENT = "STATEMENT"       # nothing due: no number, no due date
+
+
+class LineItem(enum.StrEnum):
+    PLAN_MONTHLY = "PLAN_MONTHLY"
+    ORDER_COMPLETED = "ORDER_COMPLETED"
+    ORDER_COMPLETED_NOT_BILLABLE = "ORDER_COMPLETED_NOT_BILLABLE"
+    REPORT_PUBLISHED_TO_ABHA = "REPORT_PUBLISHED_TO_ABHA"
+    API_ORDER_RECEIVED = "API_ORDER_RECEIVED"
+
+
+#: P7-12: the five lines of every statement, in this order.
+LINE_ORDER: tuple[LineItem, ...] = tuple(LineItem)
+
+
+class CreditNoteKind(enum.StrEnum):
+    USAGE_REVERSAL = "USAGE_REVERSAL"   # P7-13: a billed completion later ended without a result (E-9)
+    WAIVER = "WAIVER"                   # the operator took back part of an invoice, with a reason
+
+
+class WaiverReason(enum.StrEnum):
+    GOODWILL = "GOODWILL"
+    BILLING_ERROR = "BILLING_ERROR"
+    DISPUTE_SETTLED = "DISPUTE_SETTLED"
+    OTHER = "OTHER"
+
+
+class PaymentKind(enum.StrEnum):
+    PAYMENT = "PAYMENT"
+    REVERSAL = "REVERSAL"     # a bounced, mistaken or refunded payment — a new row, never an edit
+
+
+class PaymentMethod(enum.StrEnum):
+    BANK_TRANSFER = "BANK_TRANSFER"
+    UPI = "UPI"
+    CHEQUE = "CHEQUE"
+    PROVIDER = "PROVIDER"     # a payment provider's notice (FakeProvider in local/test; a real one is a later plan)
+
+
+class PaymentReversalReason(enum.StrEnum):
+    BOUNCED = "BOUNCED"
+    ENTERED_IN_ERROR = "ENTERED_IN_ERROR"
+    REFUNDED = "REFUNDED"
+
+
+class ReminderKind(enum.StrEnum):
+    STATEMENT_ISSUED = "STATEMENT_ISSUED"
+    OVERDUE = "OVERDUE"
+    PAST_GRACE = "PAST_GRACE"
+
+
+class ReminderOutcome(enum.StrEnum):
+    QUEUED = "QUEUED"
+    NO_CONTACT = "NO_CONTACT"   # DONT-DO #48: recorded, never counted as sent
+
+
+def _enum(cls: type[enum.Enum], name: str, *, nullable: bool = False):
+    return mapped_column(SAEnum(cls, name=name), nullable=nullable)
+
+
+def _id() -> Mapped[uuid.UUID]:
+    return mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4,
+                         server_default=text("gen_random_uuid()"))
+
+
+def _lab_fk(*, primary_key: bool = False) -> Mapped[uuid.UUID]:
+    return mapped_column(UUID(as_uuid=True), ForeignKey("members.id", ondelete="RESTRICT"), nullable=False,
+                         primary_key=primary_key)
+
+
+def _fk(table: str, *, nullable: bool = False) -> Mapped[uuid.UUID]:
+    return mapped_column(UUID(as_uuid=True), ForeignKey(f"{table}.id", ondelete="RESTRICT"), nullable=nullable)
+
+
+def _clock() -> Mapped[datetime]:
+    """Set by the database's ``clock_timestamp()`` (DONT-DO #54: the time the row was really written)."""
+    return mapped_column(DateTime(timezone=True), nullable=False, server_default=text("clock_timestamp()"))
+
+
+def _paise(nullable: bool = False) -> Mapped[int]:
+    return mapped_column(BigInteger, nullable=nullable)
+
+
+class PriceList(Base):
+    """P7-1: what a lab pays, by version. The Free plan is always ₹0 (no column)."""
+    __tablename__ = "billing_price_lists"
+
+    id: Mapped[uuid.UUID] = _id()
+    version: Mapped[int] = mapped_column(Integer, nullable=False, unique=True)
+    effective_from: Mapped[date] = mapped_column(Date, nullable=False)
+    standard_monthly_paise: Mapped[int] = _paise()
+    api_monthly_paise: Mapped[int] = _paise()
+    order_completed_paise: Mapped[int] = _paise()
+    abha_report_paise: Mapped[int] = _paise()
+    api_order_paise: Mapped[int] = _paise()
+    per_order_fee_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    gst_rate_bp: Mapped[int] = mapped_column(Integer, nullable=False)
+    sac_code: Mapped[str] = mapped_column(String(8), nullable=False)
+    source_note: Mapped[str] = mapped_column(String(200), nullable=False)
+    content_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    loaded_by_actor_type: Mapped[str] = mapped_column(String(16), nullable=False)
+    loaded_by: Mapped[str] = mapped_column(String(128), nullable=False)
+    loaded_at: Mapped[datetime] = _clock()
+
+    __table_args__ = (
+        CheckConstraint("EXTRACT(DAY FROM effective_from) = 1", name="ck_billing_price_lists_month"),
+        CheckConstraint("version > 0", name="ck_billing_price_lists_version"),
+        CheckConstraint("standard_monthly_paise >= 0 AND api_monthly_paise >= 0 AND order_completed_paise >= 0 "
+                        "AND abha_report_paise >= 0 AND api_order_paise >= 0", name="ck_billing_price_lists_paise"),
+        CheckConstraint("per_order_fee_enabled OR order_completed_paise = 0", name="ck_billing_price_lists_fee_lock"),
+        CheckConstraint("abha_report_paise = 0 AND api_order_paise = 0", name="ck_billing_price_lists_count_only"),
+        CheckConstraint("gst_rate_bp BETWEEN 0 AND 2800", name="ck_billing_price_lists_gst_rate"),
+        CheckConstraint("sac_code ~ '^[0-9]{6}$'", name="ck_billing_price_lists_sac"),
+        CheckConstraint("content_sha256 ~ '^[0-9a-f]{64}$'", name="ck_billing_price_lists_sha"),
+    )
+
+
+class LabBillingAccount(Base):
+    __tablename__ = "lab_billing_accounts"
+
+    lab_member_id: Mapped[uuid.UUID] = _lab_fk(primary_key=True)
+    gstin: Mapped[str | None] = mapped_column(String(15), nullable=True)
+    billing_start_month: Mapped[date] = mapped_column(Date, nullable=False)
+    profile_version: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("1"))
+    created_at: Mapped[datetime] = _clock()
+    updated_at: Mapped[datetime] = _clock()
+
+    __table_args__ = (
+        CheckConstraint("gstin IS NULL OR gstin ~ '^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$'",
+                        name="ck_lab_billing_accounts_gstin"),
+        CheckConstraint("EXTRACT(DAY FROM billing_start_month) = 1", name="ck_lab_billing_accounts_month"),
+    )
+
+
+class PlanAssignment(Base):
+    """P7-6: the plan for month M is the assignment with the greatest ``effective_from ≤ M``, ties to the highest seq."""
+    __tablename__ = "lab_plan_assignments"
+
+    id: Mapped[uuid.UUID] = _id()
+    seq: Mapped[int] = mapped_column(BigInteger, Identity(always=True), nullable=False, unique=True)
+    lab_member_id: Mapped[uuid.UUID] = _lab_fk()
+    plan: Mapped[LabPlan] = _enum(LabPlan, "lab_plan")
+    effective_from: Mapped[date] = mapped_column(Date, nullable=False)
+    trial_until: Mapped[date | None] = mapped_column(Date, nullable=True)
+    reason: Mapped[str] = mapped_column(String(200), nullable=False)
+    assigned_by_actor_type: Mapped[str] = mapped_column(String(16), nullable=False)
+    assigned_by: Mapped[str] = mapped_column(String(128), nullable=False)
+    created_at: Mapped[datetime] = _clock()
+
+    __table_args__ = (
+        CheckConstraint("EXTRACT(DAY FROM effective_from) = 1", name="ck_lab_plan_assignments_month"),
+        CheckConstraint("trial_until IS NULL OR (EXTRACT(DAY FROM trial_until) = 1 AND trial_until >= effective_from)",
+                        name="ck_lab_plan_assignments_trial"),
+        Index("ix_lab_plan_assignments_lab", "lab_member_id", "effective_from"),
+    )
+
+
+class UsageEvent(Base):
+    """P7-9..P7-11: one row per billable event, written exactly once. ``recorded_at``, ``billing_month`` and ``late``
+    are set by the insert trigger (a row for a month already on a statement rolls forward, marked late)."""
+    __tablename__ = "usage_events"
+
+    id: Mapped[uuid.UUID] = _id()
+    seq: Mapped[int] = mapped_column(BigInteger, Identity(always=True), nullable=False, unique=True)
+    lab_member_id: Mapped[uuid.UUID] = _lab_fk()
+    usage_type: Mapped[UsageType] = _enum(UsageType, "usage_type")
+    order_id: Mapped[uuid.UUID] = _fk("orders")
+    send_id: Mapped[uuid.UUID | None] = _fk("order_sends", nullable=True)
+    report_id: Mapped[uuid.UUID | None] = _fk("order_reports", nullable=True)
+    reverses_id: Mapped[uuid.UUID | None] = _fk("usage_events", nullable=True)
+    occurred_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    recorded_at: Mapped[datetime] = _clock()
+    billing_month: Mapped[date] = mapped_column(Date, nullable=False, server_default=text("'1970-01-01'"))
+    late: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("false"))
+
+    __table_args__ = (
+        CheckConstraint("(usage_type = 'ORDER_COMPLETED_REVERSED') = (reverses_id IS NOT NULL)",
+                        name="ck_usage_events_reversal"),
+        CheckConstraint("(usage_type = 'API_ORDER_RECEIVED') = (send_id IS NOT NULL)", name="ck_usage_events_send"),
+        CheckConstraint("(usage_type = 'REPORT_PUBLISHED_TO_ABHA') = (report_id IS NOT NULL)",
+                        name="ck_usage_events_report"),
+        Index("uq_usage_events_completed", "order_id", unique=True,
+              postgresql_where=text("usage_type = 'ORDER_COMPLETED'")),
+        Index("uq_usage_events_reversed", "order_id", unique=True,
+              postgresql_where=text("usage_type = 'ORDER_COMPLETED_REVERSED'")),
+        Index("uq_usage_events_send", "send_id", unique=True,
+              postgresql_where=text("usage_type = 'API_ORDER_RECEIVED'")),
+        Index("uq_usage_events_report", "report_id", unique=True,
+              postgresql_where=text("usage_type = 'REPORT_PUBLISHED_TO_ABHA'")),
+        Index("ix_usage_events_lab_month", "lab_member_id", "billing_month"),
+    )
+
+
+_TAX_TOTAL = "total_paise = taxable_paise + cgst_paise + sgst_paise + igst_paise"
+_TAX_NON_NEGATIVE = ("taxable_paise >= 0 AND cgst_paise >= 0 AND sgst_paise >= 0 AND igst_paise >= 0 AND "
+                     "cgst_rate_bp >= 0 AND sgst_rate_bp >= 0 AND igst_rate_bp >= 0")
+
+
+class Statement(Base):
+    """P7-12: one per lab per India month, even at ₹0. Snapshots everything it was computed from."""
+    __tablename__ = "statements"
+
+    id: Mapped[uuid.UUID] = _id()
+    lab_member_id: Mapped[uuid.UUID] = _lab_fk()
+    billing_month: Mapped[date] = mapped_column(Date, nullable=False)
+    kind: Mapped[DocumentKind] = _enum(DocumentKind, "billing_document_kind")
+    invoice_no: Mapped[str | None] = mapped_column(String(16), nullable=True, unique=True)
+    financial_year: Mapped[str] = mapped_column(String(7), nullable=False)
+    issued_at: Mapped[datetime] = _clock()
+    issued_on: Mapped[date] = mapped_column(Date, nullable=False)
+    due_on: Mapped[date | None] = mapped_column(Date, nullable=True)
+    plan: Mapped[LabPlan] = _enum(LabPlan, "lab_plan")
+    trial: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    price_list_version: Mapped[int] = mapped_column(Integer, nullable=False)
+    supplier_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    supplier_gstin: Mapped[str | None] = mapped_column(String(15), nullable=True)
+    supplier_state: Mapped[str | None] = mapped_column(String(2), nullable=True)
+    supplier_address: Mapped[str | None] = mapped_column(String(600), nullable=True)
+    recipient_name: Mapped[str] = mapped_column(String(255), nullable=False)
+    recipient_gstin: Mapped[str | None] = mapped_column(String(15), nullable=True)
+    recipient_state: Mapped[str | None] = mapped_column(String(2), nullable=True)
+    recipient_address: Mapped[str | None] = mapped_column(String(600), nullable=True)
+    place_of_supply: Mapped[str | None] = mapped_column(String(2), nullable=True)
+    sac_code: Mapped[str] = mapped_column(String(8), nullable=False)
+    taxable_paise: Mapped[int] = _paise()
+    cgst_rate_bp: Mapped[int] = mapped_column(Integer, nullable=False)
+    cgst_paise: Mapped[int] = _paise()
+    sgst_rate_bp: Mapped[int] = mapped_column(Integer, nullable=False)
+    sgst_paise: Mapped[int] = _paise()
+    igst_rate_bp: Mapped[int] = mapped_column(Integer, nullable=False)
+    igst_paise: Mapped[int] = _paise()
+    total_paise: Mapped[int] = _paise()
+    issued_by_actor_type: Mapped[str] = mapped_column(String(16), nullable=False)
+    issued_by: Mapped[str] = mapped_column(String(128), nullable=False)
+
+    __table_args__ = (
+        UniqueConstraint("lab_member_id", "billing_month", name="uq_statements_lab_month"),
+        CheckConstraint("EXTRACT(DAY FROM billing_month) = 1", name="ck_statements_month"),
+        CheckConstraint(_TAX_NON_NEGATIVE, name="ck_statements_non_negative"),
+        CheckConstraint(_TAX_TOTAL, name="ck_statements_total"),
+        CheckConstraint("(kind = 'STATEMENT') = (total_paise = 0)", name="ck_statements_kind_total"),
+        CheckConstraint("(kind = 'STATEMENT') = (invoice_no IS NULL) AND (kind = 'STATEMENT') = (due_on IS NULL)",
+                        name="ck_statements_kind_number"),
+        CheckConstraint("kind <> 'TAX_INVOICE' OR supplier_gstin IS NOT NULL", name="ck_statements_tax_invoice"),
+        CheckConstraint("kind <> 'INVOICE' OR cgst_paise + sgst_paise + igst_paise = 0", name="ck_statements_invoice"),
+        CheckConstraint("NOT (cgst_paise > 0 AND igst_paise > 0)", name="ck_statements_one_tax_kind"),
+        CheckConstraint("kind = 'STATEMENT' OR (supplier_name IS NOT NULL AND supplier_state IS NOT NULL "
+                        "AND supplier_address IS NOT NULL)", name="ck_statements_supplier"),
+        CheckConstraint("due_on IS NULL OR due_on >= issued_on", name="ck_statements_due"),
+        CheckConstraint("financial_year ~ '^[0-9]{4}-[0-9]{2}$'", name="ck_statements_fy"),
+    )
+
+
+class StatementLine(Base):
+    __tablename__ = "statement_lines"
+
+    id: Mapped[uuid.UUID] = _id()
+    statement_id: Mapped[uuid.UUID] = _fk("statements")
+    line_no: Mapped[int] = mapped_column(SmallInteger, nullable=False)
+    item: Mapped[LineItem] = _enum(LineItem, "billing_line_item")
+    description: Mapped[str] = mapped_column(String(120), nullable=False)
+    quantity: Mapped[int] = mapped_column(Integer, nullable=False)
+    unit_paise: Mapped[int] = _paise()
+    amount_paise: Mapped[int] = _paise()
+
+    __table_args__ = (
+        UniqueConstraint("statement_id", "line_no", name="uq_statement_lines_no"),
+        CheckConstraint("quantity >= 0 AND unit_paise >= 0", name="ck_statement_lines_non_negative"),
+        CheckConstraint("amount_paise = quantity * unit_paise", name="ck_statement_lines_amount"),
+    )
+
+
+class CreditNote(Base):
+    """P7-13: a GST credit note against one invoice, in its own gapless series."""
+    __tablename__ = "credit_notes"
+
+    id: Mapped[uuid.UUID] = _id()
+    credit_note_no: Mapped[str] = mapped_column(String(16), nullable=False, unique=True)
+    financial_year: Mapped[str] = mapped_column(String(7), nullable=False)
+    lab_member_id: Mapped[uuid.UUID] = _lab_fk()
+    kind: Mapped[CreditNoteKind] = _enum(CreditNoteKind, "credit_note_kind")
+    against_statement_id: Mapped[uuid.UUID] = _fk("statements")
+    issued_with_statement_id: Mapped[uuid.UUID | None] = _fk("statements", nullable=True)
+    waiver_reason: Mapped[WaiverReason | None] = _enum(WaiverReason, "billing_waiver_reason", nullable=True)
+    place_of_supply: Mapped[str | None] = mapped_column(String(2), nullable=True)
+    taxable_paise: Mapped[int] = _paise()
+    cgst_rate_bp: Mapped[int] = mapped_column(Integer, nullable=False)
+    cgst_paise: Mapped[int] = _paise()
+    sgst_rate_bp: Mapped[int] = mapped_column(Integer, nullable=False)
+    sgst_paise: Mapped[int] = _paise()
+    igst_rate_bp: Mapped[int] = mapped_column(Integer, nullable=False)
+    igst_paise: Mapped[int] = _paise()
+    total_paise: Mapped[int] = _paise()
+    issued_at: Mapped[datetime] = _clock()
+    issued_on: Mapped[date] = mapped_column(Date, nullable=False)
+    issued_by_actor_type: Mapped[str] = mapped_column(String(16), nullable=False)
+    issued_by: Mapped[str] = mapped_column(String(128), nullable=False)
+
+    __table_args__ = (
+        CheckConstraint(_TAX_NON_NEGATIVE, name="ck_credit_notes_non_negative"),
+        CheckConstraint(_TAX_TOTAL, name="ck_credit_notes_total"),
+        CheckConstraint("total_paise > 0", name="ck_credit_notes_positive"),
+        CheckConstraint("(kind = 'WAIVER') = (waiver_reason IS NOT NULL)", name="ck_credit_notes_waiver"),
+        CheckConstraint("(kind = 'USAGE_REVERSAL') = (issued_with_statement_id IS NOT NULL)",
+                        name="ck_credit_notes_issued_with"),
+        CheckConstraint("NOT (cgst_paise > 0 AND igst_paise > 0)", name="ck_credit_notes_one_tax_kind"),
+        Index("ix_credit_notes_against", "against_statement_id"),
+    )
+
+
+class StatementUsage(Base):
+    """Which statement settled each ledger row, at what unit (0 for count-only and netted rows; −U for a credited
+    reversal, with its credit note)."""
+    __tablename__ = "statement_usage"
+
+    id: Mapped[uuid.UUID] = _id()
+    usage_event_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("usage_events.id",
+                                                                                     ondelete="RESTRICT"),
+                                                      nullable=False, unique=True)
+    statement_id: Mapped[uuid.UUID] = _fk("statements")
+    unit_paise: Mapped[int] = _paise()
+    credit_note_id: Mapped[uuid.UUID | None] = _fk("credit_notes", nullable=True)
+
+    __table_args__ = (
+        CheckConstraint("(unit_paise < 0) = (credit_note_id IS NOT NULL)", name="ck_statement_usage_credit"),
+        Index("ix_statement_usage_statement", "statement_id"),
+    )
+
+
+class DocumentCounter(Base):
+    """P7-14/P7-24: the next number of a series in a financial year, locked FOR UPDATE (gapless)."""
+    __tablename__ = "document_counters"
+
+    series: Mapped[str] = mapped_column(String(8), primary_key=True)
+    financial_year: Mapped[str] = mapped_column(String(7), primary_key=True)
+    next_no: Mapped[int] = mapped_column(Integer, nullable=False)
+
+    __table_args__ = (CheckConstraint("next_no >= 1", name="ck_document_counters_next"),)
+
+
+class Payment(Base):
+    """P7-16: a payment received from a lab, or the REVERSAL of one. Idempotent by (provider, reference)."""
+    __tablename__ = "payments"
+
+    id: Mapped[uuid.UUID] = _id()
+    lab_member_id: Mapped[uuid.UUID] = _lab_fk()
+    kind: Mapped[PaymentKind] = _enum(PaymentKind, "payment_kind")
+    amount_paise: Mapped[int] = _paise()
+    method: Mapped[PaymentMethod] = _enum(PaymentMethod, "payment_method")
+    provider: Mapped[str] = mapped_column(String(16), nullable=False)
+    provider_ref: Mapped[str] = mapped_column(String(64), nullable=False)
+    received_on: Mapped[date] = mapped_column(Date, nullable=False)
+    reverses_payment_id: Mapped[uuid.UUID | None] = _fk("payments", nullable=True)
+    reversal_reason: Mapped[PaymentReversalReason | None] = _enum(PaymentReversalReason, "payment_reversal_reason",
+                                                                  nullable=True)
+    recorded_by_actor_type: Mapped[str] = mapped_column(String(16), nullable=False)
+    recorded_by: Mapped[str] = mapped_column(String(128), nullable=False)
+    recorded_at: Mapped[datetime] = _clock()
+
+    __table_args__ = (
+        CheckConstraint("amount_paise > 0", name="ck_payments_amount"),
+        CheckConstraint("provider_ref ~ '^[A-Za-z0-9/_.-]{1,64}$'", name="ck_payments_ref"),
+        CheckConstraint("(kind = 'REVERSAL') = (reverses_payment_id IS NOT NULL) AND "
+                        "(kind = 'REVERSAL') = (reversal_reason IS NOT NULL)", name="ck_payments_reversal"),
+        Index("uq_payments_ref", "provider", "provider_ref", unique=True, postgresql_where=text("kind = 'PAYMENT'")),
+        Index("uq_payments_reverses", "reverses_payment_id", unique=True, postgresql_where=text("kind = 'REVERSAL'")),
+        Index("ix_payments_lab", "lab_member_id"),
+    )
+
+
+class BillingReminder(Base):
+    """P7-17: at most one reminder of each kind per invoice."""
+    __tablename__ = "billing_reminders"
+
+    id: Mapped[uuid.UUID] = _id()
+    statement_id: Mapped[uuid.UUID] = _fk("statements")
+    kind: Mapped[ReminderKind] = _enum(ReminderKind, "billing_reminder_kind")
+    outcome: Mapped[ReminderOutcome] = _enum(ReminderOutcome, "billing_reminder_outcome")
+    message_id: Mapped[uuid.UUID | None] = _fk("outgoing_messages", nullable=True)
+    created_at: Mapped[datetime] = _clock()
+
+    __table_args__ = (
+        UniqueConstraint("statement_id", "kind", name="uq_billing_reminders_kind"),
+        CheckConstraint("(outcome = 'QUEUED') = (message_id IS NOT NULL)", name="ck_billing_reminders_message"),
+    )
+
+
+#: Every billing table (migration 0052, the neutrality related-rows test and the privilege allow-list use it).
+BILLING_TABLES: tuple[str, ...] = ("billing_price_lists", "lab_billing_accounts", "lab_plan_assignments",
+                                   "usage_events", "statements", "statement_lines", "credit_notes", "statement_usage",
+                                   "document_counters", "payments", "billing_reminders")

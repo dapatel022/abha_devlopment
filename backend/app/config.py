@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import os
 import re
+from datetime import date
 from functools import lru_cache
 from pathlib import Path
 from typing import Annotated, Any, Literal
@@ -30,7 +31,10 @@ from cryptography.fernet import Fernet
 from pydantic import field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
+from app.india import IndianState
+
 BACKEND_ROOT = Path(__file__).resolve().parents[1]
+_DOCUMENT_PREFIX = re.compile(r"[A-Z]{1,4}")  # fullmatch (P7-14)
 _HEX_KEY = re.compile(r"[0-9a-f]{64,}")  # used with fullmatch: "$" would accept a trailing newline
 #: Plan 04B: MinIO's root credentials are refused like the database owner's (the service uses a restricted user).
 _FORBIDDEN_IN_SERVICE_ENV = ("MIGRATION_DATABASE_URL", "NETWORK_OWNER_PASSWORD", "POSTGRES_PASSWORD", "MINIO_ROOT_USER",
@@ -214,6 +218,41 @@ class Settings(BaseSettings):
     #: SAMPLE_COLLECTED / IN_TESTING / REPORT_READY unchanged this long → clinic flag, patient and lab told (R4B-12).
     ORDER_RESULT_STALL_AFTER_HOURS: float = 168
 
+    # ---- plan 07: money (design §9). None of these is a secret. Nothing is charged in the ecosystem phase: price list
+    #: v1 is ₹0 and the per-order fee needs BOTH this switch and a price list that enables it (P7-2; lawyer Q-L1).
+    BILLING_PER_ORDER_FEE_ALLOWED: bool = False
+    #: P7-19 (OD7-5): suspending a lab for NON_PAYMENT is refused (422) while this is false; when true, only for a lab
+    #: past its grace period with money owed.
+    BILLING_NON_PAYMENT_SUSPENSION_ALLOWED: bool = False
+    #: P7-17 (OD7-6): an invoice is due this many days after issue; then this many days of grace.
+    BILLING_PAYMENT_TERMS_DAYS: int = 15
+    BILLING_GRACE_DAYS: int = 30
+    #: P7-8: how often the worker turns order history into usage-ledger rows, and the rows per batch.
+    BILLING_SWEEP_SECONDS: int = 300
+    BILLING_SWEEP_BATCH: int = 5000
+    #: P7-14: document-number prefixes (NW/2627/00001, NWC/2627/00001); 1-4 capital letters.
+    BILLING_INVOICE_PREFIX: str = "NW"
+    BILLING_CREDIT_NOTE_PREFIX: str = "NWC"
+    #: P7-26: the supplier on every invoice. An empty NETWORK_GSTIN = not GST-registered (INVOICE, no GST; OD7-7). A
+    #: non-zero document is refused while the name, state or address is missing (the network's name is OPEN, §14.4).
+    NETWORK_LEGAL_NAME: str | None = None
+    NETWORK_GSTIN: str | None = None
+    NETWORK_STATE: IndianState | None = None
+    NETWORK_ADDRESS: str | None = None
+    #: P7-16: "manual" = the operator records bank transfers, UPI and cheques; "fake" (signed test notices) only in
+    #: local/test. No online collection in release 1 (OD7-8).
+    PAYMENT_PROVIDER: Literal["manual", "fake"] = "manual"
+    #: P7-25: times a member may re-queue one FAILED webhook delivery.
+    WEBHOOK_MAX_REPLAYS: int = 3
+    #: P7-23 (design §9.4, OD7-9): the DHIS incentive rules and rates are configuration, never code.
+    DHIS_MIN_RECORDS_PER_MONTH: int = 100
+    DHIS_MAX_PER_ABHA_PER_DAY: int = 1
+    DHIS_MAX_PER_ABHA_PER_MONTH: int = 5
+    DHIS_NETWORK_RATE_PAISE: int = 500
+    DHIS_LAB_RATE_PAISE: int = 1000
+    DHIS_SCHEME_FROM: date = date(2026, 4, 1)
+    DHIS_SCHEME_UNTIL: date = date(2026, 9, 30)
+
     DB_POOL_SIZE: int = 5
     DB_MAX_OVERFLOW: int = 5
     DB_POOL_TIMEOUT_SECONDS: int = 5
@@ -222,6 +261,18 @@ class Settings(BaseSettings):
     def __init__(self, **values: Any) -> None:
         _refuse_owner_values_in_env_file(values.get("_env_file", self.model_config.get("env_file")))
         super().__init__(**values)
+
+    @field_validator("NETWORK_LEGAL_NAME", "NETWORK_GSTIN", "NETWORK_STATE", "NETWORK_ADDRESS", mode="before")
+    @classmethod
+    def _blank_network_detail_is_none(cls, v: object) -> object:
+        return None if isinstance(v, str) and not v.strip() else v
+
+    @field_validator("BILLING_INVOICE_PREFIX", "BILLING_CREDIT_NOTE_PREFIX")
+    @classmethod
+    def _document_prefix(cls, v: str) -> str:
+        if not _DOCUMENT_PREFIX.fullmatch(v):
+            raise ValueError("a document prefix is 1-4 capital letters A-Z")
+        return v
 
     @field_validator("AUDIT_REF_KEYS_RETIRED", mode="before")
     @classmethod
@@ -278,6 +329,7 @@ class Settings(BaseSettings):
             raise ValueError("AUDIT_REF_KEY must not also be listed as retired")
         if self.REPORT_MAX_BYTES > UPLOAD_BODY_CEILING:
             raise ValueError("REPORT_MAX_BYTES must not exceed the upload route's ceiling (25 MiB)")
+        self._billing_settings_are_coherent()
         if self.ENVIRONMENT in ("staging", "production"):
             missing = [n for n in ("STORAGE_ENDPOINT_URL", "STORAGE_BUCKET", "STORAGE_ACCESS_KEY",
                                    "STORAGE_SECRET_KEY") if not getattr(self, n)]
@@ -287,6 +339,26 @@ class Settings(BaseSettings):
             if present:
                 raise ValueError(f"the service must not run with {', '.join(present)} in its environment")
         return self
+
+    def _billing_settings_are_coherent(self) -> None:
+        """Plan 07: the fake payment provider never runs outside local/test; the network's GSTIN passes the GSTN
+        checksum and belongs to NETWORK_STATE (never echoes the value)."""
+        if self.PAYMENT_PROVIDER == "fake" and self.ENVIRONMENT in ("staging", "production"):
+            raise ValueError("PAYMENT_PROVIDER=fake is for local and test only")
+        if self.NETWORK_GSTIN is not None:
+            from app.billing.gst import gstin_state, gstin_valid
+            if not gstin_valid(self.NETWORK_GSTIN):
+                raise ValueError("NETWORK_GSTIN is not a valid GSTIN (shape, state code or check character)")
+            if self.NETWORK_STATE is None or gstin_state(self.NETWORK_GSTIN) != self.NETWORK_STATE:
+                raise ValueError("NETWORK_GSTIN must belong to NETWORK_STATE")
+        for name in ("BILLING_PAYMENT_TERMS_DAYS", "BILLING_GRACE_DAYS", "BILLING_SWEEP_SECONDS", "BILLING_SWEEP_BATCH",
+                     "DHIS_MIN_RECORDS_PER_MONTH", "DHIS_MAX_PER_ABHA_PER_DAY", "DHIS_MAX_PER_ABHA_PER_MONTH"):
+            if getattr(self, name) < 1:
+                raise ValueError(f"{name} must be at least 1")
+        if self.WEBHOOK_MAX_REPLAYS < 0 or self.DHIS_NETWORK_RATE_PAISE < 0 or self.DHIS_LAB_RATE_PAISE < 0:
+            raise ValueError("replay counts and DHIS rates must not be negative")
+        if self.DHIS_SCHEME_UNTIL < self.DHIS_SCHEME_FROM:
+            raise ValueError("DHIS_SCHEME_UNTIL must not be before DHIS_SCHEME_FROM")
 
     def __repr_args__(self):
         """Plan 05 review round 1 (security M-3, NB-021, DONT-DO #59): ``repr``/``str`` of the settings — what pytest, a

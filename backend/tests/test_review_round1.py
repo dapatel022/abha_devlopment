@@ -259,6 +259,19 @@ APP_ROLE_ALLOWLIST = {
     "order_tests_not_performed": {"SELECT", "INSERT"},  # ruling O-1; column UPDATE: cleared once (D-4, trigger)
     "order_report_repeats": {"SELECT", "INSERT"},       # round 2 (N-2): append-only
     "critical_alert_contacts": {"SELECT", "INSERT"},    # round 2 (D-1, N-12): append-only
+    # Plan 07 (money): append-only documents and ledger; column UPDATE only on lab_billing_accounts(gstin) and
+    # document_counters(next_no), each with its trigger (DONT-DO #53). Nothing deleted (tax records, Q-A8).
+    "billing_price_lists": {"SELECT", "INSERT"},
+    "lab_billing_accounts": {"SELECT", "INSERT"},
+    "lab_plan_assignments": {"SELECT", "INSERT"},
+    "usage_events": {"SELECT", "INSERT"},
+    "statements": {"SELECT", "INSERT"},
+    "statement_lines": {"SELECT", "INSERT"},
+    "credit_notes": {"SELECT", "INSERT"},
+    "statement_usage": {"SELECT", "INSERT"},
+    "document_counters": {"SELECT", "INSERT"},
+    "payments": {"SELECT", "INSERT"},
+    "billing_reminders": {"SELECT", "INSERT"},
 }
 
 

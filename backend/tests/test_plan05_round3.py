@@ -475,7 +475,15 @@ async def test_downgrades_to_base_0048_and_minus_one_refuse_before_any_step(clie
     run = lambda *a: subprocess.run([sys.executable, "-m", "alembic", *a], cwd=str(BACKEND), env=env,  # noqa: E731
                                     capture_output=True, text=True, timeout=300)
     try:
-        for target in ("base", "0048", "-1"):
+        # Plan 07: "-1" was 0051 (whose data the probes create); billing migrations now sit above it, so the relative
+        # target counts down to and including 0051 (a "-N" target all the same).
+        from alembic.config import Config
+        from alembic.script import ScriptDirectory
+
+        from app.migration_guard import downgrade_path
+        script = ScriptDirectory.from_config(Config(str(BACKEND / "alembic.ini")))
+        minus = f"-{len(downgrade_path(script, script.get_current_head(), '0050_current_key_fingerprint'))}"
+        for target in ("base", "0048", minus):
             down = run("downgrade", target)
             assert down.returncode != 0, target
             assert "Nothing was downgraded" in down.stderr, (target, down.stderr[-1500:])

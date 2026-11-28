@@ -1,0 +1,12 @@
+{
+  "effective_from": "2026-11",
+  "standard_monthly_paise": 0,
+  "api_monthly_paise": 0,
+  "order_completed_paise": 0,
+  "abha_report_paise": 0,
+  "api_order_paise": 0,
+  "per_order_fee_enabled": false,
+  "gst_rate_bp": 1800,
+  "sac_code": "998319",
+  "source_note": "v1: ecosystem phase, nothing is charged (design 9.2, 14.1; OD7-1)"
+}
