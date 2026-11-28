@@ -452,6 +452,37 @@ is off.
   replayed deliveries, ABHA publications, re-presented payments, round-off notes, TDS holds, shared references, TDS
   cancel rows or certificates with a quarter exist.
 
+## What exists (plan 06 Part A, ABDM connector — BUILT against a FAKE gateway, awaiting review round 1)
+Plan `docs/superpowers/plans/2026-11-28-plan-06-abdm.md`; ledger `.superpowers/sdd/2026-11-28-plan-06-abdm/progress.md`;
+owner note `docs/superpowers/specs/2026-11-28-amendments-abdm.md` (§6 tested / NOT tested, §7 as built). All code in
+`app/abdm/` (FHIR builders in `app/fhir/`, which never import `app/abdm`); migrations 0057–0060. **Part B needs ABDM
+sandbox access — nothing here has ever talked to real ABDM.**
+- **Switch:** `ABDM_ENABLED=false` by default; while false nothing is queued or sent, callbacks answer 404 `ABDM_OFF`,
+  the ABHA verify routes 409 `ABDM_OFF`. The worker's fifth loop (ABDM) sleeps.
+- **Settings** (all in `.env.example`): `ABDM_ENVIRONMENT` (sandbox), `ABDM_GATEWAY_BASE_URL` / `ABDM_ABHA_BASE_URL`
+  (overrides allowed in local/test only — the fake), `ABDM_CLIENT_ID` / `ABDM_CLIENT_SECRET`,
+  `ABDM_CALLBACK_PUBLIC_BASE_URL` (https outside local/test), the callback-token settings, the owner decisions
+  `ABDM_LINK_POLICY`, `ABDM_SMS_NOTIFY_POLICY`, `ABDM_DISCOVERY_POLICY`, `ABDM_LINK_QUIET_MINUTES`,
+  `ABDM_WITHDRAWN_SERVE`, `ABDM_REQUIRE_LAB_DPA`, `ABDM_STRUCTURED_REPORTS`, `ABHA_CREATION_ENABLED` (true refused),
+  and the ABHA-code budgets `ABHA_VERIFY_*`.
+- **Linking always needs an M1 ABHA check** (an OTP sent by ABDM to the ABHA's own mobile) of the exact ABHA address,
+  on every order (security review C-11). A phone code never binds an order to an ABHA.
+- **Operator API** (`X-Actor-Id` required, not in the public schema): `GET /api/v1/admin/abdm/status|labs|callbacks|
+  requests|linked-then-withdrawn|declined-after-link`, `PUT /api/v1/admin/abdm/labs/{id}` (hip name, DPA — audited),
+  `POST /api/v1/admin/abdm/bridge/check|bridge/url`, `POST /api/v1/admin/abdm/requests/{id}/retry` (Idempotency-Key).
+  Metadata only: never a name, phone, ABHA value, OTP, token or body.
+- **CLI:** `python -m app.cli abdm-status` (switch, hosts, ledger counts) and `abdm-requeue-waiting --actor A` (after
+  switching ABDM on: queues the waiting reports; audited; idempotent).
+- **Patient / sender routes:** `POST /api/v1/patient/order/abha/verify/start|confirm`, `POST
+  /api/v1/orders/{id}/abha/verify/start|confirm` (the sender only, like cancel).
+- **The fake gateway** (tests only, `tests/fake_abdm`): in-process in the suite (`fake_gateway` fixture); as a
+  process for the live check — `.venv/bin/python -m tests.fake_abdm.server --port 8350 --our-base-url
+  http://127.0.0.1:8300/abdm --key-file <0600 file>` (127.0.0.1 only; it never contacts anything else). Live check:
+  `OPERATOR_KEY=… scripts/verify/abdm-check.sh` starts the fake, an API on 8300 and a worker with ABDM on against the
+  fake, and stops them (22 steps).
+- **NOT done:** Fidelius byte-for-byte against `fidelius-cli` and FHIR through the HL7 validator (both need the
+  owner's permission to download the tools); anything on the ABDM sandbox.
+
 ## Public endpoints and the proxy
 These routes have no authentication and **must** be rate-limited by the reverse proxy, per client address as
 the proxy itself sees it (never `X-Forwarded-For` supplied by the client), with a body-size limit:
@@ -468,8 +499,10 @@ destination per day; 100 public sign-ups per hour overall). No proxy exists yet 
 **Plan 06 — ABDM callbacks** `POST /abdm/api/v3/*` (the nine paths in `app/abdm/operations.py` `CALLBACK_PATHS`) are
 public too: ABDM's gateway posts to them. The proxy must rate-limit them per client address and cap their bodies at
 **256 KB** (the app drops anything larger, `TOO_LARGE`). They answer 202 with an empty body to everything — drops and
-repeats included — and 404 `ABDM_OFF` while ABDM is switched off. Callback-token SIGNATURES are not verified yet (P6-6,
-Part B task B8): no real report may be served before B8. Hosting needs a stable public HTTPS address in India for them.
+repeats included — and 404 `ABDM_OFF` while ABDM is switched off. Callback tokens are checked as RS256 JWTs against
+the configured keys (`ABDM_CALLBACK_TOKEN_VERIFY=JWT`, required outside local/test — the API refuses to start
+otherwise), but binding them to ABDM's REAL keys is Part B task B8: no real report may be served before B8. Hosting
+needs a stable public HTTPS address in India for them.
 
 ## Where secrets live (one folder each; every `.env` is git-ignored)
 | File | Read by | Holds |
@@ -546,6 +579,9 @@ OPERATOR_KEY=... API_LOG=api.log WORKER_LOG=worker.log ../scripts/verify/family-
 # Network – TEST ONLY" NETWORK_GSTIN=29AAACN1234Q1Z6 NETWORK_STATE=KA NETWORK_ADDRESS="1 Test Road, Bengaluru 560034"
 # NETWORK_SUPPORT_PHONE="080 4000 1234" NETWORK_SUPPORT_EMAIL=billing@example.org, the worker also with BILLING_SWEEP_SECONDS=5 (the script sets the same billing settings for its own CLI calls):
 OPERATOR_KEY=... API_LOG=api.log WORKER_LOG=worker.log ../scripts/verify/money-check.sh
+# ABDM (plan 06 Part A): the script starts its OWN fake gateway (8350), API (8300) and worker with ABDM on against the
+# fake and stops them — run it with NO API on 8300; LOG_DIR keeps api.log/worker.log/fake.log:
+OPERATOR_KEY=... LOG_DIR=/tmp/abdm-logs ../scripts/verify/abdm-check.sh
 ```
 The suite also needs the local MinIO (`docker compose up -d minio` + `minio-init`): report files go to the real test
 bucket, never to mocks.

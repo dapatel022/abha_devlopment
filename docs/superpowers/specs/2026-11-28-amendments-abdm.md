@@ -4,7 +4,7 @@
 `docs/superpowers/plans/2026-11-28-plan-06-abdm.md`, BEFORE anything was built. Nothing in this note is built or tested
 yet. The approved design (`2026-11-23-lab-order-network-design.md`, §8) is NOT edited. This note records where the
 ABDM research (`docs/research/06-abdm-hiecm-v3.md`, read 2026-11-28) corrects or adds to it. §7 will be filled in
-"as built" when plan 06 Part A is done.
+"as built" when plan 06 Part A is done. **Updated 2026-11-29: Part A is BUILT against a fake gateway (§6, §7).**
 
 > **THE SHORT VERSION (read this; the detail is below)**
 >
@@ -35,9 +35,15 @@ ABDM research (`docs/research/06-abdm-hiecm-v3.md`, read 2026-11-28) corrects or
 >    the phone that gets it. A lawyer must agree before sending it without agreement. Setting
 >    `ABDM_SMS_NOTIFY_POLICY`.]
 > 3. **OD6-3 Answering "find my records" searches from ABHA apps (mandatory).** [Answer only for orders whose patient
->    agreed. Match strictly: the verified ABHA address, OR the phone AND the exact name AND the gender AND the year of
->    birth. Every link still needs a code sent to the order's phone. "Not found" and "found but declined" look the
->    same. Setting `ABDM_DISCOVERY_POLICY`.]
+>    agreed. Match strictly. "Not found" and "found but declined" look the same. Setting `ABDM_DISCOVERY_POLICY`.]
+>    **As built (security review C-11, 2026-11-29): a match needs the patient to have confirmed THAT ABHA address
+>    with a code sent by ABDM to the ABHA's own mobile (M1) on that order — phone, name, gender and year of birth alone
+>    never match, and every link still needs a code sent to the order's phone.**
+>
+> **OUR PRODUCT RULE for OD6-1 and OD6-3 (as built, C-11): linking ALWAYS needs an ABHA check by an OTP to the ABHA's
+> own mobile, of the exact ABHA address linked, on every order — by both paths (our link and the ABHA app's search).
+> A code to the order's phone shows who may say yes; it never shows whose ABHA it is. This is stricter than ABDM's
+> discovery minimum.** Cost: a patient who never confirms their ABHA is never linked.
 > 4. **OD6-4 There is no un-link.** [Wait 60 minutes before linking a new report, so quick mistakes never reach ABHA.
 >    If a linked report is withdrawn, serve nothing for it and list it for the operator. Ask NHA for an un-link
 >    process. Settings `ABDM_LINK_QUIET_MINUTES`, `ABDM_WITHDRAWN_SERVE`.]
@@ -151,10 +157,64 @@ ABDM research (`docs/research/06-abdm-hiecm-v3.md`, read 2026-11-28) corrects or
 | OD6-6 | `ABDM_REQUIRE_LAB_DPA` (false allowed only in local/test) | `true` |
 | OD6-8 | `ABDM_STRUCTURED_REPORTS` = `WHEN_AVAILABLE` / `REQUIRED` | `WHEN_AVAILABLE` |
 
-## 6. Tested and NOT tested
-Nothing yet: this note was written with the plan, before building. When Part A is done, this section will say exactly
-what was proven against the fake gateway. Until Part B runs, the honest wording is: "works against our fake gateway;
-NOT tested on the ABDM sandbox".
+## 6. Tested and NOT tested (Part A, 2026-11-29)
+**Tested — against OUR FAKE GATEWAY only** (`backend/tests/fake_abdm`, in-process in the suite and as a process on
+127.0.0.1:8350 for the live check): the request ledger (one REQUEST-ID per row, 5xx retries with the same id, 1016 →
+a new row, 1022 back-off and 1027 24-hour block, never-retried OTP calls), the callback receiver (202 always, repeats
+dropped, foreign facility / no bearer / bad token / too large → dropped with metadata only, RS256 callback tokens
+verified with the fake's TEST key), M1 ABHA verification (RSA-OAEP-SHA1, budgets per order, sender and patient, an
+atomic claim of the code), HIP-initiated linking, notify after a correction, the SMS link, the gate re-checked at
+sending, "no" after linking, consent artefacts (REVOKE wins over a late GRANT), record requests validated never trimmed,
+Fidelius-encrypted transfers decrypted by a fake HIU (checksums, pages, deadline, private push addresses refused),
+discovery and OTP linking (strict, no oracle, late answers dropped), the operator's ABDM API and CLI, isolation from
+orders/results/billing, outages (an unreachable or silent gateway never slows an order, a report or an answer), leak
+scans of logs and tables. Live: `scripts/verify/abdm-check.sh`, 22 steps, PASSED (0 ERROR lines).
+
+**NOT tested:**
+- **no call to real ABDM** (sandbox access not granted yet — Part B, B1–B11); every message shape is UNCONFIRMED
+  (fixtures written from the research, each marked);
+- no real PHR (ABHA) app, no real HIU;
+- **Fidelius encryption byte-for-byte against `fidelius-cli`: NOT done** — it needs your permission to download the tool
+  (scripts `scripts/abdm/fetch-tools.sh` and `make-fidelius-vectors.sh` refuse to run until then). Proven instead by
+  round trips and independently derived known-answer vectors (RFC 7748, RFC 5869, AES-GCM test case 15);
+- **FHIR bundles with the HL7 FHIR validator: NOT done** (same permission needed); our own structural check runs in the
+  suite; nothing is validated by NRCeS;
+- **callback authenticity against ABDM's REAL keys: NOT done** — our verifier checks RS256 tokens against configured
+  keys (the fake's test key); B8 must bind it to NHA's published keys before any real report is served; consent
+  artefact signatures are stored, NOT verified (P6-6);
+- ABHA creation (OD6-5) and M4 registry look-ups: not built;
+- the web pages (the patient's "confirm your ABHA" page, the operator's ABDM pages): not built (web plan);
+- production hosting, a public HTTPS callback URL, proxy limits on `/abdm/*`.
 
 ## 7. As built
-(Filled in by plan 06 Task A13.)
+**Settings (defaults = the recommended answers):** §5's table, plus `ABDM_CALLBACK_TOKEN_VERIFY` (`JWT` required
+outside local/test: the API refuses to start otherwise), `ABDM_CALLBACK_TOKEN_ISSUER/AUDIENCE/PUBLIC_KEYS/JWKS_URL`,
+and the ABHA-code budgets (each a setting): per order and initiator 3 a day; per (sender, ABHA) 3; senders' backstop per
+ABHA 10 (`ABHA_VERIFY_SENDER_OTP_PER_ABHA_PER_DAY`); patients' per ABHA across all orders 5
+(`ABHA_VERIFY_PATIENT_OTP_PER_ABHA_PER_DAY`); patients' per (order phone, ABHA) 3
+(`ABHA_VERIFY_PATIENT_OTP_PER_PHONE_PER_ABHA_PER_DAY`).
+
+**Decisions taken while building (each in the ledger `.superpowers/sdd/2026-11-28-plan-06-abdm/progress.md`):**
+- **Callbacks are verified, not trusted** (security review C-1..C-5): a bearer token must be a valid RS256 JWT from the
+  configured issuer for our audience; cheap header checks and a 256 KB cap before the body is read; key fetching
+  rate-limited; any malformed token → dropped. B8 still has to bind it to ABDM's real keys.
+- **No Java, no child process** (C-3): the encryption runs in Python only; secrets never go on a command line.
+- **ABHA codes go only to the ABHA the order carries** (C-6, C-7): never to an address typed into the request; a code is
+  claimed atomically before ABDM is asked (two clicks never send two checks); "ABHA not found" looks exactly like a
+  sent code; a sender must put the ABHA address on the order first.
+- **Only the sender acts** (C-8): verification from the sender side follows the same rules as cancel (a doctor who may
+  see a colleague's order cannot act on it; a family app names the person acting).
+- **One gate, two questions** (C-9, C-10, C-11): whose "yes" counts (on an adult relative's order only the person's
+  own answer through the order's link or an ABHA code to the ABHA's mobile, never the app's) and which ABHA the record
+  may go to (always an M1-verified ABHA address — see the box above). Discovery never re-binds an order already
+  confirmed to another ABHA.
+- **Under `AUTO_UNLESS_DECLINED`** a never-asked order is linked but not counted as a publication until the patient
+  agrees (plan 07's database rule; A9-3).
+- **Withdrawn reports:** a linked report that is withdrawn is never served again and is listed for the operator (wrong
+  patient first); a withdrawal that restores the previous version announces it again.
+- **Transfers:** pages hold whole reports; a report larger than ABDM's (unknown) page limit goes alone in one page
+  (B5 measures the limit). A crashed transfer restarts from page 1 with a fresh key.
+- **Discovery answers late are dropped** (a late answer is worse than none).
+- **Each ABDM call has one overall deadline** (found by the outage test).
+
+**Questions added for you:** none beyond OD6-1..OD6-8; please confirm C-11's product rule (above) with OD6-1/OD6-3.

@@ -258,9 +258,10 @@ call POST /api/v1/orders "key:$APP_KEY" "$EHR_BODY" "Idempotency-Key: ehr-$RUN_I
 call POST /api/v1/orders "key:$APP_KEY" "$EHR_BODY"; expect 422
 [[ "$(field .detail.code)" == "IDEMPOTENCY_KEY_REQUIRED" ]] || fail "an order without Idempotency-Key"
 open_order "$P4" ORDER_LINK
-# Leftover test labs share the pincode (NB-011/012/014): more than one page by now — read every page.
+# Leftover test labs share the pincode (NB-011/012/014): more than one page by now — read every page the list
+# serves (plan 04A: at most the first 200 labs; since plan 06 the dev database holds more than 200 test labs there).
 ALL='[]'; OFF=0; TOTAL=1
-while (( OFF < TOTAL )); do
+while (( OFF < TOTAL && OFF < 200 )); do
   call GET "/api/v1/patient/order/labs?pincode=$PIN&limit=50&offset=$OFF" "patient:$PATIENT"; expect 200
   ALL=$(jq -c --argjson a "$ALL" '$a + .items' <<<"$BODY"); TOTAL=$(field .total); OFF=$((OFF + 50))
 done

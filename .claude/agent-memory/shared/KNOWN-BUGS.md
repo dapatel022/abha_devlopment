@@ -354,3 +354,22 @@ the dev volume before real data (as NB-021 already says).
   third occurrence of the run's payment reference, lab B's 2029-shaped UPI payment and a ₹9.9-crore payment, each
   reversed, an OPERATOR_REVIEW → COMPLAINT suspension change and its lifting. Harmless test data; the cancel row blocks a
   downgrade below 0056 (by design).
+
+## NB-031 — Plan 06 Part A leftovers (2026-11-29; BUILT against a fake gateway only)
+- **Forged-callback residual until B8 (P6-6):** callback tokens are verified as RS256 JWTs against CONFIGURED keys; ABDM's
+  real issuer, audience and keys (or JWKS) are unknown until NHA answers Q3. Consent-artefact signatures are stored,
+  NOT verified. No real report may be served before B8.
+- **Every ABDM message shape is UNCONFIRMED** until Part B: the fixtures under `backend/tests/fake_abdm/fixtures/` were
+  written from the research (each carries `_source`); error codes ABDM-1010 / ABDM-1011 (no match / link refused) and
+  our own refusal codes on `hip/on-request` are guesses; the checksum encoding (MD5 hex), the page limit (4 MB),
+  `dataEraseAt` as the expiry, the `T-token` header name, the production ABHA host — all B1–B7.
+- **Fidelius byte-for-byte and the HL7 FHIR validator: NOT run** (need the owner's permission to download the tools).
+- **Duplicate HFR ids across labs:** `members.hfr_id` is not unique; `readiness.served_facility` takes the first
+  approved lab with the header's id (`LIMIT 1`). Two approved labs with one HFR id would share callbacks. Today the
+  operator approves HFR ids by hand; a partial unique index (approved labs) belongs with plan 06 review or Part B.
+- **Dev leftovers:** every `abdm-check.sh` run leaves its test labs, clinic, app, orders, ABDM ledger rows, care
+  contexts, consent artefacts and transfers in the dev database (like the other live checks); the 0057 downgrade is
+  refused while they exist (reset the dev volume to go below 0057).
+- **Restart of a transfer** re-pushes from page 1 with a fresh key: an HIU may receive a page twice (B5).
+- **AUTO_UNLESS_DECLINED** links never-asked orders without a publication row (plan 07's rule needs an AGREED answer):
+  usage/DHIS undercount under that setting (ledger A9-3).

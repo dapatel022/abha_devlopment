@@ -603,3 +603,32 @@ round-1 owner questions Q-1..Q-4 and Q-W1).
 - **Mutation testing of database rules:** the migration round-trip tests live in `tests/test_zz_migrations_money.py`
   (collected last); a database sabotage installed at session start is undone by any `alembic upgrade` — deselect that
   module or re-apply the sabotage after each test (as the data reviewer's harness does).
+
+### Added by plan 06 Part A (2026-11-29, ABDM connector — BUILT against a fake gateway, awaiting review round 1)
+- **Part B (NEEDS SANDBOX), in order:** B1 session + bridge URL + one real callback matched; B2 a sandbox test lab as
+  HIP (readiness from the real bridge list); B3 M1 on the sandbox (RSA padding, both routes, `kycVerified`, Luhn vs
+  Verhoeff on real numbers); B4 HIP-initiated link seen in the PHR app; B5 consent → request → push → notify (the
+  expiry field, the checksum encoding, the page limit, Fidelius with a real HIU); B6 the SMS link and discovery from the
+  PHR app within 10 s; B7 negative cases; **B8 callback authenticity with NHA's real keys — required before any real
+  report is served**; B9 ABHA creation only if OD6-5 says build (own mini-plan); B10 M4 look-ups only if NHA answers
+  Q4; B11 the test-case dry run. Each replaces the fake's fixture with a scrubbed real exchange (rule 15).
+- **Before Part B with the owner's permission:** fetch `fidelius-cli` and the HL7 FHIR validator
+  (`scripts/abdm/fetch-tools.sh`, pins to fill in) and run the byte-for-byte vectors and the validator — NOT done in
+  Part A. Test-only, synthetic data, keys by stdin or a 0600 file, never argv (Ruling C-3).
+- **Web plan:** the patient's "confirm your ABHA" page (verify start/confirm on the order's link, the masks, the
+  "code not accepted" answer that never says whether an ABHA exists) and the publish-status texts of
+  `app/abdm/publish.MESSAGES` (WAITING_FOR_ABHA_CHECK, WAITING_FOR_LAB, ADDING, ADDED, STOPPED_AFTER_ADDING — exact
+  wording, owner to confirm); the sender's verify screen (sender only; a family app names the person acting); the
+  operator's ABDM pages over `/api/v1/admin/abdm/*` (status with host pauses and the clock gap, labs and readiness,
+  dropped/failed callbacks, failed/NO_ANSWER requests with retry, linked-then-withdrawn — WRONG_PATIENT first — and
+  declined-after-link).
+- **Linking always needs an M1 ABHA check of the exact address** (security review C-11); any later path (the family
+  app's own PHR integration, scan-and-share) must call `app.abdm.policy.order_gate` — never re-implement it (C-9).
+- **Retention (P6-36):** when retention jobs are built (NB-004) they must keep the ABDM ledger, inbox metadata,
+  verifications, care contexts and their events, consent artefacts and events, transfers and their items — the HRP's
+  audit trail — until the lawyer and NHA name the period.
+- **Hosting:** a stable public HTTPS callback URL in India (`ABDM_CALLBACK_PUBLIC_BASE_URL`; re-register with
+  `POST /api/v1/admin/abdm/bridge/url` after any change); proxy limits per client address on `/abdm/*` and a 256 KB body
+  cap; `ABDM_CALLBACK_TOKEN_VERIFY=JWT` with NHA's keys (the API refuses to start with ABDM on and no working verifier
+  outside local/test); the worker's ABDM loop needs outbound HTTPS to the ABDM hosts only.
+- **Open items:** KNOWN-BUGS NB-031 (duplicate HFR ids, unconfirmed shapes, dev leftovers).

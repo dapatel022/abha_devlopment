@@ -832,3 +832,14 @@ of the generated SQL, before it shipped)
   already verified to another ABHA address. Every path that sends or serves the same record calls ONE gate function
   (`policy.order_allows` / `order_allowed`), and a binding (verification, care-context address) is never overwritten
   by a different identity; test each sibling path with the same adversarial cases.
+
+## 101. Guard tests that enumerate the schema run only in the FULL suite — run it after every migration task (2026-11-29, plan 06)
+- **What:** migrations 0057–0060 added 14 tables and ~30 CHECK constraints in tasks A2–A8, each task running only its own
+  test files. The plan-01/02/04B guards (the service role's table allow-list, model CHECK names = database CHECK names,
+  the handle-prefix list, the money migration's "nothing downgraded" check) failed for six tasks unnoticed and were
+  found by the first full run in A9.
+- **Instead:** a task that adds a migration ends with ONE full-suite run (or at least every `test_review_round*`,
+  `test_plan*_round*` and `test_zz_migrations_*` module), and the new tables/constraints are added to the guards
+  deliberately in the same task.
+- **#C2 repeated (plan 04A webhooks, round 1):** the ABDM client relied on httpx's per-read timeout; a gateway that
+  never answered held the ABDM loop 30 s per row. Every outbound call gets ONE overall deadline (`asyncio.timeout`).

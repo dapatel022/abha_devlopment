@@ -275,7 +275,21 @@ doctor and the patient, and — if the patient agrees — into the patient's ABH
   invented lines refused at commit live (suite only); a real payment provider; real ABHA publications (plan 06); the
   accountant's and lawyer's answers (Q-A16, Q-6, Q-7 added); production hosting. KNOWN-BUGS NB-030 lists the round-3
   leftovers.
-- **No ABDM sandbox access yet** — the owner's company applies for it. Steps that need ABDM wait for it.
+- **2026-11-29: Plan 06 Part A (ABDM connector) BUILT against a FAKE gateway, awaiting review round 1; Part B needs
+  sandbox access.** Plan `docs/superpowers/plans/2026-11-28-plan-06-abdm.md`; ledger
+  `.superpowers/sdd/2026-11-28-plan-06-abdm/progress.md` (every builder ruling, incl. the security review's C-1..C-11);
+  owner note `docs/superpowers/specs/2026-11-28-amendments-abdm.md` (PROPOSED: OD6-1..OD6-8 built with the recommended
+  answers, each a setting; §6 tested / NOT tested; §7 as built). Code in `backend/app/abdm/` (+ `app/fhir/`), off by
+  default (`ABDM_ENABLED=false`), migrations 0057–0061. **Product rule (C-11): linking always needs an ABHA check by an
+  OTP to the ABHA's own mobile, of the exact ABHA address linked, on every order.** **Tested:** 1946 automated tests,
+  two full runs both passed (host, database and MinIO clocks equal), ruff clean; live `abdm-check.sh` (22 steps,
+  against the fake gateway as a process) + money 35 + family 29 + results 28 + orders 25 + catalogue 16 + members-join
+  26 + foundation 14 PASSED on fresh API + worker processes (dev DB migrated 0056 → 0061), 0 ERROR lines. **NOT
+  tested:** any call to real ABDM; a real PHR app or HIU; Fidelius byte-for-byte against `fidelius-cli` and FHIR
+  through the HL7 validator (both need the owner's permission to download the tools); callback tokens against ABDM's
+  REAL keys (B8 — required before any real report is served); ABHA creation and M4 (not built); the web pages.
+  **Before review round 1 / Part B read** the plan-06 section of `plan-01-carry-forward.md` and KNOWN-BUGS NB-031.
+- **No ABDM sandbox access yet** — the owner's company applies for it. Part B (B1–B11) waits for it.
 - Copying from `../online-clinic/abha-identity-service` and `pharmacy-network-service` is now allowed **as the
   approved design lists** (read only there; copy, never link).
 
