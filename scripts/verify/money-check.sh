@@ -30,10 +30,22 @@
 # replaced by NON_PAYMENT (409 ALREADY_SUSPENDED, L-1). Suite only: NON_PAYMENT → COMPLAINT (needs past grace), the
 # overdue texts across due dates (L-2; the database clock cannot move), the equal-heads round-off on an intra-state
 # invoice, TDS awaited, the issue-path and counter rules as the service role (tests/test_billing_round2.py).
+# Review round 3 (2026-11-28) added: a price list with prices is refused while no support contact is set (spec M-7);
+# the "statement ready" text names the support contact and never an API (spec M-7); the issue run reports a lab whose
+# billing starts later (security M-1); a WAIVER credit note written by SQL as the service role is refused (N-5); one
+# bank transfer recorded under UPI and again as a bank transfer, typed differently, is ONE payment (N-4); a 2029 UPI
+# reference starting 91 is accepted (spec M-6); a ₹9.9-crore amount shaped like a mobile number is recorded (and
+# reversed) and one above ₹100 crore is 422 (security M-2); TDS awaited: an impossible year and more than owed are
+# refused, a real hold is listed, shown in both summaries and the dues list, and cancelled by an audited cancel row
+# (N-3); one safety reason replacing another and the lifting record the stage and the money owed (security M-5, spec
+# M-4); DHIS July 2026 pays nothing while the network is not v3 compliant (spec M-3). Suite only (tests/
+# test_billing_round3*.py): the ₹1 floor across invoices (N-1, the database clock cannot move), an invoice with no lines
+# at commit, the TDS rules of the database, the clock-skew approval (N-6), one failing lab in the reminder pass.
 #
 # Needs: OPERATOR_KEY, API_LOG, WORKER_LOG; API_BASE default http://127.0.0.1:8300. Run the API with
 #   BILLING_PER_ORDER_FEE_ALLOWED=true NETWORK_LEGAL_NAME="Order Network – TEST ONLY" NETWORK_GSTIN=29AAACN1234Q1Z6
-#   NETWORK_STATE=KA NETWORK_ADDRESS="1 Test Road, Bengaluru 560034"
+#   NETWORK_STATE=KA NETWORK_ADDRESS="1 Test Road, Bengaluru 560034" NETWORK_SUPPORT_PHONE="080 4000 1234"
+#   NETWORK_SUPPORT_EMAIL=billing@example.org
 # and the worker with the same plus BILLING_SWEEP_SECONDS=5 (see backend/README.md). Secrets are never printed.
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -46,6 +58,7 @@ ACTOR="${ACTOR:-ops:money-check}"
 # The command line reads its own settings: the same billing settings as the API.
 export BILLING_PER_ORDER_FEE_ALLOWED=true NETWORK_LEGAL_NAME="Order Network – TEST ONLY" NETWORK_GSTIN=29AAACN1234Q1Z6
 export NETWORK_STATE=KA NETWORK_ADDRESS="1 Test Road, Bengaluru 560034"
+export NETWORK_SUPPORT_PHONE="080 4000 1234" NETWORK_SUPPORT_EMAIL=billing@example.org
 from_file() { grep -E "^$1=" "$2" | head -1 | cut -d= -f2-; }
 OWNER_URL="$(from_file MIGRATION_DATABASE_URL "$BACKEND/alembic/.env")"; OWNER_URL="${OWNER_URL/+asyncpg/}"
 APP_URL="$(from_file DATABASE_URL "$BACKEND/.env")"; APP_URL="${APP_URL/+asyncpg/}"; APP_URL="${APP_URL%%\?*}"
@@ -207,6 +220,10 @@ cat > "$WORK/v2.json" <<JSON
  "abha_report_paise": 0, "api_order_paise": 0, "per_order_fee_enabled": true, "gst_rate_bp": 1800, "sac_code": "998319",
  "source_note": "money-check live run (TEST ONLY prices)"}
 JSON
+# review round 3 (spec M-7): no price above ₹0 while no support contact is set (a lab texted about money needs a contact)
+REFUSED=$( (cd "$BACKEND" && NETWORK_SUPPORT_PHONE= NETWORK_SUPPORT_EMAIL= .venv/bin/python -m app.cli load-price-list \
+  --file "$WORK/v2.json" --actor "$ACTOR") 2>&1 ); echo "→ with no support contact set: $REFUSED"
+grep -q "error: SUPPORT_CONTACT_MISSING" <<<"$REFUSED" || fail "a price list with prices was loaded without a contact"
 OUT=$(cli load-price-list --file "$WORK/v2.json" --actor "$ACTOR"); echo "→ $OUT"
 [[ "$OUT" =~ ^version\ ([0-9]+)\ \((created|unchanged)\)$ ]] || fail "load-price-list said: $OUT"
 V2="${BASH_REMATCH[1]}"
@@ -408,6 +425,8 @@ STORED=$(owner_sql "SELECT supplier_gstin || '|' || recipient_gstin || '|' || re
 [[ "$(field .recipient.address)" == *"$LAB_STREET"* && "$(field .supplier.name)" == "Order Network – TEST ONLY" ]] || fail "parties"
 TEXT=$(latest_message_text "$LAB_A_PHONE" BILLING_STATEMENT_ISSUED); echo "→ text: $TEXT"
 grep -q "₹1,202.42" <<<"$TEXT" || fail "the amount is not in the text"
+# review round 3 (spec M-7): the support contact is named; never an API
+grep -q "080 4000 1234 or billing@example.org" <<<"$TEXT" && ! grep -q "API" <<<"$TEXT" || fail "the text's contact"
 
 # ============================================================================================== payments and dues
 step "the operator records UPI ₹1,202.42 with a reference → 201; the same again → 200 (same id); the same reference with another amount → 409"
@@ -512,6 +531,74 @@ call POST "/api/v1/admin/members/$LAB_B/suspend" op '{"reason":"NON_PAYMENT"}'; 
 call POST "/api/v1/admin/members/$LAB_B/unsuspend" op; expect 200
 echo "→ a safety suspension is never replaced by the money reason (NON_PAYMENT → COMPLAINT needs a lab past grace: suite only)"
 
+# ============================================================================================== review round 3
+step "the issue run reports a lab whose billing starts later; a WAIVER credit note written by SQL as the service role is refused (review round 3, security M-1 / N-5)"
+PREV_MONTH=$(owner_sql "SELECT to_char(india_month(now()) - interval '1 month', 'YYYY-MM')")
+cli billing-issue-statements --through "$PREV_MONTH" --actor "$ACTOR" --lab "$LAB_A" | tee "$WORK/skip" | sed 's/^/→ /'
+grep -q "^$LAB_A	$MONTH	skipped BILLING_STARTS_LATER" "$WORK/skip" || fail "the skipped lab was not reported"
+FY=$(owner_sql "SELECT financial_year FROM statements WHERE id = '$SA'")
+echo "\$ psql (network_app): move the NWC counter, then INSERT a WAIVER credit note for lab A's whole invoice"
+FORGED=$( { pg "$APP_URL" -tA -c "SELECT current_user"; pg "$APP_URL" -tA -v ON_ERROR_STOP=1 -c "BEGIN; INSERT INTO document_counters (series, financial_year, next_no, kind) VALUES ('NWC', '$FY', 1, 'CREDIT_NOTE') ON CONFLICT DO NOTHING; UPDATE document_counters SET next_no = next_no + 1 WHERE series = 'NWC' AND financial_year = '$FY'; INSERT INTO credit_notes (credit_note_no, financial_year, lab_member_id, kind, against_statement_id, waiver_reason, place_of_supply, taxable_paise, cgst_rate_bp, cgst_paise, sgst_rate_bp, sgst_paise, igst_rate_bp, igst_paise, total_paise, issued_on, issued_by_actor_type, issued_by) SELECT series || '/' || substr(financial_year, 3, 2) || substr(financial_year, 6, 2) || '/' || lpad((next_no - 1)::text, 5, '0'), '$FY', '$LAB_A', 'WAIVER', '$SA', 'GOODWILL', 'KA', 100, 0, 0, 0, 0, 0, 0, 100, now()::date, 'CLI', 'ops:x' FROM document_counters WHERE series = 'NWC' AND financial_year = '$FY'; ROLLBACK;"; } 2>&1 )
+echo "→ $(tr '\n' ' ' <<<"$FORGED" | cut -c1-220)"
+grep -q "^network_app" <<<"$FORGED" && grep -q "only by the waiver or issue path" <<<"$FORGED" || fail "the forged credit note was not refused"
+
+step "one bank transfer is one payment: a 2029 UPI reference starting 91 → 201; the same transfer as a BANK_TRANSFER typed with dashes → 200, the same id; a mobile-shaped ₹9.9-crore amount → 201 (reversed); above ₹100 crore → 422 (review round 3, N-4 / spec M-6 / security M-2)"
+RRN="916014$(rnd)$(rnd | cut -c1-2)"; remember "$RRN"
+call POST "/api/v1/admin/billing/labs/$LAB_B/payments" op "{\"amount_paise\":100,\"method\":\"UPI\",\"reference\":\"$RRN\",\"received_on\":\"$SB_ON\"}"
+expect 201; RRN_PAY=$(field .payment_id)
+call POST "/api/v1/admin/billing/labs/$LAB_B/payments" op "{\"amount_paise\":100,\"method\":\"BANK_TRANSFER\",\"reference\":\"${RRN:0:4}-${RRN:4:4}-${RRN:8:4}\",\"received_on\":\"$SB_ON\"}"
+expect 200; [[ "$(field .payment_id)" == "$RRN_PAY" ]] || fail "a second payment for one transfer"
+[[ "$(owner_sql "SELECT count(*) FROM payments WHERE lab_member_id = '$LAB_B' AND ref_normalised = '$RRN'")" == "1" ]] || fail "rows"
+call POST "/api/v1/admin/billing/payments/$RRN_PAY/reverse" op '{"reason":"ENTERED_IN_ERROR"}' "Idempotency-Key: mc-rrn-$RUN_ID"; expect 201
+BIG_REF="NEFT-BIG-$RUN_ID"; remember "$BIG_REF"
+call POST "/api/v1/admin/billing/labs/$LAB_B/payments" op "{\"amount_paise\":9876543210,\"method\":\"BANK_TRANSFER\",\"reference\":\"$BIG_REF\",\"received_on\":\"$SB_ON\"}"
+expect 201; BIG=$(field .payment_id)
+call POST "/api/v1/admin/billing/payments/$BIG/reverse" op '{"reason":"ENTERED_IN_ERROR"}' "Idempotency-Key: mc-big-$RUN_ID"; expect 201
+call POST "/api/v1/admin/billing/labs/$LAB_B/payments" op "{\"amount_paise\":100000000001,\"method\":\"UPI\",\"reference\":\"NEFT-HUGE-$RUN_ID\",\"received_on\":\"$SB_ON\"}"
+expect 422
+call GET /api/v1/lab/billing/summary "bearer:$LAB_B_TOKEN"; expect 200
+[[ "$(field '"\(.balance_paise)|\(.billing_stage)"')" == "0|CLEAR" ]] || fail "lab B's balance moved"
+
+step "TDS awaited: year 2099-00 → 422; more than lab A owes → 422; a real hold → 201, listed, in both summaries and the dues list; cancelled by an audited cancel row → the hold is gone (review round 3, N-3)"
+call POST "/api/v1/admin/billing/payments/$REPAID/reverse" op '{"reason":"ENTERED_IN_ERROR"}' "Idempotency-Key: mc-tds-rev-$RUN_ID"
+expect 201                                                   # lab A owes ₹1,182.44 again
+TODAY=$(owner_sql "SELECT (now() AT TIME ZONE 'Asia/Kolkata')::date")
+TDS_FY=$(owner_sql "SELECT CASE WHEN extract(month FROM DATE '$TODAY') >= 4 THEN extract(year FROM DATE '$TODAY')::int ELSE extract(year FROM DATE '$TODAY')::int - 1 END || '-' || lpad(((CASE WHEN extract(month FROM DATE '$TODAY') >= 4 THEN extract(year FROM DATE '$TODAY')::int ELSE extract(year FROM DATE '$TODAY')::int - 1 END + 1) % 100)::text, 2, '0')")
+TDS_Q=$(owner_sql "SELECT CASE WHEN extract(month FROM DATE '$TODAY') BETWEEN 4 AND 6 THEN 1 WHEN extract(month FROM DATE '$TODAY') BETWEEN 7 AND 9 THEN 2 WHEN extract(month FROM DATE '$TODAY') BETWEEN 10 AND 12 THEN 3 ELSE 4 END")
+TDS_URL="/api/v1/admin/billing/labs/$LAB_A/tds-awaited"
+call POST "$TDS_URL" op '{"amount_paise":2405,"financial_year":"2099-00","quarter":4}' "Idempotency-Key: mc-tds1-$RUN_ID"
+expect 422; [[ "$(code)" == "FINANCIAL_YEAR_NOT_ALLOWED" ]] || fail "2099-00"
+call POST "$TDS_URL" op "{\"amount_paise\":118245,\"financial_year\":\"$TDS_FY\",\"quarter\":$TDS_Q}" "Idempotency-Key: mc-tds2-$RUN_ID"
+expect 422; [[ "$(code)" == "TDS_AMOUNT_TOO_LARGE" ]] || fail "more than owed"
+call POST "$TDS_URL" op "{\"amount_paise\":2405,\"financial_year\":\"$TDS_FY\",\"quarter\":$TDS_Q}" "Idempotency-Key: mc-tds3-$RUN_ID"
+expect 201; HOLD=$(field .tds_awaited_id); UNTIL=$(field .held_until)
+call GET "$TDS_URL" op; expect 200
+[[ "$(field '.items[0] | "\(.tds_awaited_id)|\(.tds_held_paise)|\(.cancelled)"')" == "$HOLD|2405|false" ]] || fail "the list"
+call GET /api/v1/lab/billing/summary "bearer:$LAB_A_TOKEN"; expect 200
+[[ "$(field '"\(.tds_held_paise)|\(.tds_held_until)"')" == "2405|$UNTIL" ]] || fail "the lab's summary"
+call GET "/api/v1/admin/billing/labs/$LAB_A/summary" op; expect 200
+[[ "$(field '"\(.tds_held_paise)|\(.tds_held_until)"')" == "2405|$UNTIL" ]] || fail "the operator's summary"
+call GET /api/v1/admin/billing/dues op; expect 200
+[[ "$(field ".items[] | select(.lab_id == \"$LAB_A\") | \"\\(.tds_held_paise)|\\(.billing_stage_note)\"")" == "2405|TDS_AWAITED" ]] || fail "the dues list"
+call POST "/api/v1/admin/billing/tds-awaited/$HOLD/cancel" op "" "Idempotency-Key: mc-tds4-$RUN_ID"
+expect 201; [[ "$(field .cancelled)" == "true" ]] || fail "not cancelled"
+call POST "/api/v1/admin/billing/tds-awaited/$HOLD/cancel" op "" "Idempotency-Key: mc-tds5-$RUN_ID"
+expect 409; [[ "$(code)" == "TDS_AWAITED_ALREADY_CANCELLED" ]] || fail "cancelled twice"
+call GET /api/v1/lab/billing/summary "bearer:$LAB_A_TOKEN"; expect 200; [[ "$(field .tds_held_paise)" == "0" ]] || fail "still held"
+[[ "$(owner_sql "SELECT count(*) || '|' || count(cancels_id) FROM tds_awaited WHERE lab_member_id = '$LAB_A'")" == "2|1" ]] || fail "rows"
+[[ "$(owner_sql "SELECT detail ->> 'tds_awaited_id' FROM audit_events WHERE action = 'billing.tds_awaited_cancelled' AND member_id = '$LAB_A'")" == "$HOLD" ]] || fail "audit"
+call POST "/api/v1/admin/billing/labs/$LAB_A/payments" op "$REPAY"; expect 201          # presented a third time: CLEAR again
+call GET /api/v1/lab/billing/summary "bearer:$LAB_A_TOKEN"; expect 200
+[[ "$(field '"\(.balance_paise)|\(.billing_stage)"')" == "0|CLEAR" ]] || fail "lab A not clear"
+
+step "one safety reason replaces another, recorded; lifting it records the stage and the money owed (review round 3, security M-5 / spec M-4)"
+call POST "/api/v1/admin/members/$LAB_B/suspend" op '{"reason":"OPERATOR_REVIEW"}'; expect 200
+call POST "/api/v1/admin/members/$LAB_B/suspend" op '{"reason":"COMPLAINT"}'; expect 200
+[[ "$(owner_sql "SELECT suspension_reason FROM members WHERE id = '$LAB_B'")" == "COMPLAINT" ]] || fail "the reason did not change"
+[[ "$(owner_sql "SELECT detail::text FROM audit_events WHERE action = 'member.suspension_reason_changed' AND member_id = '$LAB_B' ORDER BY occurred_at DESC LIMIT 1")" == '{"reason": "COMPLAINT", "from_reason": "OPERATOR_REVIEW", "billing_stage": "CLEAR"}' ]] || fail "the change audit"
+call POST "/api/v1/admin/members/$LAB_B/unsuspend" op; expect 200
+[[ "$(owner_sql "SELECT detail::text FROM audit_events WHERE action = 'member.unsuspended' AND member_id = '$LAB_B' ORDER BY occurred_at DESC LIMIT 1")" == '{"unpaid_paise": 0, "billing_stage": "CLEAR", "lifted_reason": "COMPLAINT"}' ]] || fail "the lifting audit"
+
 step "the DHIS report (Corrigendum 7, review round 1 K-5): $MONTH and 2026-10 ended — counts only, amounts null; 2026-06 inside the window; the network's conditions listed"
 cli dhis-report --month "$MONTH" | tee "$WORK/dhis" | sed 's/^/→ /'
 grep -q "^scheme_active	false	note	SCHEME_PERIOD_ENDED" "$WORK/dhis" && grep -q "^network_amount_paise	null" "$WORK/dhis" || fail "DHIS"
@@ -522,6 +609,11 @@ grep -q "^scheme_active	true	note	-" "$WORK/dhis-june" && grep -q "^network_amou
 # review round 2 (spec M-6): April–June 2026 at the Category 2 rate (the network was not ABDM v3 compliant then); June
 # 2026 is more than 3 months before this month, so past the claim window
 grep -q "^rate_category	CATEGORY_2" "$WORK/dhis-june" && grep -q "^past_claim_window	true" "$WORK/dhis-june" || fail "June 2026 rate / window"
+# review round 3 (spec M-3): from July 2026, while the network is not ABDM v3 compliant (no DHIS_NETWORK_V3_COMPLIANT_FROM),
+# nothing is payable: ₹0 with the reason
+cli dhis-report --month 2026-07 | tee "$WORK/dhis-july" | sed 's/^/→ /'
+grep -q "^scheme_active	true	note	NETWORK_NOT_V3_COMPLIANT" "$WORK/dhis-july" && grep -q "^network_amount_paise	0" "$WORK/dhis-july" \
+  && grep -q "^rate_category	NONE" "$WORK/dhis-july" || fail "July 2026 while not v3 compliant"
 
 # ============================================================================================== webhook replay
 step "webhook replay: the EHR's receiver refuses (400) → the delivery FAILS after 3 attempts → the EHR replays it → delivered, signed"
@@ -549,7 +641,9 @@ while IFS= read -r secret; do
     n=$(printf "SELECT count(*) FROM (%s) x(v) WHERE strpos(v, '%s') > 0;" "$q" "${secret//\'/\'\'}" | pg "$OWNER_URL" -tA -v ON_ERROR_STOP=1)
     # The operator's own stored answer to its payment reversal holds the reference it typed (an idempotent replay must
     # return the same answer); that table is the operator's, never shown to a member.
-    if [[ "$n" != "0" && ! ( "$secret" == "$PAY_REF" && "$q" == *idempotency_keys* ) ]]; then
+    # (round 3: the reversals of lab B's RRN and ₹9.9-crore payments too)
+    if [[ "$n" != "0" && ! ( ( "$secret" == "$PAY_REF" || "$secret" == "$RRN" || "$secret" == "$BIG_REF" ) \
+          && "$q" == *idempotency_keys* ) ]]; then
       echo "  leak: a secret of length ${#secret} in: ${q%% FROM*} …"; HITS=$((HITS + n))
     fi
   done
