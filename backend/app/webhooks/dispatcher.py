@@ -25,12 +25,9 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import ipaddress
 import logging
-import socket
 import time
 import uuid
-from urllib.parse import urlsplit, urlunsplit
 
 import httpx
 from sqlalchemy import func, select, text, update
@@ -50,55 +47,21 @@ CLAIM_LOCK = 0x4F4E5748  # "ONWH"
 LEASE_SECONDS = 60  # > WEBHOOK_TIMEOUT_SECONDS: an attempt that crashes is retried after this
 
 
-class Refused(Exception):
-    def __init__(self, code: str) -> None:
-        super().__init__(code)
-        self.code = code
+# Plan 06 (P6-27): the host checks moved unchanged into ``app.security.egress`` (the ABDM push uses them too).
+# ``resolve_target`` stays a thin wrapper here so ``_getaddrinfo`` is still looked up in THIS module at call time
+# (tests patch ``dispatcher._getaddrinfo``) — ledger Ruling A10-1.
+from app.security.egress import Refused, _blocked  # noqa: E402,F401 — re-exported
 
 
 async def _getaddrinfo(host: str, port: int):
-    return await asyncio.get_running_loop().getaddrinfo(host, port, type=socket.SOCK_STREAM)
-
-
-def _blocked(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
-    from app.members.profile import _EMBEDDING_V6
-    if ip.version == 6 and (ip.ipv4_mapped is not None or any(ip in net for net in _EMBEDDING_V6)):
-        return True
-    return not ip.is_global or ip.is_multicast or ip.is_unspecified or ip.is_reserved
+    from app.security import egress
+    return await egress.system_getaddrinfo(host, port)
 
 
 async def resolve_target(url: str) -> tuple[str, str, str | None]:
     """``(pinned URL, Host header, TLS server name)`` — or ``Refused``."""
-    from app.members.profile import _normalised_host
-    parts = urlsplit(url)
-    if parts.username or parts.password or not parts.hostname:
-        raise Refused("BAD_URL")
-    host = _normalised_host(parts.hostname)
-    if host is None:
-        raise Refused("BAD_URL")
-    local = get_settings().ENVIRONMENT in ("local", "test")
-    port = parts.port or (443 if parts.scheme == "https" else 80)
-    if parts.scheme == "http":
-        if not (local and host in ("localhost", "127.0.0.1")):
-            raise Refused("NOT_HTTPS")
-        return urlunsplit(("http", f"127.0.0.1:{port}", parts.path or "/", parts.query, "")), parts.netloc, None
-    if parts.scheme != "https":
-        raise Refused("NOT_HTTPS")
-    try:
-        infos = await _getaddrinfo(host, port)
-    except OSError:
-        raise Refused("DNS_FAILED") from None
-    addresses = []
-    for info in infos:
-        try:
-            addresses.append(ipaddress.ip_address(info[4][0].split("%", 1)[0]))
-        except ValueError:
-            raise Refused("PRIVATE_ADDRESS") from None
-    if not addresses or any(_blocked(ip) for ip in addresses):
-        raise Refused("PRIVATE_ADDRESS")
-    ip = addresses[0]
-    netloc = f"[{ip}]:{port}" if ip.version == 6 else f"{ip}:{port}"
-    return urlunsplit(("https", netloc, parts.path or "/", parts.query, "")), parts.netloc, host
+    from app.security import egress
+    return await egress.resolve_target(url, getaddrinfo=_getaddrinfo)
 
 
 def deadline_seconds() -> float:

@@ -9,7 +9,8 @@ import contextlib
 import logging
 from collections.abc import Awaitable, Callable
 
-from app.abdm import dispatcher, inbox
+from app.abdm import consent as _consent  # noqa: F401 — registers the consent handler
+from app.abdm import dispatcher, inbox, transfer
 from app.abdm import linking as _linking  # noqa: F401 — registers the linking handlers
 from app.abdm import publish as _publish  # noqa: F401 — registers the pre-send gates
 from app.config import get_settings
@@ -18,7 +19,7 @@ from app.errors import describe_exception
 logger = logging.getLogger(__name__)
 
 #: Each pass returns how much it did. Task A4 appends the inbox, Task A10 the transfers.
-PASSES: list[Callable[[], Awaitable[int]]] = [dispatcher.run_once, inbox.run_once]
+PASSES: list[Callable[[], Awaitable[int]]] = [dispatcher.run_once, inbox.run_once, transfer.run_once]
 
 
 async def run_passes() -> int:

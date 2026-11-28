@@ -201,6 +201,13 @@ def make_fake(state: FakeState, *, our_app=None, our_base_url: str | None = None
         status = await post_to_us(CallbackKind.HI_REQUEST, data, hip=body["hip_id"], request_id=body.get("request_id"))
         return {"status": status, "transaction_id": data["transactionId"]}
 
+    @app.post("/_hiu/push")
+    async def hiu_push(request: Request):
+        """The fake HIU's dataPushUrl (tests and the live check)."""
+        if state.hiu is None:
+            return JSONResponse({"error": "no HIU"}, 404)
+        return Response(status_code=state.hiu.receive(await request.json()))
+
     @app.post("/_control/discover")
     async def discover(body: dict):
         data = fixture("discover")
