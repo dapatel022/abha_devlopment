@@ -12,6 +12,8 @@ from sqlalchemy import text
 
 from app.errors import ApiError
 from tests.billing_helpers import (
+    allow_future_months,
+    approve_at,
     approved_lab,
     completed_order,
     current_india_month,
@@ -225,8 +227,7 @@ async def test_issue_is_idempotent_and_in_month_order(client, operator_key, make
     m1, m2 = previous_month(month), previous_month(previous_month(month))
     await _prices(owner_conn, effective_from=m2)
     lab = await approved_lab(make_member_key, owner_conn)
-    await owner_conn.execute(text("UPDATE members SET verified_at = :t WHERE id = :l"),
-                             {"t": month_start_utc(m2) + timedelta(days=1), "l": lab.member_id})
+    await approve_at(owner_conn, lab.member_id, month_start_utc(m2) + timedelta(days=1))   # review round 2, sec M-1
     await _assign(owner_conn, lab.member_id, "STANDARD", month)
     results = _of(await _issue(client, operator_key, month, lab_id=lab.member_id), lab.member_id)
     assert [r["billing_month"] for r in results] == [f"{m:%Y-%m}" for m in (m2, m1, month)]
@@ -237,8 +238,7 @@ async def test_issue_is_idempotent_and_in_month_order(client, operator_key, make
     assert (await owner_conn.execute(text("SELECT sum(next_no) FROM document_counters"))).scalar_one() == counter
     # A lab whose earlier month is unissued: issuing M-1 issues M-2 first.
     other = await approved_lab(make_member_key, owner_conn, name="Other Lab – TEST ONLY")
-    await owner_conn.execute(text("UPDATE members SET verified_at = :t WHERE id = :l"),
-                             {"t": month_start_utc(m2) + timedelta(days=1), "l": other.member_id})
+    await approve_at(owner_conn, other.member_id, month_start_utc(m2) + timedelta(days=1))
     from app.audit.service import Actor
     from app.billing import statements
     from app.db import SessionLocal
@@ -352,6 +352,7 @@ async def test_e9_journey_bills_lab_a_once_then_credits_it(client, operator_key,
     assert (reversal.lab_member_id, reversal.billing_month, reversal.late) == (w.near.member_id, next_month(month),
                                                                               True)
     later = next_month(next_month(month))
+    await allow_future_months(owner_conn)        # review round 2 (L-5): the test database issues a later month
     out = await statements.issue_through(SessionLocal, through=next_month(month), lab_id=w.near.member_id,
                                          caller_or_actor=Actor("CLI", "ops:test"), today=later + timedelta(days=3))
     assert [(r.month, r.error, len(r.credit_note_ids)) for r in out] == [(next_month(month), None, 1)]
@@ -396,10 +397,10 @@ async def test_concurrent_issue_gives_one_statement_and_gapless_numbers(make_mem
 
 async def test_invoice_numbers_restart_each_financial_year(db_session):
     from app.billing.statements import next_document_no
-    assert await next_document_no(db_session, "NW", "2026-27") == "NW/2627/00001"
-    assert await next_document_no(db_session, "NW", "2026-27") == "NW/2627/00002"
-    assert await next_document_no(db_session, "NW", "2027-28") == "NW/2728/00001"
-    assert await next_document_no(db_session, "NWC", "2026-27") == "NWC/2627/00001"
+    assert await next_document_no(db_session, "NW", "2026-27", "INVOICE") == "NW/2627/00001"
+    assert await next_document_no(db_session, "NW", "2026-27", "INVOICE") == "NW/2627/00002"
+    assert await next_document_no(db_session, "NW", "2027-28", "INVOICE") == "NW/2728/00001"
+    assert await next_document_no(db_session, "NWC", "2026-27", "CREDIT_NOTE") == "NWC/2627/00001"
 
 
 async def test_fee_never_depends_on_sender_doctor_or_order_value(client, operator_key, make_member_key, owner_conn,
@@ -516,6 +517,7 @@ async def test_a_credit_note_never_exceeds_what_the_invoice_still_carries(client
     for code in ("CBC", "HBA1C", "LIPID"):
         await _np(client, H(w.near), order_id, code)
     await sweep()
+    await allow_future_months(owner_conn)        # review round 2 (L-5): the test database issues a later month
     out = await statements.issue_through(SessionLocal, through=next_month(month), lab_id=w.near.member_id,
                                          caller_or_actor=Actor("CLI", "ops:test"),
                                          today=next_month(next_month(month)))

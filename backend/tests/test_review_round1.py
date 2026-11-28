@@ -275,6 +275,11 @@ APP_ROLE_ALLOWLIST = {
     "billing_reminders": {"SELECT", "INSERT"},
     # Plan 07 review round 1 (K-6): plan 06's own fact that a report chain reached ABHA — append-only.
     "abha_publications": {"SELECT", "INSERT"},
+    # Plan 07 review round 2: TDS awaiting its certificate (append-only, spec M-5); the issue marks and the issue
+    # policy are the OWNER's (L-5) — the service role holds no privilege at all on them (empty set).
+    "tds_awaited": {"SELECT", "INSERT"},
+    "billing_issue_marks": set(),
+    "billing_issue_policy": set(),
 }
 
 
@@ -289,7 +294,7 @@ async def test_app_role_privileges_match_the_allowlist(owner_conn):
         "SELECT tablename FROM pg_tables WHERE schemaname = 'public' AND tablename <> 'alembic_version'"
     ))).scalars().all())
     assert tables == set(APP_ROLE_ALLOWLIST), "new table: add it to APP_ROLE_ALLOWLIST deliberately"
-    assert actual == APP_ROLE_ALLOWLIST
+    assert actual == {table: granted for table, granted in APP_ROLE_ALLOWLIST.items() if granted}
 
 
 # ---------------------------------------------------------------- R1-06 / R1-09 / R1-13 / M-4 auth

@@ -352,8 +352,9 @@ async def _billing_rows(owner_conn, rng: random.Random, chosen: list[uuid.UUID])
     engine = _owner_engine()
     async with engine.begin() as conn:
         for series in ("NW", "NWC"):
-            await conn.execute(text("INSERT INTO document_counters (series, financial_year, next_no) VALUES "
-                                    "(:s, '2026-27', 1) ON CONFLICT DO NOTHING"), {"s": series})
+            await conn.execute(text("INSERT INTO document_counters (series, financial_year, next_no, kind) VALUES "
+                                    "(:s, '2026-27', 1, :k) ON CONFLICT DO NOTHING"),
+                               {"s": series, "k": "CREDIT_NOTE" if series == "NWC" else "INVOICE"})
             await conn.execute(text("UPDATE document_counters SET next_no = next_no + 1 WHERE series = :s AND "
                                     "financial_year = '2026-27'"), {"s": series})
         number = (await conn.execute(text("SELECT next_no - 1 FROM document_counters WHERE series = 'NW' AND "

@@ -11,6 +11,9 @@ import pytest
 from sqlalchemy import text
 
 from tests.billing_helpers import (
+    agree_abha,
+    allow_future_months,
+    approve_at,
     approved_lab,
     completed_order,
     current_india_month,
@@ -199,7 +202,8 @@ async def _counter_no(session, series: str) -> str:
     from app.billing import statements
     from app.billing.money import financial_year
     from app.billing.plans import india_today
-    return await statements.next_document_no(session, series, financial_year(await india_today(session)))
+    return await statements.next_document_no(session, series, financial_year(await india_today(session)),
+                                             "CREDIT_NOTE" if series == "NWC" else "INVOICE")
 
 
 _CREDIT = ("INSERT INTO credit_notes (credit_note_no, financial_year, lab_member_id, kind, against_statement_id, "
@@ -268,7 +272,9 @@ async def test_k4_counters_start_at_one_and_numbers_come_from_them(client, opera
     other = await approved_lab(make_member_key, owner_conn, name="Other Lab – TEST ONLY")
     await _raises(db_session, "INSERT INTO document_counters (series, financial_year, next_no) VALUES "
                   "('NW', '2030-31', 500)", name="a document counter starts at 1")
-    await _raises(db_session, "INSERT INTO statements (lab_member_id, billing_month, kind, invoice_no, financial_year, "
+    # review round 2 (L-5): the service role cannot insert a statement outside the issue path at all; the number rule
+    # (which binds the owner too) is probed as the owner
+    await _raises(owner_conn, "INSERT INTO statements (lab_member_id, billing_month, kind, invoice_no, financial_year, "
                   "issued_on, due_on, plan, trial, price_list_version, supplier_name, supplier_state, supplier_address, "
                   "recipient_name, sac_code, taxable_paise, cgst_rate_bp, cgst_paise, sgst_rate_bp, sgst_paise, "
                   "igst_rate_bp, igst_paise, total_paise, issued_by_actor_type, issued_by) VALUES (:l, '2026-12-01', "
@@ -331,7 +337,7 @@ def test_k5_the_defaults_are_corrigendum_7():
 
 async def test_k5_inside_the_window_the_first_100_are_deducted(make_member_key, owner_conn):
     from tests.billing_helpers import published_reports
-    month = date(2026, 6, 1)
+    month = date(2026, 7, 1)                    # review round 2 (spec M-6): July — Category 1 (April–June pay Category 2)
     lab = await approved_lab(make_member_key, owner_conn, name="DHIS R1 Lab – TEST ONLY")
     await published_reports(owner_conn, lab.member_id, [(_digest(f"in{i}"), _at(month, 1 + i % 25)) for i in range(107)])
     report = await _dhis(month)
@@ -349,7 +355,10 @@ async def test_k5_april_is_inside_october_has_ended_march_has_not_started(make_m
                                 [(_digest(f"{month}-{i}"), _at(month, 2 + i % 20)) for i in range(101)])
     april, october, march = (await _dhis(date(2026, 4, 1)), await _dhis(date(2026, 10, 1)),
                              await _dhis(date(2026, 3, 1)))
-    assert (april.scheme_active, april.note, april.labs[0].amount_paise) == (True, None, 1_000)
+    # review round 2 (spec M-6): April 2026 is inside the window, at the Category 2 rate (₹5) — the network was not ABDM
+    # v3 compliant then (DHIS_NETWORK_ABDM_V3_COMPLIANT false)
+    assert (april.scheme_active, april.note, april.labs[0].amount_paise, april.rate_category) == (True, None, 500,
+                                                                                                  "CATEGORY_2")
     assert (october.scheme_active, october.note, october.labs[0].amount_paise) == (False, "SCHEME_PERIOD_ENDED", None)
     assert october.labs[0].counted == 101 and october.network_amount_paise is None
     assert (march.scheme_active, march.note, march.labs[0].amount_paise) == (False, "SCHEME_NOT_STARTED", None)
@@ -359,7 +368,7 @@ async def test_k5_the_network_amount_counts_one_abha_once_across_labs(make_membe
     from app.config import get_settings
     from tests.billing_helpers import published_reports
     monkeypatch.setattr(get_settings(), "DHIS_NETWORK_MIN_FACILITIES", 2)
-    month = date(2026, 6, 1)
+    month = date(2026, 7, 1)                    # review round 2: a Category 1 month
     a = await approved_lab(make_member_key, owner_conn, name="DHIS R1 Lab A – TEST ONLY")
     b = await approved_lab(make_member_key, owner_conn, name="DHIS R1 Lab B – TEST ONLY")
     shared = [_digest(f"shared{i}") for i in range(102)]
@@ -380,6 +389,7 @@ async def test_k6_a_publication_fact_becomes_exactly_one_ledger_row(client, make
     w, order_id = await completed_order(client, make_member_key, owner_conn)
     report_id = (await owner_conn.execute(text("SELECT id FROM order_reports WHERE order_id = :o"),
                                           {"o": order_id})).scalar_one()
+    await agree_abha(owner_conn, order_id)               # review round 2 (security M-3): the patient's yes
     published = datetime.now(timezone.utc)
     async with SessionLocal() as s, s.begin():
         assert await abha.record_publication(s, lab_id=w.near.member_id, order_id=uuid.UUID(order_id),
@@ -415,6 +425,7 @@ async def test_k9_publishing_under_the_order_lock_never_deadlocks_with_the_sweep
     w, order_id = await completed_order(client, make_member_key, owner_conn)
     report_id = (await owner_conn.execute(text("SELECT id FROM order_reports WHERE order_id = :o"),
                                           {"o": order_id})).scalar_one()
+    await agree_abha(owner_conn, order_id)               # review round 2 (security M-3): the patient's yes
     a = SessionLocal()
     try:
         await a.begin()
@@ -529,6 +540,7 @@ async def test_k8_reconcile_reports_completions_before_the_start_month(client, o
     async with SessionLocal() as s:
         check = await usage.reconcile(s, w.near.member_id)
     assert check.unbilled == [uuid.UUID(order_id)] and not check.ok
+    await allow_future_months(owner_conn)        # review round 2 (L-5): the test database issues a later month
     out = await statements.issue_through(SessionLocal, through=next_month(month), lab_id=w.near.member_id,
                                          caller_or_actor=_actor(), today=next_month(next_month(month)))
     assert [(r.month, r.error) for r in out] == [(next_month(month), None)]       # usage before approval is free
@@ -594,6 +606,7 @@ async def test_k10_m11_a_reversal_after_a_partial_waiver_is_capped_pro_rata(clie
     for code in ALL:
         await _np(client, H(w.near), order_id, code)
     await sweep()
+    await allow_future_months(owner_conn)        # review round 2 (L-5): the test database issues a later month
     await statements.issue_through(SessionLocal, through=next_month(month), lab_id=w.near.member_id,
                                    caller_or_actor=_actor(), today=next_month(next_month(month)))
     notes = (await owner_conn.execute(text("SELECT kind::text, taxable_paise, cgst_paise, sgst_paise, igst_paise, "
@@ -618,8 +631,8 @@ async def _two_invoices(client, operator_key, make_member_key, owner_conn, netwo
     await price_list(owner_conn, effective_from=earlier, standard=1_000)
     await price_list(owner_conn, effective_from=month, standard=2_000)
     lab = await approved_lab(make_member_key, owner_conn)
-    await owner_conn.execute(text("UPDATE members SET verified_at = :t WHERE id = :l"),
-                             {"t": month_start_utc(earlier) + timedelta(days=1), "l": lab.member_id})
+    # review round 2 (security M-1): billing starts only from the APPROVE decision record
+    await approve_at(owner_conn, lab.member_id, month_start_utc(earlier) + timedelta(days=1))
     await _assign(owner_conn, lab.member_id, "STANDARD", earlier)
     if phone:
         await _set_contact_phone(owner_conn, lab.member_id, phone)
@@ -650,16 +663,20 @@ async def test_k10_m22_one_overdue_and_one_past_grace_text_per_lab(client, opera
     from app.billing import dues
     from app.db import SessionLocal
     phone = "+919812311601"
-    _lab, first, _second, issued = await _two_invoices(client, operator_key, make_member_key, owner_conn, network,
+    _lab, first, second, issued = await _two_invoices(client, operator_key, make_member_key, owner_conn, network,
                                                       monkeypatch, phone=phone)
     for days in (50, 50):
         async with SessionLocal() as s, s.begin():
             await dues.send_due_reminders(s, today=issued + timedelta(days=days))
-    rows = (await owner_conn.execute(text("SELECT statement_id, kind::text FROM billing_reminders WHERE kind <> "
-                                          "'STATEMENT_ISSUED' ORDER BY created_at"))).all()
-    assert [tuple(r) for r in rows] == [(first, "OVERDUE"), (first, "PAST_GRACE")]
+    rows = (await owner_conn.execute(text("SELECT statement_id, kind::text, message_id FROM billing_reminders WHERE "
+                                          "kind <> 'STATEMENT_ISSUED'"))).all()
+    # review round 2 (L-2): both invoices are past grace on day 50 — ONE past-grace text names both (and marks each
+    # invoice overdue and past grace); never an overdue text in the same pass for the same stage
+    assert sorted((r[0], r[1]) for r in rows) == sorted([(first, "OVERDUE"), (first, "PAST_GRACE"),
+                                                         (second, "OVERDUE"), (second, "PAST_GRACE")])
+    assert len({r[2] for r in rows}) == 1
     texts = [(t, b) for t, b in await messages_to(phone) if t != "BILLING_STATEMENT_ISSUED"]
-    assert [t for t, _b in texts] == ["BILLING_OVERDUE", "BILLING_PAST_GRACE"]
+    assert [t for t, _b in texts] == ["BILLING_PAST_GRACE"]
     assert all("₹30.00" in b for _t, b in texts)              # one text covering both unpaid invoices
 
 
@@ -744,8 +761,9 @@ async def test_sec_m2_a_payment_reference_holds_no_phone_or_aadhaar_shaped_numbe
                                                                                    make_member_key, owner_conn):
     lab = await approved_lab(make_member_key, owner_conn)
     url = f"/api/v1/admin/billing/labs/{lab.member_id}/payments"
-    for ref in ("412345678901", "UTR412345678901", "9876543210"):
-        r = await client.post(url, json={"amount_paise": 100, "method": "UPI", "reference": ref,
+    # review round 2 (L-6): a 12-digit run is a normal UPI / bank reference; it is refused for a TDS certificate only
+    for method, ref in (("TDS_DEDUCTED", "412345678901"), ("TDS_DEDUCTED", "UTR412345678901"), ("UPI", "9876543210")):
+        r = await client.post(url, json={"amount_paise": 100, "method": method, "reference": ref,
                                          "received_on": "2026-11-02"}, headers=OP(operator_key))
         assert (r.status_code, r.json()["detail"]["code"], r.json()["detail"]["field"]) == (
             422, "IDENTIFIER_IN_TEXT", "reference"), ref
@@ -847,7 +865,8 @@ async def test_spec_m1_the_lab_sees_its_prices_next_plan_credit_tax_and_reversal
 def test_spec_m2_reminder_texts_follow_the_suspension_switch():
     from app.messaging import templates
     issued = templates.billing_statement_issued("N", "November 2026", "₹1.00", "13 Dec 2026")
-    assert "dashboard" not in issued and "contact the network" in issued
+    # review round 2 (spec M-7): with no support contact set, the text promises none — it points at the lab API
+    assert "dashboard" not in issued and "lab API" in issued
     off = templates.billing_past_grace("N", "₹1.00", "November 2026", 30, suspension_possible=False)
     on = templates.billing_past_grace("N", "₹1.00", "November 2026", 30, suspension_possible=True)
     assert "listing are not affected" in off
@@ -967,8 +986,7 @@ async def test_data_m6_a_month_before_the_first_price_list_is_priced_at_the_earl
     month = await current_india_month(owner_conn)
     version = await price_list(owner_conn, effective_from=month)
     lab = await approved_lab(make_member_key, owner_conn)
-    await owner_conn.execute(text("UPDATE members SET verified_at = :t WHERE id = :l"),
-                             {"t": month_start_utc(previous_month(month)) + timedelta(days=2), "l": lab.member_id})
+    await approve_at(owner_conn, lab.member_id, month_start_utc(previous_month(month)) + timedelta(days=2))
     out = await statements.issue_through(SessionLocal, through=month, allow_open_month=True, lab_id=lab.member_id,
                                          caller_or_actor=_actor())
     assert [(r.month, r.error) for r in out] == [(previous_month(month), None), (month, None)]

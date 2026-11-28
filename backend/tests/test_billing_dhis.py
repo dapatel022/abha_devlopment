@@ -15,7 +15,7 @@ import pytest
 from tests.billing_helpers import approved_lab, published_reports
 from tests.catalogue_helpers import OP
 
-MONTH = date(2026, 6, 1)          # inside the scheme window of Corrigendum 7
+MONTH = date(2026, 7, 1)          # inside the scheme window of Corrigendum 7, at the Category 1 rate (review round 2)
 
 
 def _digest(tag: str) -> str:
@@ -74,14 +74,14 @@ async def test_exactly_the_threshold_is_not_eligible(make_member_key, owner_conn
 async def test_dhis_day_is_the_india_day(make_member_key, owner_conn):
     lab = await approved_lab(make_member_key, owner_conn)
     other = await approved_lab(make_member_key, owner_conn, name="Other DHIS Lab – TEST ONLY")
-    base = datetime(2026, 6, 10, tzinfo=timezone.utc)
+    base = datetime(MONTH.year, MONTH.month, 10, tzinfo=timezone.utc)
     await published_reports(owner_conn, lab.member_id, [(_digest("d1"), base + timedelta(hours=18, minutes=29)),
                                                         (_digest("d1"), base + timedelta(hours=18, minutes=31))])
     await published_reports(owner_conn, other.member_id, [(_digest("d2"), base + timedelta(hours=18, minutes=31)),
                                                           (_digest("d2"), base + timedelta(days=1, hours=5))])
     lines = {line.lab_id: line for line in (await _report(MONTH)).labs}
     assert lines[lab.member_id].counted == 2          # 23:59 and 00:01 India time: two India days
-    assert lines[other.member_id].counted == 1        # both on 11 June in India
+    assert lines[other.member_id].counted == 1        # both on the 11th in India
 
 
 async def test_the_network_counts_one_abha_once_a_day_across_labs(make_member_key, owner_conn):
@@ -107,11 +107,11 @@ async def test_dhis_outside_the_scheme_window(make_member_key, owner_conn):
 async def test_dhis_output_has_no_digest(client, operator_key, make_member_key, owner_conn):
     from tests.test_rotation import _cli
     await _two_labs(make_member_key, owner_conn)
-    r = await client.get("/api/v1/admin/billing/dhis", params={"month": "2026-06"}, headers=OP(operator_key))
+    r = await client.get("/api/v1/admin/billing/dhis", params={"month": f"{MONTH:%Y-%m}"}, headers=OP(operator_key))
     assert r.status_code == 200
     body = r.json()
     assert body["scheme_active"] is True and len(body["labs"]) == 2
-    out = _cli("dhis-report", "--month", "2026-06")
+    out = _cli("dhis-report", "--month", f"{MONTH:%Y-%m}")
     assert out.returncode == 0, out.stderr
     assert "network_counted\t205" in out.stdout
     for tag in ("x", "y", "p0", "q0", "p99"):

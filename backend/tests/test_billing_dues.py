@@ -7,7 +7,14 @@ from datetime import date, timedelta
 import pytest
 from sqlalchemy import text
 
-from tests.billing_helpers import approved_lab, completed_order, current_india_month, price_list, set_network
+from tests.billing_helpers import (
+    approve_at,
+    approved_lab,
+    completed_order,
+    current_india_month,
+    price_list,
+    set_network,
+)
 from tests.catalogue_helpers import OP
 from tests.test_billing_statements import _assign, _gstin, _issue, _of, _prices
 from tests.test_plan04b_round2 import _set_contact_phone
@@ -92,8 +99,7 @@ async def test_fifo_oldest_unpaid(client, operator_key, make_member_key, owner_c
     await price_list(owner_conn, effective_from=earlier, standard=1_000)
     await price_list(owner_conn, effective_from=month, standard=2_000)
     lab = await approved_lab(make_member_key, owner_conn)
-    await owner_conn.execute(text("UPDATE members SET verified_at = :t WHERE id = :l"),
-                             {"t": month_start_utc(earlier) + timedelta(days=1), "l": lab.member_id})
+    await approve_at(owner_conn, lab.member_id, month_start_utc(earlier) + timedelta(days=1))   # review round 2
     await _assign(owner_conn, lab.member_id, "STANDARD", earlier)
     out = await statements.issue_through(SessionLocal, through=month, allow_open_month=True, lab_id=lab.member_id,
                                          caller_or_actor=Actor("CLI", "ops:test"))
@@ -208,22 +214,35 @@ async def test_non_payment_suspension_needs_past_grace_when_switched_on(client, 
 
 
 def test_the_reminder_texts():
-    """Review round 1 (spec M-2, K-10): no dashboard promise; the overdue texts name everything unpaid and the month of
-    the oldest part; "listing not affected" only while suspension for non-payment is switched off."""
+    """Review round 1 (spec M-2, K-10): no dashboard promise; the month of the oldest part; "listing not affected" only
+    while suspension for non-payment is switched off. Review round 2: the overdue texts name only what is overdue (L-2,
+    the caller's amounts); the support contact only when set (spec M-7); the net amount due (data M-4)."""
     from app.messaging import templates
-    issued = templates.billing_statement_issued("Order Network – TEST", "November 2026", "₹1,202.42", "13 Dec 2026")
+    issued = templates.billing_statement_issued("Order Network – TEST", "November 2026", "₹1,202.42", "13 Dec 2026",
+                                                contact="080 4000 1234")
     assert issued == ("Order Network – TEST: your statement for November 2026 is ready. Amount due ₹1,202.42 by "
-                      "13 Dec 2026. For the details, contact the network or read it through the network's lab API.")
+                      "13 Dec 2026. For the details, contact the network on 080 4000 1234 or read it through the "
+                      "network's lab API.")
+    net = templates.billing_statement_issued("N", "November 2026", "₹1,182.44", "13 Dec 2026",
+                                             invoice_total="₹1,202.42")
+    assert net == ("N: your statement for November 2026 is ready. Amount due ₹1,182.44 by 13 Dec 2026 (the invoice is "
+                   "₹1,202.42, less what was already credited or paid). For the details, read it through the network's "
+                   "lab API.")
+    nothing = templates.billing_statement_issued("N", "November 2026", None, "13 Dec 2026", invoice_total="₹1,178.82")
+    assert nothing.startswith("N: your statement for November 2026 is ready. Nothing is due: credits or payments "
+                              "already cover its ₹1,178.82.")
     overdue = templates.billing_overdue(None, "₹1,202.42", "November 2026", "13 Dec 2026", suspension_possible=False)
     assert overdue == ("The order network: ₹1,202.42 is overdue (the oldest part, for November 2026, was due on "
                        "13 Dec 2026). Your orders, results and listing are not affected.")
     grace = templates.billing_past_grace("N", "₹1.00", "November 2026", 30, suspension_possible=False)
     assert grace == ("N: ₹1.00 is unpaid and more than 30 days overdue (the oldest part is for November 2026). Your "
-                     "orders, results and listing are not affected. Please contact the network.")
-    grace_on = templates.billing_past_grace("N", "₹1.00", "November 2026", 30, suspension_possible=True)
-    assert grace_on == ("N: ₹1.00 is unpaid and more than 30 days overdue (the oldest part is for November 2026). The "
-                        "network may stop new orders to your lab until it is paid; orders already sent to you and your "
-                        "results are not affected. Please contact the network.")
+                     "orders, results and listing are not affected.")
+    grace_on = templates.billing_past_grace("N", "₹1.00", "November 2026", 30, suspension_possible=True,
+                                            also_overdue="₹2.00", contact="billing@example.org")
+    assert grace_on == ("N: ₹1.00 is unpaid and more than 30 days overdue (the oldest part is for November 2026), and a "
+                        "further ₹2.00 is overdue. The network may stop new orders to your lab until it is paid; orders "
+                        "already sent to you and your results are not affected. Please contact the network on "
+                        "billing@example.org.")
 
 
 @pytest.mark.parametrize("stage", ["DUE", "NOPE"])

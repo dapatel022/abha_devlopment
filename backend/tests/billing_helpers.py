@@ -142,6 +142,8 @@ async def published_reports(owner_conn, lab_id, rows: list[tuple[str, datetime]]
             "created_by, door) VALUES (:o, :s, :l, :v, :f, 'ORIGINAL', 'API_KEY', 'x', 'API') RETURNING id"),
             {"o": order_id, "s": send_id, "l": lab_id, "v": versions[digest], "f": file_id})).scalar_one()
         publications.append((order_id, report_id, published_at))
+    for order_id, _send_id in orders.values():        # review round 2 (security M-3): only with the patient's yes
+        await agree_abha(owner_conn, order_id, "AGREED")
     async with SessionLocal() as s:
         for order_id, report_id, published_at in publications:
             assert await abha.record_publication(s, lab_id=lab_id, order_id=order_id, root_report_id=report_id,
@@ -149,3 +151,52 @@ async def published_reports(owner_conn, lab_id, rows: list[tuple[str, datetime]]
         await s.commit()
     while (await sweep(lab_id=lab_id))["REPORT_PUBLISHED_TO_ABHA"]:
         pass
+
+
+# =========================================================================== review round 2 helpers
+
+
+async def approve_at(owner_conn, lab_id, when) -> None:
+    """Plan 07 review round 2 (security M-1, NB-028): billing starts ONLY from the lab's APPROVE decision record. Tests
+    that need an earlier start write that record dated ``when`` (the owner lifts the audit time stamp for the insert,
+    autocommit, as the cleanup lifts the truncate guard) — and set ``verified_at`` to the same time, as
+    ``members.service.decide_member`` would."""
+    await owner_conn.execute(text("ALTER TABLE audit_events DISABLE TRIGGER trg_audit_events_stamp_time"))
+    try:
+        await owner_conn.execute(text(
+            "INSERT INTO audit_events (actor_type, action, subject_type, subject_id, member_id, detail, occurred_at) "
+            "VALUES ('CLI', 'member.verification_decided', 'member', :s, :m, "
+            "CAST('{\"decision\": \"APPROVE\", \"evidence_count\": 1}' AS jsonb), :t)"),
+            {"s": str(lab_id), "m": lab_id, "t": when})
+    finally:
+        await owner_conn.execute(text("ALTER TABLE audit_events ENABLE TRIGGER trg_audit_events_stamp_time"))
+    await owner_conn.execute(text("UPDATE members SET verified_at = :t WHERE id = :l"), {"t": when, "l": lab_id})
+
+
+async def stagger_statements(owner_conn, dates: dict) -> None:
+    """Test-only: give issued invoices the issue and due dates of a real monthly cycle (``{statement_id: (issued_on,
+    due_on)}``) — the database clock cannot move, so invoices issued in one test share one due date otherwise. The
+    owner lifts the append-only guard for these updates only (autocommit)."""
+    await owner_conn.execute(text("ALTER TABLE statements DISABLE TRIGGER trg_statements_append_only"))
+    try:
+        for statement_id, (issued_on, due_on) in dates.items():
+            await owner_conn.execute(text("UPDATE statements SET issued_on = :i, due_on = :d WHERE id = :s"),
+                                     {"i": issued_on, "d": due_on, "s": statement_id})
+    finally:
+        await owner_conn.execute(text("ALTER TABLE statements ENABLE TRIGGER trg_statements_append_only"))
+
+
+async def allow_future_months(owner_conn) -> None:
+    """Review round 2 (L-5): the database refuses a statement for a month after the current India month. Tests that
+    issue a later month (the database clock cannot move) switch that rule off for the TEST database, as the owner —
+    the service role cannot (the cleanup's TRUNCATE switches it back on)."""
+    await owner_conn.execute(text("INSERT INTO billing_issue_policy (id, future_months_allowed) VALUES (1, true) "
+                                  "ON CONFLICT (id) DO UPDATE SET future_months_allowed = true"))
+
+
+async def agree_abha(owner_conn, order_id, decision: str = "AGREED") -> None:
+    """The order's ABHA answer, written directly (a family app's answer: its key and the declared person)."""
+    await owner_conn.execute(text(
+        "INSERT INTO abha_agreements (order_id, decision, channel, api_key_id, declared_actor) VALUES (:o, "
+        "CAST(:d AS abha_decision), 'FAMILY_APP', (SELECT id FROM api_keys ORDER BY created_at LIMIT 1), 'tester')"),
+        {"o": order_id, "d": decision})

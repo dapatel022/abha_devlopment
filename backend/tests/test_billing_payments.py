@@ -34,10 +34,12 @@ async def test_manual_payment_recorded_once_by_reference(client, operator_key, m
     other = await approved_lab(make_member_key, owner_conn, name="Other Lab – TEST ONLY")
     elsewhere = await client.post(f"/api/v1/admin/billing/labs/{other.member_id}/payments", json=_payment(),
                                   headers=OP(operator_key))
-    assert (elsewhere.status_code, elsewhere.json()["detail"]["code"]) == (409, "PAYMENT_REFERENCE_CONFLICT")
-    audit = (await owner_conn.execute(text("SELECT detail FROM audit_events WHERE action = 'billing.payment_recorded'"))
-             ).scalars().all()
-    assert audit == [{"payment_id": out["payment_id"], "amount_paise": 120_242, "method": "UPI"}]
+    # review round 2 (data M-2): a reference is unique per lab and method — another lab's payment is its own
+    assert elsewhere.status_code == 201, elsewhere.text
+    audit = (await owner_conn.execute(text("SELECT detail FROM audit_events WHERE action = 'billing.payment_recorded' "
+                                           "ORDER BY occurred_at"))).scalars().all()
+    assert audit == [{"payment_id": out["payment_id"], "amount_paise": 120_242, "method": "UPI"},
+                     {"payment_id": elsewhere.json()["payment_id"], "amount_paise": 120_242, "method": "UPI"}]
     assert "UPI-TEST-0001" not in json.dumps(audit)
     for bad in (_payment(0), _payment(ref="UPI 0001"), _payment(ref="x" * 65), {**_payment(), "method": "PROVIDER"}):
         assert (await client.post(url, json=bad, headers=OP(operator_key))).status_code == 422

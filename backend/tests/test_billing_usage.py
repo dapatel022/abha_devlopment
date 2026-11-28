@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 
 from sqlalchemy import text
 
-from tests.billing_helpers import completed_order, sweep
+from tests.billing_helpers import agree_abha, completed_order, sweep
 from tests.orders_helpers import B, body, key_headers, place, staff_session
 from tests.results_helpers import H, add_report, at_sample
 from tests.test_patient_links import open_order
@@ -208,6 +208,7 @@ async def test_an_abha_publication_is_ledgered_once_per_chain(client, make_membe
     w, order_id = await completed_order(client, make_member_key, owner_conn)
     report_id = (await owner_conn.execute(text("SELECT id FROM order_reports WHERE order_id = :o"),
                                           {"o": order_id})).scalar_one()
+    await agree_abha(owner_conn, order_id)               # review round 2 (security M-3): the patient's yes
     published = datetime.now(timezone.utc)
     async with SessionLocal() as s:
         assert await abha.record_publication(s, lab_id=w.near.member_id, order_id=uuid.UUID(order_id),

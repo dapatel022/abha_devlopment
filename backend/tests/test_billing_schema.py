@@ -197,8 +197,8 @@ async def test_statement_checks(make_member_key, owner_conn):
     lab = await approved_lab(make_member_key, owner_conn)
     # Review round 1 (K-4): an invoice number must be the one its counter just issued — issue NW/2627/00001 first, so
     # each refusal below is the CHECK under test (DONT-DO #79).
-    await owner_conn.execute(text("INSERT INTO document_counters (series, financial_year, next_no) VALUES "
-                                  "('NW', '2026-27', 1)"))
+    await owner_conn.execute(text("INSERT INTO document_counters (series, financial_year, next_no, kind) VALUES "
+                                  "('NW', '2026-27', 1, 'INVOICE')"))
     await owner_conn.execute(text("UPDATE document_counters SET next_no = 2 WHERE series = 'NW'"))
     supplier = {"supplier_name": "Network – TEST", "supplier_state": "KA", "supplier_address": "1 Road"}
     month = date(2026, 11, 1)
@@ -234,15 +234,19 @@ async def test_statement_checks(make_member_key, owner_conn):
 async def test_counters_move_up_by_one_and_accounts_keep_their_start(make_member_key, owner_conn, db_session):
     """DONT-DO #53: the two granted columns have their legal changes written as triggers."""
     lab = await approved_lab(make_member_key, owner_conn)
-    await owner_conn.execute(text("INSERT INTO document_counters (series, financial_year, next_no) "
-                                  "VALUES ('NW', '2026-27', 1)"))
+    await owner_conn.execute(text("INSERT INTO document_counters (series, financial_year, next_no, kind) "
+                                  "VALUES ('NW', '2026-27', 1, 'INVOICE')"))
     await owner_conn.execute(text("INSERT INTO lab_billing_accounts (lab_member_id, billing_start_month) "
                                   "VALUES (:l, india_month(now()))"), {"l": lab.member_id})
     await _raises(db_session, "UPDATE document_counters SET next_no = next_no + 2", name="only moves up by one")
     await _raises(db_session, "UPDATE document_counters SET next_no = next_no - 1", name="only moves up by one")
     await _raises(db_session, "UPDATE document_counters SET financial_year = '2027-28'", name="permission denied")
     await _raises(db_session, "DELETE FROM document_counters", name="permission denied")
-    await db_session.execute(text("UPDATE document_counters SET next_no = next_no + 1"))
+    # review round 2 (L-4): +1 is the only legal move — and only together with its document (refused at commit)
+    async with db_session.begin_nested() as nested:
+        await db_session.execute(text("UPDATE document_counters SET next_no = next_no + 1"))
+        await _raises(db_session, "SET CONSTRAINTS ALL IMMEDIATE", name="moves only with its document")
+        await nested.rollback()
     await _raises(db_session, "UPDATE lab_billing_accounts SET billing_start_month = '2026-10-01'",
                   name="permission denied")
     await _raises(db_session, "UPDATE lab_billing_accounts SET gstin = 'nonsense'", name="ck_lab_billing_accounts_gstin")
@@ -251,7 +255,7 @@ async def test_counters_move_up_by_one_and_accounts_keep_their_start(make_member
     row = (await owner_conn.execute(text("SELECT profile_version, updated_at > created_at FROM lab_billing_accounts"))
            ).one()
     assert row[0] == 2 and row[1]
-    assert (await owner_conn.execute(text("SELECT next_no FROM document_counters"))).scalar_one() == 2
+    assert (await owner_conn.execute(text("SELECT next_no FROM document_counters"))).scalar_one() == 1
     await _raises(owner_conn, "UPDATE lab_billing_accounts SET billing_start_month = '2026-10-01'",
                   name="keeps its lab, start month")
 
