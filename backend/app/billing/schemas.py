@@ -269,3 +269,12 @@ class DhisOut(BaseModel):
     network_facilities: int
     network_eligible: bool
     network_amount_paise: int | None
+
+
+#: P7-21: the distinctive names of billing response fields. No schema outside /api/v1/lab/billing and
+#: /api/v1/admin/billing may contain any of them (tests/test_billing_neutrality.py walks the OpenAPI schema and the
+#: stored payloads). A clash is fixed by renaming the BILLING field.
+BILLING_KEYS: frozenset[str] = frozenset({
+    "billing_plan", "billing_stage", "balance_paise", "usage_counts", "invoice_no", "credit_note_no", "credit_notes",
+    "credit_note_kind", "gstin", "trial_until", "price_list_version", "taxable_paise", "cgst_paise", "sgst_paise",
+    "igst_paise", "due_on", "document_kind", "payment_kind"})

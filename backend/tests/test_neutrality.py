@@ -306,7 +306,78 @@ async def test_neutrality_property_related_rows(owner_conn):
         "UPDATE lab_test_offers SET lab_code = 'L' || substr(md5(random()::text), 1, 8), "
         "created_at = now() - interval '5 years', updated_at = now() WHERE lab_member_id = ANY(:ids)"),
         {"ids": chosen})
+    # Plan 07 (P7-21): MONEY — plans, the usage ledger, a huge invoice, payments, credit notes, reminders, a GSTIN.
+    # What a lab pays, owes or is billed for must never move it in the list.
+    await _billing_rows(owner_conn, rng, chosen)
+    # Plan 05 carry-forward: held texts for the orders' phone, by several senders.
+    from app.security import contacts
+    held = contacts.protect_phone("+919812300999")
+    hf, ef = contacts.current_fingerprints()
+    for sender in (clinic, app):
+        await owner_conn.execute(text(
+            "INSERT INTO phone_text_holds (sender_member_id, phone_digest, phone_encrypted, phone_mask, hmac_key_fp, "
+            "enc_key_fp, held_on, held_count) VALUES (:s, :d, :e, :m, :h, :f, current_date - 1, 25)"),
+            {"s": sender, "d": held.digest, "e": held.encrypted, "m": held.mask, "h": hf, "f": ef})
     assert await _orders() == baseline
+
+
+async def _billing_rows(owner_conn, rng: random.Random, chosen: list[uuid.UUID]) -> None:
+    """Plan 07 obligation (carry-forward): lab plan and usage-ledger rows in the related-rows test."""
+    month = (await owner_conn.execute(text("SELECT india_month(now())"))).scalar_one()
+    for i, lab_id in enumerate(chosen):
+        await owner_conn.execute(text(
+            "INSERT INTO lab_billing_accounts (lab_member_id, billing_start_month, gstin) VALUES (:l, :m, :g)"),
+            {"l": lab_id, "m": month, "g": "29ABCDE1234F1ZW" if i % 2 else None})
+        await owner_conn.execute(text(
+            "INSERT INTO lab_plan_assignments (lab_member_id, plan, effective_from, trial_until, reason, "
+            "assigned_by_actor_type, assigned_by) VALUES (:l, CAST(:p AS lab_plan), :m, :t, 'neutrality', 'CLI', "
+            "'ops:test')"), {"l": lab_id, "p": ("API", "STANDARD", "FREE")[i % 3], "m": month,
+                             "t": month if i % 2 else None})
+    for lab_id in chosen[:3]:          # 50 ledger rows each, on the lab's own orders
+        written = 0
+        for order_id, send_id in (await owner_conn.execute(text(
+                "SELECT id, current_send_id FROM orders WHERE lab_member_id = :l"), {"l": lab_id})).all():
+            for kind, extra in (("ORDER_COMPLETED", {}), ("API_ORDER_RECEIVED", {"send_id": send_id})):
+                if written >= 50:
+                    break
+                await owner_conn.execute(text(
+                    "INSERT INTO usage_events (lab_member_id, usage_type, order_id, occurred_at, send_id) VALUES "
+                    "(:l, CAST(:k AS usage_type), :o, now() - make_interval(days => :d), :s)"),
+                    {"l": lab_id, "k": kind, "o": order_id, "d": rng.randrange(0, 20), "s": extra.get("send_id")})
+                written += 1
+    rich = chosen[0]
+    statement = (await owner_conn.execute(text(
+        "INSERT INTO statements (lab_member_id, billing_month, kind, invoice_no, financial_year, issued_on, due_on, "
+        "plan, trial, price_list_version, supplier_name, supplier_gstin, supplier_state, supplier_address, "
+        "recipient_name, recipient_gstin, recipient_state, place_of_supply, sac_code, taxable_paise, cgst_rate_bp, "
+        "cgst_paise, sgst_rate_bp, sgst_paise, igst_rate_bp, igst_paise, total_paise, issued_by_actor_type, issued_by) "
+        "VALUES (:l, :m, 'TAX_INVOICE', 'NW/2627/09999', '2026-27', current_date - 100, current_date - 85, 'API', "
+        "false, 1, 'N', '29AAACN1234Q1Z6', 'KA', 'A', 'R', '29ABCDE1234F1ZW', 'KA', 'KA', '998319', 8474576271, 900, "
+        "762711864, 900, 762711865, 0, 0, 10000000000, 'CLI', 'ops:test') RETURNING id"),
+        {"l": rich, "m": month})).scalar_one()
+    for n, item in enumerate(("PLAN_MONTHLY", "ORDER_COMPLETED", "ORDER_COMPLETED_NOT_BILLABLE",
+                              "REPORT_PUBLISHED_TO_ABHA", "API_ORDER_RECEIVED"), start=1):
+        await owner_conn.execute(text(
+            "INSERT INTO statement_lines (statement_id, line_no, item, description, quantity, unit_paise, amount_paise) "
+            "VALUES (:s, :n, CAST(:i AS billing_line_item), 'x', 1, :u, :u)"),
+            {"s": statement, "n": n, "i": item, "u": 8474576271 if n == 1 else 0})
+    await owner_conn.execute(text(
+        "INSERT INTO credit_notes (credit_note_no, financial_year, lab_member_id, kind, against_statement_id, "
+        "waiver_reason, place_of_supply, taxable_paise, cgst_rate_bp, cgst_paise, sgst_rate_bp, sgst_paise, "
+        "igst_rate_bp, igst_paise, total_paise, issued_on, issued_by_actor_type, issued_by) VALUES ('NWC/2627/09999', "
+        "'2026-27', :l, 'WAIVER', :s, 'GOODWILL', 'KA', 100, 0, 0, 0, 0, 0, 0, 100, current_date, 'CLI', 'ops:test')"),
+        {"l": rich, "s": statement})
+    paid = (await owner_conn.execute(text(
+        "INSERT INTO payments (lab_member_id, kind, amount_paise, method, provider, provider_ref, received_on, "
+        "recorded_by_actor_type, recorded_by) VALUES (:l, 'PAYMENT', 5000, 'UPI', 'manual', 'NEUTRAL-1', current_date, "
+        "'CLI', 'ops:test') RETURNING id"), {"l": chosen[1]})).scalar_one()
+    await owner_conn.execute(text(
+        "INSERT INTO payments (lab_member_id, kind, amount_paise, method, provider, provider_ref, received_on, "
+        "reverses_payment_id, reversal_reason, recorded_by_actor_type, recorded_by) VALUES (:l, 'REVERSAL', 5000, "
+        "'UPI', 'manual', 'NEUTRAL-1', current_date, :p, 'BOUNCED', 'CLI', 'ops:test')"), {"l": chosen[1], "p": paid})
+    await owner_conn.execute(text(
+        "INSERT INTO billing_reminders (statement_id, kind, outcome) VALUES (:s, 'PAST_GRACE', 'NO_CONTACT')"),
+        {"s": statement})
 
 
 #: lab_test_offers: what may move a lab (review round 1, I-3). Everything else is varied in the related-rows test.
