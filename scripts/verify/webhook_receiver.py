@@ -1,6 +1,7 @@
 """A tiny local webhook receiver for scripts/verify/orders-check.sh (127.0.0.1 only; allowed as a target in local/test).
 
     python3 webhook_receiver.py PORT OUT_FILE      # one JSON line per request: {"path", "headers", "body"}
+        → answers 200; while a file OUT_FILE.refuse exists it answers 400 instead (plan 07's replay check)
     WEBHOOK_SECRET=… python3 webhook_receiver.py --verify OUT_FILE PATH
         → checks every request to PATH: HMAC-SHA256(secret, "<t>." + body) matches, t within 300 s;
           prints "<count> verified" and one line per event: "<order_id> <seq> <status>"; exits 1 on any mismatch.
@@ -23,7 +24,8 @@ def serve(port: int, out: str) -> None:
             with open(out, "a") as f:
                 f.write(json.dumps({"path": self.path, "headers": {k.lower(): v for k, v in self.headers.items()},
                                     "body": body.decode()}) + "\n")
-            self.send_response(200)
+            import os
+            self.send_response(400 if os.path.exists(out + ".refuse") else 200)
             self.send_header("Content-Length", "0")
             self.end_headers()
 

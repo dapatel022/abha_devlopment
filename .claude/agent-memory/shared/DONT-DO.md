@@ -595,3 +595,33 @@ of the generated SQL, before it shipped)
   guard (a 6-way race made two SELF patients without it).
 - **Instead:** a test of a constraint asserts the constraint's NAME in the error, and the race test is deterministic
   (two sessions: the first not yet committed, the second must WAIT and then fail). Prove it with the constraint dropped.
+
+## 80. An ORM Python-side default in an INSERT … SELECT (2026-11-28, plan 07 — caught by the suite before commit)
+- **What:** the billing models had `id = mapped_column(..., default=uuid.uuid4)`. SQLAlchemy's `insert().from_select()`
+  evaluated the Python default ONCE and put that constant into the SELECT list, so every selected row got the SAME id;
+  `ON CONFLICT DO NOTHING` then silently kept only the first row (4 completions → 1 ledger row, "success").
+- **Instead:** a table filled by set-based `INSERT … SELECT` gets its ids from the database only (`server_default
+  gen_random_uuid()`, no Python default); test a set-based insert with SEVERAL rows and count what landed — and never let
+  `ON CONFLICT DO NOTHING` be the only witness.
+
+## 81. Summing integer money in SQL and trusting the Python type (2026-11-28, plan 07)
+- **What:** `coalesce(sum(amount_paise), 0)` over a BIGINT column returns NUMERIC in PostgreSQL; asyncpg hands back a
+  `Decimal`, which then broke an integer-only formatter ("invalid format string") — and would silently mix types in
+  arithmetic elsewhere.
+- **Instead:** cast every money aggregate back to BIGINT in SQL (`.cast(BigInteger)`), and keep an AST test that the money
+  module never names `Decimal`/`float` (a type that arrives from the driver is not caught by that test: test the value).
+
+## 82. `SELECT … FOR UPDATE` on a table the role may not update (2026-11-28, plan 07)
+- **What:** reversing a payment locked the payment row `FOR UPDATE`; the service role has no UPDATE grant on the
+  append-only `payments` table, so PostgreSQL refused the lock (42501) → 500.
+- **Instead:** on an append-only table, guard a "once only" rule with a unique index (insert in `begin_nested()`, the
+  violation → 409), not with a row lock; `FOR UPDATE` needs an UPDATE privilege on at least one column.
+
+## 83. Building a government rule from the design's summary instead of the current notice (2026-11-28, plan 07)
+- **What:** the design said DHIS pays "₹5 per report, about double for labs, April–September 2026, after a minimum of
+  100". The latest NHA notice (Corrigendum 6, 20 Nov 2025) says ₹20 / ₹5, only ABOVE the first 100 (deducted), only
+  KYC-verified ABHAs, 10 facilities for the software company, November 2025 – March 2026. Coded from the design, the
+  report would have overstated every claim.
+- **Instead:** CLAUDE.md rule 15 applies to rules as much as to APIs: read the issuing body's CURRENT document (save it,
+  quote it in the module docstring with its date), make every number a setting, and tell the owner where the design was
+  out of date.

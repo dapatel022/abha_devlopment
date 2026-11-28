@@ -530,3 +530,28 @@ QUEUED text never delivered (NB-023). Owner note §13/§14.
   name and a web address of about 40 characters; a Hindi lab name makes it UCS-2, 5–7 segments (measured, NB-026).
 - **Web plan:** the holder's link to a CANCELLED order answers 410 `ORDER_CANCELLED` (J-1) — the page must show "this
   order was cancelled", not "link not valid"; the adult-relative wording (J-4) also on the web pages.
+
+### Added by plan 07 (2026-11-28, money — built, awaiting review round 1)
+Owner note (PROPOSED): `docs/superpowers/specs/2026-11-28-amendments-money.md` (OD7-1..OD7-11, Q-L1..Q-L6, Q-A1..Q-A8).
+
+#### Plan 06 (ABDM) inherits
+- Call `app.billing.usage.record_abha_publication(db, lab_id=…, order_id=…, root_report_id=<the ROOT report of the
+  correction chain>, published_at=…)` INSIDE the publish transaction — the ONE writer of REPORT_PUBLISHED_TO_ABHA (once per
+  chain, so a corrected report published as a replacement never counts again). It takes the billing lock in SHARED mode
+  (seconds at most, while a sweep or statement issue runs).
+- DHIS since Corrigendum 6 counts only KYC-verified ABHA addresses (status at the END of the month): record the ABHA's
+  KYC status when known, so `app/billing/dhis.py` can filter on it; until then the report counts every publication.
+
+#### Web plan inherits
+- The lab's billing page (`/api/v1/lab/billing/*`: summary, usage by month, statements, payments, GSTIN) and the
+  operator's billing pages (plans, price lists, issue statements, payments and reversals, waivers, dues by stage, DHIS).
+- Feature gating by plan (OD7-4) — only convenience features, never status, results, critical alerts or patient access.
+- A printable PDF tax invoice and credit note (the statements are JSON documents today).
+
+#### Hosting / before real money
+- Retention (NB-004) must NEVER delete billing records (statements, credit notes, payments, the usage ledger, reminders;
+  CGST Act s.36, Q-A8) nor the `order_events`/`order_sends` rows the ledger reconciles against.
+- Before any real price: the lawyer's answers (Q-L1..Q-L4) and the accountant's (Q-A1..Q-A8); `NETWORK_LEGAL_NAME`,
+  `NETWORK_STATE`, `NETWORK_ADDRESS` (and `NETWORK_GSTIN` if registered) set; then `load-price-list`.
+- DLT registration of the three billing texts (BILLING_STATEMENT_ISSUED, BILLING_OVERDUE, BILLING_PAST_GRACE).
+- One worker per deployment runs the billing loop (it is safe with several: the billing lock serialises it).

@@ -1,0 +1,496 @@
+#!/usr/bin/env bash
+# Live check of plan 07 (money) against the RUNNING API, worker and database.
+#
+# Through the public API and the operator's routes and command line, as the operator and members would use them:
+#   - a price list v2 (STANDARD ₹999, API ₹1,999, ₹10 per completed order, the per-order fee enabled) is loaded from a
+#     file (idempotent on a rerun) and read back;
+#   - lab A (Karnataka, sets its GSTIN) and lab B (Tamil Nadu, no GSTIN) join through invites and are approved; a clinic
+#     with a doctor and an EHR app with a webhook receiver join;
+#   - the operator assigns lab A STANDARD and lab B API; orders at lab A: three from the EHR (API door), one from a
+#     dashboard session; one completed, one completed with tests NOT PERFORMED (billable, D-8), one completed, LEDGERED,
+#     then withdrawn and closed (reversed, E-9), one closed with nothing done (never billable);
+#   - the ledger is checked row by row; the lab's own usage view agrees; refusals for staff and non-labs;
+#   - statements issued from the command line: lab A a TAX_INVOICE with CGST+SGST, lab B a TAX_INVOICE with IGST, numbers
+#     in one gapless series; issuing again changes nothing; a completion after issue goes to next month, marked late;
+#   - the lab reads its own statement; the "statement ready" text is captured with the amount;
+#   - a payment recorded once by reference, reversed (new row), a waiver as a credit note; balances and stages;
+#   - suspension for non-payment refused (switched off); money never moves the list or stops a new order to an owing lab;
+#     no billing field in the clinic's or patient's views or the EHR's webhooks; the DHIS report outside the scheme;
+#   - a webhook refused three times → FAILED → replayed by the EHR → delivered and signed;
+#   - nothing secret in logs, audit details, outbox payloads, webhook payloads or idempotency answers.
+#
+# Needs: OPERATOR_KEY, API_LOG, WORKER_LOG; API_BASE default http://127.0.0.1:8300. Run the API with
+#   BILLING_PER_ORDER_FEE_ALLOWED=true NETWORK_LEGAL_NAME="Order Network – TEST ONLY" NETWORK_GSTIN=29AAACN1234Q1Z6
+#   NETWORK_STATE=KA NETWORK_ADDRESS="1 Test Road, Bengaluru 560034"
+# and the worker with the same plus BILLING_SWEEP_SECONDS=5 (see backend/README.md). Secrets are never printed.
+
+ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+BACKEND="$ROOT/backend"
+API_BASE="${API_BASE:-http://127.0.0.1:8300}"
+ACTOR="${ACTOR:-ops:money-check}"
+: "${OPERATOR_KEY:?OPERATOR_KEY must be set}"
+: "${API_LOG:?API_LOG must point at the API log file}"
+: "${WORKER_LOG:?WORKER_LOG must point at the worker log file}"
+# The command line reads its own settings: the same billing settings as the API.
+export BILLING_PER_ORDER_FEE_ALLOWED=true NETWORK_LEGAL_NAME="Order Network – TEST ONLY" NETWORK_GSTIN=29AAACN1234Q1Z6
+export NETWORK_STATE=KA NETWORK_ADDRESS="1 Test Road, Bengaluru 560034"
+from_file() { grep -E "^$1=" "$2" | head -1 | cut -d= -f2-; }
+OWNER_URL="$(from_file MIGRATION_DATABASE_URL "$BACKEND/alembic/.env")"; OWNER_URL="${OWNER_URL/+asyncpg/}"
+
+pg() {  # credentials via PG* variables of psql's own process, never argv
+  local url="${1#postgresql://}"; shift
+  local creds="${url%%@*}" rest="${url#*@}"; local hostport="${rest%%/*}"
+  PGUSER="${creds%%:*}" PGPASSWORD="${creds#*:}" PGHOST="${hostport%%:*}" PGPORT="${hostport##*:}" \
+    PGDATABASE="${rest#*/}" psql "$@"
+}
+owner_sql() { echo "\$ psql (network_owner) -c \"$1\"" >&2; pg "$OWNER_URL" -tA -v ON_ERROR_STOP=1 -c "$1"; }
+cli() { (cd "$BACKEND" && .venv/bin/python -m app.cli "$@"); }
+
+WORK="$(mktemp -d)"; BODY_FILE="$WORK/body"; HEADERS="$WORK/headers"; SECRETS="$WORK/secrets"; HOOKS="$WORK/hooks.jsonl"
+touch "$SECRETS" "$HOOKS"
+RECEIVER_PID=""
+cleanup() { [[ -n "$RECEIVER_PID" ]] && kill "$RECEIVER_PID" 2>/dev/null; rm -rf "$WORK"; }
+trap cleanup EXIT
+remember() { printf '%s\n' "$1" >> "$SECRETS"; }
+
+rnd() { printf '%04d' $(( (RANDOM * 32768 + RANDOM) % 10000 )); }
+phone() { printf '+91%s%s%s' "$1" "$(rnd)" "$(rnd | cut -c1-3)"; }
+LAB_A_PHONE=$(phone 961); LAB_B_PHONE=$(phone 962); CLINIC_PHONE=$(phone 963); APP_PHONE=$(phone 965)
+STAFF_PHONE=$(phone 966); P1=$(phone 971); P2=$(phone 972); P3=$(phone 973); P4=$(phone 974); P5=$(phone 975)
+P6=$(phone 976); P7=$(phone 977)
+for p in "$LAB_A_PHONE" "$LAB_B_PHONE" "$CLINIC_PHONE" "$APP_PHONE" "$STAFF_PHONE" "$P1" "$P2" "$P3" "$P4" "$P5" "$P6" \
+         "$P7"; do remember "${p#+91}"; done
+PATIENT="Gita Moneycheck"; remember "$PATIENT"
+LAB_A_GSTIN="29ABCDE1234F1ZW"; remember "$LAB_A_GSTIN"
+LAB_STREET="7 Money Check Road"; remember "$LAB_STREET"
+RUN_ID="$(rnd)$(rnd)"
+PAY_REF="UPI-LIVE-$RUN_ID"; remember "$PAY_REF"
+BILLING_KEYS='["billing_plan","billing_stage","balance_paise","usage_counts","invoice_no","credit_note_no","credit_notes","credit_note_kind","gstin","trial_until","price_list_version","taxable_paise","cgst_paise","sgst_paise","igst_paise","due_on","document_kind","payment_kind"]'
+
+STEP=0
+fail() { echo "FAILED at step $STEP: $*" >&2; exit 1; }
+step() { STEP=$((STEP + 1)); echo; echo "== $STEP. $*"; }
+mask() { sed -E 's/(onk|ons|oni|onp|onps|onf|whsec)_[A-Za-z0-9_-]+/\1_…(hidden)/g; s/\+?9?1?9[0-9]{9}/…(phone)/g; s/[A-Z][a-z]+ Moneycheck/…(patient)/g'; }
+# call METHOD PATH AUTH [JSON] [EXTRA_HEADER] — AUTH: op | none | bearer:<t> | key:<k> | keyactor:<k> | patient:<t>
+call() {
+  local method="$1" path="$2" auth="$3" data="${4:-}" extra="${5:-}"
+  : > "$HEADERS"
+  case "$auth" in
+    op) printf 'X-API-Key: %s\nX-Actor-Id: %s\n' "$OPERATOR_KEY" "$ACTOR" >> "$HEADERS" ;;
+    bearer:*) printf 'Authorization: Bearer %s\n' "${auth#bearer:}" >> "$HEADERS" ;;
+    key:*) printf 'X-API-Key: %s\n' "${auth#key:}" >> "$HEADERS" ;;
+    keyactor:*) printf 'X-API-Key: %s\nX-Actor-Id: ehr:desk-7\n' "${auth#keyactor:}" >> "$HEADERS" ;;
+    patient:*) printf 'X-Patient-Token: %s\n' "${auth#patient:}" >> "$HEADERS" ;;
+  esac
+  [[ -n "$extra" ]] && printf '%s\n' "$extra" >> "$HEADERS"
+  local args=(-s -o "$BODY_FILE" -w '%{http_code}' -X "$method" "$API_BASE$path" -H @"$HEADERS")
+  [[ -n "$data" ]] && args+=(-H 'Content-Type: application/json' --data-binary @-)
+  STATUS=$(printf '%s' "$data" | curl "${args[@]}")
+  BODY=$(cat "$BODY_FILE")
+  local who="${auth%%:*}"; [[ "$who" == "bearer" ]] && who="session"
+  echo "\$ curl -X $method $(mask <<<"$path") [$who${extra:+, $(cut -d: -f1 <<<"$extra")}]${data:+ -d '$(mask <<<"$data")'}"
+  echo "→ $STATUS $(mask <<<"$BODY" | cut -c1-600)"
+}
+expect() { [[ "$STATUS" == "$1" ]] || fail "expected HTTP $1, got $STATUS"; }
+field() { jq -r "$1" <<<"$BODY"; }
+code() { jq -r .detail.code <<<"$BODY"; }
+
+latest_message_text() {  # latest_message_text PHONE TEMPLATE [NOT_ID] — the newest DELIVERED one (not NOT_ID)
+  local id=""
+  for _ in $(seq 1 60); do
+    id=$(cli messages-list --to "$1" --limit 10 | awk -F'\t' -v t="$2" -v n="${3:-}" '$3 == t && $1 != n {if ($6 == "DELIVERED") print $1; exit}')
+    [[ -n "$id" ]] && break; sleep 0.5
+  done
+  [[ -n "$id" ]] || fail "no DELIVERED $2 message to …${1: -4} (is the worker running?)"
+  cli messages-show "$id"
+}
+sign_in() {
+  call POST /api/v1/auth/otp/request none "{\"phone\":\"$1\"}"; expect 202
+  local challenge; challenge=$(field .challenge_id)
+  local code; code=$(latest_message_text "$1" OTP | grep -oE '\b[0-9]{6}\b' | head -1); remember "$code"
+  call POST /api/v1/auth/otp/verify none "{\"challenge_id\":\"$challenge\",\"code\":\"$code\"}"; expect 200
+  SESSION=$(field .session_token); remember "$SESSION"
+}
+version_of() { call GET "/api/v1/admin/members/$1" op >/dev/null; jq -r .profile_version <<<"$BODY"; }
+approve() {  # approve MEMBER_ID AUTH_FOR_EVIDENCE KIND
+  call POST /api/v1/members/me/evidence "$2" "{\"kind\":\"$3\",\"document_name\":\"doc.pdf\",\"content_type\":\"application/pdf\",\"size_bytes\":1000}"
+  expect 201; local evidence; evidence=$(field .id)
+  call POST "/api/v1/admin/members/$1/verification" op "{\"decision\":\"APPROVE\",\"note\":\"Checked\",\"evidence_ids\":[\"$evidence\"],\"profile_version\":$(version_of "$1")}"
+  expect 200
+}
+open_order() {  # open_order PHONE TEMPLATE → PATIENT (a patient session for the order of the newest such link)
+  local text link; text=$(latest_message_text "$1" "$2"); link=$(grep -oE 'onp_[A-Za-z0-9_-]+' <<<"$text" | head -1)
+  [[ -n "$link" ]] || fail "no link in the $2 message"; remember "$link"
+  local before=""; before=$(cli messages-list --to "$1" --limit 10 | awk -F'\t' '$3 == "OTP" {print $1; exit}')
+  call POST /api/v1/patient-links/otp none "{\"token\":\"$link\"}"; expect 202; local challenge; challenge=$(field .challenge_id)
+  local otp; otp=$(latest_message_text "$1" OTP "$before" | grep -oE '\b[0-9]{6}\b' | head -1); remember "$otp"
+  call POST /api/v1/patient-links/verify none "{\"token\":\"$link\",\"challenge_id\":\"$challenge\",\"code\":\"$otp\"}"; expect 200
+  PATIENT_TOKEN=$(field .access_token); remember "$PATIENT_TOKEN"
+}
+order_body() {  # order_body PHONE LAB [MODE]
+  printf '{"patient":{"full_name":"%s","phone":"%s","age_years":47,"sex":"FEMALE"},"tests":["CBC","HBA1C","LIPID"],"urgency":"ROUTINE","lab_choice":{"mode":"%s","lab_id":"%s"},"clinic_id":"%s","doctor_id":"%s"}' \
+    "$PATIENT" "$1" "${3:-PATIENT_CHOSE_IN_CLINIC}" "$2" "$CLINIC_ID" "$DOCTOR_ID"
+}
+upload() {  # upload ORDER_ID → FILE_ID (lab A's session)
+  : > "$HEADERS"; printf 'Authorization: Bearer %s\nContent-Type: application/pdf\n' "$LAB_A_TOKEN" >> "$HEADERS"
+  STATUS=$(curl -s -o "$BODY_FILE" -w '%{http_code}' -X POST "$API_BASE/api/v1/lab/orders/$1/report-files" -H @"$HEADERS" --data-binary @"$PDF")
+  BODY=$(cat "$BODY_FILE"); echo "\$ curl -X POST /api/v1/lab/orders/$1/report-files [session, application/pdf] → $STATUS"
+  expect 201; FILE_ID=$(field .file_id)
+}
+report() {  # report ORDER_ID TESTS_JSON VALUES_JSON → REPORT_ID
+  upload "$1"
+  call POST "/api/v1/lab/orders/$1/reports" "bearer:$LAB_A_TOKEN" "{\"file_id\":\"$FILE_ID\",\"tests\":$2,\"values\":$3}"
+  expect 201; REPORT_ID=$(field .id)
+}
+ALL_VALUES='[{"test_code":"HB","value_quantity":"13.10","unit":"g/dL","flag":"NORMAL"},{"test_code":"HBA1C","value_quantity":"5.40","unit":"%","flag":"NORMAL"},{"test_code":"CHOL","value_quantity":"171","unit":"mg/dL","flag":"NORMAL"}]'
+at_sample() {  # at_sample ORDER_ID — lab A accepts and collects the sample
+  for s in accept sample-collected; do call POST "/api/v1/lab/orders/$1/$s" "bearer:$LAB_A_TOKEN"; expect 200; done
+}
+status_of() { owner_sql "SELECT status FROM orders WHERE id = '$1'" 2>/dev/null; }
+ledger() {  # ledger LAB ORDER TYPE → count
+  owner_sql "SELECT count(*) FROM usage_events WHERE lab_member_id = '$1' AND order_id = '$2' AND usage_type = '$3'" 2>/dev/null
+}
+wait_for() {  # wait_for SECONDS SQL EXPECTED — poll the owner query until it prints EXPECTED
+  local value=""
+  for _ in $(seq 1 "$1"); do value=$(owner_sql "$2" 2>/dev/null); [[ "$value" == "$3" ]] && return 0; sleep 1; done
+  fail "waited $1 s for '$3', got '$value'"
+}
+lab_order() {  # lab_order → the ids of lab A and lab B in the full list near 560034 for the 3 tests (in list order)
+  local all='[]' off=0 total=1
+  while (( off < total )); do
+    call GET "/api/v1/lab-list?limit=50&tests=CBC,HBA1C,LIPID&pincode=560034&offset=$off" "bearer:$CLINIC_TOKEN" >/dev/null
+    expect 200; all=$(jq -c --argjson a "$all" '$a + .items' <<<"$BODY"); total=$(field .total); off=$((off + 50))
+  done
+  jq -r --arg a "$LAB_A" --arg b "$LAB_B" '[.[] | select(.lab_id == $a or .lab_id == $b) | .lab_id] | join(",")' <<<"$all"
+}
+
+STARTED_LOG_API=$(wc -l < "$API_LOG"); STARTED_LOG_WORKER=$(wc -l < "$WORKER_LOG")
+PDF="$WORK/report.pdf"
+python3 - "$PDF" <<'PY'
+import os, sys
+open(sys.argv[1], "wb").write(b"%PDF-1.7\n1 0 obj\n<< /Type /Catalog >>\nendobj\nstream\n" + os.urandom(20_000) + b"\nendstream\ntrailer\n%%EOF\n")
+PY
+MONTH=$(owner_sql "SELECT to_char(india_month(now()), 'YYYY-MM')" 2>/dev/null)
+NEXT_MONTH=$(owner_sql "SELECT to_char(india_month(now()) + interval '1 month', 'YYYY-MM')" 2>/dev/null)
+
+# ============================================================================================== the price list
+step "health of the API and the worker; the database is at the newest migration; billing-status"
+call GET /health none; expect 200
+pgrep -f "app.outbox.worker" >/dev/null || fail "the worker is not running"
+grep -q "outbox worker started" "$WORKER_LOG" || fail "the worker log does not show a start"
+echo "→ worker process running ($(pgrep -f app.outbox.worker | head -1))"
+CURRENT=$(cd "$BACKEND" && .venv/bin/alembic current 2>/dev/null | awk '{print $1}' | tail -1)
+HEADS=$(cd "$BACKEND" && .venv/bin/alembic heads 2>/dev/null | awk '{print $1}' | tail -1)
+echo "→ alembic current $CURRENT, heads $HEADS"; [[ -n "$CURRENT" && "$CURRENT" == "$HEADS" ]] || fail "not at head"
+cli billing-status | tee "$WORK/status" | sed 's/^/→ /'
+grep -qE "^price_list_in_force	[0-9]+" "$WORK/status" || fail "no price list in force"
+V1=$(owner_sql "SELECT standard_monthly_paise + api_monthly_paise + order_completed_paise || '|' || per_order_fee_enabled FROM billing_price_lists WHERE version = 1")
+echo "→ the seed v1: paise $V1"; [[ "$V1" == "0|false" ]] || fail "the seed v1 is not ₹0"
+
+step "load price list v2 from a file (effective $MONTH; STANDARD ₹999, API ₹1,999, ₹10 per completed order, enabled)"
+cli load-catalogue --actor "$ACTOR" >/dev/null; cli load-pincodes --actor "$ACTOR" >/dev/null
+cat > "$WORK/v2.json" <<JSON
+{"effective_from": "$MONTH", "standard_monthly_paise": 99900, "api_monthly_paise": 199900, "order_completed_paise": 1000,
+ "abha_report_paise": 0, "api_order_paise": 0, "per_order_fee_enabled": true, "gst_rate_bp": 1800, "sac_code": "998319",
+ "source_note": "money-check live run (TEST ONLY prices)"}
+JSON
+OUT=$(cli load-price-list --file "$WORK/v2.json" --actor "$ACTOR"); echo "→ $OUT"
+[[ "$OUT" =~ ^version\ ([0-9]+)\ \((created|unchanged)\)$ ]] || fail "load-price-list said: $OUT"
+V2="${BASH_REMATCH[1]}"
+ROW=$(owner_sql "SELECT to_char(effective_from, 'YYYY-MM') || '|' || standard_monthly_paise || '|' || api_monthly_paise || '|' || order_completed_paise || '|' || per_order_fee_enabled || '|' || gst_rate_bp || '|' || sac_code FROM billing_price_lists WHERE version = $V2")
+echo "→ stored v$V2: $ROW"; [[ "$ROW" == "$MONTH|99900|199900|1000|true|1800|998319" ]] || fail "stored price list"
+AGAIN=$(cli load-price-list --file "$WORK/v2.json" --actor "$ACTOR"); echo "→ again: $AGAIN"
+[[ "$AGAIN" == "version $V2 (unchanged)" ]] || fail "a second load changed something"
+
+# ============================================================================================== members
+HOOK_PORT=$(( 19000 + RANDOM % 1000 ))
+python3 "$ROOT/scripts/verify/webhook_receiver.py" "$HOOK_PORT" "$HOOKS" & RECEIVER_PID=$!
+sleep 0.5; kill -0 "$RECEIVER_PID" || fail "the receiver did not start"
+
+join_lab() {  # join_lab NAME PHONE STATE LAT LON → LAB_ID LAB_TOKEN
+  call POST /api/v1/admin/invites op "{\"kind\":\"LAB\",\"legal_name\":\"$1\",\"channel\":\"SMS\",\"destination\":\"$2\"}"
+  expect 201; LAB_ID=$(field .member_id)
+  local link; link=$(latest_message_text "$2" MEMBER_INVITE | grep -oE 'oni_[A-Za-z0-9_-]+' | head -1); remember "$link"
+  call POST "/api/v1/public/invites/$link" none "{\"kind\":\"LAB\",\"legal_name\":\"$1\",
+    \"address\":{\"line1\":\"$LAB_STREET\",\"city\":\"Bengaluru\",\"district\":\"Bengaluru Urban\",\"state\":\"$3\",\"pincode\":\"560034\"},
+    \"ce_registration\":{\"number\":\"$3/CE/MON/$(rnd)\",\"state\":\"$3\"},\"location\":{\"latitude\":$4,\"longitude\":$5},
+    \"opening_hours\":[{\"day\":\"MON\",\"opens\":\"07:00\",\"closes\":\"20:00\"}],
+    \"admin\":{\"full_name\":\"Lab Admin Money Check\",\"phone\":\"$2\"}}"
+  expect 200
+  sign_in "$2"; LAB_TOKEN="$SESSION"
+  approve "$LAB_ID" "bearer:$LAB_TOKEN" CE_REGISTRATION
+  call PUT /api/v1/members/me/accepting-orders "bearer:$LAB_TOKEN" '{"accepting":true}'; expect 200
+  for t in CBC:30000 HBA1C:50000 LIPID:60000; do
+    call PUT "/api/v1/members/me/tests/${t%%:*}" "bearer:$LAB_TOKEN" "{\"price_paise\":${t#*:}}" >/dev/null; expect 200
+  done
+}
+
+step "lab A (Karnataka) and lab B (Tamil Nadu, no GSTIN) join by invite and are approved; a clinic, its doctor and an EHR app with a webhook receiver join"
+join_lab "Money Check Lab A – TEST ONLY" "$LAB_A_PHONE" KA 12.9352 77.6245; LAB_A="$LAB_ID"; LAB_A_TOKEN="$LAB_TOKEN"
+join_lab "Money Check Lab B – TEST ONLY" "$LAB_B_PHONE" TN 12.9361 77.6262; LAB_B="$LAB_ID"; LAB_B_TOKEN="$LAB_TOKEN"
+call POST /api/v1/public/sign-up none "{\"kind\":\"CLINIC\",\"legal_name\":\"Money Check Clinic – TEST ONLY\",\"channel\":\"SMS\",\"destination\":\"$CLINIC_PHONE\"}"
+expect 202
+LINK=$(latest_message_text "$CLINIC_PHONE" MEMBER_INVITE | grep -oE 'oni_[A-Za-z0-9_-]+' | head -1); remember "$LINK"
+call POST "/api/v1/public/invites/$LINK" none "{\"kind\":\"CLINIC\",\"legal_name\":\"Money Check Clinic – TEST ONLY\",\"address\":{\"line1\":\"9 Test Lane\",\"city\":\"Bengaluru\",\"state\":\"KA\",\"pincode\":\"560034\"},\"doctors\":[{\"full_name\":\"Dr. Money Check\",\"council\":\"SMC-KA\",\"registration_number\":\"KA/MON/$(rnd)\"}],\"admin\":{\"full_name\":\"Dr. Money Check\",\"phone\":\"$CLINIC_PHONE\",\"doctor_index\":0}}"
+expect 200; CLINIC_ID=$(field .member_id)
+sign_in "$CLINIC_PHONE"; CLINIC_TOKEN="$SESSION"
+approve "$CLINIC_ID" "bearer:$CLINIC_TOKEN" OTHER
+call GET /api/v1/members/me/doctors "bearer:$CLINIC_TOKEN"; expect 200; DOCTOR_ID=$(field '.items[0].id')
+call POST "/api/v1/admin/members/$CLINIC_ID/evidence" op "{\"kind\":\"HPR_LOOKUP\",\"doctor_id\":\"$DOCTOR_ID\",\"document_name\":\"council-lookup.pdf\",\"content_type\":\"application/pdf\",\"size_bytes\":100}"
+expect 201; LOOKUP=$(field .id)
+call POST "/api/v1/admin/members/$CLINIC_ID/doctors/$DOCTOR_ID/verification" op "{\"decision\":\"APPROVE\",\"note\":\"Council register checked\",\"evidence_ids\":[\"$LOOKUP\"],\"profile_version\":$(version_of "$CLINIC_ID")}"
+expect 200
+call POST /api/v1/admin/invites op "{\"kind\":\"APP\",\"legal_name\":\"Money Check EHR – TEST ONLY\",\"channel\":\"SMS\",\"destination\":\"$APP_PHONE\"}"
+expect 201; APP_ID=$(field .member_id)
+APP_LINK=$(latest_message_text "$APP_PHONE" MEMBER_INVITE | grep -oE 'oni_[A-Za-z0-9_-]+' | head -1); remember "$APP_LINK"
+call POST "/api/v1/public/invites/$APP_LINK" none "{\"kind\":\"APP\",\"legal_name\":\"Money Check EHR – TEST ONLY\",\"app_kind\":\"EHR\",\"webhook_url\":\"http://127.0.0.1:$HOOK_PORT/ehr\"}"
+expect 200
+call POST "/api/v1/admin/members/$APP_ID/evidence" op '{"kind":"COMPANY_REGISTRATION","document_name":"mca.pdf","content_type":"application/pdf","size_bytes":100}'
+expect 201; APP_EVIDENCE=$(field .id)
+call POST "/api/v1/admin/members/$APP_ID/verification" op "{\"decision\":\"APPROVE\",\"note\":\"Checked\",\"evidence_ids\":[\"$APP_EVIDENCE\"],\"profile_version\":$(version_of "$APP_ID")}"
+expect 200
+call POST "/api/v1/admin/members/$APP_ID/api-keys" op '{"name":"ehr"}'; expect 201
+CLAIM=$(latest_message_text "$APP_PHONE" KEY_CLAIM | grep -oE 'oni_[A-Za-z0-9_-]+' | head -1); remember "$CLAIM"
+call POST "/api/v1/public/api-key-claims/$CLAIM" none '{"claim":true}'; expect 201
+APP_KEY=$(field .key); APP_KEY_ID=$(field .id); remember "$APP_KEY"
+call POST /api/v1/members/me/webhook-secret "key:$APP_KEY"; expect 201
+APP_SECRET=$(field .secret); remember "$APP_SECRET"
+call POST /api/v1/members/me/app-authorisations "bearer:$CLINIC_TOKEN" "{\"app_member_id\":\"$APP_ID\"}"; expect 201
+call POST /api/v1/members/me/staff-invites "bearer:$LAB_A_TOKEN" "{\"role\":\"LAB_STAFF\",\"full_name\":\"Bench Money Check\",\"phone\":\"$STAFF_PHONE\"}"
+expect 201
+STAFF_LINK=$(latest_message_text "$STAFF_PHONE" STAFF_INVITE | grep -oE 'oni_[A-Za-z0-9_-]+' | head -1); remember "$STAFF_LINK"
+call POST "/api/v1/public/invites/$STAFF_LINK" none '{"accept":true}'; expect 200
+sign_in "$STAFF_PHONE"; STAFF_TOKEN="$SESSION"
+
+# ============================================================================================== the lab's GSTIN
+step "lab A's admin sets its GSTIN: a valid KA GSTIN → 200; a wrong check character → 422; a Tamil Nadu GSTIN → 422"
+call PUT /api/v1/lab/billing/profile "bearer:$LAB_A_TOKEN" "{\"gstin\":\"$LAB_A_GSTIN\"}"; expect 200
+[[ "$(field .place_of_supply_state)" == "KA" ]] || fail "place of supply"
+call PUT /api/v1/lab/billing/profile "bearer:$LAB_A_TOKEN" '{"gstin":"29ABCDE1234F1ZX"}'; expect 422; [[ "$(code)" == "GSTIN_INVALID" ]] || fail "checksum"
+call PUT /api/v1/lab/billing/profile "bearer:$LAB_A_TOKEN" '{"gstin":"33ABCDE1234F1Z7"}'; expect 422
+[[ "$(code)" == "GSTIN_STATE_MISMATCH" ]] || fail "state"
+[[ "$(owner_sql "SELECT gstin FROM lab_billing_accounts WHERE lab_member_id = '$LAB_A'")" == "$LAB_A_GSTIN" ]] || fail "stored GSTIN"
+
+# ============================================================================================== plans
+LIST_BEFORE=$(lab_order); echo "→ list order of lab A and lab B before any plan or invoice: $LIST_BEFORE"
+[[ "$LIST_BEFORE" == *","* ]] || fail "both labs must be listed"
+step "the operator assigns lab A STANDARD and lab B API from $MONTH (no trial); a member key is refused"
+call POST "/api/v1/admin/billing/labs/$LAB_A/plan" op "{\"plan\":\"STANDARD\",\"effective_from\":\"$MONTH\",\"trial_until\":null,\"reason\":\"money check\"}"
+expect 201; [[ "$(field .billing_plan)" == "STANDARD" ]] || fail "plan A"
+call POST "/api/v1/admin/billing/labs/$LAB_B/plan" op "{\"plan\":\"API\",\"effective_from\":\"$MONTH\",\"trial_until\":null,\"reason\":\"money check\"}"
+expect 201
+call POST "/api/v1/admin/billing/labs/$LAB_B/plan" "key:$APP_KEY" "{\"plan\":\"FREE\",\"effective_from\":\"$MONTH\",\"reason\":\"x\"}"; expect 403
+
+# ============================================================================================== orders
+step "orders at lab A: O1, O2, O3 from the EHR (API door), O4 from the clinic's dashboard session; O1 fully reported, O2 one test reported and two NOT PERFORMED → both COMPLETED"
+place() {  # place AUTH PHONE IDEMPOTENCY [LAB] → ORDER
+  call POST /api/v1/orders "$1" "$(order_body "$2" "${4:-$LAB_A}")" "Idempotency-Key: mc-$RUN_ID-$3"
+  expect 201; ORDER=$(field .id); [[ "$(field .status)" == "SENT" ]] || fail "not sent"
+}
+place "keyactor:$APP_KEY" "$P1" 1; O1="$ORDER"
+place "keyactor:$APP_KEY" "$P2" 2; O2="$ORDER"
+place "keyactor:$APP_KEY" "$P3" 3; O3="$ORDER"
+place "bearer:$CLINIC_TOKEN" "$P4" 4; O4="$ORDER"
+for o in "$O1" "$O2" "$O3" "$O4"; do at_sample "$o"; done
+report "$O1" '["CBC","HBA1C","LIPID"]' "$ALL_VALUES"
+[[ "$(status_of "$O1")" == "COMPLETED" ]] || fail "O1"
+report "$O2" '["CBC"]' '[{"test_code":"HB","value_quantity":"12.90","unit":"g/dL","flag":"NORMAL"}]'
+for t in HBA1C LIPID; do
+  call POST "/api/v1/lab/orders/$O2/tests/$t/not-performed" "bearer:$LAB_A_TOKEN" '{"reason":"SAMPLE_UNSUITABLE"}'; expect 200
+done
+[[ "$(status_of "$O2")" == "COMPLETED" ]] || fail "O2"
+echo "→ doors: $(owner_sql "SELECT string_agg(door::text, ',' ORDER BY created_at) FROM orders WHERE id IN ('$O1','$O2','$O3','$O4')")"
+
+step "O3 fully reported → COMPLETED and LEDGERED; then its report is withdrawn and every test marked NOT PERFORMED → CLOSED_NOT_PERFORMED; O4: nothing could be done → CLOSED_NOT_PERFORMED"
+report "$O3" '["CBC","HBA1C","LIPID"]' "$ALL_VALUES"; R3="$REPORT_ID"
+[[ "$(status_of "$O3")" == "COMPLETED" ]] || fail "O3"
+wait_for 60 "SELECT count(*) FROM usage_events WHERE order_id = '$O3' AND usage_type = 'ORDER_COMPLETED'" 1
+echo "→ O3's completion is in the ledger"
+call POST "/api/v1/lab/orders/$O3/reports/$R3/withdraw" "bearer:$LAB_A_TOKEN" '{"reason":"WRONG_PATIENT"}'; expect 200
+for t in CBC HBA1C LIPID; do
+  call POST "/api/v1/lab/orders/$O3/tests/$t/not-performed" "bearer:$LAB_A_TOKEN" '{"reason":"SAMPLE_UNSUITABLE"}'; expect 200
+done
+[[ "$(status_of "$O3")" == "CLOSED_NOT_PERFORMED" ]] || fail "O3 not closed"
+for t in CBC HBA1C LIPID; do
+  call POST "/api/v1/lab/orders/$O4/tests/$t/not-performed" "bearer:$LAB_A_TOKEN" '{"reason":"SAMPLE_UNSUITABLE"}'; expect 200
+done
+[[ "$(status_of "$O4")" == "CLOSED_NOT_PERFORMED" ]] || fail "O4 not closed"
+
+step "after the next sweep the ledger holds exactly: ORDER_COMPLETED {O1,O2,O3}, REVERSED {O3}, API_ORDER_RECEIVED {O1,O2,O3}; nothing for O4 or lab B; all in $MONTH"
+wait_for 60 "SELECT count(*) FROM usage_events WHERE order_id = '$O3' AND usage_type = 'ORDER_COMPLETED_REVERSED'" 1
+LEDGER=$(owner_sql "SELECT string_agg(o.n || ':' || u.usage_type || ':' || to_char(u.billing_month, 'YYYY-MM') || ':' || u.late, ' ' ORDER BY o.n, u.usage_type::text) FROM usage_events u JOIN (VALUES ('$O1'::uuid, 'O1'), ('$O2'::uuid, 'O2'), ('$O3'::uuid, 'O3'), ('$O4'::uuid, 'O4')) o(id, n) ON o.id = u.order_id")
+echo "→ ledger: $LEDGER"
+EXPECTED="O1:API_ORDER_RECEIVED:$MONTH:false O1:ORDER_COMPLETED:$MONTH:false O2:API_ORDER_RECEIVED:$MONTH:false O2:ORDER_COMPLETED:$MONTH:false O3:API_ORDER_RECEIVED:$MONTH:false O3:ORDER_COMPLETED:$MONTH:false O3:ORDER_COMPLETED_REVERSED:$MONTH:false"
+[[ "$LEDGER" == "$EXPECTED" ]] || fail "ledger"
+[[ "$(owner_sql "SELECT count(*) FROM usage_events WHERE lab_member_id = '$LAB_B'")" == "0" ]] || fail "lab B has ledger rows"
+[[ "$(owner_sql "SELECT count(*) FROM usage_events WHERE lab_member_id <> '$LAB_A' AND order_id IN ('$O1','$O2','$O3','$O4')")" == "0" ]] || fail "rows for another lab"
+
+step "lab A reads its own usage for $MONTH: the counts match the ledger"
+call GET "/api/v1/lab/billing/usage?month=$MONTH" "bearer:$LAB_A_TOKEN"; expect 200
+COUNTS=$(field '.usage_counts | "\(.ORDER_COMPLETED)|\(.ORDER_COMPLETED_REVERSED)|\(.API_ORDER_RECEIVED)|\(.REPORT_PUBLISHED_TO_ABHA)"')
+echo "→ usage_counts: $COUNTS"; [[ "$COUNTS" == "3|1|3|0" ]] || fail "usage counts"
+
+step "refusals: lab A's LAB_STAFF session → 403; the clinic's session and the EHR's key → 403 LAB_ONLY"
+call GET /api/v1/lab/billing/summary "bearer:$STAFF_TOKEN"; expect 403; [[ "$(code)" == "ROLE_NOT_ALLOWED" ]] || fail "staff"
+call GET /api/v1/lab/billing/summary "bearer:$CLINIC_TOKEN"; expect 403; [[ "$(code)" == "LAB_ONLY" ]] || fail "clinic"
+call GET /api/v1/lab/billing/summary "key:$APP_KEY"; expect 403; [[ "$(code)" == "LAB_ONLY" ]] || fail "EHR"
+
+# ============================================================================================== statements
+step "statements from the command line (open month allowed in local): lab A a TAX_INVOICE with CGST+SGST, lab B a TAX_INVOICE with IGST; one gapless series"
+cli billing-issue-statements --through "$MONTH" --actor "$ACTOR" --lab "$LAB_A" --allow-open-month | tee "$WORK/issue-a" | sed 's/^/→ /'
+cli billing-issue-statements --through "$MONTH" --actor "$ACTOR" --lab "$LAB_B" --allow-open-month | tee "$WORK/issue-b" | sed 's/^/→ /'
+SA=$(awk -F'\t' -v m="$MONTH" '$2 == m && $3 == "issued" {print $4}' "$WORK/issue-a"); [[ -n "$SA" ]] || fail "lab A not issued"
+SB=$(awk -F'\t' -v m="$MONTH" '$2 == m && $3 == "issued" {print $4}' "$WORK/issue-b"); [[ -n "$SB" ]] || fail "lab B not issued"
+call GET "/api/v1/admin/billing/statements/$SA" op; expect 200; STATEMENT_A="$BODY"
+LINES=$(field '[.lines[] | "\(.item):\(.quantity)x\(.unit_paise)"] | join(" ")')
+echo "→ lab A lines: $LINES"
+[[ "$LINES" == "PLAN_MONTHLY:1x99900 ORDER_COMPLETED:2x1000 ORDER_COMPLETED_NOT_BILLABLE:1x0 REPORT_PUBLISHED_TO_ABHA:0x0 API_ORDER_RECEIVED:3x0" ]] || fail "lab A lines"
+TOTALS=$(field '"\(.document_kind)|\(.taxable_paise)|\(.cgst_paise)|\(.sgst_paise)|\(.igst_paise)|\(.total_paise)|\(.place_of_supply_state)"')
+echo "→ lab A: $TOTALS"; [[ "$TOTALS" == "TAX_INVOICE|101900|9171|9171|0|120242|KA" ]] || fail "lab A totals"
+DUE_OK=$(owner_sql "SELECT due_on = issued_on + 15 FROM statements WHERE id = '$SA'"); [[ "$DUE_OK" == "t" ]] || fail "due date"
+INV_A=$(field .invoice_no)
+call GET "/api/v1/admin/billing/statements/$SB" op; expect 200
+TOTALS_B=$(field '"\(.document_kind)|\(.taxable_paise)|\(.igst_paise)|\(.cgst_paise)|\(.total_paise)|\(.place_of_supply_state)|\(.recipient.gstin)"')
+echo "→ lab B: $TOTALS_B"; [[ "$TOTALS_B" == "TAX_INVOICE|199900|35982|0|235882|TN|null" ]] || fail "lab B totals"
+INV_B=$(field .invoice_no); echo "→ invoice numbers: A $INV_A, B $INV_B"
+[[ "$INV_A" =~ ^NW/[0-9]{4}/([0-9]{5})$ ]] || fail "invoice number shape"; NA=$((10#${BASH_REMATCH[1]}))
+[[ "$INV_B" =~ ^NW/[0-9]{4}/([0-9]{5})$ ]] || fail "invoice number shape"; NB=$((10#${BASH_REMATCH[1]}))
+[[ "$NB" == "$((NA + 1))" ]] || fail "B's number is not A's + 1"
+[[ "$(owner_sql "SELECT count(*) FROM statement_usage WHERE statement_id = '$SA'")" == "7" ]] || fail "statement usage rows"
+
+step "issuing again: already issued, the same ids and numbers; no new audit rows"
+AUDITS=$(owner_sql "SELECT count(*) FROM audit_events WHERE action = 'billing.statement_issued'")
+cli billing-issue-statements --through "$MONTH" --actor "$ACTOR" --lab "$LAB_A" --allow-open-month | tee "$WORK/again-a" | sed 's/^/→ /'
+cli billing-issue-statements --through "$MONTH" --actor "$ACTOR" --lab "$LAB_B" --allow-open-month | sed 's/^/→ /'
+[[ "$(awk -F'\t' '{print $3 "|" $4}' "$WORK/again-a")" == "already_issued|$SA" ]] || fail "not idempotent"
+[[ "$(owner_sql "SELECT count(*) FROM audit_events WHERE action = 'billing.statement_issued'")" == "$AUDITS" ]] || fail "audit rows added"
+
+step "O5 (EHR, lab A) completed after the statement: its ledger row goes to $NEXT_MONTH, marked late"
+place "keyactor:$APP_KEY" "$P5" 5; O5="$ORDER"; at_sample "$O5"
+report "$O5" '["CBC","HBA1C","LIPID"]' "$ALL_VALUES"
+wait_for 60 "SELECT count(*) FROM usage_events WHERE order_id = '$O5' AND usage_type = 'ORDER_COMPLETED'" 1
+LATE=$(owner_sql "SELECT to_char(billing_month, 'YYYY-MM') || '|' || late FROM usage_events WHERE order_id = '$O5' AND usage_type = 'ORDER_COMPLETED'")
+echo "→ O5: $LATE"; [[ "$LATE" == "$NEXT_MONTH|true" ]] || fail "late row"
+
+step "lab A reads its own statement: it equals the stored one; the 'statement ready' text reached lab A's phone with the amount"
+call GET "/api/v1/lab/billing/statements/$SA" "bearer:$LAB_A_TOKEN"; expect 200
+[[ "$(jq -S . <<<"$BODY")" == "$(jq -S . <<<"$STATEMENT_A")" ]] || fail "the lab's statement differs from the operator's"
+STORED=$(owner_sql "SELECT supplier_gstin || '|' || recipient_gstin || '|' || recipient_state || '|' || cgst_rate_bp || '|' || sgst_rate_bp || '|' || sac_code FROM statements WHERE id = '$SA'")
+[[ "$STORED" == "29AAACN1234Q1Z6|$LAB_A_GSTIN|KA|900|900|998319" ]] || fail "stored snapshot"
+[[ "$(field .recipient.address)" == *"$LAB_STREET"* && "$(field .supplier.name)" == "Order Network – TEST ONLY" ]] || fail "parties"
+TEXT=$(latest_message_text "$LAB_A_PHONE" BILLING_STATEMENT_ISSUED); echo "→ text: $TEXT"
+grep -q "₹1,202.42" <<<"$TEXT" || fail "the amount is not in the text"
+
+# ============================================================================================== payments and dues
+step "the operator records UPI ₹1,202.42 with a reference → 201; the same again → 200 (same id); the same reference with another amount → 409"
+PAY="{\"amount_paise\":120242,\"method\":\"UPI\",\"reference\":\"$PAY_REF\",\"received_on\":\"$(owner_sql "SELECT issued_on FROM statements WHERE id = '$SA'")\"}"
+call POST "/api/v1/admin/billing/labs/$LAB_A/payments" op "$PAY"; expect 201; PAYMENT=$(field .payment_id)
+call POST "/api/v1/admin/billing/labs/$LAB_A/payments" op "$PAY"; expect 200; [[ "$(field .payment_id)" == "$PAYMENT" ]] || fail "replay"
+call POST "/api/v1/admin/billing/labs/$LAB_A/payments" op "${PAY/120242/120241}"; expect 409
+[[ "$(code)" == "PAYMENT_REFERENCE_CONFLICT" ]] || fail "conflict"
+[[ "$(owner_sql "SELECT count(*) FROM payments WHERE provider_ref = '$PAY_REF'")" == "1" ]] || fail "payment rows"
+
+step "summaries: lab A balance 0, CLEAR; lab B ₹2,358.82, DUE"
+call GET /api/v1/lab/billing/summary "bearer:$LAB_A_TOKEN"; expect 200
+[[ "$(field '"\(.balance_paise)|\(.billing_stage)|\(.billing_plan)"')" == "0|CLEAR|STANDARD" ]] || fail "lab A summary"
+call GET /api/v1/lab/billing/summary "bearer:$LAB_B_TOKEN"; expect 200
+[[ "$(field '"\(.balance_paise)|\(.billing_stage)|\(.billing_plan)"')" == "235882|DUE|API" ]] || fail "lab B summary"
+
+step "the payment bounced: reversed as a new row (Idempotency-Key) → lab A owes ₹1,202.42 again"
+call POST "/api/v1/admin/billing/payments/$PAYMENT/reverse" op '{"reason":"BOUNCED"}' "Idempotency-Key: mc-rev-$RUN_ID"
+expect 201; [[ "$(field .payment_kind)" == "REVERSAL" ]] || fail "reversal"
+call GET "/api/v1/admin/billing/labs/$LAB_A/summary" op; expect 200
+[[ "$(field .balance_paise)" == "120242" ]] || fail "balance after the reversal"
+[[ "$(owner_sql "SELECT kind || ':' || amount_paise FROM payments WHERE id = '$PAYMENT'")" == "PAYMENT:120242" ]] || fail "the original changed"
+
+step "the operator waives ₹20 of lab A's invoice (Idempotency-Key) → a credit note; balance ₹1,182.42; the same key again → the same note"
+call POST "/api/v1/admin/billing/statements/$SA/waive" op '{"amount_paise":2000,"reason":"GOODWILL"}' "Idempotency-Key: mc-waive-$RUN_ID"
+expect 201; NOTE=$(field .credit_note_no)
+[[ "$NOTE" =~ ^NWC/[0-9]{4}/[0-9]{5}$ && "$(field .total_paise)" == "2000" ]] || fail "credit note"
+[[ "$(field '.taxable_paise + .cgst_paise + .sgst_paise + .igst_paise')" == "2000" ]] || fail "credit note parts"
+call POST "/api/v1/admin/billing/statements/$SA/waive" op '{"amount_paise":2000,"reason":"GOODWILL"}' "Idempotency-Key: mc-waive-$RUN_ID"
+expect 201; [[ "$(field .credit_note_no)" == "$NOTE" ]] || fail "not the same note"
+call GET /api/v1/lab/billing/summary "bearer:$LAB_A_TOKEN"; expect 200; [[ "$(field .balance_paise)" == "118242" ]] || fail "balance"
+
+step "suspending lab B for NON_PAYMENT is refused: switched off (P7-19)"
+call POST "/api/v1/admin/members/$LAB_B/suspend" op '{"reason":"NON_PAYMENT"}'; expect 422
+[[ "$(code)" == "NON_PAYMENT_SUSPENSION_OFF" ]] || fail "suspension"
+[[ "$(owner_sql "SELECT suspended_at IS NULL FROM members WHERE id = '$LAB_B'")" == "t" ]] || fail "lab B was suspended"
+
+# ============================================================================================== neutrality
+step "money moves nothing: the same list order as before any plan or invoice; lab B (owing ₹2,358.82) still gets a new order; no billing field in the clinic's or patient's views or the EHR's webhooks"
+LIST_AFTER=$(lab_order); echo "→ list order now: $LIST_AFTER"
+[[ "$LIST_AFTER" == "$LIST_BEFORE" ]] || fail "the list order changed"
+place "bearer:$CLINIC_TOKEN" "$P6" 6 "$LAB_B"; echo "→ new order to lab B: SENT"
+call GET "/api/v1/orders/$O1" "bearer:$CLINIC_TOKEN"; expect 200
+LEAK=$(jq --argjson k "$BILLING_KEYS" '[paths | .[-1] | select(type == "string")] | map(select(. as $x | $k | index($x))) | length' <<<"$BODY")
+[[ "$LEAK" == "0" ]] || fail "billing keys in the clinic's order detail"
+open_order "$P1" RESULT_READY
+call GET /api/v1/patient/order/results "patient:$PATIENT_TOKEN"; expect 200
+LEAK=$(jq --argjson k "$BILLING_KEYS" '[paths | .[-1] | select(type == "string")] | map(select(. as $x | $k | index($x))) | length' <<<"$BODY")
+[[ "$LEAK" == "0" ]] || fail "billing keys on the patient's page"
+STORED_KEYS=$(owner_sql "SELECT count(*) FROM webhook_deliveries w, jsonb_object_keys(w.payload) k WHERE w.member_id = '$APP_ID' AND k = ANY(ARRAY(SELECT jsonb_array_elements_text('$BILLING_KEYS'::jsonb)))")
+echo "→ billing keys in the EHR's stored webhook payloads: $STORED_KEYS"; [[ "$STORED_KEYS" == "0" ]] || fail "webhook leak"
+grep -qF "$INV_A" "$HOOKS" && fail "an invoice number reached a webhook"
+echo "→ none"
+
+step "the DHIS report for $MONTH: outside the scheme window — counts only, amounts null"
+cli dhis-report --month "$MONTH" | tee "$WORK/dhis" | sed 's/^/→ /'
+grep -q "^scheme_active	false	note	SCHEME_PERIOD_ENDED" "$WORK/dhis" && grep -q "^network_amount_paise	null" "$WORK/dhis" || fail "DHIS"
+
+# ============================================================================================== webhook replay
+step "webhook replay: the EHR's receiver refuses (400) → the delivery FAILS after 3 attempts → the EHR replays it → delivered, signed"
+touch "$HOOKS.refuse"
+place "keyactor:$APP_KEY" "$P7" 7; O7="$ORDER"
+DELIVERY=$(owner_sql "SELECT id FROM webhook_deliveries WHERE member_id = '$APP_ID' AND order_id = '$O7'")
+wait_for 240 "SELECT status || '|' || attempts || '|' || coalesce(last_status_code, 0) FROM webhook_deliveries WHERE id = '$DELIVERY'" "FAILED|3|400"
+echo "→ FAILED after 3 refusals"
+rm -f "$HOOKS.refuse"
+call POST /api/v1/members/me/webhook-deliveries/replay-failed "key:$APP_KEY"; expect 200
+[[ "$(field .replayed)" -ge 1 ]] || fail "nothing replayed"
+wait_for 60 "SELECT status || '|' || replay_count FROM webhook_deliveries WHERE id = '$DELIVERY'" "DELIVERED|1"
+VERIFY=$(WEBHOOK_SECRET="$APP_SECRET" python3 "$ROOT/scripts/verify/webhook_receiver.py" --verify "$HOOKS" /ehr) || fail "a webhook did not verify"
+echo "→ $(head -1 <<<"$VERIFY")"
+[[ "$(owner_sql "SELECT count(*) FROM audit_events WHERE action = 'webhook.delivery_replayed' AND member_id = '$APP_ID'")" == "1" ]] || fail "replay audit"
+
+# ============================================================================================== leaks
+step "no GSTIN, payment reference, lab street, patient name, phone, OTP, link or key in audit details, outbox payloads, webhook payloads or idempotency answers"
+HITS=0
+while IFS= read -r secret; do
+  [[ -z "$secret" || ${#secret} -le 3 ]] && continue
+  [[ ${#secret} -eq 6 && "$secret" =~ ^[0-9]+$ ]] && continue   # OTPs are stored nowhere (HMAC only)
+  for q in "SELECT detail::text FROM audit_events" "SELECT payload::text FROM outbox_events" \
+           "SELECT payload::text FROM webhook_deliveries" "SELECT coalesce(response_body::text, '') FROM idempotency_keys"; do
+    n=$(printf "SELECT count(*) FROM (%s) x(v) WHERE strpos(v, '%s') > 0;" "$q" "${secret//\'/\'\'}" | pg "$OWNER_URL" -tA -v ON_ERROR_STOP=1)
+    # The operator's own stored answer to its payment reversal holds the reference it typed (an idempotent replay must
+    # return the same answer); that table is the operator's, never shown to a member.
+    if [[ "$n" != "0" && ! ( "$secret" == "$PAY_REF" && "$q" == *idempotency_keys* ) ]]; then
+      echo "  leak: a secret of length ${#secret} in: ${q%% FROM*} …"; HITS=$((HITS + n))
+    fi
+  done
+  grep -qF -- "$secret" "$HOOKS" && { echo "  leak: a secret of length ${#secret} in a webhook body"; HITS=$((HITS + 1)); }
+done < "$SECRETS"
+[[ "$HITS" == "0" ]] || fail "$HITS leaks"
+echo "→ none found"
+
+step "the API and worker logs from this run hold no secret, GSTIN, payment reference, address or token"
+RUN_LOGS="$WORK/run.log"
+tail -n +"$((STARTED_LOG_API + 1))" "$API_LOG" > "$RUN_LOGS"; tail -n +"$((STARTED_LOG_WORKER + 1))" "$WORKER_LOG" >> "$RUN_LOGS"
+LINES=$(wc -l < "$RUN_LOGS"); [[ "$LINES" -gt 40 ]] || fail "only $LINES log lines — are API_LOG/WORKER_LOG right?"
+LEAKS=0
+while IFS= read -r secret; do
+  [[ -z "$secret" || ${#secret} -le 3 ]] && continue
+  if grep -qF -- "$secret" "$RUN_LOGS"; then echo "  leak: a secret of length ${#secret} is in the logs"; LEAKS=$((LEAKS + 1)); fi
+done < "$SECRETS"
+grep -qE '(oni|ons|onk|onp|onps|onf|whsec)_[A-Za-z0-9_-]{8,}' "$RUN_LOGS" && { echo "  leak: a token-shaped string"; LEAKS=$((LEAKS + 1)); }
+grep -q "app.access POST /api/v1/admin/billing/labs/{lab_id}/payments 201" "$RUN_LOGS" || fail "no route-template access line"
+ERRORS=$(grep -c " ERROR " "$RUN_LOGS"); echo "→ $LINES log lines checked: $LEAKS leaks, $ERRORS ERROR lines"
+[[ "$LEAKS" == "0" ]] || fail "secrets in the logs"
+
+step "the EHR key the run created is revoked (200, then 401); sessions signed out (the operator key is revoked separately)"
+call POST "/api/v1/admin/api-keys/$APP_KEY_ID/revoke" op; expect 200
+call GET /api/v1/members/me "key:$APP_KEY"; expect 401
+for t in "$LAB_A_TOKEN" "$LAB_B_TOKEN" "$CLINIC_TOKEN" "$STAFF_TOKEN"; do call POST /api/v1/auth/sign-out "bearer:$t" >/dev/null; done
+
+echo
+echo "MONEY CHECK PASSED"

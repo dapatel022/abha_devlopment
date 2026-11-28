@@ -351,6 +351,45 @@ Owner note (PROPOSED, decisions OD-1..OD-5 pending): `docs/superpowers/specs/202
 - Migrations 0042–0051; a downgrade that would lose rows (family orders, texts naming their sender or clinic, key
   fingerprints, round-3 data) is refused before its first step, whatever the target — `base` included (round 3, J-7).
 
+## What exists (plan 07, money — BUILT, awaiting review round 1)
+Owner note (PROPOSED, decisions OD7-1..OD7-11 pending; lawyer and accountant questions):
+`docs/superpowers/specs/2026-11-28-amendments-money.md`. Module `app/billing/`; nothing on the order, result, list,
+messaging or webhook paths imports it (a static test). **Nothing is charged:** price list v1 is ₹0 and the per-order fee
+is off.
+- **Who pays:** labs only. Every billing row's `lab_member_id` is a LAB (trigger); nothing points at a doctor.
+- **Price lists** (`billing_price_lists`, append-only versions): `python -m app.cli load-price-list --file F --actor A
+  [--dry-run]` (idempotent by content; from the current India month on; never into a billed month). The per-order fee
+  needs `BILLING_PER_ORDER_FEE_ALLOWED=true` AND a list with `per_order_fee_enabled` (a database check keeps it 0
+  otherwise). ABHA publications and API orders are counted, never priced. `GET /api/v1/admin/billing/price-lists`.
+- **Plans:** `POST /api/v1/admin/billing/labs/{lab_id}/plan` `{plan, effective_from, trial_until, reason}` (operator,
+  X-Actor-Id; whole India months; FREE when none). No feature is gated by plan in release 1.
+- **The usage ledger** (`usage_events`, append-only, exactly once): written by the worker's billing loop every
+  `BILLING_SWEEP_SECONDS` (300) from `order_events`/`order_sends`/`orders` — ORDER_COMPLETED (the first completion,
+  `results.service.first_completions`), ORDER_COMPLETED_REVERSED (that order later ended cancelled/expired/closed),
+  API_ORDER_RECEIVED (API-door sends), REPORT_PUBLISHED_TO_ABHA (only `usage.record_abha_publication`, for plan 06). A
+  row for a month already on a statement rolls forward to the next unbilled month, `late = true`.
+  `python -m app.cli billing-sweep`, `billing-status` (unreconciled labs listed).
+- **Statements:** `python -m app.cli billing-issue-statements --through YYYY-MM --actor A [--lab ID]
+  [--allow-open-month]` or `POST /api/v1/admin/billing/statements/issue` — one per lab per India month (₹0 included),
+  in month order from the approval month, after the month ends (`--allow-open-month` only in local/test); the ledger is
+  reconciled first. TAX_INVOICE (network GST-registered) / INVOICE (not) / STATEMENT (₹0); `NW/2627/00001`; credit notes
+  `NWC/…`; `GET …/statements`, `GET …/statements/{id}`, `POST …/statements/{id}/waive` (Idempotency-Key required).
+- **Payments and dues:** `POST /api/v1/admin/billing/labs/{lab_id}/payments` (bank transfer/UPI/cheque + reference;
+  201 new, 200 the same again, 409 the reference with another lab/amount); `POST …/payments/{id}/reverse`
+  (Idempotency-Key); `GET …/dues?stage=`; `GET …/labs/{lab_id}/summary`. Due after `BILLING_PAYMENT_TERMS_DAYS` (15),
+  grace `BILLING_GRACE_DAYS` (30); one text each at issue, overdue, past grace (to the lab's contact). No online
+  payments, no payment webhook. NON_PAYMENT suspension is refused unless `BILLING_NON_PAYMENT_SUSPENSION_ALLOWED`.
+- **The lab's own view:** `/api/v1/lab/billing/summary|usage|statements|statements/{id}|payments` and `PUT …/profile`
+  `{gstin}` (LAB_ADMIN sessions and the lab's keys; GSTIN checksum + must match the lab's address state).
+- **DHIS report:** `GET /api/v1/admin/billing/dhis?month=YYYY-MM`, `python -m app.cli dhis-report --month YYYY-MM`
+  (counts per lab and network; rules and rates are `DHIS_*` settings, defaults = NHA Corrigendum 6 of 20 Nov 2025).
+- **Supplier details:** `NETWORK_LEGAL_NAME`, `NETWORK_GSTIN` (empty = unregistered), `NETWORK_STATE`,
+  `NETWORK_ADDRESS` — a non-zero document is refused while the name, state or address is missing.
+- **Webhook replay (P7-25):** `POST /api/v1/members/me/webhook-deliveries/replay-failed` and
+  `…/{id}/replay` (admins or the member's key; at most `WEBHOOK_MAX_REPLAYS` = 3 per delivery; audited).
+- Migrations 0052 (billing) and 0053 (webhook replay); a downgrade below either is refused while billing records or
+  replayed deliveries exist.
+
 ## Public endpoints and the proxy
 These routes have no authentication and **must** be rate-limited by the reverse proxy, per client address as
 the proxy itself sees it (never `X-Forwarded-For` supplied by the client), with a body-size limit:
@@ -435,6 +474,10 @@ OPERATOR_KEY=... API_LOG=api.log WORKER_LOG=worker.log ../scripts/verify/results
 # family orders: the API also with ORDERS_PER_PHONE_PER_DAY=4 and APP_TEXTS_PER_PHONE_PER_DAY=6, the worker also with
 # CRITICAL_ESCALATE_AFTER_MINUTES=0.5:
 OPERATOR_KEY=... API_LOG=api.log WORKER_LOG=worker.log ../scripts/verify/family-check.sh
+# money (plan 07): the API AND the worker also with BILLING_PER_ORDER_FEE_ALLOWED=true NETWORK_LEGAL_NAME="Order
+# Network – TEST ONLY" NETWORK_GSTIN=29AAACN1234Q1Z6 NETWORK_STATE=KA NETWORK_ADDRESS="1 Test Road, Bengaluru 560034",
+# the worker also with BILLING_SWEEP_SECONDS=5 (the script sets the same billing settings for its own CLI calls):
+OPERATOR_KEY=... API_LOG=api.log WORKER_LOG=worker.log ../scripts/verify/money-check.sh
 ```
 The suite also needs the local MinIO (`docker compose up -d minio` + `minio-init`): report files go to the real test
 bucket, never to mocks.

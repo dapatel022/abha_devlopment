@@ -280,3 +280,13 @@ the dev volume before real data (as NB-021 already says).
 - **A link to a CANCELLED order now says so (J-1):** a still-valid CHOICE link of a cancelled order answers 410
   `ORDER_CANCELLED` at peek (no order detail) instead of the uniform 404 — the holder learns the order was cancelled
   even when the app's cancel sent no text. Unknown, expired and revoked links keep the uniform answer.
+
+## NB-027 — Plan 07 leftovers (2026-11-28)
+- **DHIS report is empty until plan 06 publishes**, and it cannot tell KYC-verified ABHAs (the only ones Corrigendum 6
+  pays for) from others: it counts every publication. Advisory only — NHA's own count pays.
+- **Dev database leftovers from `money-check.sh`:** "Money Check Lab A/Lab B/Clinic/EHR – TEST ONLY" members, their
+  orders, a price list v2 with TEST ONLY prices (effective the month of the run), plans, statements and invoices numbered
+  in the dev `NW/…` series, a payment and its reversal, a waiver credit note, billing reminders. Harmless test data; the
+  billing rows block a downgrade below 0052 (by design) — reset the dev volume before real data (as NB-003).
+- **No operator route to change a lab's billing start month** (an approval time corrected later does not move it): a
+  new plan assignment or a waiver is the remedy.

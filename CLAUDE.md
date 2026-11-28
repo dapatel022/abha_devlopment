@@ -195,6 +195,26 @@ doctor and the patient, and — if the patient agrees — into the patient's ABH
   summary in a live worker (suite only, 8 state tests); the owner `clear-unreadable-holds` against the dev database (suite
   only); several real workers at once (suite: concurrent sweeps); a real SMS provider; proxy rate limits; the lawyer's
   answers (Q-R1, Q-R8, Q-R11).
+- **2026-11-28: Plan 07 (money) BUILT, awaiting review round 1** — plan `docs/superpowers/plans/2026-11-28-plan-07-money.md`
+  (rulings P7-1..P7-27; builder rulings in the ledger `.superpowers/sdd/2026-11-28-plan-07-money/progress.md`). Module
+  `backend/app/billing/` (nothing on the order/result/list/messaging/webhook paths imports it — static test): versioned
+  price lists (v1 = ₹0; `load-price-list`), plan assignments by whole India month, an append-only usage ledger written by
+  a worker sweep (exactly once; the first completion only; a reversal when a billed order later ends without a result,
+  E-9; late rows roll forward), one statement per lab per India month (TAX_INVOICE / INVOICE / STATEMENT, gapless
+  numbers per financial year, GST split by place of supply), credit notes and waivers, manual payments through a
+  provider port, dues with grace and three reminder texts, the lab's own billing view and GSTIN, the DHIS report, and
+  webhook replay of FAILED deliveries (carry-forward). Migrations 0052–0053. **Nothing is charged:** the per-order fee
+  and NON_PAYMENT suspension are switched OFF. **The DHIS rules follow NHA Corrigendum 6 (20 Nov 2025), not the
+  design's older numbers** (above 100 a month, baseline deducted, ₹20 lab / ₹5 network, Nov 2025 – Mar 2026).
+  **Owner decisions OD7-1..OD7-11 and lawyer/accountant questions Q-L1..Q-L6, Q-A1..Q-A8 in
+  `docs/superpowers/specs/2026-11-28-amendments-money.md` (PROPOSED). No fee may ship before the lawyer (Q-L1).**
+  **Tested:** 1578 automated tests (real PostgreSQL + MinIO), two full runs at 161e471 both 1578 passed (04:52–05:01 and 05:01–05:11 UTC; host and MinIO clocks equal at start and end of each); ruff clean; live `money-check.sh` (25 steps) + family 29 + results 28 + orders 25 + catalogue 16
+  + members-join 26 + foundation 14 PASSED on a fresh API + worker against the dev database migrated to 0053 (its 217
+  older ledger rows swept, 0 unreconciled labs), 0 ERROR and 0 WARNING lines in the API and worker logs. **NOT tested:**
+  a real payment provider (none exists); OVERDUE/PAST_GRACE stages and credit notes for later months in a live run (suite
+  only); DHIS with real ABHA publications (plan 06; synthetic in the suite); a printable PDF invoice (not built); a
+  lawyer's or accountant's review; production hosting. Before plan 06/WEB read the plan-07 section of
+  `plan-01-carry-forward.md` and KNOWN-BUGS NB-027.
 - **No ABDM sandbox access yet** — the owner's company applies for it. Steps that need ABDM wait for it.
 - Copying from `../online-clinic/abha-identity-service` and `pharmacy-network-service` is now allowed **as the
   approved design lists** (read only there; copy, never link).
@@ -284,7 +304,7 @@ Anything touching fees, commissions or pharmacy sales needs a healthcare lawyer'
 | `.claude/agents/` | Five working agents (backend, frontend, devops, reviewer, test-suite), copied from the EHR with a project-context note at the top of each. |
 | `.claude/skills/clinical-frontend-patterns/` | Healthcare UI safety patterns. |
 | `.claude/agent-memory/shared/` | This project's own `DONT-DO.md` (lessons from real bugs) and `KNOWN-BUGS.md` (open items, NB-xxx). |
-| `scripts/verify/` | `foundation-check.sh`, `members-join-check.sh`, `catalogue-check.sh`, `orders-check.sh`, `results-check.sh`, `family-check.sh` (working live checks) plus EHR templates not yet adapted. See its `README.md`. |
+| `scripts/verify/` | `foundation-check.sh`, `members-join-check.sh`, `catalogue-check.sh`, `orders-check.sh`, `results-check.sh`, `family-check.sh`, `money-check.sh` (working live checks) plus EHR templates not yet adapted. See its `README.md`. |
 | `scripts/git-hooks/pre-commit` | Blocks committing `.env` secrets and `datetime.utcnow()`. Installed into `.git/hooks`. |
 | `tmp/HANDOFF-TEMPLATE.md` | The form a builder agent fills in for the reviewer agent. |
 
