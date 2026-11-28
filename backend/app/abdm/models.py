@@ -77,6 +77,8 @@ class AbdmDropReason(enum.StrEnum):
     #: ``iat``, issued in the future, or living longer than ABDM_CALLBACK_TOKEN_MAX_LIFETIME_SECONDS (P-13).
     KIND_MISMATCH = "KIND_MISMATCH"
     TOKEN_LIFETIME = "TOKEN_LIFETIME"
+    #: Review round 1 (migration 0064): the source address passed its failed-post limit (the token was not checked).
+    RATE_LIMITED = "RATE_LIMITED"
 
 
 class CareContextState(enum.StrEnum):
@@ -199,8 +201,16 @@ class AbdmRequest(Base):
     sent_at: Mapped[datetime | None] = _ts()
     answered_at: Mapped[datetime | None] = _ts()
     answered_by_callback_id: Mapped[uuid.UUID | None] = _fk("abdm_callbacks")
+    #: Review round 1 (P-19, migration 0064): how many claims ABDM throttled (1022/1027) — they never use up attempts —
+    #: and since when (the overall cap ABDM_THROTTLE_CAP_MINUTES → EXPIRED_THROTTLED).
+    throttles: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default=text("0"))
+    throttled_since: Mapped[datetime | None] = _ts()
+    #: Review round 1 (P-17): an ON_DISCOVER reply names the DISCOVER it answers (its budget counts from that receipt).
+    answers_callback_id: Mapped[uuid.UUID | None] = _fk("abdm_callbacks")
 
     __table_args__ = (UniqueConstraint("seq", name="uq_abdm_requests_seq"),
+                      Index("uq_abdm_requests_retry_of", "retry_of_request_id", unique=True,
+                            postgresql_where=text("retry_of_request_id IS NOT NULL")),
                       Index("ix_abdm_requests_due", "status", "available_at"),
                       Index("ix_abdm_requests_order", "order_id"),
                       Index("ix_abdm_requests_care_context", "care_context_id"))
@@ -230,8 +240,13 @@ class AbdmCallback(Base):
     leased_until: Mapped[datetime | None] = _ts()
     processed_at: Mapped[datetime | None] = _ts()
     last_error: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    #: Review round 1 (security minor M-4, migration 0064): a processed DISCOVER / LINK_INIT body was purged.
+    body_purged_at: Mapped[datetime | None] = _ts()
 
-    __table_args__ = (UniqueConstraint("request_id", name="uq_abdm_callbacks_request_id"),
+    #: Review round 1 (P-12, migration 0064): unique only among callbacks NOT dropped — a drop never uses up its id.
+    __table_args__ = (Index("uq_abdm_callbacks_request_id_live", "request_id", unique=True,
+                            postgresql_where=text("status <> 'DROPPED'")),
+                      Index("ix_abdm_callbacks_request_id", "request_id"),
                       Index("ix_abdm_callbacks_due", "status", "received_at"),
                       Index("ix_abdm_callbacks_response", "response_request_id"))
 
@@ -244,6 +259,19 @@ class AbdmHostPause(Base):
     paused_until: Mapped[datetime | None] = _ts()
     reason_code: Mapped[str | None] = mapped_column(String(32), nullable=True)
     consecutive_1022: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default=text("0"))
+    #: Review round 1 (P-19, migration 0064): answers that never came, in a row (a hung host is paused with back-off).
+    consecutive_timeouts: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default=text("0"))
+
+
+class AbdmCallbackDropCount(Base):
+    """Review round 1 (security minor / data M-10, migration 0064): every dropped callback counted per minute, kind and
+    reason — only the first ABDM_DROPPED_ROWS_PER_MINUTE of a (minute, reason) also keep a metadata row."""
+    __tablename__ = "abdm_callback_drop_counts"
+
+    minute: Mapped[datetime] = mapped_column(DateTime(timezone=True), primary_key=True)
+    kind: Mapped[CallbackKind] = mapped_column(SAEnum(CallbackKind, name="abdm_callback_kind"), primary_key=True)
+    reason: Mapped[str] = mapped_column(String(32), primary_key=True)
+    count: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default=text("1"))
 
 
 class AbdmLinkToken(Base):
@@ -504,7 +532,7 @@ def _declare_checks() -> None:
     (AbdmCallback, "ck_abdm_callbacks_body",
      '(((body_encrypted IS NULL) = (body_sha256 IS NULL)) AND ((body_encrypted IS NULL) OR ((hmac_key_fp IS NOT NULL) AND (enc_key_fp IS NOT NULL))))'),
     (AbdmCallback, "ck_abdm_callbacks_dropped",
-     "(((status = 'DROPPED'::abdm_callback_status) = (drop_reason IS NOT NULL)) AND ((status = 'DROPPED'::abdm_callback_status) = (body_encrypted IS NULL)))"),
+     "(((status = 'DROPPED'::abdm_callback_status) = (drop_reason IS NOT NULL)) AND (((status = 'DROPPED'::abdm_callback_status) OR (body_purged_at IS NOT NULL)) = (body_encrypted IS NULL)) AND ((body_purged_at IS NULL) OR (status = ANY (ARRAY['DONE'::abdm_callback_status, 'FAILED'::abdm_callback_status]))))"),
     (AbdmCareContext, "ck_abdm_care_contexts_address",
      '(((abha_address_digest IS NULL) = (abha_address_encrypted IS NULL)) AND ((abha_address_digest IS NULL) OR ((hmac_key_fp IS NOT NULL) AND (enc_key_fp IS NOT NULL))))'),
     (AbdmCareContext, "ck_abdm_care_contexts_address_to_link",
@@ -523,6 +551,12 @@ def _declare_checks() -> None:
      "((status <> 'REFUSED'::abdm_transfer_status) OR (refuse_code IS NOT NULL))"),
     (AbdmHostPause, "ck_abdm_host_pauses_count",
      '(consecutive_1022 >= 0)'),
+    (AbdmHostPause, "ck_abdm_host_pauses_timeouts",
+     '(consecutive_timeouts >= 0)'),
+    (AbdmCallbackDropCount, "ck_abdm_callback_drop_counts_count",
+     '(count >= 1)'),
+    (AbdmRequest, "ck_abdm_requests_throttles",
+     '((throttles >= 0) AND (throttles <= attempts))'),
     (AbdmHostPause, "ck_abdm_host_pauses_host",
      "((host)::text = ANY ((ARRAY['gateway'::character varying, 'abha'::character varying])::text[]))"),
     (AbdmPatientRef, "ck_abdm_patient_refs_reference",

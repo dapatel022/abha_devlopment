@@ -33,10 +33,34 @@ async def run_passes() -> int:
     return handled
 
 
-async def run(stop: asyncio.Event) -> None:
+def lanes(stop: asyncio.Event) -> dict[str, Callable[[], Awaitable[int]]]:
+    """Review round 1 (P-19, P-14): the ABDM loop runs as independent LANES, so nothing that needs no gateway call waits
+    behind one that hangs, and a revocation never waits behind discoveries: OUTGOING (the dispatcher — gateway calls),
+    INBOX (every callback but discovery), DISCOVERY (DISCOVER, LINK_INIT, LINK_CONFIRM: ABDM's 10-second budget),
+    TRANSFERS (pushes to HIUs) and RETENTION (the periodic purge of discovery bodies and old drop counts)."""
+    from app.abdm import retention
+    return {
+        "outgoing": lambda: dispatcher.run_once(stop=stop),
+        "inbox": lambda: inbox.run_once(exclude=inbox.DISCOVERY_KINDS),
+        "discovery": lambda: inbox.run_once(kinds=inbox.DISCOVERY_KINDS, sweep=False),
+        "transfers": transfer.run_once,
+        "retention": retention.run_once,
+    }
+
+
+async def _lane(name: str, one_pass: Callable[[], Awaitable[int]], stop: asyncio.Event) -> None:
     while not stop.is_set():
         s = get_settings()
-        handled = await run_passes() if s.ABDM_ENABLED else 0
+        handled = 0
+        if s.ABDM_ENABLED:
+            try:
+                handled = await one_pass()
+            except Exception as exc:
+                logger.error("abdm lane %s failed: %s", name, describe_exception(exc))
         if handled == 0:
             with contextlib.suppress(TimeoutError):
                 await asyncio.wait_for(stop.wait(), timeout=s.ABDM_POLL_SECONDS)
+
+
+async def run(stop: asyncio.Event) -> None:
+    await asyncio.gather(*(_lane(name, one_pass, stop) for name, one_pass in lanes(stop).items()))

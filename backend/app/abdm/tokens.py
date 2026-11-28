@@ -30,6 +30,12 @@ from app.config import get_settings
 logger = logging.getLogger(__name__)
 
 ALLOWED_ALGS = frozenset({"RS256"})
+#: Review round 1 (P-13): how far in the future a token's ``iat`` may lie (clock skew).
+IAT_SKEW_SECONDS = 60
+
+
+def _number(value: object) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 
 class CallbackTokenVerifier(Protocol):
@@ -82,10 +88,13 @@ class _Jwks:
             self._fetched = time.monotonic()
             from app.abdm.client import transport
             try:
-                async with httpx.AsyncClient(transport=transport(), timeout=s.ABDM_HTTP_TIMEOUT_SECONDS,
-                                             follow_redirects=False) as http:
+                # Review round 1 (P-19, data D16 — DONT-DO #C2): ONE deadline over the whole fetch (connect, headers and
+                # body); httpx's own timeout is per read, so a dripping endpoint held every callback.
+                async with asyncio.timeout(float(s.ABDM_HTTP_TIMEOUT_SECONDS)), httpx.AsyncClient(
+                        transport=transport(), timeout=s.ABDM_HTTP_TIMEOUT_SECONDS, follow_redirects=False,
+                        trust_env=False) as http:
                     response = await http.get(s.ABDM_CALLBACK_JWKS_URL)
-                data = response.json() if response.status_code == 200 else {}
+                    data = response.json() if response.status_code == 200 else {}
                 found = {jwk["kid"]: key for jwk in (data.get("keys") or []) if isinstance(jwk, dict)
                          and isinstance(jwk.get("kid"), str) and (key := _jwk_key(jwk)) is not None}
             except Exception as exc:
@@ -160,11 +169,17 @@ class JwtVerifier:
         if not (aud == s.ABDM_CALLBACK_TOKEN_AUDIENCE or (isinstance(aud, list) and s.ABDM_CALLBACK_TOKEN_AUDIENCE in aud)):
             return AbdmDropReason.TOKEN_WRONG_AUDIENCE
         now, leeway = time.time(), s.ABDM_CALLBACK_TOKEN_LEEWAY_SECONDS
-        exp, nbf = claims.get("exp"), claims.get("nbf")
-        if not isinstance(exp, (int, float)) or isinstance(exp, bool) or now > exp + leeway:
+        exp, nbf, iat = claims.get("exp"), claims.get("nbf"), claims.get("iat")
+        if not _number(exp) or now > exp + leeway:
             return AbdmDropReason.TOKEN_EXPIRED
-        if nbf is not None and (not isinstance(nbf, (int, float)) or isinstance(nbf, bool) or now + leeway < nbf):
+        if nbf is not None and (not _number(nbf) or now + leeway < nbf):
             return AbdmDropReason.TOKEN_EXPIRED
+        # Review round 1 (P-13): short-lived tokens only — ``iat`` required, not more than 60 s in the future, and
+        # exp − iat at most ABDM_CALLBACK_TOKEN_MAX_LIFETIME_SECONDS. (A replay defence across bodies and the
+        # artefact-signature binding are B8 must-haves; until then ABDM cannot be enabled outside local/test.)
+        if (not _number(iat) or iat > now + IAT_SKEW_SECONDS
+                or exp - iat > s.ABDM_CALLBACK_TOKEN_MAX_LIFETIME_SECONDS):
+            return AbdmDropReason.TOKEN_LIFETIME
         return None
 
     @staticmethod

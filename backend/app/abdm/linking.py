@@ -117,7 +117,9 @@ async def on_carecontext(db: AsyncSession, row: AbdmCallback, body: dict) -> Non
         db.add(AbdmCareContextEvent(care_context_id=cc.id, kind=CareContextEventKind.LINK_FAILED, request_id=req.id,
                                     callback_id=row.id))
         if ERROR_ACTIONS.get(error) == AbdmAction.NEW_REQUEST_ID:
-            await retry_as_new_row(db, req.id)
+            from app.abdm.dispatcher import _may_replace
+            if await _may_replace(db, req.id):                # P-19: one replacement per original, never a storm
+                await retry_as_new_row(db, req.id, delay_seconds=get_settings().ABDM_1016_RETRY_DELAY_SECONDS)
         elif error in TOKEN_ERROR_CODES:
             await requeue_waiting(db, order_id=order.id)     # a new token is requested once (the old one expired)
         return                                               # otherwise: the operator's list (answer_status)

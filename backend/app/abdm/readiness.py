@@ -114,5 +114,5 @@ async def lab_served(db: AsyncSession, lab_id) -> bool:
         return True
     from sqlalchemy import text
     grace = int(get_settings().ABDM_BRIDGE_REMOVAL_GRACE_HOURS)
-    return not bool((await db.execute(text("SELECT :t < now() - make_interval(hours => :h)"),
+    return not bool((await db.execute(text("SELECT CAST(:t AS timestamptz) < now() - make_interval(hours => :h)"),
                                      {"t": profile.bridge_missing_since, "h": grace})).scalar_one())

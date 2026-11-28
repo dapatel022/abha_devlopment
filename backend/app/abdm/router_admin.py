@@ -52,11 +52,15 @@ async def status(caller: OperatorCaller, db: DbSession):
     requests = {st.value: 0 for st in AbdmRequestStatus}
     for st, n in (await db.execute(select(AbdmRequest.status, func.count()).group_by(AbdmRequest.status))).all():
         requests[st.value] = n
-    dropped = {reason.value: n for reason, n in (await db.execute(
-        select(AbdmCallback.drop_reason, func.count()).where(
-            AbdmCallback.status == AbdmCallbackStatus.DROPPED,
-            AbdmCallback.received_at > func.now() - text("interval '24 hours'"))
-        .group_by(AbdmCallback.drop_reason))).all()}
+    # Review round 1: receive-time drops are COUNTED (abdm_callback_drop_counts; their metadata rows are capped), drops
+    # while processing are rows (processed_at set).
+    dropped: dict[str, int] = {}
+    for reason, n in (await db.execute(text(
+            "SELECT reason, sum(count) FROM abdm_callback_drop_counts WHERE minute > now() - interval '24 hours' "
+            "GROUP BY reason UNION ALL SELECT drop_reason::text, count(*) FROM abdm_callbacks WHERE status = "
+            "'DROPPED' AND processed_at IS NOT NULL AND received_at > now() - interval '24 hours' GROUP BY "
+            "drop_reason"))).all():
+        dropped[reason] = dropped.get(reason, 0) + int(n)
     waiting = (await db.execute(text(
         "SELECT count(*) FROM order_reports r WHERE r.kind = 'ORIGINAL' AND r.withdrawn_at IS NULL "
         "AND NOT EXISTS (SELECT 1 FROM abha_publications p WHERE p.root_report_id = r.id) "
@@ -159,7 +163,8 @@ async def callbacks(caller: OperatorCaller, db: DbSession,
 
 @router.get("/requests")
 async def requests(caller: OperatorCaller, db: DbSession,
-                   status: Annotated[Literal["FAILED", "NO_ANSWER", "DROPPED_BY_GATE"], Query()] = "FAILED"):
+                   status: Annotated[Literal["FAILED", "NO_ANSWER", "DROPPED_BY_GATE", "EXPIRED_THROTTLED"],
+                                     Query()] = "FAILED"):
     rows = (await db.execute(select(AbdmRequest).where(AbdmRequest.status == AbdmRequestStatus(status))
                              .order_by(AbdmRequest.seq.desc()).limit(500))).scalars().all()
     items = [{"id": r.id, "op": r.op.value, "status": r.status.value, "facility_id": r.facility_id,
@@ -211,8 +216,13 @@ async def retry(request_id: uuid.UUID, caller: OperatorCaller, db: DbSession, id
            ).scalar_one_or_none()
     if old is None:
         raise ApiError(404, "REQUEST_NOT_FOUND", "No such ABDM request", None)
-    if old.status not in (AbdmRequestStatus.FAILED, AbdmRequestStatus.NO_ANSWER) or old.op in NO_RETRY:
-        raise ApiError(409, "NOT_RETRYABLE", "Only a FAILED or NO_ANSWER request can be re-sent (never an OTP call)",
+    if old.status not in (AbdmRequestStatus.FAILED, AbdmRequestStatus.NO_ANSWER,
+                          AbdmRequestStatus.EXPIRED_THROTTLED) or old.op in NO_RETRY:
+        raise ApiError(409, "NOT_RETRYABLE", "Only a FAILED, NO_ANSWER or EXPIRED_THROTTLED request can be re-sent "
+                       "(never an OTP call)", None)
+    if (await db.execute(select(AbdmRequest.id).where(AbdmRequest.retry_of_request_id == old.id).limit(1))).first():
+        # Data M-6: one replacement per row (the database holds it too) — a second key never makes a second row.
+        raise ApiError(409, "ALREADY_RETRIED", "This request was already re-sent; retry the newer request instead",
                        None)
     new = await retry_as_new_row(db, old.id)
     await AuditService(db).record(**_audit(caller), action="abdm.request_retried", subject_type="abdm_request",

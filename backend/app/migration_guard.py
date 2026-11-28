@@ -51,6 +51,17 @@ CLINIC_CLASH_SQL = ("SELECT count(*) FROM (SELECT 1 FROM phone_text_holds GROUP 
 #: whose downgrade would lose the data. The whole path is checked BEFORE its first step (alembic/env.py), so nothing is
 #: undone and committed before a refusal. The steps keep their own checks as backstops.
 DOWNGRADE_REFUSALS: dict[str, tuple[tuple[str, str], ...]] = {
+    # Plan 06 review round 1 (P-12, P-16, P-19): below 0064 dropped callbacks share request ids with accepted ones, an
+    # answer during a retry wait or an EXPIRED_THROTTLED row cannot be stored, and the drop counts are lost.
+    "0064_abdm_r1_callbacks": (
+        ("SELECT count(*) FROM (SELECT 1 FROM abdm_callbacks GROUP BY request_id HAVING count(*) > 1) x",
+         "callback request ids were received more than once (a dropped one and an accepted one)"),
+        ("SELECT count(*) FROM abdm_callback_drop_counts", "dropped callbacks are counted"),
+        ("SELECT count(*) FROM abdm_requests WHERE throttles > 0 OR answers_callback_id IS NOT NULL",
+         "ABDM requests carry throttle counts or name the discovery they answer"),
+        ("SELECT count(*) FROM abdm_callbacks WHERE drop_reason::text = 'RATE_LIMITED' OR body_purged_at IS NOT NULL",
+         "callbacks were dropped as rate-limited or had their bodies purged"),
+    ),
     # Plan 06 review round 1 (P-18): below 0063 a lab's confirmed absence from ABDM's bridge list is forgotten.
     "0063_abdm_r1_transfer": (
         ("SELECT count(*) FROM lab_abdm_profiles WHERE bridge_missing_since IS NOT NULL",

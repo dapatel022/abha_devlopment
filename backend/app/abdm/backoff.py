@@ -31,9 +31,12 @@ async def record_outcome(db: AsyncSession, host: str, error: AbdmError | None) -
     s = get_settings()
     if error is None:
         await db.execute(text("UPDATE abdm_host_pauses SET paused_until = NULL, reason_code = NULL, "
-                              "consecutive_1022 = 0 WHERE host = :h AND (paused_until IS NOT NULL OR "
-                              "consecutive_1022 > 0)"), {"h": host})
+                              "consecutive_1022 = 0, consecutive_timeouts = 0 WHERE host = :h AND (paused_until IS NOT "
+                              "NULL OR consecutive_1022 > 0 OR consecutive_timeouts > 0)"), {"h": host})
         return
+    if error.http_status:                              # an answer came: the host is not hanging
+        await db.execute(text("UPDATE abdm_host_pauses SET consecutive_timeouts = 0 WHERE host = :h AND "
+                              "consecutive_timeouts > 0"), {"h": host})
     if error.action == AbdmAction.BACKOFF:
         row = insert(AbdmHostPause).values(
             host=host, consecutive_1022=1, reason_code=error.code or "ABDM-1022",
@@ -49,6 +52,22 @@ async def record_outcome(db: AsyncSession, host: str, error: AbdmError | None) -
             paused_until=func.now() + text(f"make_interval(hours => {int(s.ABDM_BLOCK_1027_HOURS)})"))
         await db.execute(row.on_conflict_do_update(index_elements=["host"], set_={
             "reason_code": row.excluded.reason_code, "paused_until": row.excluded.paused_until}))
+
+
+async def record_timeout(db: AsyncSession, host: str) -> None:
+    """Review round 1 (P-19): no answer within the deadline. After ABDM_TIMEOUT_PAUSE_AFTER in a row the host pauses
+    ABDM_TIMEOUT_PAUSE_SECONDS, doubling with each further timeout up to ABDM_BACKOFF_MAX_SECONDS (reason TIMEOUT), so
+    a hung gateway costs one deadline per pause, not one per due row. A 1022/1027 pause is never shortened."""
+    s = get_settings()
+    after, base, cap = int(s.ABDM_TIMEOUT_PAUSE_AFTER), int(s.ABDM_TIMEOUT_PAUSE_SECONDS), int(s.ABDM_BACKOFF_MAX_SECONDS)
+    await db.execute(text(
+        "INSERT INTO abdm_host_pauses (host, consecutive_timeouts) VALUES (:h, 1) ON CONFLICT (host) DO UPDATE SET "
+        "consecutive_timeouts = abdm_host_pauses.consecutive_timeouts + 1"), {"h": host})
+    await db.execute(text(
+        "UPDATE abdm_host_pauses SET reason_code = 'TIMEOUT', paused_until = now() + make_interval(secs => "
+        "least(:b * power(2, consecutive_timeouts - :a)::int, :c)) WHERE host = :h AND consecutive_timeouts >= :a "
+        "AND (paused_until IS NULL OR paused_until < now() + make_interval(secs => least(:b * power(2, "
+        "consecutive_timeouts - :a)::int, :c)))"), {"h": host, "a": after, "b": base, "c": cap})
 
 
 async def host_status(db: AsyncSession) -> dict[str, str]:

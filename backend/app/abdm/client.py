@@ -51,9 +51,16 @@ def reset_for_tests() -> None:
         verification.reset_cache()
 
 
+def proxy() -> str | None:
+    """Review round 1 (security minor M-6): only an EXPLICIT proxy (ABDM_HTTP_PROXY) — never HTTP(S)_PROXY from the
+    environment."""
+    return get_settings().ABDM_HTTP_PROXY or None
+
+
 def _http() -> httpx.AsyncClient:
+    extra = {"proxy": proxy()} if proxy() and _transport is None else {}
     return httpx.AsyncClient(transport=_transport, timeout=get_settings().ABDM_HTTP_TIMEOUT_SECONDS,
-                             follow_redirects=False)
+                             follow_redirects=False, trust_env=False, **extra)
 
 
 def base_url(op: Op) -> str:

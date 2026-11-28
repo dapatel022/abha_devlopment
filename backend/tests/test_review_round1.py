@@ -289,6 +289,9 @@ APP_ROLE_ALLOWLIST = {
         "abdm_care_contexts", "abdm_care_context_events", "abdm_consent_artefacts", "abdm_consent_events",
         "abdm_hi_transfers", "abdm_hi_transfer_items", "abha_verifications", "abha_verification_attempts",
         "lab_abdm_profiles")},
+    # Plan 06 review round 1 (0064): every dropped callback counted per minute — metadata only; the retention sweep
+    # deletes rows older than a day (its trigger refuses younger ones); UPDATE only on count.
+    "abdm_callback_drop_counts": {"SELECT", "INSERT", "DELETE"},
 }
 
 

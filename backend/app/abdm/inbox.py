@@ -2,7 +2,13 @@
 allows 10 s), decrypts the body and runs the kind's handler in ONE transaction; a response-kind row marks its ledger row
 ANSWERED in the same transaction. A handler may ask to be retried later (``retry_later``, the reorder wait) or drop the
 row (``drop``, e.g. a discovery answered too late). Failures are retried with back-off, then FAILED. Each pass also
-moves ACCEPTED ledger rows older than ABDM_CALLBACK_WAIT_MINUTES to NO_ANSWER (the operator's list)."""
+moves ACCEPTED ledger rows older than ABDM_CALLBACK_WAIT_MINUTES to NO_ANSWER (the operator's list).
+
+Review round 1: the inbox runs in LANES (``kinds``): discovery (DISCOVER, LINK_INIT, LINK_CONFIRM) apart from everything
+else, so a revocation is never queued behind discoveries (P-14) and neither waits behind an outgoing call (P-19). An
+answer whose ledger row waits to RETRY is processed and cancels the retry (P-16); a kind that is not its request's
+answer kind is dropped KIND_MISMATCH; the final fenced update must match, else NOTHING the handler did is committed
+(security minor M-7)."""
 
 from __future__ import annotations
 
@@ -32,6 +38,14 @@ class RetryLater(Exception):
     def __init__(self, seconds: float) -> None:
         super().__init__(seconds)
         self.seconds = seconds
+
+
+class FenceLost(Exception):
+    """The callback row was re-claimed by another worker while its handler ran: the whole transaction is rolled back."""
+
+
+#: Review round 1 (P-14): the discovery lane's kinds (ABDM's 10-second budget; the rest never waits behind them).
+DISCOVERY_KINDS = frozenset({CallbackKind.DISCOVER, CallbackKind.LINK_INIT, CallbackKind.LINK_CONFIRM})
 
 
 class Drop(Exception):
@@ -82,13 +96,18 @@ class _Claimed:
     attempts: int
 
 
-async def _claim() -> _Claimed | None:
+async def _claim(kinds: frozenset | None = None, exclude: frozenset | None = None) -> _Claimed | None:
     async with SessionLocal() as db, db.begin():
-        row = (await db.execute(select(AbdmCallback.id, AbdmCallback.attempts).where(
+        q = select(AbdmCallback.id, AbdmCallback.attempts).where(
             AbdmCallback.status == AbdmCallbackStatus.PENDING, AbdmCallback.available_at <= func.now(),
             or_(AbdmCallback.leased_until.is_(None), AbdmCallback.leased_until < func.now()))
-            .order_by(case((AbdmCallback.kind == CallbackKind.DISCOVER, 0), else_=1), AbdmCallback.received_at,
-                      AbdmCallback.id)
+        if kinds is not None:
+            q = q.where(AbdmCallback.kind.in_(tuple(kinds)))
+        if exclude is not None:
+            q = q.where(AbdmCallback.kind.not_in(tuple(exclude)))
+        row = (await db.execute(
+            q.order_by(case((AbdmCallback.kind == CallbackKind.DISCOVER, 0), else_=1), AbdmCallback.received_at,
+                       AbdmCallback.id)
             .limit(1).with_for_update(skip_locked=True))).first()
         if row is None:
             return None
@@ -111,11 +130,15 @@ async def _process(c: _Claimed) -> None:
         body = json.loads(crypto.decrypt(row.body_encrypted))
         ledger_row = None
         if row.kind in RESPONSE_KINDS and row.response_request_id is not None:
+            from app.abdm.ledger import answerable
+            from app.abdm.operations import SPECS
             ledger_row = (await db.execute(select(AbdmRequest).where(AbdmRequest.id == row.response_request_id)
                                            .with_for_update())).scalar_one_or_none()
+            if ledger_row is not None and SPECS[ledger_row.op].answer_kind != row.kind:
+                raise Drop(AbdmDropReason.KIND_MISMATCH)      # P-16: an answer of another kind changes nothing
             if ledger_row is not None and ledger_row.status == AbdmRequestStatus.SENDING:
                 raise RetryLater(1)          # our "accepted" bookkeeping has not committed yet (Ruling A3-3)
-            if ledger_row is None or ledger_row.status != AbdmRequestStatus.ACCEPTED:
+            if ledger_row is None or not answerable(ledger_row):
                 raise Drop(AbdmDropReason.ALREADY_ANSWERED if ledger_row is not None
                            and ledger_row.status == AbdmRequestStatus.ANSWERED else AbdmDropReason.UNKNOWN_REQUEST)
         handler = HANDLERS.get(row.kind)
@@ -124,11 +147,14 @@ async def _process(c: _Claimed) -> None:
         elif row.kind not in RESPONSE_KINDS:
             raise LookupError("NO_HANDLER")
         if ledger_row is not None:
+            # An answer during the RETRY WAIT (QUEUED) also ends the row: the retry is cancelled (P-16).
             await db.execute(update(AbdmRequest).where(AbdmRequest.id == ledger_row.id).values(
                 status=AbdmRequestStatus.ANSWERED, answered_at=func.now(), answered_by_callback_id=row.id,
-                answer_status=answer_status(body)))
-        await db.execute(_fenced(c).values(status=AbdmCallbackStatus.DONE, processed_at=func.now(),
-                                           leased_until=None, last_error=None))
+                answer_status=answer_status(body), leased_until=None))
+        done = await db.execute(_fenced(c).values(status=AbdmCallbackStatus.DONE, processed_at=func.now(),
+                                                  leased_until=None, last_error=None))
+        if done.rowcount != 1:
+            raise FenceLost(str(c.id))           # rolls back EVERYTHING the handler did (security minor M-7)
 
 
 async def _after(c: _Claimed, values: dict) -> None:
@@ -136,16 +162,20 @@ async def _after(c: _Claimed, values: dict) -> None:
         await db.execute(_fenced(c).values(**values))
 
 
-async def run_once(limit: int = 20) -> int:
+async def run_once(limit: int = 20, *, kinds: frozenset | None = None, exclude: frozenset | None = None,
+                   sweep: bool = True) -> int:
+    """One pass; ``kinds`` / ``exclude`` choose the lane (None: every kind — the tests' drain)."""
     from app.errors import describe_exception
-    handled = await sweep_no_answer()
+    handled = await sweep_no_answer() if sweep else 0
     for _ in range(limit):
-        c = await _claim()
+        c = await _claim(kinds, exclude)
         if c is None:
             break
         handled += 1
         try:
             await _process(c)
+        except FenceLost:
+            logger.warning("abdm callback %s was taken over while processing; nothing committed", c.id)
         except RetryLater as later:
             await _after(c, {"available_at": func.now() + text(f"make_interval(secs => {float(later.seconds)})"),
                              "leased_until": None})

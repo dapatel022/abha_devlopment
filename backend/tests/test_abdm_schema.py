@@ -125,7 +125,8 @@ async def test_append_only_tables_refuse_update_and_delete(client, make_member_k
 async def test_request_status_transitions(client, make_member_key, owner_conn):
     allowed = [("QUEUED", "SENDING"), ("SENDING", "QUEUED"), ("SENDING", "ACCEPTED"), ("SENDING", "DONE"),
                ("SENDING", "FAILED"), ("SENDING", "DROPPED_BY_GATE"), ("ACCEPTED", "ANSWERED"),
-               ("ACCEPTED", "NO_ANSWER"), ("ACCEPTED", "FAILED")]
+               ("ACCEPTED", "NO_ANSWER"), ("ACCEPTED", "FAILED"),
+               ("SENDING", "EXPIRED_THROTTLED")]        # review round 1 (P-19, 0064)
     forbidden = [("ANSWERED", "QUEUED"), ("FAILED", "ACCEPTED"), ("QUEUED", "ACCEPTED"), ("DONE", "QUEUED"),
                  ("DROPPED_BY_GATE", "SENDING"), ("NO_ANSWER", "ANSWERED"), ("QUEUED", "ANSWERED")]
     async with await _service() as s:
@@ -162,12 +163,16 @@ async def test_dropped_callback_has_no_body(owner_conn):
     await _raises(owner_conn, "INSERT INTO abdm_callbacks (request_id, kind, status, bearer_present) VALUES "
                               "('r-3', 'DISCOVER', 'DROPPED', false)", name="ck_abdm_callbacks_dropped")
     await insert_callback(owner_conn, status="DROPPED", body=None, drop_reason="FOREIGN_FACILITY")
-    # One row per callback REQUEST-ID.
-    await owner_conn.execute(text("INSERT INTO abdm_callbacks (request_id, kind, status, drop_reason, bearer_present) "
-                                  "VALUES ('dup-1', 'DISCOVER', 'DROPPED', 'NO_BEARER', false)"))
-    await _raises(owner_conn, "INSERT INTO abdm_callbacks (request_id, kind, status, drop_reason, bearer_present) "
-                              "VALUES ('dup-1', 'DISCOVER', 'DROPPED', 'NO_BEARER', false)",
-                  name="uq_abdm_callbacks_request_id")
+    # One ACCEPTED row per callback REQUEST-ID; dropped ones never use the id up (review round 1, P-12 — changed
+    # deliberately: two drops with one id are allowed, and an accepted callback after them).
+    for _ in range(2):
+        await owner_conn.execute(text("INSERT INTO abdm_callbacks (request_id, kind, status, drop_reason, "
+                                      "bearer_present) VALUES ('dup-1', 'DISCOVER', 'DROPPED', 'NO_BEARER', false)"))
+    await insert_callback(owner_conn, request_id="dup-1", kind="DISCOVER")
+    await _raises(owner_conn, "INSERT INTO abdm_callbacks (request_id, kind, status, bearer_present, body_encrypted, "
+                              "body_sha256, hmac_key_fp, enc_key_fp) SELECT request_id, kind, status, bearer_present, "
+                              "body_encrypted, body_sha256, hmac_key_fp, enc_key_fp FROM abdm_callbacks WHERE "
+                              "request_id = 'dup-1' AND status = 'PENDING'", name="uq_abdm_callbacks_request_id_live")
     # A processed callback stays processed; a dropped one never comes back.
     done = await insert_callback(owner_conn, status="PENDING")
     async with await _service() as s:

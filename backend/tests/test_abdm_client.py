@@ -154,8 +154,13 @@ async def test_1016_makes_a_new_request_row(fake_gateway, owner_conn):
     rows = await ledger(owner_conn)
     assert rows[0]["id"] == rid and rows[0]["status"] == "FAILED" and rows[0]["error_action"] == "NEW_REQUEST_ID"
     assert rows[0]["error_code"] == "ABDM-1016"
-    # The new row (a new REQUEST-ID, the same body) is sent in the same pass.
+    # The new row (a new REQUEST-ID, the same body) waits ABDM_1016_RETRY_DELAY_SECONDS (review round 1, P-19: a
+    # delay, never a storm — changed deliberately from "sent in the same pass"), then goes.
     assert len(rows) == 2 and rows[1]["retry_of_request_id"] == rid and rows[1]["body_sha256"] == rows[0]["body_sha256"]
+    assert rows[1]["status"] == "QUEUED" and rows[1]["attempts"] == 0
+    await move_ledger_due(owner_conn)
+    await dispatcher.run_once()
+    rows = await ledger(owner_conn)
     assert rows[1]["status"] in ("ACCEPTED", "ANSWERED")
     sent = fake_gateway.received("LINK_CARE_CONTEXT")
     assert [r.headers["REQUEST-ID"] for r in sent] == [str(rid), str(rows[1]["id"])]

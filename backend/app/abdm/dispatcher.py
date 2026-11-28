@@ -8,6 +8,12 @@
 4. RECORD in a new transaction, fenced on ``attempts``: 2xx → ACCEPTED (callback ops) / DONE (sync ops); 5xx or no answer
    → QUEUED again later (FAILED after ABDM_MAX_ATTEMPTS); ABDM-1016 → FAILED + a NEW row; 1022/1027 → the host pauses and
    the row waits; any other error → FAILED (the operator's list).
+
+Review round 1 (P-19): a throttled claim (1022/1027) never uses up an attempt (``throttles``), but a row throttled for
+longer than ABDM_THROTTLE_CAP_MINUTES ends EXPIRED_THROTTLED (the operator's list); a 1016 gets at most ONE replacement
+row, ABDM_1016_RETRY_DELAY_SECONDS later — a replacement that meets 1016 again is FAILED ``CLOCK_SKEW`` for the operator
+(never a storm); a host that times out ABDM_TIMEOUT_PAUSE_AFTER times in a row pauses with back-off; one pass sends at
+most ABDM_DISPATCH_ROWS_PER_PASS rows and stops at once when asked to.
 """
 
 from __future__ import annotations
@@ -53,6 +59,8 @@ class Claimed:
     facility_id: str | None
     body: dict | None = field(repr=False)
     link_token: str | None = field(default=None, repr=False)
+    throttles: int = 0
+    throttle_expired: bool = False
 
 
 async def claim() -> Claimed | None:
@@ -76,10 +84,14 @@ async def claim() -> Claimed | None:
                 AbdmLinkToken.id == row.link_token_id))).scalar_one()
             token = crypto.decrypt(enc)
         attempts = row.attempts + 1
+        expired = (await db.execute(text(
+            "SELECT CAST(:t AS timestamptz) IS NOT NULL AND CAST(:t AS timestamptz) < now() - make_interval(mins => :m)"),
+            {"t": row.throttled_since, "m": int(get_settings().ABDM_THROTTLE_CAP_MINUTES)})).scalar_one()
         await db.execute(update(AbdmRequest).where(AbdmRequest.id == row.id).values(
             status=AbdmRequestStatus.SENDING, attempts=attempts,
             leased_until=func.now() + text(f"make_interval(secs => {LEASE_SECONDS})")))
-        return Claimed(row.id, row.op, attempts, row.facility_id, read_body(row.body_encrypted), token)
+        return Claimed(row.id, row.op, attempts, row.facility_id, read_body(row.body_encrypted), token,
+                       throttles=row.throttles, throttle_expired=bool(expired))
 
 
 def _fenced(c: Claimed):
@@ -127,49 +139,84 @@ async def record(c: Claimed, ex: Exchange) -> bool:
             return True
         action = ex.error.action if ex.error else AbdmAction.RETRY
         if action in (AbdmAction.BACKOFF, AbdmAction.BLOCKED):
+            # P-19: throttling never uses up an attempt (``throttles``); the overall cap ends the row instead.
             await backoff.record_outcome(db, spec.host, ex.error)
             until = await backoff.paused_until(db, spec.host)
-            values = {**base, "status": AbdmRequestStatus.QUEUED}
+            values = {**base, "status": AbdmRequestStatus.QUEUED, "throttles": AbdmRequest.throttles + 1,
+                      "throttled_since": func.coalesce(AbdmRequest.throttled_since, func.now())}
             if until is not None:
                 values["available_at"] = until
             result = await db.execute(_fenced(c).values(**values))
             return result.rowcount == 1
-        if action in (AbdmAction.RETRY, AbdmAction.FIX_AUTH) and c.attempts < s.ABDM_MAX_ATTEMPTS:
+        if ex.status == 0:
+            await backoff.record_timeout(db, spec.host)        # P-19: a host that keeps hanging is paused
+        if action in (AbdmAction.RETRY, AbdmAction.FIX_AUTH) and c.attempts - c.throttles < s.ABDM_MAX_ATTEMPTS:
             result = await db.execute(_fenced(c).values(**base, status=AbdmRequestStatus.QUEUED, available_at=(
                 func.now() + text(f"make_interval(secs => {retry_delay(c.attempts)})"))))
             return result.rowcount == 1
-        result = await db.execute(_fenced(c).values(**base, status=AbdmRequestStatus.FAILED,
-                                                    last_error=None if ex.error else "NO_ANSWER"))
+        replaced = action == AbdmAction.NEW_REQUEST_ID and await _may_replace(db, c.id)
+        last_error = ("CLOCK_SKEW" if action == AbdmAction.NEW_REQUEST_ID and not replaced
+                      else None if ex.error else "NO_ANSWER")
+        result = await db.execute(_fenced(c).values(**base, status=AbdmRequestStatus.FAILED, last_error=last_error))
         if result.rowcount != 1:
             return False
-        if action == AbdmAction.NEW_REQUEST_ID:
-            await retry_as_new_row(db, c.id)
+        if replaced:
+            await retry_as_new_row(db, c.id, delay_seconds=s.ABDM_1016_RETRY_DELAY_SECONDS)
         if ex.status:
             await backoff.record_outcome(db, spec.host, ex.error)
         logger.warning("abdm request %s (%s) FAILED: %s %s", c.id, c.op.value, ex.status, base["error_code"])
         return True
 
 
-async def retry_as_new_row(db: AsyncSession, request_id: uuid.UUID) -> AbdmRequest:
-    """A NEW ledger row with the same operation, links and body (``retry_of_request_id``): a new REQUEST-ID."""
-    from app.abdm.ledger import queue_call
+async def _may_replace(db: AsyncSession, request_id: uuid.UUID) -> bool:
+    """P-19 (1016): only an ORIGINAL row gets an automatic replacement, and only one (the partial unique index on
+    ``retry_of_request_id`` holds it); a replacement meeting 1016 again is CLOCK_SKEW for the operator."""
     old = await db.get(AbdmRequest, request_id)
-    return await queue_call(db, old.op, read_body(old.body_encrypted) or {}, facility_id=old.facility_id,
-                            order_id=old.order_id, care_context_id=old.care_context_id,
-                            root_report_id=old.root_report_id, consent_artefact_id=old.consent_artefact_id,
-                            transfer_id=old.transfer_id, link_token_id=old.link_token_id,
-                            retry_of_request_id=old.id)
+    if old is None or old.retry_of_request_id is not None:
+        return False
+    return (await db.execute(select(AbdmRequest.id).where(AbdmRequest.retry_of_request_id == request_id)
+                             .limit(1))).first() is None
 
 
-async def run_once(limit: int = 20) -> int:
+async def retry_as_new_row(db: AsyncSession, request_id: uuid.UUID, *, delay_seconds: float = 0) -> AbdmRequest:
+    """A NEW ledger row with the same operation, links and body (``retry_of_request_id``): a new REQUEST-ID. At most one
+    per row (database). Data M-6: a LINK_CARE_CONTEXT replacement carries the original's LINK_REQUESTED chains, so its
+    success records the publications by itself."""
+    from app.abdm.ledger import queue_call
+    from app.abdm.models import AbdmCareContextEvent, CareContextEventKind
+    old = await db.get(AbdmRequest, request_id)
+    new = await queue_call(db, old.op, read_body(old.body_encrypted) or {}, facility_id=old.facility_id,
+                           order_id=old.order_id, care_context_id=old.care_context_id,
+                           root_report_id=old.root_report_id, consent_artefact_id=old.consent_artefact_id,
+                           transfer_id=old.transfer_id, link_token_id=old.link_token_id,
+                           retry_of_request_id=old.id, delay_seconds=delay_seconds)
+    if old.op == Op.LINK_CARE_CONTEXT and old.care_context_id is not None:
+        for root in (await db.execute(select(AbdmCareContextEvent.root_report_id).where(
+                AbdmCareContextEvent.request_id == old.id,
+                AbdmCareContextEvent.kind == CareContextEventKind.LINK_REQUESTED))).scalars():
+            db.add(AbdmCareContextEvent(care_context_id=old.care_context_id, kind=CareContextEventKind.LINK_REQUESTED,
+                                        root_report_id=root, request_id=new.id))
+        await db.flush()
+    return new
+
+
+async def run_once(limit: int | None = None, *, stop=None) -> int:
+    """One pass: at most ``limit`` (ABDM_DISPATCH_ROWS_PER_PASS) rows; returns early when ``stop`` is set."""
     handled = 0
-    while handled < limit:
+    limit = limit if limit is not None else get_settings().ABDM_DISPATCH_ROWS_PER_PASS
+    while handled < limit and not (stop is not None and stop.is_set()):
         c = await claim()
         if c is None:
             break
         handled += 1
         try:
-            if c.attempts > get_settings().ABDM_MAX_ATTEMPTS:
+            if c.throttle_expired:
+                async with SessionLocal() as db, db.begin():
+                    await db.execute(_fenced(c).values(status=AbdmRequestStatus.EXPIRED_THROTTLED, leased_until=None,
+                                                       last_error="THROTTLED_TOO_LONG"))
+                logger.warning("abdm request %s (%s) EXPIRED_THROTTLED", c.id, c.op.value)
+                continue
+            if c.attempts - c.throttles > get_settings().ABDM_MAX_ATTEMPTS:
                 async with SessionLocal() as db, db.begin():
                     await db.execute(_fenced(c).values(status=AbdmRequestStatus.FAILED, leased_until=None,
                                                        last_error="ATTEMPTS_EXHAUSTED"))

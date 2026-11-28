@@ -55,16 +55,27 @@ async def queue_call(db: AsyncSession, op: Op, body: dict, *, facility_id: str |
     return row
 
 
-async def match_callback(db: AsyncSession, response_request_id: uuid.UUID,
+#: Review round 1 (P-16): the states in which a row may still receive its answer — SENDING (ABDM answered before our
+#: "accepted" bookkeeping committed, Ruling A3-3), ACCEPTED, and QUEUED after an attempt (the RETRY WAIT: our read timed
+#: out although ABDM took the request; the answer cancels the retry).
+def answerable(row: AbdmRequest) -> bool:
+    return row.status in (AbdmRequestStatus.SENDING, AbdmRequestStatus.ACCEPTED) or (
+        row.status == AbdmRequestStatus.QUEUED and row.attempts > 0)
+
+
+async def match_callback(db: AsyncSession, kind, response_request_id: uuid.UUID,
                          facility_id: str | None) -> tuple[AbdmRequest | None, AbdmDropReason | None]:
     """(row, None) when the answer belongs to our request still waiting for it, else (row or None, why it is dropped).
-    A row still SENDING matches too: ABDM may answer before our "accepted" bookkeeping commits (ledger Ruling A3-3)."""
+    Review round 1 (P-16): the callback's KIND must be the answer kind of the row's operation (KIND_MISMATCH)."""
+    from app.abdm.operations import SPECS
     row = (await db.execute(select(AbdmRequest).where(AbdmRequest.id == response_request_id))).scalar_one_or_none()
     if row is None:
         return None, AbdmDropReason.UNKNOWN_REQUEST
+    if SPECS[row.op].answer_kind != kind:
+        return row, AbdmDropReason.KIND_MISMATCH
     if row.status == AbdmRequestStatus.ANSWERED:
         return row, AbdmDropReason.ALREADY_ANSWERED
-    if row.status not in (AbdmRequestStatus.ACCEPTED, AbdmRequestStatus.SENDING):
+    if not answerable(row):
         return row, AbdmDropReason.UNKNOWN_REQUEST
     if row.facility_id is not None and facility_id != row.facility_id:
         return row, AbdmDropReason.FACILITY_MISMATCH

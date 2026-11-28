@@ -148,6 +148,27 @@ class Settings(BaseSettings):
     #: Review round 1 (P-18): a lab missing from ABDM's bridge list stops being SERVED only after this many hours of
     #: confirmed absence (one missed check never cuts off a patient's linked records); visible to the operator.
     ABDM_BRIDGE_REMOVAL_GRACE_HOURS: int = 72
+    #: Review round 1 (P-13): a callback token needs ``iat``; exp − iat at most this, iat at most 60 s in the future.
+    ABDM_CALLBACK_TOKEN_MAX_LIFETIME_SECONDS: int = 600
+    #: Review round 1 (security minors / data M-10): failed callback posts allowed per source address a minute (then
+    #: dropped RATE_LIMITED without a token check), and metadata rows kept per (minute, reason) — every drop is counted.
+    ABDM_CALLBACK_FAILED_PER_IP_PER_MINUTE: int = 60
+    ABDM_DROPPED_ROWS_PER_MINUTE: int = 20
+    ABDM_DROP_COUNTS_RETENTION_DAYS: int = 30
+    #: Review round 1 (security minor M-4): processed DISCOVER / LINK_INIT bodies are purged after this many days.
+    ABDM_DISCOVERY_RETENTION_DAYS: int = 7
+    #: Review round 1 (P-19): one dispatcher pass sends at most this many rows; after this many timeouts in a row a host
+    #: pauses ABDM_TIMEOUT_PAUSE_SECONDS, doubling to ABDM_BACKOFF_MAX_SECONDS; ABDM throttling (1022) never uses up a
+    #: row's attempts but ends it EXPIRED_THROTTLED after ABDM_THROTTLE_CAP_MINUTES; a 1016 gets ONE replacement row,
+    #: ABDM_1016_RETRY_DELAY_SECONDS later, then CLOCK_SKEW for the operator.
+    ABDM_DISPATCH_ROWS_PER_PASS: int = 20
+    ABDM_TIMEOUT_PAUSE_AFTER: int = 2
+    ABDM_TIMEOUT_PAUSE_SECONDS: int = 5
+    ABDM_THROTTLE_CAP_MINUTES: int = 120
+    ABDM_1016_RETRY_DELAY_SECONDS: int = 5
+    #: Review round 1 (security minor M-6): the ABDM client NEVER reads HTTP(S)_PROXY from the environment; a proxy is
+    #: used only when set here.
+    ABDM_HTTP_PROXY: str | None = None
     ABDM_LINK_TOKEN_TTL_DAYS: int = 180
     ABDM_CERT_CACHE_SECONDS: int = 3600
     ABHA_VERIFY_OTP_PER_ORDER_PER_DAY: int = 3
@@ -517,6 +538,11 @@ class Settings(BaseSettings):
                      "ABDM_BLOCK_1027_HOURS", "ABDM_POLL_SECONDS", "ABDM_DISCOVERY_BUDGET_SECONDS",
                      "ABDM_REORDER_WAIT_SECONDS", "ABDM_TRANSFER_DEADLINE_MINUTES", "ABDM_TRANSFER_MAX_PAGE_BYTES",
                      "ABDM_LINK_TOKEN_TTL_DAYS", "ABDM_CERT_CACHE_SECONDS", "ABHA_VERIFY_OTP_PER_ORDER_PER_DAY",
+                     "ABDM_CALLBACK_TOKEN_MAX_LIFETIME_SECONDS", "ABDM_CALLBACK_FAILED_PER_IP_PER_MINUTE",
+                     "ABDM_DROPPED_ROWS_PER_MINUTE", "ABDM_DROP_COUNTS_RETENTION_DAYS",
+                     "ABDM_DISCOVERY_RETENTION_DAYS", "ABDM_DISPATCH_ROWS_PER_PASS",
+                     "ABDM_TIMEOUT_PAUSE_AFTER", "ABDM_TIMEOUT_PAUSE_SECONDS", "ABDM_THROTTLE_CAP_MINUTES",
+                     "ABDM_1016_RETRY_DELAY_SECONDS", "ABDM_BRIDGE_REMOVAL_GRACE_HOURS",
                      "ABHA_VERIFY_ATTEMPT_MINUTES", "ABHA_VERIFY_SENDER_OTP_PER_ABHA_PER_DAY",
                      "ABHA_VERIFY_PATIENT_OTP_PER_ABHA_PER_DAY", "ABHA_VERIFY_PATIENT_OTP_PER_PHONE_PER_ABHA_PER_DAY"):
             if getattr(self, name) <= 0:
