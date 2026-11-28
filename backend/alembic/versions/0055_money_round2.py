@@ -426,10 +426,14 @@ def upgrade() -> None:
 
     # ---- L-4: each counter has a kind; numbers from their own kind; a counter moves only with its document
     op.add_column("document_counters", sa.Column("kind", sa.String(12), nullable=True))
+    # the gapless guard refuses every UPDATE that is not next_no + 1 — lifted for this backfill only (found by the live
+    # migration of the dev database: the suite migrates an empty one)
+    op.execute("ALTER TABLE document_counters DISABLE TRIGGER trg_document_counters_gapless")
     op.execute("UPDATE document_counters d SET kind = CASE "
                "WHEN EXISTS (SELECT 1 FROM credit_notes c WHERE c.credit_note_no LIKE d.series || '/%') THEN 'CREDIT_NOTE' "
                "WHEN EXISTS (SELECT 1 FROM statements s WHERE s.invoice_no LIKE d.series || '/%') THEN 'INVOICE' "
                "WHEN d.series = 'NWC' THEN 'CREDIT_NOTE' ELSE 'INVOICE' END")
+    op.execute("ALTER TABLE document_counters ENABLE TRIGGER trg_document_counters_gapless")
     op.alter_column("document_counters", "kind", nullable=False)
     op.create_check_constraint("ck_document_counters_kind", "document_counters", "kind IN ('INVOICE', 'CREDIT_NOTE')")
     op.execute(NUMBER_FROM_COUNTER)

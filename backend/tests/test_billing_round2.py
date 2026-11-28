@@ -574,6 +574,11 @@ async def test_sec_m1_the_migration_backfills_a_decision_record(make_member_key,
         down = run("downgrade", "0054_money_round1")
         assert down.returncode == 0, down.stderr[-800:]
         lab = await approved_lab(make_member_key, owner_conn, verified_at_sql="'2026-09-15T10:00:00+00'")
+        # an existing counter that has moved (the gapless guard must not stop 0055's kind backfill — the live
+        # migration of the dev database found it)
+        await owner_conn.execute(text("INSERT INTO document_counters (series, financial_year, next_no) VALUES "
+                                      "('NWC', '2026-27', 1)"))
+        await owner_conn.execute(text("UPDATE document_counters SET next_no = 2 WHERE series = 'NWC'"))
         up = run("upgrade", "head")
         assert up.returncode == 0, up.stderr[-800:]
         rows = (await owner_conn.execute(text(
@@ -582,6 +587,8 @@ async def test_sec_m1_the_migration_backfills_a_decision_record(make_member_key,
         assert [(r[0], r[1]) for r in rows] == [(datetime(2026, 9, 15, 10, tzinfo=timezone.utc), "APPROVE")]
         start = (await owner_conn.execute(text("SELECT lab_billing_start(:l)"), {"l": lab.member_id})).scalar_one()
         assert start == date(2026, 9, 1)
+        assert (await owner_conn.execute(text("SELECT kind || ':' || next_no FROM document_counters"))).scalar_one() \
+            == "CREDIT_NOTE:2"
     finally:
         up = run("upgrade", "head")
         await dispose_engines()
@@ -850,6 +857,9 @@ async def test_c22_a_reversal_waits_for_the_labs_billing_lock(client, operator_k
 
 async def test_c01_a_complaint_suspension_waits_for_a_payment_and_records_the_stage_after_it(
         client, operator_key, make_member_key, owner_conn, network):
+    """The OUTCOME (the suspension's audit records the billing stage after a payment in progress) — mutation C01 (no
+    billing lock for a non-NON_PAYMENT suspension) is EQUIVALENT: every write that changes a lab's dues inserts a row
+    referencing the lab (KEY SHARE on its member row), and ``suspend`` locks that row FOR UPDATE, so it waits anyway."""
     from app.billing import payments
     from app.billing.models import PaymentMethod
     from app.db import SessionLocal
