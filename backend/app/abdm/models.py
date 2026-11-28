@@ -443,13 +443,17 @@ class AbhaVerificationAttempt(Base):
     hmac_key_fp, enc_key_fp = _fps()
     expires_at: Mapped[datetime] = _ts(False)
     otp_requested_at: Mapped[datetime | None] = _ts()
+    #: Review C-7 (migration 0060): PATIENT (the order's link) or SENDER (+ which member) — budgets are kept apart.
+    initiated_by: Mapped[str] = mapped_column(String(8), nullable=False)
+    sender_member_id: Mapped[uuid.UUID | None] = _fk("members")
     #: Review C-6 (migration 0059): the code was submitted — the attempt is CLAIMED before ABDM is called.
     otp_submitted_at: Mapped[datetime | None] = _ts()
     created_at: Mapped[datetime] = _ts(False, "now()")
     closed_at: Mapped[datetime | None] = _ts()
     close_reason: Mapped[str | None] = mapped_column(String(16), nullable=True)
 
-    __table_args__ = (Index("ix_abha_verification_attempts_order", "order_id", "created_at"),)
+    __table_args__ = (Index("ix_abha_verification_attempts_order", "order_id", "created_at"),
+                      Index("ix_abha_verification_attempts_sender", "sender_member_id", "created_at"))
 
 
 class LabAbdmProfile(Base):

@@ -41,7 +41,7 @@ async def patient_verify_start(body: VerifyStartIn, patient: PatientDep, db: DbS
     _on()
     _result_session(patient)
     await db.commit()
-    return await verification.start(patient.order_id, method=body.method, abha_address=body.abha_address,
+    return await verification.start(patient.order_id, method=body.method,
                                     evidence=verification.evidence_for_patient(patient))
 
 
@@ -70,8 +70,7 @@ async def _sender_order(db, caller, order_id: uuid.UUID) -> uuid.UUID:
 @write_roles("DOCTOR", "CLINIC_STAFF")
 async def sender_verify_start(order_id: uuid.UUID, body: VerifyStartIn, caller: MemberCaller, db: DbSession):
     oid = await _sender_order(db, caller, order_id)
-    return await verification.start(oid, method=body.method, abha_address=body.abha_address,
-                                    evidence=verification.evidence_for_member(caller))
+    return await verification.start(oid, method=body.method, evidence=verification.evidence_for_member(caller))
 
 
 @router.post("/orders/{order_id}/abha/verify/confirm", response_model=VerifyOut)

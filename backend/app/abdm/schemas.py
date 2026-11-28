@@ -15,9 +15,9 @@ class _In(BaseModel):
 
 
 class VerifyStartIn(_In):
-    #: ABHA_NUMBER: the order's ABHA number; ABHA_ADDRESS: the address given here or on the order.
+    #: ABHA_NUMBER / ABHA_ADDRESS: the ABHA number or address the ORDER carries. Review C-7: an identifier is never
+    #: taken from this request (a code would go to whoever owns it) — put it on the order first.
     method: Literal["ABHA_NUMBER", "ABHA_ADDRESS"]
-    abha_address: Annotated[str, StringConstraints(max_length=64)] | None = None
 
 
 class VerifyStartOut(BaseModel):

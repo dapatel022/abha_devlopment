@@ -41,6 +41,8 @@ class VerifyEvidence:
     api_key_id: uuid.UUID | None = None
     declared_actor: str | None = None
     member_session_id: uuid.UUID | None = None
+    #: Review C-7: the SENDER member when a sender asked (None: the patient, through the order's link).
+    sender_member_id: uuid.UUID | None = None
     #: The audit row's actor (who acted), never stored on the verification.
     audit: dict | None = None
 
@@ -84,64 +86,60 @@ async def latest_verification(db, order_id: uuid.UUID) -> AbhaVerification | Non
                              .order_by(AbhaVerification.seq.desc()).limit(1))).scalar_one_or_none()
 
 
-async def start(order_id: uuid.UUID, *, method: Literal["ABHA_NUMBER", "ABHA_ADDRESS"], abha_address: str | None,
+async def start(order_id: uuid.UUID, *, method: Literal["ABHA_NUMBER", "ABHA_ADDRESS"],
                 evidence: VerifyEvidence) -> VerifyStartOut:
-    """Review C-7: a code goes only to an ABHA the ORDER carries. The address route uses the order's address; a
-    request-supplied address is accepted only for an order with an ABHA number to cross-check (and must equal the
-    order's address when it has one). At most ABHA_VERIFY_OTP_PER_ORDER_PER_DAY codes a day per ORDER and per ABHA
-    (number or address digest, across every order and sender). An ABHA that ABDM does not know gets the SAME answer as
-    one it knows (no code is sent; the confirm then answers "not accepted")."""
+    """Review C-7 (revised): a code goes ONLY to the ABHA number or address the ORDER carries (never one from the
+    request). Budgets a day (India date): per order and initiator (the patient's link / the senders); per (sender, ABHA);
+    and, for SENDERS only, ABHA_VERIFY_SENDER_OTP_PER_ABHA_PER_DAY per ABHA across all senders. The patient's own route
+    is never refused because senders used their budgets. An ABHA that ABDM does not know gets the SAME answer as one it
+    knows (no code is sent; the confirm then answers "not accepted")."""
     from app.orders.models import Order
     s = get_settings()
+    sender = evidence.sender_member_id
     route = VerificationMethod.M1_ABHA_NUMBER_OTP if method == "ABHA_NUMBER" else VerificationMethod.M1_ABHA_ADDRESS_OTP
     async with SessionLocal() as db, db.begin():
         order = await db.get(Order, order_id)
-        given = None
-        if abha_address:
-            try:
-                given = normalise_abha_address(abha_address)
-            except ValueError:
-                raise ApiError(422, "ABHA_ADDRESS_INVALID", "An ABHA address looks like name@abdm",
-                               "abha_address") from None
         number = crypto.decrypt(order.abha_encrypted) if order.abha_encrypted else None
-        on_order = crypto.decrypt(order.abha_address_encrypted) if order.abha_address_encrypted else None
+        address = crypto.decrypt(order.abha_address_encrypted) if order.abha_address_encrypted else None
+        if route == VerificationMethod.M1_ABHA_NUMBER_OTP and number is None:
+            raise ApiError(409, "ABHA_NOT_ON_ORDER", "This order carries no ABHA number", "method")
+        if route == VerificationMethod.M1_ABHA_ADDRESS_OTP and address is None:
+            raise ApiError(409, "ABHA_NOT_ON_ORDER", "This order carries no ABHA address", "method")
         if route == VerificationMethod.M1_ABHA_NUMBER_OTP:
-            if number is None:
-                raise ApiError(409, "ABHA_NOT_ON_ORDER", "This order carries no ABHA number", "method")
             address, identifier = None, crypto.lookup_digest(_digits(number), purpose="abha")
+            same_abha = ("a.method = 'M1_ABHA_NUMBER_OTP' AND EXISTS (SELECT 1 FROM orders o WHERE o.id = a.order_id "
+                         "AND o.abha_digest = ANY(:d))")
+            digests = crypto.lookup_digests(_digits(number), purpose="abha")
         else:
-            if on_order is not None and given is not None and given != on_order:
-                raise ApiError(409, "ABHA_MISMATCH", "This order carries a different ABHA address", "abha_address")
-            if on_order is None and (given is None or number is None):
-                raise ApiError(409, "ABHA_NOT_ON_ORDER", "This order carries no ABHA address (an address may be given "
-                               "here only for an order that carries an ABHA number)", "method")
-            address = on_order or given
             identifier = crypto.lookup_digest(address, purpose="abha_address")
+            same_abha = "a.method = 'M1_ABHA_ADDRESS_OTP' AND a.abha_address_digest = ANY(:d)"
+            digests = crypto.lookup_digests(address, purpose="abha_address")
         # Serialised per order AND per ABHA, counted BEFORE anything is sent (DONT-DO #38).
         for key in sorted((f"abha-verify:{order_id}", f"abha-verify:{identifier}")):
             await db.execute(text("SELECT pg_advisory_xact_lock(hashtext(:k))"), {"k": key})
-        today = "(now() AT TIME ZONE 'Asia/Kolkata')::date"
-        created_today = f"(a.created_at AT TIME ZONE 'Asia/Kolkata')::date = {today}"
-        per_order = (await db.execute(text(
-            f"SELECT count(*) FROM abha_verification_attempts a WHERE a.order_id = :o AND {created_today}"),
-            {"o": order_id})).scalar_one()
-        if route == VerificationMethod.M1_ABHA_NUMBER_OTP:
-            per_abha = (await db.execute(text(
-                f"SELECT count(*) FROM abha_verification_attempts a JOIN orders o ON o.id = a.order_id WHERE "
-                f"a.method = 'M1_ABHA_NUMBER_OTP' AND o.abha_digest = ANY(:d) AND {created_today}"),
-                {"d": crypto.lookup_digests(_digits(number), purpose="abha")})).scalar_one()
-        else:
-            per_abha = (await db.execute(text(
-                f"SELECT count(*) FROM abha_verification_attempts a WHERE a.method = 'M1_ABHA_ADDRESS_OTP' AND "
-                f"a.abha_address_digest = ANY(:d) AND {created_today}"),
-                {"d": crypto.lookup_digests(address, purpose="abha_address")})).scalar_one()
-        if max(per_order, per_abha) >= s.ABHA_VERIFY_OTP_PER_ORDER_PER_DAY:
+        today = "(a.created_at AT TIME ZONE 'Asia/Kolkata')::date = (now() AT TIME ZONE 'Asia/Kolkata')::date"
+        by = "a.initiated_by = 'SENDER'" if sender is not None else "a.initiated_by = 'PATIENT'"
+        counts = [(await db.execute(text(f"SELECT count(*) FROM abha_verification_attempts a WHERE a.order_id = :o "
+                                         f"AND {by} AND {today}"), {"o": order_id})).scalar_one()]
+        limits = [s.ABHA_VERIFY_OTP_PER_ORDER_PER_DAY]
+        if sender is not None:
+            counts.append((await db.execute(text(
+                f"SELECT count(*) FROM abha_verification_attempts a WHERE a.sender_member_id = :m AND {same_abha} "
+                f"AND {today}"), {"m": sender, "d": digests})).scalar_one())
+            limits.append(s.ABHA_VERIFY_OTP_PER_ORDER_PER_DAY)
+            counts.append((await db.execute(text(
+                f"SELECT count(*) FROM abha_verification_attempts a WHERE a.initiated_by = 'SENDER' AND {same_abha} "
+                f"AND {today}"), {"d": digests})).scalar_one())
+            limits.append(s.ABHA_VERIFY_SENDER_OTP_PER_ABHA_PER_DAY)
+        if any(n >= limit for n, limit in zip(counts, limits, strict=True)):
             raise ApiError(429, "TOO_MANY_ABHA_CODES", "Too many ABHA codes were requested today; please try again "
                            "tomorrow", None)
         if await backoff.paused_until(db, "abha") is not None:
             raise ApiError(503, "ABDM_PAUSED", "ABDM is not taking requests right now; please try again later", None)
         hf, ef = contacts.current_fingerprints()
         attempt = AbhaVerificationAttempt(order_id=order_id, method=route,
+                                          initiated_by="SENDER" if sender is not None else "PATIENT",
+                                          sender_member_id=sender,
                                           expires_at=func.now() + timedelta(minutes=s.ABHA_VERIFY_ATTEMPT_MINUTES))
         if address is not None:
             p = protect_abha_address(address)
@@ -333,6 +331,6 @@ def evidence_for_patient(patient: Any) -> VerifyEvidence:
 
 def evidence_for_member(caller: Any) -> VerifyEvidence:
     return VerifyEvidence(api_key_id=caller.key_id, declared_actor=caller.actor_user_id,
-                          member_session_id=caller.session_id, audit={
+                          member_session_id=caller.session_id, sender_member_id=caller.member_id, audit={
                               "actor_key_id": caller.key_id, "actor_type": caller.actor_type,
                               "actor_user_id": caller.actor_user_id, "member_id": caller.member_id})

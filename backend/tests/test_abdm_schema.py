@@ -267,8 +267,9 @@ async def test_rotation_covers_new_protected_columns(client, make_member_key, ow
         "enc_key_fp, reference) VALUES (:l, :d, :e, :hf, :ef, 'RHXPATIENTAAA')"),
         {"l": w.near.member_id, "d": a["digest"], "e": a["encrypted"], "hf": a["hf"], "ef": a["ef"]})
     await owner_conn.execute(text(
-        "INSERT INTO abha_verification_attempts (order_id, method, txn_encrypted, hmac_key_fp, enc_key_fp, expires_at) "
-        "VALUES (:o, 'M1_ABHA_NUMBER_OTP', :t, :hf, :ef, now() + interval '10 minutes')"),
+        "INSERT INTO abha_verification_attempts (order_id, method, initiated_by, txn_encrypted, hmac_key_fp, enc_key_fp, "
+        "expires_at) "
+        "VALUES (:o, 'M1_ABHA_NUMBER_OTP', 'PATIENT', :t, :hf, :ef, now() + interval '10 minutes')"),
         {"o": order_id, "t": protected("txn-1", "abha")["encrypted"], "hf": a["hf"], "ef": a["ef"]})
     await owner_conn.execute(text(
         "INSERT INTO abdm_hi_transfers (transaction_id, consent_id, lab_member_id, date_from, date_to, status, "

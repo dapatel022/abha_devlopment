@@ -290,57 +290,74 @@ async def test_two_concurrent_submissions_reach_abdm_once(client, make_member_ke
     assert (await owner_conn.execute(text("SELECT count(*) FROM abha_verifications"))).scalar_one() == 1
 
 
-async def test_a_foreign_address_sends_no_otp(client, make_member_key, owner_conn, fake_gateway):
-    """C-7: the address route uses the address the order carries; a request-supplied one only to cross-check an order
-    that carries an ABHA NUMBER (the profile must then match it)."""
+async def test_a_supplied_address_is_refused_and_sends_no_otp(client, make_member_key, owner_conn, fake_gateway):
+    """C-7 (revised): a code goes ONLY to an identifier the ORDER carries — an address in the request is refused (422)."""
     phone = "+919812307211"
-    await _order(client, make_member_key, owner_conn, phone)                 # carries meena.test@sbx
+    await _order(client, make_member_key, owner_conn, phone)
     patient = await open_order(client, phone)
-    r = await _start(client, patient, "ABHA_ADDRESS", abha_address="stranger.person@sbx")
-    assert r.status_code == 409
+    for method in ("ABHA_ADDRESS", "ABHA_NUMBER"):
+        r = await _start(client, patient, method, abha_address="stranger.person@sbx")
+        assert r.status_code == 422
     phone = "+919812307212"
-    await _order(client, make_member_key, owner_conn, phone, number=None, address=None)
-    patient = await open_order(client, phone)
-    r = await _start(client, patient, "ABHA_ADDRESS", abha_address="stranger.person@sbx")
-    assert r.status_code == 409 and r.json()["detail"]["code"] == "ABHA_NOT_ON_ORDER"
-    assert fake_gateway.received("PHR_SEARCH") == [] and fake_gateway.received("PHR_LOGIN_OTP") == []
-    # With an ABHA number on the order, a supplied address is accepted (the number is cross-checked at confirm).
-    phone = "+919812307213"
     await _order(client, make_member_key, owner_conn, phone, address=None)
     patient = await open_order(client, phone)
-    assert (await _start(client, patient, "ABHA_ADDRESS", abha_address=ABHA_ADDRESS)).status_code == 200
+    r = await _start(client, patient, "ABHA_ADDRESS")
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "ABHA_NOT_ON_ORDER"
+    assert fake_gateway.received("PHR_SEARCH") == [] and fake_gateway.received("PHR_LOGIN_OTP") == []
+    assert fake_gateway.received("ABHA_LOGIN_OTP") == []
 
 
-async def test_the_daily_cap_holds_per_address_across_orders(client, make_member_key, owner_conn, fake_gateway):
-    """C-7: at most ABHA_VERIFY_OTP_PER_ORDER_PER_DAY codes a day to one ABHA, whichever orders and senders ask."""
+async def _sender_with_order(client, make_member_key, owner_conn, w, name, phone):
     from tests.orders_helpers import body, place
+    from tests.test_lab_list import approved_clinic
+    from tests.test_shortlist import add_doctor
+    clinic = await approved_clinic(make_member_key, owner_conn, name=name)
+    doctor = await add_doctor(owner_conn, clinic.member_id, registration=f"KA/{name[:6]}/1")
+    o = await place(client, key_headers(clinic), body(doctor, "PATIENT_CHOSE_IN_CLINIC", w.near, phone=phone,
+                                                      abha_number=ABHA_NUMBER))
+    return clinic, o["id"]
+
+
+async def _sender_start(client, clinic, order_id):
+    return (await client.post(f"/api/v1/orders/{order_id}/abha/verify/start", json={"method": "ABHA_NUMBER"},
+                              headers=key_headers(clinic))).status_code
+
+
+async def test_one_senders_budget_never_blocks_another_sender_or_the_patient(client, make_member_key, owner_conn,
+                                                                            fake_gateway):
+    """C-7 (revised): budgets per order, per (sender, ABHA) and — for senders — a global per-ABHA backstop; the
+    patient's own route has its own per-order cap and is never refused because senders used theirs."""
     phone = "+919812307221"
-    w, order_id = await _order(client, make_member_key, owner_conn, phone, number=None)
-    starts = []
-    for n in range(4):
-        p = f"+91981230723{n}"
-        o = await place(client, key_headers(w.clinic), body(w.doctor_id, "PATIENT_CHOSE_IN_CLINIC", w.near, phone=p,
-                                                            abha_address=ABHA_ADDRESS))
-        for step in ("accept", "sample-collected"):
-            await client.post(f"/api/v1/lab/orders/{o['id']}/{step}", headers=H(w.near))
-        await add_report(client, H(w.near), o["id"], ["CBC", "HBA1C", "LIPID"])
-        starts.append(await _start(client, await open_order(client, p), "ABHA_ADDRESS"))
-    assert [s.status_code for s in starts] == [200, 200, 200, 429]
-    assert starts[3].json()["detail"]["code"] == "TOO_MANY_ABHA_CODES"
-    assert len(fake_gateway.received("PHR_LOGIN_OTP")) == 3
-    # The same cap for an ABHA NUMBER typed on several orders.
-    fake_gateway.state.requests.clear()
-    numbers = []
-    for n in range(4):
-        p = f"+91981230724{n}"
-        o = await place(client, key_headers(w.clinic), body(w.doctor_id, "PATIENT_CHOSE_IN_CLINIC", w.near, phone=p,
-                                                            abha_number=ABHA_NUMBER))
-        for step in ("accept", "sample-collected"):
-            await client.post(f"/api/v1/lab/orders/{o['id']}/{step}", headers=H(w.near))
-        await add_report(client, H(w.near), o["id"], ["CBC", "HBA1C", "LIPID"])
-        numbers.append((await _start(client, await open_order(client, p))).status_code)
-    assert numbers == [200, 200, 200, 429] and len(fake_gateway.received("ABHA_LOGIN_OTP")) == 3
-    del order_id
+    w, order_id = await _order(client, make_member_key, owner_conn, phone)
+    a_starts = [await _sender_start(client, w.clinic, order_id) for _ in range(4)]
+    assert a_starts == [200, 200, 200, 429]                     # sender A, this order
+    from tests.orders_helpers import body, place
+    second = await place(client, key_headers(w.clinic), body(w.doctor_id, "PATIENT_CHOSE_IN_CLINIC", w.near,
+                                                             phone="+919812307222", abha_number=ABHA_NUMBER))
+    assert await _sender_start(client, w.clinic, second["id"]) == 429  # sender A, the same ABHA on another order
+    clinic_b, order_b = await _sender_with_order(client, make_member_key, owner_conn, w, "Clinic B C7 – TEST ONLY",
+                                                 "+919812307223")
+    assert await _sender_start(client, clinic_b, order_b) == 200       # sender B is untouched
+    patient = await open_order(client, phone)
+    assert (await _start(client, patient)).status_code == 200         # and so is the patient
+    assert len(fake_gateway.received("ABHA_LOGIN_OTP")) == 5
+
+
+async def test_the_sender_backstop_holds_across_many_senders(client, make_member_key, owner_conn, fake_gateway,
+                                                            monkeypatch):
+    from app.config import get_settings
+    monkeypatch.setattr(get_settings(), "ABHA_VERIFY_SENDER_OTP_PER_ABHA_PER_DAY", 4)
+    phone = "+919812307231"
+    w, order_id = await _order(client, make_member_key, owner_conn, phone)
+    statuses = [await _sender_start(client, w.clinic, order_id) for _ in range(2)]
+    for n in range(3):
+        clinic, oid = await _sender_with_order(client, make_member_key, owner_conn, w, f"Clinic {n} BS – TEST ONLY",
+                                               f"+91981230724{n}")
+        statuses += [await _sender_start(client, clinic, oid) for _ in range(1 if n else 2)]
+    assert statuses == [200, 200, 200, 200, 429, 429]
+    assert len(fake_gateway.received("ABHA_LOGIN_OTP")) == 4
+    patient = await open_order(client, phone)
+    assert (await _start(client, patient)).status_code == 200          # the patient's own route is never refused
 
 
 async def test_found_and_not_found_answers_look_alike(client, make_member_key, owner_conn, fake_gateway):
