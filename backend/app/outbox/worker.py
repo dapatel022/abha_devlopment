@@ -217,9 +217,11 @@ def main() -> None:
         # Plan 04A: three loops in one process — the outbox (messages, OTPs, lab.unavailable), the webhook dispatcher
         # (its own per-destination claims: one slow member never blocks the outbox or another member) and the order
         # timers.
+        # Plan 07 (P7-8): a fourth loop, the billing sweep and dues reminders — its faults never touch the others.
+        from app.billing import worker as billing_worker
         from app.orders import timers
         from app.webhooks import dispatcher
-        await asyncio.gather(_run_forever(stop), dispatcher.run(stop), timers.run(stop))
+        await asyncio.gather(_run_forever(stop), dispatcher.run(stop), timers.run(stop), billing_worker.run(stop))
         await dispose_engines()
         logger.info("outbox worker stopped")
 

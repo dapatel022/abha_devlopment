@@ -1,6 +1,9 @@
 """Operator commands for billing (plan 07), registered by ``app/cli.py`` (ledger ruling R7-4).
 
     python -m app.cli load-price-list --file F --actor A [--dry-run]   a price-list version from a JSON file
+    python -m app.cli billing-sweep                     turn order history into usage-ledger rows now (counts)
+    python -m app.cli billing-status                    price list in force, ledger rows this India month, labs whose
+                                                        ledger does not reconcile (ids only)
 
 Ids, months, codes and paise only — never a name, GSTIN, payment reference or ABHA digest.
 """
@@ -31,9 +34,45 @@ def add_parsers(sub) -> None:
     load.add_argument("--file", required=True)
     load.add_argument("--actor", required=True, help="opaque id of the person loading it, e.g. ops:asha")
     load.add_argument("--dry-run", action="store_true", help="check and print, change nothing")
+    sub.add_parser("billing-sweep", help="write usage-ledger rows from order history now (counts only)")
+    sub.add_parser("billing-status", help="price list in force, ledger rows this India month, unreconciled labs (ids)")
 
 
-COMMANDS = frozenset({"load-price-list"})
+COMMANDS = frozenset({"load-price-list", "billing-sweep", "billing-status"})
+
+
+async def _sweep() -> dict[str, int]:
+    from app.billing import usage
+    totals = dict.fromkeys(usage.SWEEP_KEYS, 0)
+    while True:
+        async with SessionLocal() as session, session.begin():
+            counts = await usage.sweep_usage(session)
+        for key, n in counts.items():
+            totals[key] += n
+        if usage.inserted(counts) == 0:
+            return totals
+
+
+async def _status() -> tuple[int | None, str, dict[str, int], list]:
+    from sqlalchemy import func, select
+
+    from app.billing import plans, prices, usage
+    from app.billing.models import LabBillingAccount, UsageEvent, UsageType
+    from app.billing.money import format_month
+    async with SessionLocal() as session:
+        month = await plans.current_month(session)
+        in_force = await prices.price_list_for(session, month)
+        counts = dict.fromkeys((t.value for t in UsageType), 0)
+        for usage_type, n in await session.execute(select(UsageEvent.usage_type, func.count()).where(
+                UsageEvent.billing_month == month).group_by(UsageEvent.usage_type)):
+            counts[UsageType(usage_type).value] = n
+        unreconciled = []
+        for lab_id in (await session.execute(select(LabBillingAccount.lab_member_id)
+                                             .order_by(LabBillingAccount.lab_member_id))).scalars():
+            check = await usage.reconcile(session, lab_id)
+            if not check.ok:
+                unreconciled.append((lab_id, len(check.missing), len(check.extra)))
+        return (in_force.version if in_force else None), format_month(month), counts, unreconciled
 
 
 async def _load_price_list(path: str, actor: str, dry_run: bool) -> tuple[int, bool]:
@@ -64,6 +103,21 @@ def handle(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
                 return 2
             suffix = " — dry run, nothing changed" if args.dry_run else ""
             print(f"version {version} ({'created' if created else 'unchanged'}){suffix}")
+            return 0
+        if args.command == "billing-sweep":
+            totals = asyncio.run(_run(_sweep()))
+            for key, n in totals.items():
+                print(f"{key}\t{n}")
+            return 0
+        if args.command == "billing-status":
+            version, month, counts, unreconciled = asyncio.run(_run(_status()))
+            print(f"price_list_in_force\t{version if version is not None else 'none'}")
+            print(f"month\t{month}")
+            for key, n in counts.items():
+                print(f"{key}\t{n}")
+            print(f"unreconciled_labs\t{len(unreconciled)}")
+            for lab_id, missing, extra in unreconciled:
+                print(f"{lab_id}\tmissing {missing}\textra {extra}")
             return 0
     except ApiError as exc:
         print(f"error: {exc.code}", file=sys.stderr)

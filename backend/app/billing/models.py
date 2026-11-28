@@ -123,8 +123,9 @@ def _enum(cls: type[enum.Enum], name: str, *, nullable: bool = False):
 
 
 def _id() -> Mapped[uuid.UUID]:
-    return mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4,
-                         server_default=text("gen_random_uuid()"))
+    # No Python-side default: an INSERT … SELECT would stamp ONE uuid on every row (and ON CONFLICT DO NOTHING would
+    # silently keep only the first). The database makes each id.
+    return mapped_column(UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()"))
 
 
 def _lab_fk(*, primary_key: bool = False) -> Mapped[uuid.UUID]:

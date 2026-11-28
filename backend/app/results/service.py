@@ -1240,25 +1240,35 @@ async def count_download(db: AsyncSession, link_id: uuid.UUID) -> None:
 
 # =========================================================================== usage (plan 07)
 
+#: Ruling E-9: an order that ENDS in one of these states is never billable (and a billed one is credited back, P7-10).
+NOT_BILLABLE_ENDS = frozenset({OrderStatus.CANCELLED, OrderStatus.EXPIRED, OrderStatus.CLOSED_NOT_PERFORMED})
+
+
+def first_completions():
+    """THE ONE DEFINITION of "first completion" (plan 07, P7-9; rulings R4B-13, D-3, E-9): per order, the FIRST
+    STATUS_CHANGED → COMPLETED event by (created_at, seq), whichever lab made it — even if a withdrawal later reopens the
+    order and another lab completes it. Columns ``order_id``, ``lab_member_id``, ``completed_at``. Billing's ledger
+    sweep and ``completed_orders`` both read it."""
+    ranked = (select(OrderEvent.order_id, OrderEvent.lab_member_id, OrderEvent.created_at.label("completed_at"),
+                     func.row_number().over(partition_by=OrderEvent.order_id,
+                                            order_by=(OrderEvent.created_at, OrderEvent.seq)).label("n"))
+              .where(OrderEvent.kind == EventKind.STATUS_CHANGED, OrderEvent.to_status == OrderStatus.COMPLETED)
+              .subquery())
+    return (select(ranked.c.order_id, ranked.c.lab_member_id, ranked.c.completed_at)
+            .where(ranked.c.n == 1).subquery("first_completions"))
+
 
 async def completed_orders(db: AsyncSession, lab_id: uuid.UUID, since: datetime | None = None,
                            until: datetime | None = None) -> list:
     """ORDER_COMPLETED usage for one lab (design §9.3; rulings R4B-13, D-3, D-5, D-8, E-9): an order is billable ONCE,
     to the lab whose reports completed it FIRST — even if a withdrawal later reopens it and another lab completes it —
     and never when it ends CANCELLED, EXPIRED or CLOSED_NOT_PERFORMED (including complete → withdraw → closed).
-    Corrections never count. A first completion always has at least one reported test (D-8). Plan 07 bills from
-    this (carry-forward)."""
-    # Round 3 (ruling E-9, data I-1): the order's FIRST completion, whichever lab made it — billed to that lab only — and
-    # never an order that ended cancelled, expired or closed (not performed).
-    firsts = (select(OrderEvent.order_id, OrderEvent.lab_member_id, OrderEvent.created_at,
-                     func.row_number().over(partition_by=OrderEvent.order_id,
-                                            order_by=(OrderEvent.created_at, OrderEvent.seq)).label("n"))
-              .where(OrderEvent.kind == EventKind.STATUS_CHANGED, OrderEvent.to_status == OrderStatus.COMPLETED)
-              .subquery())
-    first = (select(firsts.c.order_id, firsts.c.created_at).join(Order, Order.id == firsts.c.order_id)
-             .where(firsts.c.n == 1, firsts.c.lab_member_id == lab_id,
-                    Order.status.not_in([OrderStatus.CANCELLED, OrderStatus.EXPIRED,
-                                         OrderStatus.CLOSED_NOT_PERFORMED])).subquery())
+    Corrections never count. A first completion always has at least one reported test (D-8). Plan 07 reconciles its
+    ledger against this at every statement (``app.billing.usage.reconcile``)."""
+    firsts = first_completions()
+    first = (select(firsts.c.order_id, firsts.c.completed_at.label("created_at"))
+             .join(Order, Order.id == firsts.c.order_id)
+             .where(firsts.c.lab_member_id == lab_id, Order.status.not_in(NOT_BILLABLE_ENDS)).subquery())
     query = select(first.c.order_id, first.c.created_at).order_by(first.c.created_at)
     if since is not None:
         query = query.where(first.c.created_at >= since)
@@ -1267,6 +1277,16 @@ async def completed_orders(db: AsyncSession, lab_id: uuid.UUID, since: datetime 
     return list((await db.execute(query)).all())
 
 
-__all__ = ["EventReason", "add_report", "completed_orders", "correct_report", "count_download", "find_download",
-           "issue_download_link",
-           "results_out", "upload_file"]
+__all__ = [
+    "NOT_BILLABLE_ENDS",
+    "EventReason",
+    "add_report",
+    "completed_orders",
+    "correct_report",
+    "count_download",
+    "find_download",
+    "first_completions",
+    "issue_download_link",
+    "results_out",
+    "upload_file",
+]
