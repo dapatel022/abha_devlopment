@@ -195,8 +195,9 @@ async def replay(db: AsyncSession, caller, *, delivery_id: uuid.UUID | None = No
         if row.status != DeliveryStatus.FAILED:
             raise ApiError(409, "NOT_FAILED", "Only a FAILED delivery can be replayed", "delivery_id")
         if row.replay_count >= most:
-            raise ApiError(409, "REPLAY_LIMIT", "This delivery was replayed as often as allowed; ask the network",
-                           "delivery_id")
+            # Review round 1 (spec M-6): no operator replay exists, so the message says what the member CAN do.
+            raise ApiError(409, "REPLAY_LIMIT", "This delivery was replayed as often as allowed; read the order's "
+                           "current state through the API (GET /api/v1/orders/{id})", "delivery_id")
         ids = [row.id]
     else:
         ids = list((await db.execute(select(WebhookDelivery.id).where(

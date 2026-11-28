@@ -10,15 +10,20 @@
   lab, at the order's ``status_changed_at``). Corrections, withdrawals and lab moves never write a row of their own.
 ★ ``API_ORDER_RECEIVED`` = one row per send of an order created through the API door (P7-4); never read from
   ``webhook_deliveries`` (its retention must not delete billing evidence).
-★ ``REPORT_PUBLISHED_TO_ABHA`` has exactly one writer, ``record_abha_publication`` (plan 06 calls it inside its publish
-  transaction, once per report chain — the ROOT report id — so corrections never count again).
+★ ``REPORT_PUBLISHED_TO_ABHA`` (review round 1, K-6/K-9): derived by the sweep from plan 06's OWN fact,
+  ``abha_publications`` (one row per report chain, the ROOT report), which the ABHA module writes with no billing
+  import and no billing lock — a billing fault or lock can never delay a consented ABHA push, and the publish path can
+  never deadlock with the sweep.
+★ ACCOUNTS (review round 1, K-8): only for a lab that is APPROVED now, starting in ``lab_billing_start(lab)`` — the India
+  month of its FIRST approval decision (audit record), else of ``verified_at`` (labs approved by owner SQL), else now.
+  Never ``verified_at`` alone: a REJECT sets it too.
 """
 
 from __future__ import annotations
 
 import uuid
 from dataclasses import dataclass, field
-from datetime import date, datetime
+from datetime import date
 
 from sqlalchemy import and_, exists, func, literal, select
 from sqlalchemy.dialects.postgresql import insert
@@ -31,9 +36,11 @@ from app.config import get_settings
 from app.members.models import Member, MemberKind, VerificationStatus
 from app.orders.models import Order, OrderSend
 from app.orders.states import Door
+from app.results.models import AbhaPublication
 from app.results.service import NOT_BILLABLE_ENDS, completed_orders, first_completions
 
-SWEEP_KEYS = ("ORDER_COMPLETED", "ORDER_COMPLETED_REVERSED", "API_ORDER_RECEIVED", "accounts")
+SWEEP_KEYS = ("ORDER_COMPLETED", "ORDER_COMPLETED_REVERSED", "API_ORDER_RECEIVED", "REPORT_PUBLISHED_TO_ABHA",
+              "accounts")
 
 
 def _usage_insert(columns: list[str], query):
@@ -48,10 +55,9 @@ async def sweep_usage(db: AsyncSession, *, lab_id: uuid.UUID | None = None, batc
     await take_billing_lock(db)
     counts = dict.fromkeys(SWEEP_KEYS, 0)
 
-    # 1. an account for every APPROVED lab (billing starts in its approval month, P7-27 / R7-2)
-    labs = select(Member.id, func.india_month(func.coalesce(Member.verified_at, func.now()))).where(
-        Member.kind == MemberKind.LAB,
-        (Member.verification_status == VerificationStatus.APPROVED) | Member.verified_at.is_not(None))
+    # 1. an account for every lab APPROVED now, from its first approval month (P7-27; review round 1, K-8)
+    labs = select(Member.id, func.lab_billing_start(Member.id)).where(
+        Member.kind == MemberKind.LAB, Member.verification_status == VerificationStatus.APPROVED)
     if lab_id is not None:
         labs = labs.where(Member.id == lab_id)
     result = await db.execute(insert(LabBillingAccount).from_select(["lab_member_id", "billing_start_month"], labs)
@@ -103,7 +109,28 @@ async def sweep_usage(db: AsyncSession, *, lab_id: uuid.UUID | None = None, batc
     result = await db.execute(_usage_insert(["lab_member_id", "usage_type", "order_id", "send_id", "occurred_at"],
                                             received))
     counts["API_ORDER_RECEIVED"] = result.rowcount or 0
+
+    # 5. REPORT_PUBLISHED_TO_ABHA: every publication plan 06 recorded (K-6), once per report chain
+    listed = aliased(UsageEvent)
+    published = (select(AbhaPublication.lab_member_id,
+                        literal(UsageType.REPORT_PUBLISHED_TO_ABHA.value).cast(UsageEvent.usage_type.type),
+                        AbhaPublication.order_id, AbhaPublication.root_report_id, AbhaPublication.published_at)
+                 .where(~exists().where(listed.report_id == AbhaPublication.root_report_id,
+                                        listed.usage_type == UsageType.REPORT_PUBLISHED_TO_ABHA))
+                 .order_by(AbhaPublication.seq).limit(limit))
+    if lab_id is not None:
+        published = published.where(AbhaPublication.lab_member_id == lab_id)
+    result = await db.execute(_usage_insert(["lab_member_id", "usage_type", "order_id", "report_id", "occurred_at"],
+                                            published))
+    counts["REPORT_PUBLISHED_TO_ABHA"] = result.rowcount or 0
     return counts
+
+
+async def sweep_lab_fully(db: AsyncSession, lab_id: uuid.UUID) -> None:
+    """Sweep one lab until a batch writes nothing (statement issue: a lab with more unswept rows than one batch — the
+    worker down for days — must not fail its reconciliation; data M-4)."""
+    while inserted(await sweep_usage(db, lab_id=lab_id)):
+        pass
 
 
 def inserted(counts: dict[str, int]) -> int:
@@ -115,10 +142,18 @@ class Reconciliation:
     lab_id: uuid.UUID
     missing: list[uuid.UUID] = field(default_factory=list)   # completed (E-9) but not in the ledger's net set
     extra: list[uuid.UUID] = field(default_factory=list)     # in the ledger's net set but not completed (E-9)
+    #: Review round 1 (K-8): completions ledgered in a month BEFORE the lab's billing start month and on no statement —
+    #: never billed (usage before approval is free), but never "OK" either: ``billing-status`` lists them.
+    unbilled: list[uuid.UUID] = field(default_factory=list)
+
+    @property
+    def issuable(self) -> bool:
+        """The ledger matches the order history: statements may be issued (unbilled pre-start rows do not block)."""
+        return not self.missing and not self.extra
 
     @property
     def ok(self) -> bool:
-        return not self.missing and not self.extra
+        return self.issuable and not self.unbilled
 
 
 async def ledger_net_completions(db: AsyncSession, lab_id: uuid.UUID) -> set[uuid.UUID]:
@@ -134,17 +169,19 @@ async def reconcile(db: AsyncSession, lab_id: uuid.UUID) -> Reconciliation:
     """The ledger against ``results.service.completed_orders`` (carry-forward: re-run at invoice time)."""
     expected = {row.order_id for row in await completed_orders(db, lab_id)}
     ledger = await ledger_net_completions(db, lab_id)
-    return Reconciliation(lab_id, sorted(expected - ledger), sorted(ledger - expected))
+    return Reconciliation(lab_id, sorted(expected - ledger), sorted(ledger - expected),
+                          await unbilled_before_start(db, lab_id))
 
 
-async def record_abha_publication(db: AsyncSession, *, lab_id: uuid.UUID, order_id: uuid.UUID,
-                                  root_report_id: uuid.UUID, published_at: datetime) -> bool:
-    """The ONLY writer of REPORT_PUBLISHED_TO_ABHA (for plan 06). Once per report chain (the ROOT report id).
-    Returns True when it wrote the row."""
-    result = await db.execute(insert(UsageEvent).values(
-        lab_member_id=lab_id, usage_type=UsageType.REPORT_PUBLISHED_TO_ABHA, order_id=order_id,
-        report_id=root_report_id, occurred_at=published_at).on_conflict_do_nothing().returning(UsageEvent.id))
-    return result.scalar_one_or_none() is not None
+async def unbilled_before_start(db: AsyncSession, lab_id: uuid.UUID) -> list[uuid.UUID]:
+    """K-8: the orders of the lab's ORDER_COMPLETED rows in a month before its billing start month, on no statement."""
+    from app.billing.models import StatementUsage
+    rows = await db.execute(select(UsageEvent.order_id).join(
+        LabBillingAccount, LabBillingAccount.lab_member_id == UsageEvent.lab_member_id).where(
+        UsageEvent.lab_member_id == lab_id, UsageEvent.usage_type == UsageType.ORDER_COMPLETED,
+        UsageEvent.billing_month < LabBillingAccount.billing_start_month,
+        ~exists().where(StatementUsage.usage_event_id == UsageEvent.id)))
+    return sorted(rows.scalars())
 
 
 async def usage_rows_of_month(db: AsyncSession, lab_id: uuid.UUID, month: date) -> list[UsageEvent]:

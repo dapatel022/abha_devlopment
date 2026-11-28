@@ -9,6 +9,11 @@
   the lab's own view and the reminders — never by the order, result, list or messaging paths.
 ★ Reminders: at most one of each kind per invoice (unique row), to the lab's contact; no contact → NO_CONTACT,
   recorded and never counted as sent (DONT-DO #48).
+★ Review round 1 (K-10, data I-5): OVERDUE and PAST_GRACE are about the LAB, not each invoice — one of each, attached
+  to the lab's OLDEST unpaid invoice and naming everything still unpaid; a new one only when that oldest invoice
+  changes (it was paid and a newer one is overdue). STATEMENT_ISSUED stays one per invoice.
+★ Review round 1 (spec M-2): the overdue / past-grace wording follows BILLING_NON_PAYMENT_SUSPENSION_ALLOWED — "listing
+  not affected" is promised only while suspension for non-payment is switched off.
 """
 
 from __future__ import annotations
@@ -128,17 +133,19 @@ async def _remind(db: AsyncSession, invoice: Statement, kind: ReminderKind, unpa
     from app.security import crypto
     lab = await db.get(Member, invoice.lab_member_id)
     month = month_label(invoice.billing_month)
+    possible = get_settings().BILLING_NON_PAYMENT_SUSPENSION_ALLOWED
     if kind == ReminderKind.STATEMENT_ISSUED:
         template = MessageTemplate.BILLING_STATEMENT_ISSUED
         text = templates.billing_statement_issued(_network_name(), month, format_inr(invoice.total_paise),
                                                   day_label(invoice.due_on))
     elif kind == ReminderKind.OVERDUE:
         template = MessageTemplate.BILLING_OVERDUE
-        text = templates.billing_overdue(_network_name(), format_inr(unpaid), month, day_label(invoice.due_on))
+        text = templates.billing_overdue(_network_name(), format_inr(unpaid), month, day_label(invoice.due_on),
+                                         suspension_possible=possible)
     else:
         template = MessageTemplate.BILLING_PAST_GRACE
         text = templates.billing_past_grace(_network_name(), format_inr(unpaid), month,
-                                            get_settings().BILLING_GRACE_DAYS)
+                                            get_settings().BILLING_GRACE_DAYS, suspension_possible=possible)
     channel, destination = None, None
     if lab.contact_channel is not None and lab.contact_channel.is_phone and lab.contact_phone_encrypted:
         channel, destination = Channel.SMS, crypto.decrypt(lab.contact_phone_encrypted)
@@ -155,8 +162,9 @@ async def _remind(db: AsyncSession, invoice: Statement, kind: ReminderKind, unpa
 
 
 async def send_due_reminders(db: AsyncSession, *, today: date | None = None) -> dict[str, int]:
-    """One reminder of each kind per invoice: STATEMENT_ISSUED once; OVERDUE once when it is the lab's oldest unpaid
-    invoice and today > due date; PAST_GRACE once when it is still unpaid and today > due date + grace."""
+    """STATEMENT_ISSUED once per invoice; per LAB, OVERDUE once (today > the oldest unpaid invoice's due date) and
+    PAST_GRACE once (today > that due date + grace), both attached to that oldest unpaid invoice and naming the lab's
+    whole unpaid amount."""
     await take_billing_lock(db)                     # one reminder pass at a time: check-then-insert is safe
     today = today or await _clock_today(db)
     grace = timedelta(days=get_settings().BILLING_GRACE_DAYS)
@@ -167,16 +175,15 @@ async def send_due_reminders(db: AsyncSession, *, today: date | None = None) -> 
                              .distinct().order_by(Statement.lab_member_id))).scalars().all()
     for lab_id in labs:
         invoices = await unpaid_by_invoice(db, lab_id)
-        oldest = next((i.id for i, unpaid in invoices if unpaid > 0), None)
         for invoice, unpaid in invoices:
-            due = []
             if (invoice.id, ReminderKind.STATEMENT_ISSUED) not in sent:
-                due.append(ReminderKind.STATEMENT_ISSUED)
-            if unpaid > 0 and invoice.id == oldest and today > invoice.due_on \
-                    and (invoice.id, ReminderKind.OVERDUE) not in sent:
-                due.append(ReminderKind.OVERDUE)
-            if unpaid > 0 and today > invoice.due_on + grace and (invoice.id, ReminderKind.PAST_GRACE) not in sent:
-                due.append(ReminderKind.PAST_GRACE)
-            for kind in due:
-                counts[await _remind(db, invoice, kind, unpaid)] += 1
+                counts[await _remind(db, invoice, ReminderKind.STATEMENT_ISSUED, unpaid)] += 1
+        oldest = next((i for i, unpaid in invoices if unpaid > 0), None)
+        if oldest is None:
+            continue
+        owed = sum(unpaid for _i, unpaid in invoices)
+        if today > oldest.due_on and (oldest.id, ReminderKind.OVERDUE) not in sent:
+            counts[await _remind(db, oldest, ReminderKind.OVERDUE, owed)] += 1
+        if today > oldest.due_on + grace and (oldest.id, ReminderKind.PAST_GRACE) not in sent:
+            counts[await _remind(db, oldest, ReminderKind.PAST_GRACE, owed)] += 1
     return counts

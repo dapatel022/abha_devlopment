@@ -106,3 +106,11 @@ async def price_list_for(db: AsyncSession, month: date) -> PriceList | None:
 
 async def all_price_lists(db: AsyncSession) -> list[PriceList]:
     return list((await db.execute(select(PriceList).order_by(PriceList.version.desc()))).scalars())
+
+
+async def price_list_for_billing(db: AsyncSession, month: date) -> PriceList | None:
+    """The version a statement for ``month`` is priced at: the one in force, else — for a month before the earliest
+    version (a lab approved before price list v1 began) — the EARLIEST version (review round 1, data M-6: billing is
+    never stuck on PRICE_LIST_MISSING for good). v1 is ₹0 everywhere, so such a month costs nothing."""
+    return await price_list_for(db, month) or (await db.execute(
+        select(PriceList).order_by(PriceList.effective_from, PriceList.version).limit(1))).scalar_one_or_none()

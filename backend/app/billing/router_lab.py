@@ -3,9 +3,11 @@
 ★ WHO: the lab's own API keys and LAB_ADMIN sessions. LAB_STAFF sessions get 403 ROLE_NOT_ALLOWED; members that are not
   labs get 403 LAB_ONLY; a PENDING lab gets 403 MEMBER_NOT_APPROVED; a SUSPENDED lab still reads (R-01).
 ★ SCOPE from the credential only: every query names ``caller.member_id``; another lab's statement is 404.
-★ The GSTIN is the LAB_ADMIN's to set (format + GSTN checksum, and its state must be the lab's address state); it
-  applies to statements issued afterwards — issued statements keep their snapshot. The audit row says only whether a
-  GSTIN is set.
+★ The GSTIN is the LAB_ADMIN's to set — signed in: a lab API key reads but may not change it (review round 1, security
+  M-4, owner Q-4: a LIMS key on a shared server must not remove it); the operator may set it too
+  (``PUT /api/v1/admin/billing/labs/{id}/profile``). Format + GSTN checksum, and its state must be the lab's address
+  state (re-checked when a statement is issued). It applies to statements issued afterwards — issued statements keep
+  their snapshot. The audit row says only whether a GSTIN is set, and which door made the change (its actor type).
 """
 
 from __future__ import annotations
@@ -35,7 +37,6 @@ from app.billing.schemas import (
 )
 from app.db import DbSession
 from app.errors import ApiError
-from app.members.models import Member
 
 router = APIRouter(prefix="/api/v1/lab/billing", tags=["lab billing"])
 
@@ -92,7 +93,16 @@ async def own_payments(caller: LabAdmin, db: DbSession):
 
 @router.put("/profile", response_model=BillingProfileOut)
 async def set_profile(body: BillingProfileIn, caller: LabAdmin, db: DbSession):
-    member = await db.get(Member, caller.member_id)
+    if caller.user_id is None:
+        raise ApiError(403, "LAB_ADMIN_SESSION_REQUIRED",
+                       "Only the lab's admin, signed in, changes its GSTIN; the lab's API key may read it", None)
+    return await set_gstin(db, caller, caller.member_id, body.gstin)
+
+
+async def set_gstin(db, caller, lab_id: uuid.UUID, gstin: str | None) -> BillingProfileOut:
+    """The one write path of a lab's GSTIN (the lab's admin, or the operator)."""
+    member = await plans.lab_member(db, lab_id)          # 404 LAB_NOT_FOUND for anything but a lab
+    body = BillingProfileIn(gstin=gstin)
     if body.gstin is not None:
         if not gstin_valid(body.gstin):
             raise ApiError(422, "GSTIN_INVALID", "Not a valid GSTIN (shape, state code or check character)", "gstin")
@@ -101,13 +111,12 @@ async def set_profile(body: BillingProfileIn, caller: LabAdmin, db: DbSession):
         if gstin_state(body.gstin).value != member.state:
             raise ApiError(422, "GSTIN_STATE_MISMATCH", "The GSTIN must be registered in the lab's address state",
                            "gstin")
-    await plans.ensure_account(db, caller.member_id)
-    account = (await db.execute(select(LabBillingAccount).where(LabBillingAccount.lab_member_id == caller.member_id)
+    await plans.ensure_account(db, lab_id)
+    account = (await db.execute(select(LabBillingAccount).where(LabBillingAccount.lab_member_id == lab_id)
                                 .with_for_update().execution_options(populate_existing=True))).scalar_one()
     account.gstin = body.gstin
     await db.flush()
     await record_for(db, caller, action="billing.profile_changed", subject_type="lab_billing_account",
-                     subject_id=caller.member_id, member_id=caller.member_id,
-                     detail={"gstin_set": body.gstin is not None})
+                     subject_id=lab_id, member_id=lab_id, detail={"gstin_set": body.gstin is not None})
     return BillingProfileOut(gstin=account.gstin, place_of_supply_state=views.place_of_supply_state(member,
                                                                                                     account.gstin))

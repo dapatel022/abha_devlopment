@@ -182,3 +182,19 @@ async def publish_requested(session: AsyncSession | None, payload: dict) -> None
     if session is not None and not await report_still_current(session, uuid.UUID(str(payload["report_id"]))):
         return          # superseded or withdrawn since it was queued: never published (round 2, D-3)
     raise RuntimeError("ABDM publishing is not built yet (plan 06); switch ABDM_ENABLED off")
+
+
+async def record_publication(db: AsyncSession, *, lab_id: uuid.UUID, order_id: uuid.UUID, root_report_id: uuid.UUID,
+                             published_at) -> bool:
+    """Plan 07 review round 1 (K-6, K-9): THE record that a report chain reached the patient's ABHA record — plan 06
+    calls it in its publish transaction, once per chain (the ROOT report id, so a corrected report published as a
+    replacement never counts again). It imports nothing from billing and takes no billing lock: the billing sweep reads
+    this table later. Lock order for plan 06: the order row first, then this insert. Returns True when it wrote the
+    row."""
+    from sqlalchemy.dialects.postgresql import insert
+
+    from app.results.models import AbhaPublication
+    result = await db.execute(insert(AbhaPublication).values(
+        order_id=order_id, root_report_id=root_report_id, lab_member_id=lab_id, published_at=published_at)
+        .on_conflict_do_nothing(index_elements=["root_report_id"]).returning(AbhaPublication.id))
+    return result.scalar_one_or_none() is not None

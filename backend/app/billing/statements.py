@@ -10,6 +10,13 @@
 ★ Documents are append-only and snapshot everything they were computed from (plan, price-list version, supplier and
   recipient, SAC, rates). Numbers come from a counter row locked FOR UPDATE in the same transaction (gapless).
 ★ No names, GSTINs or addresses in audit details: ids, the month, the kind and paise.
+★ Review round 1: only an APPROVED lab is issued anything (K-8, LAB_NOT_APPROVED); the lab's GSTIN must still belong to
+  its address state (security M-5, GSTIN_STATE_MISMATCH); the sweep and the reconciliation run again (at most
+  RECONCILE_ATTEMPTS times) when they disagree, so a completion committed between the two never fails a statement
+  (data M-4); a month before the earliest price list is priced at the earliest one (data M-6); a per-order fee that is
+  no longer allowed can be re-priced at ₹0 for a lab by the operator, audited (data M-6); a tax-inclusive amount
+  (waivers, capped credit notes) keeps CGST = SGST on the same taxable value and caps the TAXABLE value, so its total
+  may be a paisa or two under the amount asked (data M-1, accountant Q-A11).
 """
 
 from __future__ import annotations
@@ -182,18 +189,28 @@ def credit_tax(taxable_paise: int, against: Statement) -> gst.TaxSplit:
 
 
 def split_amount(amount_paise: int, against: Statement) -> tuple[int, gst.TaxSplit]:
-    """A tax-inclusive amount split pro rata into taxable + tax heads (half-up per head) so the parts sum to it."""
+    """A tax-inclusive amount (a waiver, a capped credit note) as taxable + tax heads with the invoice's treatment.
+    IGST: the parts sum to the amount exactly. CGST + SGST (review round 1, data M-1): each head is computed on the SAME
+    taxable value (so they are equal), and the taxable value is the LARGEST whose total fits in the amount — the total is
+    the sum of the parts and may be a paisa or two less than the amount."""
+    from app.billing.money import tax_paise
     rate = against.cgst_rate_bp + against.sgst_rate_bp + against.igst_rate_bp
     place = IndianState(against.place_of_supply) if against.place_of_supply else None
     if rate == 0:
         return amount_paise, gst.TaxSplit(place, 0, 0, 0, 0, 0, 0)
-    taxable = round_half_up_div(amount_paise * 10_000, 10_000 + rate)
-    tax = amount_paise - taxable
     if against.igst_rate_bp:
-        return taxable, gst.TaxSplit(place, 0, 0, 0, 0, against.igst_rate_bp, tax)
-    from app.billing.money import tax_paise
-    cgst = min(tax, tax_paise(taxable, against.cgst_rate_bp))
-    return taxable, gst.TaxSplit(place, against.cgst_rate_bp, cgst, against.sgst_rate_bp, tax - cgst, 0, 0)
+        taxable = round_half_up_div(amount_paise * 10_000, 10_000 + rate)
+        return taxable, gst.TaxSplit(place, 0, 0, 0, 0, against.igst_rate_bp, amount_paise - taxable)
+
+    def total(t: int) -> int:
+        return t + tax_paise(t, against.cgst_rate_bp) + tax_paise(t, against.sgst_rate_bp)
+    taxable = amount_paise * 10_000 // (10_000 + rate)
+    while total(taxable + 1) <= amount_paise:
+        taxable += 1
+    while taxable > 0 and total(taxable) > amount_paise:
+        taxable -= 1
+    return taxable, gst.TaxSplit(place, against.cgst_rate_bp, tax_paise(taxable, against.cgst_rate_bp),
+                                 against.sgst_rate_bp, tax_paise(taxable, against.sgst_rate_bp), 0, 0)
 
 
 # =========================================================================== numbering
@@ -281,8 +298,26 @@ def _tax_values(tax: gst.TaxSplit) -> dict[str, Any]:
             "sgst_paise": tax.sgst_paise, "igst_rate_bp": tax.igst_rate_bp, "igst_paise": tax.igst_paise}
 
 
-async def _issue_one(db: AsyncSession, lab_id: uuid.UUID, month: date, who: Any) -> IssueResult:
-    """One lab-month in the caller's transaction (it commits). Raises DraftError for a refusal of this lab."""
+#: Data M-4: the sweep and the reconciliation are repeated (each under the same billing lock) while they disagree — a
+#: completion or a cancellation committed between them is picked up by the next sweep; a real mismatch stays.
+RECONCILE_ATTEMPTS = 3
+
+
+async def _swept_and_reconciled(db: AsyncSession, lab_id: uuid.UUID):
+    from app.billing import usage as ledger
+    for _ in range(RECONCILE_ATTEMPTS):
+        await ledger.sweep_lab_fully(db, lab_id)
+        check = await ledger.reconcile(db, lab_id)
+        if check.issuable:
+            break
+    return check
+
+
+async def _issue_one(db: AsyncSession, lab_id: uuid.UUID, month: date, who: Any, *,
+                     order_fee_zero: bool = False) -> IssueResult:
+    """One lab-month in the caller's transaction (it commits). Raises DraftError for a refusal of this lab.
+    ``order_fee_zero`` (operator, data M-6): a month whose price list enables the per-order fee while the deployment
+    no longer allows it is issued with that fee at ₹0 (audited) instead of refused."""
     from app.billing import prices as price_lists
     from app.billing import usage as ledger
     result = IssueResult(lab_id, month)
@@ -291,23 +326,32 @@ async def _issue_one(db: AsyncSession, lab_id: uuid.UUID, month: date, who: Any)
     if existing is not None:
         result.statement_id, result.already_issued = existing.id, True
         return result
-    account = await ensure_account(db, lab_id)
+    try:
+        account = await ensure_account(db, lab_id)
+    except ApiError as refused:
+        if refused.code == "LAB_NOT_APPROVED":
+            raise DraftError("LAB_NOT_APPROVED") from None
+        raise
     last = await _last_billed(db, lab_id)
     expected = next_month(last) if last is not None else account.billing_start_month
     if month != expected:
         raise DraftError("MONTH_OUT_OF_ORDER")
-    await ledger.sweep_usage(db, lab_id=lab_id)
-    check = await ledger.reconcile(db, lab_id)
-    if not check.ok:
+    check = await _swept_and_reconciled(db, lab_id)
+    if not check.issuable:
         raise _Reconciliation(check)
     settings = get_settings()
-    in_force = await price_lists.price_list_for(db, month)
+    in_force = await price_lists.price_list_for_billing(db, month)
     if in_force is None:
         raise DraftError("PRICE_LIST_MISSING")
+    fee_zeroed = False
     if in_force.per_order_fee_enabled and not settings.BILLING_PER_ORDER_FEE_ALLOWED:
-        raise DraftError("PER_ORDER_FEE_NOT_ALLOWED")
+        if not order_fee_zero:
+            raise DraftError("PER_ORDER_FEE_NOT_ALLOWED")
+        fee_zeroed = True
     rows = await ledger.usage_rows_of_month(db, lab_id, month)
     supplier, recipient = supplier_party(), await recipient_party(db, lab_id)
+    if recipient.gstin and recipient.state is not None and gst.gstin_state(recipient.gstin) != recipient.state:
+        raise DraftError("GSTIN_STATE_MISMATCH")
     draft = build_draft(month=month, plan=await plan_in_month(db, lab_id, month), prices=in_force, usage=rows,
                         original_units=await _original_units(db, rows), supplier=supplier, recipient=recipient,
                         per_order_fee_allowed=settings.BILLING_PER_ORDER_FEE_ALLOWED)
@@ -346,6 +390,10 @@ async def _issue_one(db: AsyncSession, lab_id: uuid.UUID, month: date, who: Any)
                                                "billing_month": format_month(month), "document_kind": draft.kind.value,
                                                "total_paise": draft.total_paise,
                                                "credit_notes": len(result.credit_note_ids)})
+    if fee_zeroed:
+        await record_for(db, who, action="billing.order_fee_zeroed", subject_type="statement",
+                         subject_id=statement.id, member_id=lab_id,
+                         detail={"lab_id": lab_id, "billing_month": format_month(month), "statement_id": statement.id})
     result.statement_id = statement.id
     return result
 
@@ -366,14 +414,16 @@ async def _usage_credit_note(db: AsyncSession, statement: Statement, against_id:
     taxable = sum(unit for _usage_id, unit in credited)
     tax = credit_tax(taxable, against)
     total = taxable + tax.tax_paise
-    if outstanding <= 0:
+    units = {usage_id: unit for usage_id, unit in credited}
+    if total > outstanding > 0:
+        taxable, tax = split_amount(outstanding, against)
+        total = taxable + tax.tax_paise
+        units = _shares(credited, taxable)          # data M-2: each usage row records its share of the capped note
+    if outstanding <= 0 or total <= 0:
         for usage_id, _unit in credited:
             db.add(StatementUsage(usage_event_id=usage_id, statement_id=statement.id, unit_paise=0))
         await db.flush()
         return None
-    if total > outstanding:
-        taxable, tax = split_amount(outstanding, against)
-        total = outstanding
     note = CreditNote(credit_note_no=await next_document_no(db, get_settings().BILLING_CREDIT_NOTE_PREFIX, fy),
                       financial_year=fy, lab_member_id=statement.lab_member_id, kind=CreditNoteKind.USAGE_REVERSAL,
                       against_statement_id=against_id, issued_with_statement_id=statement.id,
@@ -382,9 +432,10 @@ async def _usage_credit_note(db: AsyncSession, statement: Statement, against_id:
                       **_tax_values(tax))
     db.add(note)
     await db.flush()
-    for usage_id, unit in credited:
-        db.add(StatementUsage(usage_event_id=usage_id, statement_id=statement.id, unit_paise=-unit,
-                              credit_note_id=note.id))
+    for usage_id, _unit in credited:
+        share = units[usage_id]
+        db.add(StatementUsage(usage_event_id=usage_id, statement_id=statement.id, unit_paise=-share,
+                              credit_note_id=note.id if share > 0 else None))
     await db.flush()
     await record_for(db, who, action="billing.credit_note_issued", subject_type="credit_note", subject_id=note.id,
                      member_id=statement.lab_member_id,
@@ -393,8 +444,20 @@ async def _usage_credit_note(db: AsyncSession, statement: Statement, against_id:
     return note
 
 
+def _shares(credited: list[tuple[uuid.UUID, int]], taxable: int) -> dict[uuid.UUID, int]:
+    """``taxable`` split over the credited rows in proportion to their units (largest remainder; integer paise)."""
+    whole = sum(unit for _u, unit in credited)
+    exact = [(usage_id, taxable * unit // whole, taxable * unit % whole) for usage_id, unit in credited]
+    left = taxable - sum(share for _u, share, _r in exact)
+    bonus = {usage_id for usage_id, _s, _r in sorted(exact, key=lambda e: (-e[2], str(e[0])))[:left]}
+    return {usage_id: share + (1 if usage_id in bonus else 0) for usage_id, share, _r in exact}
+
+
 async def _labs(db: AsyncSession, lab_id: uuid.UUID | None) -> list[uuid.UUID]:
-    query = select(LabBillingAccount.lab_member_id).order_by(LabBillingAccount.lab_member_id)
+    from app.members.models import VerificationStatus
+    query = (select(LabBillingAccount.lab_member_id).join(Member, Member.id == LabBillingAccount.lab_member_id)
+             .where(Member.verification_status == VerificationStatus.APPROVED)
+             .order_by(LabBillingAccount.lab_member_id))
     if lab_id is not None:
         query = query.where(LabBillingAccount.lab_member_id == lab_id)
     return list((await db.execute(query)).scalars())
@@ -406,13 +469,20 @@ def _refuse(status: int, code: str, message: str) -> ApiError:
 
 async def issue_through(db_factory: Callable[[], AsyncSession], *, through: date, caller_or_actor: Any,
                         lab_id: uuid.UUID | None = None, allow_open_month: bool = False,
-                        today: date | None = None) -> list[IssueResult]:
+                        today: date | None = None, order_fee_zero: bool = False) -> list[IssueResult]:
     """Issue every unbilled month up to ``through`` for each lab with a billing account (or one lab), one transaction
     per lab-month, one at a time. ``today`` is for tests only: it replaces the database's India date in the three
-    month checks below and nowhere else."""
+    month checks below and nowhere else. ``order_fee_zero`` needs ``lab_id`` and a deployment where the per-order fee
+    is switched off (data M-6)."""
     from app.billing import usage as ledger
     if allow_open_month and get_settings().ENVIRONMENT not in ("local", "test"):
         raise _refuse(422, "OPEN_MONTH_NOT_ALLOWED", "An open month can be issued only in local or test")
+    if order_fee_zero and lab_id is None:
+        raise ApiError(422, "LAB_REQUIRED", "Re-pricing the per-order fee at ₹0 is done for one lab at a time", "lab_id")
+    if order_fee_zero and get_settings().BILLING_PER_ORDER_FEE_ALLOWED:
+        raise ApiError(422, "ORDER_FEE_ZERO_NOT_ALLOWED",
+                       "The per-order fee is allowed in this deployment; there is nothing to re-price (use a waiver)",
+                       "order_fee_zero")
     async with db_factory() as db, db.begin():
         current = (today or await india_today(db)).replace(day=1)
         if through > current:
@@ -437,7 +507,7 @@ async def issue_through(db_factory: Callable[[], AsyncSession], *, through: date
                 results.append(IssueResult(lab, through, existing.id, already_issued=True))
             continue
         while month <= through:
-            outcome = await _issue_month(db_factory, lab, month, caller_or_actor)
+            outcome = await _issue_month(db_factory, lab, month, caller_or_actor, order_fee_zero=order_fee_zero)
             results.append(outcome)
             if outcome.error is not None:
                 break
@@ -445,10 +515,11 @@ async def issue_through(db_factory: Callable[[], AsyncSession], *, through: date
     return results
 
 
-async def _issue_month(db_factory, lab: uuid.UUID, month: date, who: Any) -> IssueResult:
+async def _issue_month(db_factory, lab: uuid.UUID, month: date, who: Any, *, order_fee_zero: bool = False
+                       ) -> IssueResult:
     try:
         async with db_factory() as db, db.begin():
-            return await _issue_one(db, lab, month, who)
+            return await _issue_one(db, lab, month, who, order_fee_zero=order_fee_zero)
     except _Reconciliation as failed:
         async with db_factory() as db, db.begin():
             await record_for(db, who, action="billing.reconciliation_failed", subject_type="member", subject_id=lab,
@@ -465,7 +536,10 @@ async def _issue_month(db_factory, lab: uuid.UUID, month: date, who: Any) -> Iss
 
 async def waive(db: AsyncSession, statement_id: uuid.UUID, *, amount_paise: int, reason: WaiverReason,
                 caller: Any) -> CreditNote:
-    """P7-13: the operator takes back part of an invoice — a WAIVER credit note, never more than is outstanding."""
+    """P7-13: the operator takes back part of an invoice — a WAIVER credit note, never more than is outstanding.
+    Review round 1 (owner ruling): never on a PAID invoice (422 INVOICE_PAID) and never more than is still unpaid on it
+    (money applied first-in, first-out) — the network pays no refunds; a settlement is recorded outside the system."""
+    from app.billing import dues
     await take_billing_lock(db)
     statement = await db.get(Statement, statement_id)
     if statement is None:
@@ -473,16 +547,24 @@ async def waive(db: AsyncSession, statement_id: uuid.UUID, *, amount_paise: int,
     if statement.kind == DocumentKind.STATEMENT:
         raise ApiError(422, "NOTHING_TO_WAIVE", "A ₹0 statement has nothing to waive", "amount_paise")
     outstanding = statement.total_paise - await credited_total(db, statement_id)
-    if amount_paise <= 0 or amount_paise > outstanding:
-        raise ApiError(422, "WAIVER_TOO_LARGE", "A waiver cannot exceed what the invoice still carries",
+    unpaid = next(left for invoice, left in await dues.unpaid_by_invoice(db, statement.lab_member_id)
+                  if invoice.id == statement.id)
+    if unpaid <= 0:
+        raise ApiError(422, "INVOICE_PAID", "This invoice is paid; the network makes no refunds through the system",
+                       "statement_id")
+    if amount_paise <= 0 or amount_paise > min(outstanding, unpaid):
+        raise ApiError(422, "WAIVER_TOO_LARGE", "A waiver cannot exceed what is still unpaid on the invoice",
                        "amount_paise")
     taxable, tax = split_amount(amount_paise, statement)
+    total = taxable + tax.tax_paise
+    if total <= 0:
+        raise ApiError(422, "WAIVER_TOO_SMALL", "The amount is too small to carry its tax", "amount_paise")
     today = await india_today(db)
     fy = financial_year(today)
     note = CreditNote(credit_note_no=await next_document_no(db, get_settings().BILLING_CREDIT_NOTE_PREFIX, fy),
                       financial_year=fy, lab_member_id=statement.lab_member_id, kind=CreditNoteKind.WAIVER,
                       against_statement_id=statement.id, waiver_reason=reason,
-                      place_of_supply=statement.place_of_supply, taxable_paise=taxable, total_paise=amount_paise,
+                      place_of_supply=statement.place_of_supply, taxable_paise=taxable, total_paise=total,
                       issued_on=today, issued_by_actor_type=caller.actor_type, issued_by=actor_handle(caller),
                       **_tax_values(tax))
     db.add(note)
@@ -490,7 +572,7 @@ async def waive(db: AsyncSession, statement_id: uuid.UUID, *, amount_paise: int,
     await record_for(db, caller, action="billing.waiver_issued", subject_type="credit_note", subject_id=note.id,
                      member_id=statement.lab_member_id,
                      detail={"credit_note_id": note.id, "against_statement_id": statement.id,
-                             "amount_paise": amount_paise, "reason": reason.value})
+                             "amount_paise": total, "reason": reason.value})
     return note
 
 
@@ -530,9 +612,13 @@ async def statement_out(db: AsyncSession, s: Statement):
                           address=s.supplier_address),
         recipient=PartyOut(name=s.recipient_name, gstin=s.recipient_gstin, state=s.recipient_state,
                            address=s.recipient_address),
-        place_of_supply_state=s.place_of_supply, sac_code=s.sac_code, price_list_version=s.price_list_version,
+        place_of_supply_state=s.place_of_supply,
+        place_of_supply_code=gst.GST_STATE_CODE[IndianState(s.place_of_supply)] if s.place_of_supply else None,
+        reverse_charge=False, sac_code=s.sac_code, price_list_version=s.price_list_version,
         credit_notes=[CreditNoteRefOut(credit_note_no=n.credit_note_no, credit_note_kind=n.kind,
-                                       total_paise=n.total_paise, issued_on=n.issued_on) for n in notes])
+                                       taxable_paise=n.taxable_paise, cgst_paise=n.cgst_paise, sgst_paise=n.sgst_paise,
+                                       igst_paise=n.igst_paise, total_paise=n.total_paise, issued_on=n.issued_on)
+                      for n in notes])
 
 
 async def list_statements(db: AsyncSession, *, lab_id: uuid.UUID | None = None, month: date | None = None,

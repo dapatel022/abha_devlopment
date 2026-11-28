@@ -397,21 +397,28 @@ def critical_no_doctor_lab_reminder(app: str) -> str:
             "lab software.")
 
 
-# ---- plan 07 (P7-17): to a LAB's contact about its own invoice. Amounts and dates come formatted (format_inr, D Mon
-# YYYY). "Not affected" is a promise the code keeps: unpaid dues change no order, result or listing (P7-18).
+# ---- plan 07 (P7-17): to a LAB's contact about its own invoices. Amounts and dates come formatted (format_inr, D Mon
+# YYYY). Review round 1: an overdue / past-grace text names everything still unpaid (one text per lab, not per
+# invoice) and the month of the oldest unpaid invoice; "listing not affected" is promised only while suspension for
+# non-payment is switched off (``suspension_possible`` = BILLING_NON_PAYMENT_SUSPENSION_ALLOWED; spec M-2); no text
+# points at a dashboard that does not exist yet.
 NETWORK_FALLBACK = "The order network"
 
 
 def billing_statement_issued(network: str | None, month: str, amount: str, due: str) -> str:
     return (f"{network or NETWORK_FALLBACK}: your statement for {month} is ready. Amount due {amount} by {due}. "
-            "Details are in your lab dashboard.")
+            "For the details, contact the network or read it through the network's lab API.")
 
 
-def billing_overdue(network: str | None, amount: str, month: str, due: str) -> str:
-    return (f"{network or NETWORK_FALLBACK}: {amount} for {month} was due on {due}. Your orders, results and listing "
-            "are not affected.")
+def billing_overdue(network: str | None, amount: str, month: str, due: str, *, suspension_possible: bool) -> str:
+    effect = ("Your orders and results are not affected." if suspension_possible
+              else "Your orders, results and listing are not affected.")
+    return f"{network or NETWORK_FALLBACK}: {amount} is overdue (the oldest part, for {month}, was due on {due}). {effect}"
 
 
-def billing_past_grace(network: str | None, amount: str, month: str, days: int) -> str:
-    return (f"{network or NETWORK_FALLBACK}: {amount} for {month} is now more than {days} days overdue. Your orders, "
-            "results and listing are not affected. Please contact the network.")
+def billing_past_grace(network: str | None, amount: str, month: str, days: int, *, suspension_possible: bool) -> str:
+    effect = ("The network may stop new orders to your lab until it is paid; orders already sent to you and your "
+              "results are not affected." if suspension_possible
+              else "Your orders, results and listing are not affected.")
+    return (f"{network or NETWORK_FALLBACK}: {amount} is unpaid and more than {days} days overdue (the oldest part is "
+            f"for {month}). {effect} Please contact the network.")

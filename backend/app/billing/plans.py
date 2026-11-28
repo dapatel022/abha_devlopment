@@ -3,9 +3,12 @@
 ★ Plans change by whole India months, no proration. The plan for month M is the assignment with the greatest
   ``effective_from ≤ M``; ties go to the highest ``seq`` (an identity column, never a timestamp — DONT-DO #54).
 ★ No feature is switched on or off by plan in release 1 (P7-7): plans are recorded, shown and billed only.
-★ Billing starts in the India month of the lab's first approval (``members.verified_at``). An APPROVED lab with no
-  ``verified_at`` (approved by owner SQL: test fixtures, older dev rows) starts in the month its account is created
-  (ledger ruling R7-2).
+★ Billing starts in ``lab_billing_start(lab)`` (SQL, migration 0054): the India month of the lab's FIRST approval
+  decision (the ``member.verification_decided`` APPROVE audit record); for a lab approved by owner SQL (no decision
+  record) the month of ``verified_at``; failing both, the month its account is created (ledger ruling R7-2).
+★ Review round 1 (K-8): only a lab whose CURRENT status is APPROVED has an account — never ``verified_at`` alone
+  (``decide_member`` sets it on a REJECT too). The database refuses an account for any other lab, and one that starts
+  before ``lab_billing_start``.
 ★ Every change takes BILLING_LOCK FIRST, then checks (DONT-DO #61).
 """
 
@@ -77,18 +80,24 @@ async def _lab(db: AsyncSession, lab_id: uuid.UUID) -> Member:
     return member
 
 
+lab_member = _lab
+
+
 def _approved(member: Member) -> bool:
-    return member.verification_status == VerificationStatus.APPROVED or member.verified_at is not None
+    return member.verification_status == VerificationStatus.APPROVED
+
+
+def not_approved() -> ApiError:
+    return ApiError(409, "LAB_NOT_APPROVED", "This lab is not approved; it has no billing account", "lab_id")
 
 
 async def ensure_account(db: AsyncSession, lab_id: uuid.UUID) -> LabBillingAccount:
     member = await _lab(db, lab_id)
     if not _approved(member):
-        raise ApiError(409, "LAB_NOT_APPROVED", "This lab was never approved; it has no billing account", "lab_id")
-    start = func.india_month(func.coalesce(Member.verified_at, func.now()))
+        raise not_approved()
     await db.execute(insert(LabBillingAccount).from_select(
         ["lab_member_id", "billing_start_month"],
-        select(Member.id, start).where(Member.id == lab_id)).on_conflict_do_nothing())
+        select(Member.id, func.lab_billing_start(Member.id)).where(Member.id == lab_id)).on_conflict_do_nothing())
     return (await db.execute(select(LabBillingAccount).where(LabBillingAccount.lab_member_id == lab_id)
                              .execution_options(populate_existing=True))).scalar_one()
 

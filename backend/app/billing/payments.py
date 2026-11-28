@@ -7,6 +7,13 @@
   settings do.
 ★ Idempotent by (provider, reference): the same reference with the same lab and amount is the same payment; with a
   different lab or amount it is refused (409). A bounced payment gets a NEW ``REVERSAL`` row, never an edit.
+★ Review round 1 (K-7): a reference whose payment was REVERSED is free again — a re-presented cheque is a NEW payment
+  (``occurrence`` + 1; the database allows it only when every earlier payment with that reference was reversed).
+★ Review round 1 (K-3): recording and reversing take BILLING_LOCK first — the same lock as the NON_PAYMENT gate, the
+  reminder pass, statements and waivers — so nothing reads a balance while a payment is half-written (DONT-DO #61).
+★ Review round 1 (security M-2, owner Q-2): the reference passes the identifier check of order free text, and a run of
+  exactly 12 digits is refused too (an Aadhaar-shaped number, kept forever on an append-only row): the operator types
+  it as the bank shows it with a separator ("UPI/1234-5678-9012").
 ★ The reference is stored on the payment row only — never in a log, an audit detail or an outbox payload.
 """
 
@@ -22,9 +29,10 @@ from datetime import date
 from typing import Any, Protocol
 
 from pydantic import BaseModel, ConfigDict, ValidationError
-from sqlalchemy import select
+from sqlalchemy import exists, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from app.audit.service import AuditService, actor_handle, record_for
 from app.billing.models import Payment, PaymentKind, PaymentMethod, PaymentReversalReason
@@ -33,6 +41,7 @@ from app.errors import ApiError
 from app.members.models import Member, MemberKind
 
 REFERENCE = re.compile(r"[A-Za-z0-9/_.-]{1,64}")     # fullmatch (DONT-DO #11); the database checks the same
+TWELVE_DIGITS = re.compile(r"(?<![0-9])[0-9]{12}(?![0-9])")
 #: TEST-ONLY signing secret of FakeProvider (local/test). Not a credential: nothing real is ever signed with it.
 FAKE_PROVIDER_SECRET = b"order-network-fake-payment-provider-test-only"
 
@@ -126,17 +135,33 @@ def _conflict() -> ApiError:
 
 
 async def _existing(db: AsyncSession, provider: str, ref: str) -> Payment | None:
-    return (await db.execute(select(Payment).where(Payment.provider == provider, Payment.provider_ref == ref,
-                                                   Payment.kind == PaymentKind.PAYMENT))).scalar_one_or_none()
+    """The LIVE payment with this reference (none, if every one was reversed)."""
+    reversal = aliased(Payment)
+    return (await db.execute(select(Payment).where(
+        Payment.provider == provider, Payment.provider_ref == ref, Payment.kind == PaymentKind.PAYMENT,
+        ~exists().where(reversal.reverses_payment_id == Payment.id)).order_by(Payment.occurrence.desc()).limit(1))
+    ).scalar_one_or_none()
+
+
+def refuse_identifiers_in_reference(value: str) -> None:
+    from app.orders.service import refuse_identifiers_in_text
+    refuse_identifiers_in_text(value, "reference")
+    if TWELVE_DIGITS.search(value):
+        raise ApiError(422, "IDENTIFIER_IN_TEXT",
+                       "Twelve digits in a row look like an Aadhaar number; type the reference with its separators, "
+                       "as the bank shows it", "reference")
 
 
 async def record_payment(db: AsyncSession, notice: PaymentNotice, *, actor_type: str, actor: str,
                          caller: Any = None) -> tuple[Payment, bool]:
     """THE ONE write path for money received. Returns (row, created)."""
+    from app.billing.plans import take_billing_lock
     if notice.amount_paise <= 0:
         raise ApiError(422, "AMOUNT_INVALID", "A payment is a positive number of paise", "amount_paise")
     if not REFERENCE.fullmatch(notice.provider_ref):
         raise ApiError(422, "REFERENCE_INVALID", "A reference is 1-64 characters of A-Z a-z 0-9 / _ . -", "reference")
+    refuse_identifiers_in_reference(notice.provider_ref)
+    await take_billing_lock(db)
     await _lab(db, notice.lab_id)
     found = await _existing(db, notice.provider, notice.provider_ref)
     if found is not None:
@@ -168,7 +193,8 @@ async def record_payment(db: AsyncSession, notice: PaymentNotice, *, actor_type:
 
 async def reverse_payment(db: AsyncSession, payment_id: uuid.UUID, *, reason: PaymentReversalReason, caller: Any
                           ) -> Payment:
-    from app.billing.plans import india_today
+    from app.billing.plans import india_today, take_billing_lock
+    await take_billing_lock(db)
     # No FOR UPDATE: payments are append-only (no UPDATE grant); the unique index on reverses_payment_id is the guard.
     original = await db.get(Payment, payment_id)
     if original is None:

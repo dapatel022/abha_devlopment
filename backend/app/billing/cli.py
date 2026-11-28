@@ -2,11 +2,15 @@
 
     python -m app.cli load-price-list --file F --actor A [--dry-run]   a price-list version from a JSON file
     python -m app.cli billing-issue-statements --through YYYY-MM --actor A [--lab ID] [--allow-open-month]
-                                                        issue monthly statements (one line per lab-month)
+                                               [--order-fee-zero]
+                                                        issue monthly statements (one line per lab-month); with
+                                                        --order-fee-zero (and --lab) the per-order fee of a price list
+                                                        that is no longer allowed is billed at ₹0 (audited)
     python -m app.cli dhis-report --month YYYY-MM       the DHIS incentive counts (never an ABHA digest)
     python -m app.cli billing-sweep                     turn order history into usage-ledger rows now (counts)
     python -m app.cli billing-status                    price list in force, ledger rows this India month, labs whose
-                                                        ledger does not reconcile (ids only)
+                                                        ledger does not reconcile, or that have completions before
+                                                        their billing start month (ids and counts only)
 
 Ids, months, codes and paise only — never a name, GSTIN, payment reference or ABHA digest.
 """
@@ -42,6 +46,8 @@ def add_parsers(sub) -> None:
     issue.add_argument("--actor", required=True, help="opaque id of the person issuing, e.g. ops:asha")
     issue.add_argument("--lab", default=None, help="one lab's member id (default: every lab with an account)")
     issue.add_argument("--allow-open-month", action="store_true", help="local/test only: issue the current month")
+    issue.add_argument("--order-fee-zero", action="store_true",
+                       help="with --lab: bill a per-order fee the deployment no longer allows at ₹0 (audited)")
     report = sub.add_parser("dhis-report", help="the DHIS incentive counts for a month (counts and amounts only)")
     report.add_argument("--month", required=True, help="YYYY-MM")
     sub.add_parser("billing-sweep", help="write usage-ledger rows from order history now (counts only)")
@@ -58,14 +64,16 @@ async def _dhis(month: str):
         return await dhis.dhis_report(session, parse_month(month))
 
 
-async def _issue(through: str, actor: str, lab: str | None, allow_open_month: bool) -> list:
+async def _issue(through: str, actor: str, lab: str | None, allow_open_month: bool, order_fee_zero: bool = False
+                 ) -> list:
     import uuid
 
     from app.audit.service import Actor
     from app.billing import statements
     from app.billing.money import parse_month
     return await statements.issue_through(SessionLocal, through=parse_month(through), caller_or_actor=Actor("CLI", actor),
-                                          lab_id=uuid.UUID(lab) if lab else None, allow_open_month=allow_open_month)
+                                          lab_id=uuid.UUID(lab) if lab else None, allow_open_month=allow_open_month,
+                                          order_fee_zero=order_fee_zero)
 
 
 async def _sweep() -> dict[str, int]:
@@ -98,7 +106,7 @@ async def _status() -> tuple[int | None, str, dict[str, int], list]:
                                              .order_by(LabBillingAccount.lab_member_id))).scalars():
             check = await usage.reconcile(session, lab_id)
             if not check.ok:
-                unreconciled.append((lab_id, len(check.missing), len(check.extra)))
+                unreconciled.append((lab_id, len(check.missing), len(check.extra), len(check.unbilled)))
         return (in_force.version if in_force else None), format_month(month), counts, unreconciled
 
 
@@ -138,7 +146,10 @@ def handle(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
                 except ValueError:
                     parser.error("--lab must be a member id (UUID)")
             failed = False
-            for r in asyncio.run(_run(_issue(args.through, args.actor, args.lab, args.allow_open_month))):
+            if args.order_fee_zero and args.lab is None:
+                parser.error("--order-fee-zero needs --lab")
+            for r in asyncio.run(_run(_issue(args.through, args.actor, args.lab, args.allow_open_month,
+                                             args.order_fee_zero))):
                 state = f"error {r.error}" if r.error else ("already_issued" if r.already_issued else "issued")
                 failed = failed or r.error is not None
                 print(f"{r.lab_id}\t{r.month:%Y-%m}\t{state}\t{r.statement_id or '-'}\tcredit_notes "
@@ -154,7 +165,7 @@ def handle(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
                       f"{line.counted}\teligible {str(line.eligible).lower()}\tamount_paise {paise(line.amount_paise)}")
             print(f"network_counted\t{r.network_counted}\nnetwork_facilities\t{r.network_facilities}\n"
                   f"network_eligible\t{str(r.network_eligible).lower()}\nnetwork_amount_paise\t"
-                  f"{paise(r.network_amount_paise)}")
+                  f"{paise(r.network_amount_paise)}\nnetwork_conditions\t{','.join(r.network_conditions)}")
             return 0
         if args.command == "billing-sweep":
             totals = asyncio.run(_run(_sweep()))
@@ -168,8 +179,8 @@ def handle(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
             for key, n in counts.items():
                 print(f"{key}\t{n}")
             print(f"unreconciled_labs\t{len(unreconciled)}")
-            for lab_id, missing, extra in unreconciled:
-                print(f"{lab_id}\tmissing {missing}\textra {extra}")
+            for lab_id, missing, extra, unbilled in unreconciled:
+                print(f"{lab_id}\tmissing {missing}\textra {extra}\tunbilled_before_start {unbilled}")
             return 0
     except ApiError as exc:
         print(f"error: {exc.code}", file=sys.stderr)

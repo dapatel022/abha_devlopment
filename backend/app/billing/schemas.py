@@ -69,6 +69,9 @@ class IssueIn(_In):
     through: Month
     lab_id: uuid.UUID | None = None
     allow_open_month: bool = False
+    #: Review round 1 (data M-6): issue this lab's months with the per-order fee at ₹0 when its price list enables the
+    #: fee but the deployment no longer allows it (needs ``lab_id``; audited ``billing.order_fee_zeroed``).
+    order_fee_zero: bool = False
 
 
 class IssueResultOut(BaseModel):
@@ -100,8 +103,13 @@ class PartyOut(BaseModel):
 
 
 class CreditNoteRefOut(BaseModel):
+    """Review round 1 (spec M-1): with its tax heads — a GST-registered lab reverses its input tax credit from them."""
     credit_note_no: str
     credit_note_kind: CreditNoteKind
+    taxable_paise: int
+    cgst_paise: int
+    sgst_paise: int
+    igst_paise: int
     total_paise: int
     issued_on: date
 
@@ -143,6 +151,10 @@ class StatementOut(BaseModel):
     supplier: PartyOut
     recipient: PartyOut
     place_of_supply_state: str | None
+    #: Review round 1 (spec M-4, CGST Rule 46): the numeric GST state code of the place of supply ("29").
+    place_of_supply_code: str | None
+    #: Rule 46(o): tax is never payable on reverse charge on these invoices ("No").
+    reverse_charge: bool
     sac_code: str
     price_list_version: int
     credit_notes: list[CreditNoteRefOut]
@@ -192,12 +204,21 @@ class PaymentOut(BaseModel):
     method: PaymentMethod
     reference: str
     received_on: date
+    #: Review round 1 (spec M-1): for a REVERSAL, why (a code, never free text) and which payment it reverses.
+    reversal_reason: PaymentReversalReason | None = None
+    reverses_payment_id: uuid.UUID | None = None
 
 
 class BillingSummaryOut(BaseModel):
     billing_plan: LabPlan
     trial_until: Month | None
     price_list_version: int | None
+    #: Review round 1 (spec M-1): what the lab pays this month — its plan's monthly price and the per-order fee in force
+    #: (0 while the fee is off) — and a plan change already scheduled for a later month.
+    plan_monthly_paise: int | None
+    order_fee_paise: int | None
+    next_billing_plan: LabPlan | None
+    next_billing_plan_from: Month | None
     balance_paise: int
     billing_stage: str
     oldest_unpaid_due_on: date | None
@@ -269,6 +290,9 @@ class DhisOut(BaseModel):
     network_facilities: int
     network_eligible: bool
     network_amount_paise: int | None
+    #: Review round 1 (K-5): conditions the network itself must meet to be paid anything (Corrigendum 7) — owner-side
+    #: facts, listed so nobody reads an amount as payable without them.
+    network_conditions: list[str]
 
 
 #: P7-21: the distinctive names of billing response fields. No schema outside /api/v1/lab/billing and
@@ -277,4 +301,7 @@ class DhisOut(BaseModel):
 BILLING_KEYS: frozenset[str] = frozenset({
     "billing_plan", "billing_stage", "balance_paise", "usage_counts", "invoice_no", "credit_note_no", "credit_notes",
     "credit_note_kind", "gstin", "trial_until", "price_list_version", "taxable_paise", "cgst_paise", "sgst_paise",
-    "igst_paise", "due_on", "document_kind", "payment_kind"})
+    "igst_paise", "due_on", "document_kind", "payment_kind",
+    # review round 1
+    "plan_monthly_paise", "order_fee_paise", "next_billing_plan", "next_billing_plan_from", "reversal_reason",
+    "reverses_payment_id", "place_of_supply_code", "reverse_charge", "network_conditions"})

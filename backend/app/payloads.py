@@ -230,6 +230,9 @@ class DoctorVerificationDecidedDetail(VerificationDecidedDetail):
 
 class SuspendedDetail(Payload):
     reason: SuspensionReason
+    #: Plan 07 review round 1 (security M-6, owner Q-3): a LAB's billing stage when it was suspended — so a
+    #: money-motivated suspension under another reason can be spotted. Codes only.
+    billing_stage: Literal["CLEAR", "DUE", "OVERDUE", "PAST_GRACE"] | None = None
 
 
 class AcceptingOrdersDetail(Payload):
@@ -677,6 +680,17 @@ register_audit("billing.statement_issued", StatementIssuedDetail)
 register_audit("billing.credit_note_issued", CreditNoteIssuedDetail)
 register_audit("billing.waiver_issued", WaiverIssuedDetail)
 register_audit("billing.reconciliation_failed", ReconciliationFailedDetail)
+
+
+class OrderFeeZeroedDetail(Payload):
+    """Review round 1 (data M-6): the operator issued a lab-month with the per-order fee at ₹0 (the deployment no longer
+    allows the fee its price list enabled). Ids and the month only."""
+    lab_id: uuid.UUID
+    billing_month: BillingMonth
+    statement_id: uuid.UUID
+
+
+register_audit("billing.order_fee_zeroed", OrderFeeZeroedDetail)
 
 
 PaymentMethodCode = Literal[tuple(m.value for m in _billing.PaymentMethod)]  # type: ignore[valid-type]

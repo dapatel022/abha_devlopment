@@ -13,6 +13,8 @@ from app.billing import dhis, dues, payments, plans, prices, statements, views
 from app.billing.models import PaymentMethod, Statement
 from app.billing.money import parse_month
 from app.billing.schemas import (
+    BillingProfileIn,
+    BillingProfileOut,
     BillingSummaryOut,
     CreditNoteOut,
     DhisLabOut,
@@ -55,13 +57,27 @@ async def list_price_lists(caller: OperatorCaller, db: DbSession):
 
 
 @router.post("/labs/{lab_id}/plan", status_code=201, response_model=PlanAssignmentOut)
-async def assign_plan(lab_id: uuid.UUID, body: PlanAssignIn, caller: OperatorCaller, db: DbSession):
+async def assign_plan(lab_id: uuid.UUID, body: PlanAssignIn, caller: OperatorCaller, db: DbSession,
+                      idem: IdempotencyDep):
+    # Review round 1 (security M-7): like every other money write, a double submit never writes twice.
+    if idem.key is None:
+        raise ApiError(422, "IDEMPOTENCY_KEY_REQUIRED", "Assigning a plan needs an Idempotency-Key", "Idempotency-Key")
+    if (replay := await idem.begin(caller, body)) is not None:
+        return replay
     row = await plans.assign_plan(db, lab_id, plan=body.plan, effective_from=parse_month(body.effective_from),
                                   trial_until=parse_month(body.trial_until) if body.trial_until else None,
                                   reason=body.reason, caller=caller)
-    return PlanAssignmentOut(assignment_id=row.id, lab_id=row.lab_member_id, billing_plan=row.plan,
-                             effective_from=month_text(row.effective_from), trial_until=month_text(row.trial_until),
-                             assigned_at=row.created_at)
+    return await idem.finish(201, PlanAssignmentOut(
+        assignment_id=row.id, lab_id=row.lab_member_id, billing_plan=row.plan,
+        effective_from=month_text(row.effective_from), trial_until=month_text(row.trial_until),
+        assigned_at=row.created_at))
+
+
+@router.put("/labs/{lab_id}/profile", response_model=BillingProfileOut)
+async def set_lab_profile(lab_id: uuid.UUID, body: BillingProfileIn, caller: OperatorCaller, db: DbSession):
+    """Review round 1 (security M-4): the operator may set or clear a lab's GSTIN (same checks, audited)."""
+    from app.billing.router_lab import set_gstin
+    return await set_gstin(db, caller, lab_id, body.gstin)
 
 
 # ---- statements (Task 5). Literal routes first.
@@ -73,7 +89,8 @@ async def issue_statements(body: IssueIn, caller: OperatorCaller, db: DbSession)
     # request never holds two pooled connections (DONT-DO #8, #46).
     await db.commit()
     results = await statements.issue_through(SessionLocal, through=parse_month(body.through), caller_or_actor=caller,
-                                             lab_id=body.lab_id, allow_open_month=body.allow_open_month)
+                                             lab_id=body.lab_id, allow_open_month=body.allow_open_month,
+                                             order_fee_zero=body.order_fee_zero)
     return IssueResultsOut(results=[IssueResultOut(lab_id=r.lab_id, billing_month=month_text(r.month),
                                                    statement_id=r.statement_id, already_issued=r.already_issued,
                                                    error=r.error, credit_note_ids=r.credit_note_ids)
@@ -160,7 +177,8 @@ def dhis_out(report) -> DhisOut:
                                     counted=line.counted, eligible=line.eligible, amount_paise=line.amount_paise)
                          for line in report.labs],
                    network_counted=report.network_counted, network_facilities=report.network_facilities,
-                   network_eligible=report.network_eligible, network_amount_paise=report.network_amount_paise)
+                   network_eligible=report.network_eligible, network_amount_paise=report.network_amount_paise,
+                   network_conditions=list(report.network_conditions))
 
 
 @router.get("/dhis", response_model=DhisOut)

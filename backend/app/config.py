@@ -245,18 +245,19 @@ class Settings(BaseSettings):
     #: P7-25: times a member may re-queue one FAILED webhook delivery.
     WEBHOOK_MAX_REPLAYS: int = 3
     #: P7-23 (design §9.4, OD7-9): the DHIS incentive rules and rates are configuration, never code. Defaults from NHA
-    #: Corrigendum 6 to DHIS (20 Nov 2025, the latest notice found on 2026-11-28): more than 100 eligible transactions
-    #: a month, the first 100 deducted; 1 per ABHA per day and 5 per month; ₹20 to the facility (lab), ₹5 to the
-    #: digital solution company (this network), which also needs 10 facilities linking records in the month; payable
-    #: November 2025 – March 2026. A later notice = new settings, not new code.
+    #: Corrigendum 7 to DHIS (9 Apr 2026 — the latest notice found on 2026-11-28; review round 1, K-5): more than 100
+    #: eligible transactions a month, the first 100 deducted; 1 per ABHA per day and 5 per month; for a diagnostic
+    #: report ₹10 to the facility (lab) and ₹5 to the digital solution company (this network), which also needs 10
+    #: facilities linking records in the month; payable April – September 2026. The window has ENDED: a later notice
+    #: (a Corrigendum 8) = new settings, not new code.
     DHIS_MIN_RECORDS_PER_MONTH: int = 100
     DHIS_MAX_PER_ABHA_PER_DAY: int = 1
     DHIS_MAX_PER_ABHA_PER_MONTH: int = 5
     DHIS_NETWORK_RATE_PAISE: int = 500
-    DHIS_LAB_RATE_PAISE: int = 2000
+    DHIS_LAB_RATE_PAISE: int = 1000
     DHIS_NETWORK_MIN_FACILITIES: int = 10
-    DHIS_SCHEME_FROM: date = date(2025, 11, 1)
-    DHIS_SCHEME_UNTIL: date = date(2026, 3, 31)
+    DHIS_SCHEME_FROM: date = date(2026, 4, 1)
+    DHIS_SCHEME_UNTIL: date = date(2026, 9, 30)
 
     DB_POOL_SIZE: int = 5
     DB_MAX_OVERFLOW: int = 5

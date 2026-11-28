@@ -8,7 +8,9 @@ is suspended.
   on the LOCKED lab row (a suspension that commits while the request waits is seen). Re-verification blocks only new
   SENDS (the lab list and every send re-check it); an accepted or sent order continues.
 ★ Ruling O-8 as amended in round 1 (I1): ONLY suspension returns SENT-but-not-accepted orders to the patient's choice
-  (reason LAB_UNAVAILABLE), through the outbox (``lab.unavailable``). Re-verification never moves an order.
+  (reason LAB_UNAVAILABLE), through the outbox (``lab.unavailable``). Re-verification never moves an order. Plan 07
+  review round 1 (K-1): a suspension for NON_PAYMENT moves nothing either — the lab keeps and may accept what patients
+  already sent it; it only gets no new orders.
 ★ A lab's ways out (round 1, I3): decline before accepting; RELEASE an accepted order before the sample (a reason is
   required) → back to the patient, told plainly; "recollection needed" after the sample → back to ACCEPTED (patient and
   clinic told). Never a silent cancel.
@@ -97,13 +99,21 @@ def _not_suspended(lab: Member) -> None:
         raise ApiError(403, "MEMBER_SUSPENDED", "This member is suspended and cannot start new business", None)
 
 
+def _may_accept(lab: Member) -> None:
+    """Plan 07 review round 1 (K-1): a lab suspended for NON_PAYMENT keeps the orders patients already sent it and may
+    still accept them (a money reason never undoes a patient's choice); any other suspension refuses (R-01)."""
+    from app.members.models import SuspensionReason
+    if lab.suspension_reason != SuspensionReason.NON_PAYMENT:
+        _not_suspended(lab)
+
+
 async def accept(db: AsyncSession, caller: Any, order_id: uuid.UUID) -> Order:
     order, lab = await _locked(db, caller, order_id)
     # Only a SENT order is accepted: going back to ACCEPTED after the sample is "recollection needed", with a reason
     # (round 1, I3b) — the table allows the move, this door does not.
     if order.status != OrderStatus.SENT:
         raise ApiError(409, "ORDER_STATE_CONFLICT", "Only an order not yet accepted can be accepted", None)
-    _not_suspended(lab)
+    _may_accept(lab)
     await service.transition(db, order, OrderStatus.ACCEPTED, actor=service.member_actor(caller))
     return order
 
@@ -224,15 +234,17 @@ async def recollection(db: AsyncSession, caller: Any, order_id: uuid.UUID, reaso
 
 async def make_unavailable(db: AsyncSession, lab_id: uuid.UUID) -> int:
     """Outbox handler body (``lab.unavailable``), enqueued by a SUSPENSION only (round 1, I1). Idempotent: only orders
-    still SENT to this lab move, and only while the lab is still suspended. Lock order as everywhere: the order's
-    member rows (sender, clinic, this lab) and doctor FOR SHARE, then the order (round 1 minor). Returns how many."""
+    still SENT to this lab move, and only while the lab is still suspended — and never for a NON_PAYMENT suspension
+    (plan 07 review round 1, K-1). Lock order as everywhere: the order's member rows (sender, clinic, this lab) and
+    doctor FOR SHARE, then the order (round 1 minor). Returns how many."""
+    from app.members.models import SuspensionReason
     moved = 0
     candidates = (await db.execute(select(Order.id).where(Order.lab_member_id == lab_id,
                                                           Order.status == OrderStatus.SENT))).scalars().all()
     for order_id in candidates:
         order = await db.get(Order, order_id)
         lab = await service.lock_parties(db, order, lab_id)
-        if lab is None or lab.suspended_at is None:
+        if lab is None or lab.suspended_at is None or lab.suspension_reason == SuspensionReason.NON_PAYMENT:
             return moved
         order = await service.lock_order(db, order_id)
         if order.status != OrderStatus.SENT or order.lab_member_id != lab_id:

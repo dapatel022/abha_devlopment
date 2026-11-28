@@ -634,8 +634,9 @@ async def doctor_for_caller(db: AsyncSession, caller: Any) -> Doctor | None:
 
 async def _non_payment_gate(db: AsyncSession, member: Member) -> None:
     """Plan 07 (P7-19, OD7-5): suspension for non-payment narrows the patient's choice for a money reason, so it is OFF
-    unless the deployment switches it on — and then only for a lab past its grace period with money owed (R-01: its
-    existing work continues)."""
+    unless the deployment switches it on — and then only for a lab past its grace period with money owed. Runs under the
+    billing lock (taken by ``suspend`` before the member row), the lock every payment and reversal takes (review round 1,
+    K-3, DONT-DO #61): a payment being recorded is waited for and then seen."""
     from app.billing import dues
     if not get_settings().BILLING_NON_PAYMENT_SUSPENSION_ALLOWED:
         raise ApiError(422, "NON_PAYMENT_SUSPENSION_OFF",
@@ -646,8 +647,16 @@ async def _non_payment_gate(db: AsyncSession, member: Member) -> None:
 
 
 async def suspend(db: AsyncSession, caller: Caller, member_id: uuid.UUID, reason: str) -> Member:
-    """R-01: stops NEW business only. Idempotent: suspending a suspended member changes nothing."""
+    """R-01: stops NEW business only. Idempotent: suspending a suspended member changes nothing.
+
+    Review round 1: for a LAB the billing lock is taken FIRST (then the member row — the order every payment takes:
+    billing lock, then the member row's key-share lock), the audit row records the lab's billing stage at that moment
+    (security M-6), and a NON_PAYMENT suspension never moves an order a patient chose (K-1): orders already sent stay
+    with the lab, which may still accept them; only new orders stop."""
     from app.members.models import SuspensionReason
+    if reason == "NON_PAYMENT" or await _is_lab(db, member_id):
+        from app.billing.plans import take_billing_lock
+        await take_billing_lock(db)
     member = await get_member(db, member_id, for_update=True)
     if reason == "NON_PAYMENT" and member.kind != MemberKind.LAB:
         # Doctors, clinics and their software never pay the network (design §9.1, medical council rules).
@@ -659,11 +668,20 @@ async def suspend(db: AsyncSession, caller: Caller, member_id: uuid.UUID, reason
         member.suspended_at = datetime.now(timezone.utc)
         member.suspension_reason = SuspensionReason(reason)
         await db.flush()
+        detail: dict = {"reason": reason}
+        if member.kind == MemberKind.LAB:
+            from app.billing import dues
+            detail["billing_stage"] = (await dues.dues_for(db, member.id)).stage.value
         await record_for(db, caller, action="member.suspended", subject_type="member", subject_id=member.id,
-                         member_id=member.id, detail={"reason": reason})
-        from app.orders.lab import announce_unavailable
-        await announce_unavailable(db, member)  # plan 04A ruling O-8
+                         member_id=member.id, detail=detail)
+        if member.suspension_reason != SuspensionReason.NON_PAYMENT:
+            from app.orders.lab import announce_unavailable
+            await announce_unavailable(db, member)  # plan 04A ruling O-8
     return member
+
+
+async def _is_lab(db: AsyncSession, member_id: uuid.UUID) -> bool:
+    return (await db.execute(select(Member.kind).where(Member.id == member_id))).scalar_one_or_none() == MemberKind.LAB
 
 
 async def unsuspend(db: AsyncSession, caller: Caller, member_id: uuid.UUID) -> Member:
