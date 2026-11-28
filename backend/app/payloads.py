@@ -699,3 +699,11 @@ class PaymentReversedDetail(Payload):
 
 register_audit("billing.payment_recorded", PaymentRecordedDetail)
 register_audit("billing.payment_reversed", PaymentReversedDetail)
+
+
+class BillingProfileChangedDetail(Payload):
+    """Whether the lab has a GSTIN now — never the GSTIN."""
+    gstin_set: bool
+
+
+register_audit("billing.profile_changed", BillingProfileChangedDetail)

@@ -215,3 +215,35 @@ class DuesItemOut(BaseModel):
 
 class DuesOut(BaseModel):
     items: list[DuesItemOut]
+
+
+# ---- the lab's own view (Task 7)
+from app.billing.models import UsageType  # noqa: E402
+
+
+class UsageItemOut(BaseModel):
+    usage_id: uuid.UUID
+    usage_type: UsageType
+    order_id: uuid.UUID
+    occurred_at: datetime
+    late: bool
+
+
+class UsageOut(BaseModel):
+    billing_month: Month
+    usage_counts: dict[UsageType, int]
+    items: list[UsageItemOut]
+    total: int
+
+
+class LabPaymentsOut(BaseModel):
+    items: list[PaymentOut]
+
+
+class BillingProfileIn(_In):
+    gstin: Annotated[str, Field(max_length=15)] | None
+
+
+class BillingProfileOut(BaseModel):
+    gstin: str | None
+    place_of_supply_state: str | None
