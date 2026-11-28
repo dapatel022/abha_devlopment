@@ -351,7 +351,7 @@ Owner note (PROPOSED, decisions OD-1..OD-5 pending): `docs/superpowers/specs/202
 - Migrations 0042–0051; a downgrade that would lose rows (family orders, texts naming their sender or clinic, key
   fingerprints, round-3 data) is refused before its first step, whatever the target — `base` included (round 3, J-7).
 
-## What exists (plan 07, money — BUILT, awaiting review round 1)
+## What exists (plan 07, money — BUILT, round-1 fixes done, awaiting round 2)
 Owner note (PROPOSED, decisions OD7-1..OD7-11 pending; lawyer and accountant questions):
 `docs/superpowers/specs/2026-11-28-amendments-money.md`. Module `app/billing/`; nothing on the order, result, list,
 messaging or webhook paths imports it (a static test). **Nothing is charged:** price list v1 is ₹0 and the per-order fee
@@ -362,33 +362,51 @@ is off.
   needs `BILLING_PER_ORDER_FEE_ALLOWED=true` AND a list with `per_order_fee_enabled` (a database check keeps it 0
   otherwise). ABHA publications and API orders are counted, never priced. `GET /api/v1/admin/billing/price-lists`.
 - **Plans:** `POST /api/v1/admin/billing/labs/{lab_id}/plan` `{plan, effective_from, trial_until, reason}` (operator,
-  X-Actor-Id; whole India months; FREE when none). No feature is gated by plan in release 1.
+  X-Actor-Id, **Idempotency-Key required**; whole India months; FREE when none; only an APPROVED lab — 409
+  LAB_NOT_APPROVED). No feature is gated by plan in release 1. Billing starts in the India month of the lab's FIRST
+  approval decision (`lab_billing_start` in SQL).
 - **The usage ledger** (`usage_events`, append-only, exactly once): written by the worker's billing loop every
   `BILLING_SWEEP_SECONDS` (300) from `order_events`/`order_sends`/`orders` — ORDER_COMPLETED (the first completion,
   `results.service.first_completions`), ORDER_COMPLETED_REVERSED (that order later ended cancelled/expired/closed),
-  API_ORDER_RECEIVED (API-door sends), REPORT_PUBLISHED_TO_ABHA (only `usage.record_abha_publication`, for plan 06). A
-  row for a month already on a statement rolls forward to the next unbilled month, `late = true`.
-  `python -m app.cli billing-sweep`, `billing-status` (unreconciled labs listed).
+  API_ORDER_RECEIVED (API-door sends), REPORT_PUBLISHED_TO_ABHA (from plan 06's own fact `abha_publications`, written by
+  `app.results.abha.record_publication` with no billing import or lock). A row for a month already on a statement rolls
+  forward to the next unbilled month, `late = true`. `python -m app.cli billing-sweep`, `billing-status` (labs that do
+  not reconcile, or have completions before their start month — never billed — listed with counts).
 - **Statements:** `python -m app.cli billing-issue-statements --through YYYY-MM --actor A [--lab ID]
-  [--allow-open-month]` or `POST /api/v1/admin/billing/statements/issue` — one per lab per India month (₹0 included),
-  in month order from the approval month, after the month ends (`--allow-open-month` only in local/test); the ledger is
-  reconciled first. TAX_INVOICE (network GST-registered) / INVOICE (not) / STATEMENT (₹0); `NW/2627/00001`; credit notes
-  `NWC/…`; `GET …/statements`, `GET …/statements/{id}`, `POST …/statements/{id}/waive` (Idempotency-Key required).
-- **Payments and dues:** `POST /api/v1/admin/billing/labs/{lab_id}/payments` (bank transfer/UPI/cheque + reference;
-  201 new, 200 the same again, 409 the reference with another lab/amount); `POST …/payments/{id}/reverse`
-  (Idempotency-Key); `GET …/dues?stage=`; `GET …/labs/{lab_id}/summary`. Due after `BILLING_PAYMENT_TERMS_DAYS` (15),
-  grace `BILLING_GRACE_DAYS` (30); one text each at issue, overdue, past grace (to the lab's contact). No online
-  payments, no payment webhook. NON_PAYMENT suspension is refused unless `BILLING_NON_PAYMENT_SUSPENSION_ALLOWED`.
-- **The lab's own view:** `/api/v1/lab/billing/summary|usage|statements|statements/{id}|payments` and `PUT …/profile`
-  `{gstin}` (LAB_ADMIN sessions and the lab's keys; GSTIN checksum + must match the lab's address state).
+  [--allow-open-month] [--order-fee-zero]` or `POST /api/v1/admin/billing/statements/issue` — one per lab per India
+  month (₹0 included), in month order from the approval month, after the month ends (`--allow-open-month` only in
+  local/test); the lab is swept fully and reconciled first (repeated up to 3 times while they disagree). TAX_INVOICE
+  (network GST-registered) / INVOICE (not) / STATEMENT (₹0); `NW/2627/00001`; credit notes `NWC/…`; the invoice shows
+  the numeric place-of-supply code and "reverse charge: no". Refused per lab: LAB_NOT_APPROVED, GSTIN_STATE_MISMATCH,
+  PRICE_LIST_MISSING (only when no price list exists at all — earlier months use the earliest list),
+  PER_ORDER_FEE_NOT_ALLOWED (the operator can re-issue that lab with `--order-fee-zero` / `order_fee_zero`, audited).
+  `GET …/statements`, `GET …/statements/{id}`, `POST …/statements/{id}/waive` (Idempotency-Key required; never on a paid
+  invoice — INVOICE_PAID; CGST = SGST, the total may be a paisa or two under the amount asked).
+- **Payments and dues:** `POST /api/v1/admin/billing/labs/{lab_id}/payments` (bank transfer/UPI/cheque/TDS_DEDUCTED +
+  reference — no phone number and no run of 12 digits; 201 new, 200 the same again, 409 the reference with another
+  lab/amount; a reference whose payment was REVERSED is free again: a re-presented cheque is a new payment);
+  `POST …/payments/{id}/reverse` (Idempotency-Key); `GET …/dues?stage=`; `GET …/labs/{lab_id}/summary`. Payments,
+  reversals, the reminder pass and the NON_PAYMENT check share one billing lock. Due after
+  `BILLING_PAYMENT_TERMS_DAYS` (15), grace `BILLING_GRACE_DAYS` (30); one "statement ready" text per invoice and ONE
+  overdue / ONE past-grace text per lab (its oldest unpaid invoice, the whole unpaid amount). No online payments, no
+  payment webhook. NON_PAYMENT suspension is refused unless `BILLING_NON_PAYMENT_SUSPENSION_ALLOWED`; even then it stops
+  only NEW orders — orders already sent to the lab stay with it.
+- **The lab's own view:** `/api/v1/lab/billing/summary|usage|statements|statements/{id}|payments` (LAB_ADMIN sessions
+  and the lab's keys; the summary shows the plan's monthly price, the per-order fee in force and a scheduled plan change;
+  credit notes carry their tax heads; reversals their reason) and `PUT …/profile` `{gstin}` (a LAB_ADMIN SESSION only —
+  a key gets 403; or the operator's `PUT /api/v1/admin/billing/labs/{lab_id}/profile`; GSTIN checksum + must match the
+  lab's address state, re-checked at issue).
 - **DHIS report:** `GET /api/v1/admin/billing/dhis?month=YYYY-MM`, `python -m app.cli dhis-report --month YYYY-MM`
-  (counts per lab and network; rules and rates are `DHIS_*` settings, defaults = NHA Corrigendum 6 of 20 Nov 2025).
+  (counts per lab and network; rules and rates are `DHIS_*` settings, defaults = NHA Corrigendum 7 of 9 Apr 2026: ₹10
+  lab / ₹5 network above 100 a month, April – September 2026 — ENDED, so later months show counts only; the network's
+  WASA-audit and ABDM-v3 conditions are listed on the report).
 - **Supplier details:** `NETWORK_LEGAL_NAME`, `NETWORK_GSTIN` (empty = unregistered), `NETWORK_STATE`,
   `NETWORK_ADDRESS` — a non-zero document is refused while the name, state or address is missing.
 - **Webhook replay (P7-25):** `POST /api/v1/members/me/webhook-deliveries/replay-failed` and
   `…/{id}/replay` (admins or the member's key; at most `WEBHOOK_MAX_REPLAYS` = 3 per delivery; audited).
-- Migrations 0052 (billing) and 0053 (webhook replay); a downgrade below either is refused while billing records or
-  replayed deliveries exist.
+- Migrations 0052 (billing), 0053 (webhook replay) and 0054 (review round 1: INSERT rules on the money documents, the
+  re-presented payment, `abha_publications`, TDS_DEDUCTED, webhook delivery column grants); a downgrade below any is
+  refused while billing records, a lab's GSTIN, replayed deliveries, ABHA publications or re-presented payments exist.
 
 ## Public endpoints and the proxy
 These routes have no authentication and **must** be rate-limited by the reverse proxy, per client address as

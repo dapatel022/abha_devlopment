@@ -426,7 +426,7 @@ call GET "/api/v1/admin/billing/labs/$LAB_A/summary" op; expect 200
 [[ "$(field .balance_paise)" == "120242" ]] || fail "balance after the reversal"
 [[ "$(owner_sql "SELECT kind || ':' || amount_paise FROM payments WHERE id = '$PAYMENT'")" == "PAYMENT:120242" ]] || fail "the original changed"
 
-step "the operator waives ₹20 of lab A's invoice (Idempotency-Key) → a credit note; balance ₹1,182.42; the same key again → the same note"
+step "the operator waives ₹20 of lab A's invoice (Idempotency-Key) → a credit note of ₹19.98 (CGST = SGST); balance ₹1,182.44; the same key again → the same note"
 call POST "/api/v1/admin/billing/statements/$SA/waive" op '{"amount_paise":2000,"reason":"GOODWILL"}' "Idempotency-Key: mc-waive-$RUN_ID"
 expect 201; NOTE=$(field .credit_note_no)
 # review round 1 (data M-1): CGST = SGST on the same taxable value — the largest such note within ₹20.00 is ₹19.98

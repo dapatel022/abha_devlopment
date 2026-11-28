@@ -617,11 +617,62 @@ of the generated SQL, before it shipped)
 - **Instead:** on an append-only table, guard a "once only" rule with a unique index (insert in `begin_nested()`, the
   violation → 409), not with a row lock; `FOR UPDATE` needs an UPDATE privilege on at least one column.
 
-## 83. Building a government rule from the design's summary instead of the current notice (2026-11-28, plan 07)
-- **What:** the design said DHIS pays "₹5 per report, about double for labs, April–September 2026, after a minimum of
-  100". The latest NHA notice (Corrigendum 6, 20 Nov 2025) says ₹20 / ₹5, only ABOVE the first 100 (deducted), only
-  KYC-verified ABHAs, 10 facilities for the software company, November 2025 – March 2026. Coded from the design, the
-  report would have overstated every claim.
-- **Instead:** CLAUDE.md rule 15 applies to rules as much as to APIs: read the issuing body's CURRENT document (save it,
-  quote it in the module docstring with its date), make every number a setting, and tell the owner where the design was
-  out of date.
+## 83. Overruling the design with a government notice without checking for a LATER notice (2026-11-28, plan 07; REWRITTEN in review round 1)
+- **What:** the build read NHA's DHIS Corrigendum 6 (20 Nov 2025: ₹20 / ₹5, Nov 2025 – Mar 2026), called it "the latest",
+  coded it, and told the owner the design was out of date. The design was RIGHT: Corrigendum 7 (9 Apr 2026: ₹10 to the
+  lab, ₹5 to the network, Apr – Sep 2026, plus WASA audit and ABDM v3 conditions) had superseded it — and the project's
+  own research appendix already said so. Had the owner extended the window with those defaults, every lab claim would
+  have been doubled; April–September 2026 showed "ended" though the scheme paid then.
+- **Instead:** before overruling the design with an official document, (1) search for the NEXT notice number
+  (Corrigendum N+1, N+2 …) on the issuer's site AND in state circulars that copy it (the national site may not render
+  for a script), (2) read `docs/research/` and its raw search notes, (3) quote the notice and its date in the module
+  docstring, keep every number a setting, and (4) tell the owner which notice you used and that a later one may exist —
+  never "the design is out of date" unless (1) and (2) were done.
+
+## Repeats found in plan 07 review round 1 (each fixed test-first; the lesson above it still stands)
+- **#53 repeated, in a new shape — INSERT-shaped rewrites:** the money tables were append-only against UPDATE/DELETE,
+  but INSERT stayed granted: the service role could add lines to an issued invoice, a credit note 100× its invoice or
+  for another lab, a 50× "bounced" reversal, a counter starting at 500, a number no counter issued, a cross-order ledger
+  reversal, a back-dated account. An append-only table still needs INSERT rules for every row that refers to another:
+  the referred row's owner, amount, kind and transaction (0054: `issue_xact`, counters `next_no = n + 1`) — each probed
+  as the service role with the rule's own message in the error.
+- **#61 repeated:** payments took no lock while the reminder pass and the NON_PAYMENT gate read the balance under the
+  billing lock: a reminder could text "past grace" for money paid a moment earlier. The writes that change what a check
+  reads take the SAME lock, and the check re-reads after taking it; take it BEFORE any row lock the write's foreign keys
+  take (billing lock, then the member row), or the two orders deadlock.
+- **#67 repeated:** the owner note said "R-01 semantics" for a NON_PAYMENT suspension; under R-01 every patient whose
+  order waited at the lab would have been texted to choose again — for a money reason. Write the patient-side effect of
+  a switch in the box, in plain words.
+- **#72 repeated:** the 0052 downgrade refusal counted billing records but not a lab's own GSTIN — a downgrade silently
+  dropped it. Every column a member typed is data to protect, not only the tables we call records.
+- **#41 shape:** a lab approved before the first price list, or a month priced with a per-order fee later switched off,
+  could never be issued again (every later month waits for it). A refusal that blocks a sequence needs an operator way out
+  (earliest price list; `--order-fee-zero`, audited) and a test that walks it.
+
+## 84. A billing (or any cross-module) hook inside another module's transaction (2026-11-28, plan 07 review round 1, spec I-2 / data I-3)
+- **What:** plan 06 was told to call `record_abha_publication` inside its ABHA publish transaction. That put billing's
+  lock and triggers into a patient's consented push (a billing fault would fail it) and DEADLOCKED with the usage sweep:
+  the publisher held the order row and waited for the billing lock; the sweep held the billing lock and waited for the
+  order row (proven: "deadlock detected").
+- **Instead:** a module records its OWN fact in its own table, in its own transaction, with no import of the consumer;
+  the consumer (the billing sweep) derives its rows from that fact later. Write the lock order into the carry-forward and
+  test the old deadlock scenario against the new path.
+
+## 85. Eligibility read from a timestamp that every decision sets (2026-11-28, plan 07 review round 1, data I-2)
+- **What:** "approved" was `status = APPROVED OR verified_at IS NOT NULL`; `decide_member` sets `verified_at` on a REJECT
+  too, so a rejected lab got a billing account, a plan and statements; and `verified_at` is the LAST decision, so a
+  re-approved lab started billing late and its earlier completions sat on no statement while reconcile said OK.
+- **Instead:** decide eligibility from the CURRENT state, and a start date from the FIRST qualifying event's own record
+  (the APPROVE audit row); grep every writer of a timestamp before giving it a meaning.
+
+## 86. An idempotency key that outlives the reversal of what it identified (2026-11-28, plan 07 review round 1, data I-1)
+- **What:** "the same payment reference is the same payment" also matched a payment that had been REVERSED: a cheque
+  that bounced and was presented again answered 200 with the dead payment; the lab stayed "unpaid" and got dunning texts.
+- **Instead:** idempotency matches only the LIVE record; when a reversal frees the key, the next use is a new record
+  (`occurrence + 1`, enforced in the database). Test pay → reverse → pay again.
+
+## 87. A rule tested only with one of each (2026-11-28, plan 07 review round 1, data I-5)
+- **What:** every reminder test had ONE invoice per lab and the FIFO test's numbers gave the same "oldest unpaid" under
+  first-in-first-out and last-in-first-out: texting every unpaid invoice, and applying money newest-first, both passed.
+- **Instead:** a rule about "the oldest", "one per X" or an order needs a test with SEVERAL whose answer differs under the
+  wrong rule (pay 2,500 against 1,000 + 2,000; two unpaid invoices → exactly one text) — and a killed mutation as proof.

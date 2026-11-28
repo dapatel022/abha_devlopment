@@ -531,22 +531,32 @@ QUEUED text never delivered (NB-023). Owner note §13/§14.
 - **Web plan:** the holder's link to a CANCELLED order answers 410 `ORDER_CANCELLED` (J-1) — the page must show "this
   order was cancelled", not "link not valid"; the adult-relative wording (J-4) also on the web pages.
 
-### Added by plan 07 (2026-11-28, money — built, awaiting review round 1)
-Owner note (PROPOSED): `docs/superpowers/specs/2026-11-28-amendments-money.md` (OD7-1..OD7-11, Q-L1..Q-L6, Q-A1..Q-A8).
+### Added by plan 07 (2026-11-28, money — built; review round 1 fixes done, awaiting round 2)
+Owner note (PROPOSED): `docs/superpowers/specs/2026-11-28-amendments-money.md` (OD7-1..OD7-11, Q-L1..Q-L6, Q-A1..Q-A12,
+round-1 owner questions Q-1..Q-4 and Q-W1).
 
 #### Plan 06 (ABDM) inherits
-- Call `app.billing.usage.record_abha_publication(db, lab_id=…, order_id=…, root_report_id=<the ROOT report of the
-  correction chain>, published_at=…)` INSIDE the publish transaction — the ONE writer of REPORT_PUBLISHED_TO_ABHA (once per
-  chain, so a corrected report published as a replacement never counts again). It takes the billing lock in SHARED mode
-  (seconds at most, while a sweep or statement issue runs).
-- DHIS since Corrigendum 6 counts only KYC-verified ABHA addresses (status at the END of the month): record the ABHA's
-  KYC status when known, so `app/billing/dhis.py` can filter on it; until then the report counts every publication.
+- **Record each publication with `app.results.abha.record_publication(db, lab_id=…, order_id=…, root_report_id=<the ROOT
+  report of the correction chain>, published_at=…)`** in the publish transaction — plan 06's OWN fact (table
+  `abha_publications`, once per chain, so a corrected report published as a replacement never counts again). **Never
+  import `app.billing` from the publish path** (`app/results`, any `app/abdm/` module): the static test refuses it, and
+  a billing fault or lock must never delay a consented ABHA push. The billing sweep turns the fact into
+  REPORT_PUBLISHED_TO_ABHA later (review round 1, K-6). **Lock order:** the order row first, then this insert; never take
+  the billing lock in the publish transaction (the old hook deadlocked with the sweep — K-9, DONT-DO #84). Extend the
+  import scan's directory list when plan 06 adds a module.
+- DHIS (Corrigendum 7, 9 Apr 2026) counts only KYC-verified ABHA addresses: record the ABHA's KYC status when known, so
+  `app/billing/dhis.py` can filter on it; until then the report counts every publication. The network is paid nothing
+  without a valid WASA security audit and full ABDM v3 compliance (M1–M3) — plan 06 and hosting obligations.
 
 #### Web plan inherits
 - The lab's billing page (`/api/v1/lab/billing/*`: summary, usage by month, statements, payments, GSTIN) and the
   operator's billing pages (plans, price lists, issue statements, payments and reversals, waivers, dues by stage, DHIS).
 - Feature gating by plan (OD7-4) — only convenience features, never status, results, critical alerts or patient access.
-- A printable PDF tax invoice and credit note (the statements are JSON documents today).
+- A printable PDF tax invoice and credit note (the statements are JSON documents today), with what CGST Rules 46/47/53
+  still need (accountant Q-A12): the supplier's signature or digital signature, issue within 30 days of the service,
+  and the credit note's own copy of the original invoice's particulars. The JSON already carries the numeric state code
+  and "reverse charge: no".
+- An audited operator route to replay a webhook delivery after its 3 member replays (spec M-6, NB-028).
 
 #### Hosting / before real money
 - Retention (NB-004) must NEVER delete billing records (statements, credit notes, payments, the usage ledger, reminders;

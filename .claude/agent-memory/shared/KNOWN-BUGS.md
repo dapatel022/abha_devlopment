@@ -282,11 +282,32 @@ the dev volume before real data (as NB-021 already says).
   even when the app's cancel sent no text. Unknown, expired and revoked links keep the uniform answer.
 
 ## NB-027 — Plan 07 leftovers (2026-11-28)
-- **DHIS report is empty until plan 06 publishes**, and it cannot tell KYC-verified ABHAs (the only ones Corrigendum 6
-  pays for) from others: it counts every publication. Advisory only — NHA's own count pays.
+- **DHIS report is empty until plan 06 publishes**, and it cannot tell KYC-verified ABHAs (the only ones Corrigendum 7
+  pays for) from others: it counts every publication. Advisory only — NHA's own count pays. Review round 1: the rules
+  are Corrigendum 7 (9 Apr 2026, Apr – Sep 2026, ₹10 lab / ₹5 network); both known windows have ENDED, so every month
+  from October 2026 shows counts only until a new notice is configured; the network's WASA-audit and ABDM-v3 conditions
+  are listed on the report, never checked.
 - **Dev database leftovers from `money-check.sh`:** "Money Check Lab A/Lab B/Clinic/EHR – TEST ONLY" members, their
   orders, a price list v2 with TEST ONLY prices (effective the month of the run), plans, statements and invoices numbered
   in the dev `NW/…` series, a payment and its reversal, a waiver credit note, billing reminders. Harmless test data; the
   billing rows block a downgrade below 0052 (by design) — reset the dev volume before real data (as NB-003).
 - **No operator route to change a lab's billing start month** (an approval time corrected later does not move it): a
   new plan assignment or a waiver is the remedy.
+
+## NB-028 — Plan 07 review round 1 leftovers (2026-11-28)
+- **The service role can UPDATE `members.verified_at`** (table-level UPDATE on members since plan 02). For a lab with no
+  APPROVE decision record (approved by owner SQL), `lab_billing_start` falls back to `verified_at`, so a forged earlier
+  time would let an account start earlier. Labs approved through the operator's route have the audit record and are not
+  affected. Fix with a members column trigger when plan WEB or hosting reviews members' grants.
+- **A capped USAGE_REVERSAL credit note on an invoice that was already PAID** still credits the lab (the waiver rule
+  `INVOICE_PAID` covers waivers only): the lab's balance goes below zero and nothing refunds it. Rare (a completion
+  billed, paid, then reversed); the balance is used against later invoices. Owner decision with Q-W1.
+- **No operator route to replay a webhook delivery** after its 3 member replays (spec M-6): the message tells the member
+  to read the order through the API. Carry-forward for plan WEB / operations.
+- **K-1 is tested in the suite only**: a lab past grace cannot be produced live (the database clock cannot move).
+- **Dev database leftovers from the round-1 money-check run:** a second payment row with the run's reference
+  (`occurrence` 2) — harmless test data; it blocks a downgrade below 0054 (by design).
+- **`members-join-check.sh` leaves the EHR app key it creates ACTIVE** (it never revokes it; seen in the round-1 live
+  run, revoked by hand: 200, confirmed inactive by SQL — the raw key is never printed, so no 401 probe). Pre-existing;
+  the script should revoke it in its last step as money-check does.
+
