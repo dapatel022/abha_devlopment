@@ -17,6 +17,7 @@
                                                         pincode centroids from the India Post directory CSV
                                                         (default: the committed seed; never withdraws without
                                                         --replace-all)
+    python -m app.cli load-price-list --file F --actor A [--dry-run]   plan 07 billing commands: app/billing/cli.py
 
 The raw key is not stored and cannot be recovered; store it in a password manager straight away.
 """
@@ -404,7 +405,11 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("storage-check", help="report storage: reachable, ciphertext at rest, private (verdicts only)")
     obj = sub.add_parser("report-object-check", help="one report file as stored: not the PDF, decrypts to it")
     obj.add_argument("file_id")
+    from app.billing import cli as billing_cli
+    billing_cli.add_parsers(sub)   # plan 07 (ledger ruling R7-4)
     args = parser.parse_args(argv)
+    if args.command in billing_cli.COMMANDS:
+        return billing_cli.handle(args, parser)
 
     if args.command == "create-operator-key":
         name = args.name.strip()

@@ -16,6 +16,7 @@ from __future__ import annotations
 import enum
 import uuid
 from datetime import date, datetime
+from typing import ClassVar
 
 from sqlalchemy import (
     BigInteger,
@@ -41,6 +42,8 @@ from app.db import Base
 #: P7-24: ONE transaction advisory lock serialises the ledger sweep, statement issuance, waivers and price-list/plan
 #: changes. Usage inserts take it SHARED (trigger, migration 0052 keeps a frozen copy of the number). "ONBL".
 BILLING_LOCK = 0x4F4E424C
+#: Server-set columns (clock_timestamp, identity, trigger values) are read back at flush, never lazily.
+_EAGER = {"eager_defaults": True}
 
 
 class LabPlan(enum.StrEnum):
@@ -145,6 +148,7 @@ def _paise(nullable: bool = False) -> Mapped[int]:
 class PriceList(Base):
     """P7-1: what a lab pays, by version. The Free plan is always ₹0 (no column)."""
     __tablename__ = "billing_price_lists"
+    __mapper_args__: ClassVar[dict] = _EAGER
 
     id: Mapped[uuid.UUID] = _id()
     version: Mapped[int] = mapped_column(Integer, nullable=False, unique=True)
@@ -178,6 +182,7 @@ class PriceList(Base):
 
 class LabBillingAccount(Base):
     __tablename__ = "lab_billing_accounts"
+    __mapper_args__: ClassVar[dict] = _EAGER
 
     lab_member_id: Mapped[uuid.UUID] = _lab_fk(primary_key=True)
     gstin: Mapped[str | None] = mapped_column(String(15), nullable=True)
@@ -196,6 +201,7 @@ class LabBillingAccount(Base):
 class PlanAssignment(Base):
     """P7-6: the plan for month M is the assignment with the greatest ``effective_from ≤ M``, ties to the highest seq."""
     __tablename__ = "lab_plan_assignments"
+    __mapper_args__: ClassVar[dict] = _EAGER
 
     id: Mapped[uuid.UUID] = _id()
     seq: Mapped[int] = mapped_column(BigInteger, Identity(always=True), nullable=False, unique=True)
@@ -220,6 +226,7 @@ class UsageEvent(Base):
     """P7-9..P7-11: one row per billable event, written exactly once. ``recorded_at``, ``billing_month`` and ``late``
     are set by the insert trigger (a row for a month already on a statement rolls forward, marked late)."""
     __tablename__ = "usage_events"
+    __mapper_args__: ClassVar[dict] = _EAGER
 
     id: Mapped[uuid.UUID] = _id()
     seq: Mapped[int] = mapped_column(BigInteger, Identity(always=True), nullable=False, unique=True)
@@ -260,6 +267,7 @@ _TAX_NON_NEGATIVE = ("taxable_paise >= 0 AND cgst_paise >= 0 AND sgst_paise >= 0
 class Statement(Base):
     """P7-12: one per lab per India month, even at ₹0. Snapshots everything it was computed from."""
     __tablename__ = "statements"
+    __mapper_args__: ClassVar[dict] = _EAGER
 
     id: Mapped[uuid.UUID] = _id()
     lab_member_id: Mapped[uuid.UUID] = _lab_fk()
@@ -314,6 +322,7 @@ class Statement(Base):
 
 class StatementLine(Base):
     __tablename__ = "statement_lines"
+    __mapper_args__: ClassVar[dict] = _EAGER
 
     id: Mapped[uuid.UUID] = _id()
     statement_id: Mapped[uuid.UUID] = _fk("statements")
@@ -334,6 +343,7 @@ class StatementLine(Base):
 class CreditNote(Base):
     """P7-13: a GST credit note against one invoice, in its own gapless series."""
     __tablename__ = "credit_notes"
+    __mapper_args__: ClassVar[dict] = _EAGER
 
     id: Mapped[uuid.UUID] = _id()
     credit_note_no: Mapped[str] = mapped_column(String(16), nullable=False, unique=True)
@@ -373,6 +383,7 @@ class StatementUsage(Base):
     """Which statement settled each ledger row, at what unit (0 for count-only and netted rows; −U for a credited
     reversal, with its credit note)."""
     __tablename__ = "statement_usage"
+    __mapper_args__: ClassVar[dict] = _EAGER
 
     id: Mapped[uuid.UUID] = _id()
     usage_event_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("usage_events.id",
@@ -391,6 +402,7 @@ class StatementUsage(Base):
 class DocumentCounter(Base):
     """P7-14/P7-24: the next number of a series in a financial year, locked FOR UPDATE (gapless)."""
     __tablename__ = "document_counters"
+    __mapper_args__: ClassVar[dict] = _EAGER
 
     series: Mapped[str] = mapped_column(String(8), primary_key=True)
     financial_year: Mapped[str] = mapped_column(String(7), primary_key=True)
@@ -402,6 +414,7 @@ class DocumentCounter(Base):
 class Payment(Base):
     """P7-16: a payment received from a lab, or the REVERSAL of one. Idempotent by (provider, reference)."""
     __tablename__ = "payments"
+    __mapper_args__: ClassVar[dict] = _EAGER
 
     id: Mapped[uuid.UUID] = _id()
     lab_member_id: Mapped[uuid.UUID] = _lab_fk()
@@ -432,6 +445,7 @@ class Payment(Base):
 class BillingReminder(Base):
     """P7-17: at most one reminder of each kind per invoice."""
     __tablename__ = "billing_reminders"
+    __mapper_args__: ClassVar[dict] = _EAGER
 
     id: Mapped[uuid.UUID] = _id()
     statement_id: Mapped[uuid.UUID] = _fk("statements")

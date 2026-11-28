@@ -612,3 +612,27 @@ class WebhookSecretCreatedDetail(Payload):
 
 
 register_audit("webhook_secret.created", WebhookSecretCreatedDetail)
+
+
+# =========================================================================== plan 07: money (ids, months, codes, paise)
+from app.billing import models as _billing  # noqa: E402 — enums only; the Literals below are DERIVED (DONT-DO #56)
+
+BillingMonth = Annotated[str, Field(pattern=r"^[0-9]{4}-(0[1-9]|1[0-2])$")]
+Paise = Annotated[int, Field(ge=0, le=10**13)]
+LabPlanCode = Literal[tuple(p.value for p in _billing.LabPlan)]  # type: ignore[valid-type]
+
+
+class PriceListLoadedDetail(Payload):
+    version: Annotated[int, Field(ge=1, le=100_000)]
+    effective_from: BillingMonth
+    per_order_fee_enabled: bool
+
+
+class PlanAssignedDetail(Payload):
+    plan: LabPlanCode
+    effective_from: BillingMonth
+    trial_until: BillingMonth | None = None
+
+
+register_audit("billing.price_list_loaded", PriceListLoadedDetail)
+register_audit("billing.plan_assigned", PlanAssignedDetail)
