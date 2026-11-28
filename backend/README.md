@@ -351,7 +351,21 @@ Owner note (PROPOSED, decisions OD-1..OD-5 pending): `docs/superpowers/specs/202
 - Migrations 0042–0051; a downgrade that would lose rows (family orders, texts naming their sender or clinic, key
   fingerprints, round-3 data) is refused before its first step, whatever the target — `base` included (round 3, J-7).
 
-## What exists (plan 07, money — BUILT, round-2 fixes done, awaiting round 3)
+## What exists (plan 07, money — BUILT, round-3 fixes done, awaiting the coordinator's final check)
+Review round 3 (rulings N-1..N-6, migration 0056): the ₹1 floor (`BILLING_MIN_DUE_PAISE`) applies to the money EACH
+stage chases (OVERDUE needs ≥ ₹1 past its due date, PAST_GRACE ≥ ₹1 past due + grace; texts never name less); "TDS
+awaited" only for an approved lab, the current or previous India FY, a started quarter without a certificate, at most
+what the lab owes (API and database), listed (`GET …/labs/{id}/tds-awaited`), cancellable by an audited cancel row
+(`POST /api/v1/admin/billing/tds-awaited/{id}/cancel`, Idempotency-Key), shown as `tds_held_paise`/`tds_held_until` in
+both summaries and the dues list (`billing_stage_note`); a TDS certificate names `tds_financial_year` + `tds_quarter`
+and settles that quarter's hold; a payment reference is unique per (lab, MONEY/TDS class, normalised reference) — one
+transfer typed under two methods or spellings is one payment; invoices must add up (lines = taxable, each tax head its
+rate on it, checked at commit) and a WAIVER credit note needs `billing_mark_waiver` (which writes its audit row); an
+account never starts after the current India month and the issue run reports `skipped BILLING_STARTS_LATER`; ABHA
+`published_at` lies between the order's creation and now + 5 min; DELIVERED needs `delivered_at`; approvals store the
+database's time; DHIS `DHIS_NETWORK_V3_COMPLIANT_FROM` (a month) replaces the yes/no; every billing text names the
+support contact or "the network team" and a price list with any price needs `NETWORK_SUPPORT_PHONE` or
+`NETWORK_SUPPORT_EMAIL` (409 `SUPPORT_CONTACT_MISSING`); a lab whose reminders fail is skipped and counted (`FAILED`).
 Review round 2 (rulings L-1..L-8, migration 0055): a safety suspension replaces NON_PAYMENT (never the reverse: 409
 `ALREADY_SUSPENDED`); overdue texts name only overdue money, one text per lab per pass; credit notes carry a
 `round_off_paise` line so a write-off of everything owed leaves ₹0, and an unpaid total under `BILLING_MIN_DUE_PAISE`
@@ -360,11 +374,12 @@ moves only with its document (deferred trigger); statements are inserted only af
 billing lock + the month rules in the database; `billing_issue_policy` is an OWNER-only switch for test databases — never
 create a row in production); a credit note reduces the invoice it names and a waiver may name any invoice of the lab,
 capped by what the lab owes; UPI / bank / cheque references accept 12-digit runs (ABHA shapes refused for every method);
-references are unique per lab and method; per-lab billing locks; "TDS deducted, certificate awaited"
+references were unique per lab and method (revised in round 3); per-lab billing locks; "TDS deducted, certificate awaited"
 (`POST /api/v1/admin/billing/labs/{id}/tds-awaited`, Idempotency-Key; held until the quarter's TDS return is due + 30
-days); DHIS `rate_category` (Category 2 for April–June 2026 unless `DHIS_NETWORK_ABDM_V3_COMPLIANT`) and
+days); DHIS `rate_category` (Category 2 for April–June 2026 while not v3 compliant; round 3: a month setting) and
 `past_claim_window`; the lab summary's `prices_before_gst`, next price list and `credit_explanation`; the billing texts
 name `NETWORK_SUPPORT_PHONE` / `NETWORK_SUPPORT_EMAIL` when set; billing starts only from the APPROVE decision record.
+Builder rulings: R1-1..R1-34, R2-1..R2-24, R3-1..R3-23 in `.superpowers/sdd/2026-11-28-plan-07-money/progress.md`.
 Owner note (PROPOSED, decisions OD7-1..OD7-11 pending; lawyer and accountant questions):
 `docs/superpowers/specs/2026-11-28-amendments-money.md`. Module `app/billing/`; nothing on the order, result, list,
 messaging or webhook paths imports it (a static test). **Nothing is charged:** price list v1 is ₹0 and the per-order fee
@@ -393,16 +408,23 @@ is off.
   the numeric place-of-supply code and "reverse charge: no". Refused per lab: LAB_NOT_APPROVED, GSTIN_STATE_MISMATCH,
   PRICE_LIST_MISSING (only when no price list exists at all — earlier months use the earliest list),
   PER_ORDER_FEE_NOT_ALLOWED (the operator can re-issue that lab with `--order-fee-zero` / `order_fee_zero`, audited).
-  `GET …/statements`, `GET …/statements/{id}`, `POST …/statements/{id}/waive` (Idempotency-Key required; never on a paid
-  invoice — INVOICE_PAID; CGST = SGST, the total may be a paisa or two under the amount asked).
+  `GET …/statements`, `GET …/statements/{id}`, `POST …/statements/{id}/waive` (Idempotency-Key required; any invoice of
+  the lab with money on it, capped by what it still carries AND what the lab owes; INVOICE_PAID only when the lab owes
+  nothing; CGST = SGST, and a note that closes what is owed carries the missing paise on a `round_off_paise` line — a
+  remainder under ₹1 is folded in; a note under ₹1 that closes nothing → WAIVER_TOO_SMALL; at most ₹100 crore typed).
 - **Payments and dues:** `POST /api/v1/admin/billing/labs/{lab_id}/payments` (bank transfer/UPI/cheque/TDS_DEDUCTED +
-  reference — no phone number and no run of 12 digits; 201 new, 200 the same again, 409 the reference with another
-  lab/amount; a reference whose payment was REVERSED is free again: a re-presented cheque is a new payment);
+  reference — never a phone or ABHA number; UPI/bank/cheque references as the bank shows them, 12 digits included, a
+  glued "91…" one too; TDS references keep the Aadhaar check; a TDS certificate also `tds_financial_year` + `tds_quarter`;
+  at most ₹100 crore; 201 new, 200 the same payment again — same lab, MONEY/TDS class and reference without spaces,
+  dashes, dots, slashes or case, whatever the method — 409 that reference with another amount; a reference whose payment
+  was REVERSED is free again: a re-presented cheque is a new payment); "TDS awaited" `POST|GET …/labs/{id}/tds-awaited`,
+  `POST …/tds-awaited/{id}/cancel`;
   `POST …/payments/{id}/reverse` (Idempotency-Key); `GET …/dues?stage=`; `GET …/labs/{lab_id}/summary`. Payments,
   reversals, the reminder pass and the NON_PAYMENT check share one billing lock. Due after
-  `BILLING_PAYMENT_TERMS_DAYS` (15), grace `BILLING_GRACE_DAYS` (30); one "statement ready" text per invoice and ONE
-  overdue / ONE past-grace text per lab (its oldest unpaid invoice, the whole unpaid amount). No online payments, no
-  payment webhook. NON_PAYMENT suspension is refused unless `BILLING_NON_PAYMENT_SUSPENSION_ALLOWED`; even then it stops
+  `BILLING_PAYMENT_TERMS_DAYS` (15), grace `BILLING_GRACE_DAYS` (30); one "statement ready" text per invoice (what is
+  still due on it) and at most ONE overdue / past-grace text per lab per reminder pass, when an invoice newly reaches a
+  stage, naming only the money past its due date / past due + grace (each stage needs ≥ ₹1 of its own money); every text
+  names the support contact or "the network team". No online payments, no payment webhook. NON_PAYMENT suspension is refused unless `BILLING_NON_PAYMENT_SUSPENSION_ALLOWED`; even then it stops
   only NEW orders — orders already sent to the lab stay with it.
 - **The lab's own view:** `/api/v1/lab/billing/summary|usage|statements|statements/{id}|payments` (LAB_ADMIN sessions
   and the lab's keys; the summary shows the plan's monthly price, the per-order fee in force and a scheduled plan change;
@@ -410,16 +432,25 @@ is off.
   a key gets 403; or the operator's `PUT /api/v1/admin/billing/labs/{lab_id}/profile`; GSTIN checksum + must match the
   lab's address state, re-checked at issue).
 - **DHIS report:** `GET /api/v1/admin/billing/dhis?month=YYYY-MM`, `python -m app.cli dhis-report --month YYYY-MM`
-  (counts per lab and network; rules and rates are `DHIS_*` settings, defaults = NHA Corrigendum 7 of 9 Apr 2026: ₹10
-  lab / ₹5 network above 100 a month, April – September 2026 — ENDED, so later months show counts only; the network's
+  (counts per lab and network; rules and rates are `DHIS_*` settings, defaults = NHA Corrigendum 7 of 9 Apr 2026: above
+  100 a month, April – September 2026 — ENDED, so later months show counts only; ₹10 lab / ₹5 network (Category 1) from
+  the month `DHIS_NETWORK_V3_COMPLIANT_FROM` (YYYY-MM, empty = not compliant); before it April–June 2026 at the Category
+  2 rate (₹5 / ₹2.50, `DHIS_CATEGORY2_*`) and July–September 2026 nothing (note `NETWORK_NOT_V3_COMPLIANT`,
+  `rate_category` NONE); `past_claim_window` for months over `DHIS_CLAIM_WINDOW_MONTHS` (3) back; the network's
   WASA-audit and ABDM-v3 conditions are listed on the report).
 - **Supplier details:** `NETWORK_LEGAL_NAME`, `NETWORK_GSTIN` (empty = unregistered), `NETWORK_STATE`,
-  `NETWORK_ADDRESS` — a non-zero document is refused while the name, state or address is missing.
+  `NETWORK_ADDRESS` — a non-zero document is refused while the name, state or address is missing;
+  `NETWORK_SUPPORT_PHONE` / `NETWORK_SUPPORT_EMAIL` — named in every billing text, and a price list with any price is
+  refused while both are empty.
 - **Webhook replay (P7-25):** `POST /api/v1/members/me/webhook-deliveries/replay-failed` and
   `…/{id}/replay` (admins or the member's key; at most `WEBHOOK_MAX_REPLAYS` = 3 per delivery; audited).
-- Migrations 0052 (billing), 0053 (webhook replay) and 0054 (review round 1: INSERT rules on the money documents, the
-  re-presented payment, `abha_publications`, TDS_DEDUCTED, webhook delivery column grants); a downgrade below any is
-  refused while billing records, a lab's GSTIN, replayed deliveries, ABHA publications or re-presented payments exist.
+- Migrations 0052 (billing), 0053 (webhook replay), 0054 (review round 1: INSERT rules on the money documents, the
+  re-presented payment, `abha_publications`, TDS_DEDUCTED, webhook delivery column grants), 0055 (review round 2: counter
+  kinds, the issue mark, round-off, `verified_at`, ABHA and webhook rules, `tds_awaited`) and 0056 (review round 3: the
+  TDS rules and cancel rows, certificates' quarter, the reference key, invoice totals at commit, the waiver mark, account
+  start, `published_at`, `delivered_at`); a downgrade below any is refused while billing records, a lab's GSTIN,
+  replayed deliveries, ABHA publications, re-presented payments, round-off notes, TDS holds, shared references, TDS
+  cancel rows or certificates with a quarter exist.
 
 ## Public endpoints and the proxy
 These routes have no authentication and **must** be rate-limited by the reverse proxy, per client address as
@@ -506,8 +537,8 @@ OPERATOR_KEY=... API_LOG=api.log WORKER_LOG=worker.log ../scripts/verify/results
 # CRITICAL_ESCALATE_AFTER_MINUTES=0.5:
 OPERATOR_KEY=... API_LOG=api.log WORKER_LOG=worker.log ../scripts/verify/family-check.sh
 # money (plan 07): the API AND the worker also with BILLING_PER_ORDER_FEE_ALLOWED=true NETWORK_LEGAL_NAME="Order
-# Network – TEST ONLY" NETWORK_GSTIN=29AAACN1234Q1Z6 NETWORK_STATE=KA NETWORK_ADDRESS="1 Test Road, Bengaluru 560034",
-# the worker also with BILLING_SWEEP_SECONDS=5 (the script sets the same billing settings for its own CLI calls):
+# Network – TEST ONLY" NETWORK_GSTIN=29AAACN1234Q1Z6 NETWORK_STATE=KA NETWORK_ADDRESS="1 Test Road, Bengaluru 560034"
+# NETWORK_SUPPORT_PHONE="080 4000 1234" NETWORK_SUPPORT_EMAIL=billing@example.org, the worker also with BILLING_SWEEP_SECONDS=5 (the script sets the same billing settings for its own CLI calls):
 OPERATOR_KEY=... API_LOG=api.log WORKER_LOG=worker.log ../scripts/verify/money-check.sh
 ```
 The suite also needs the local MinIO (`docker compose up -d minio` + `minio-init`): report files go to the real test

@@ -312,22 +312,45 @@ the dev volume before real data (as NB-021 already says).
   the script should revoke it in its last step as money-check does.
 
 ## NB-029 — Plan 07 review round 2 leftovers (2026-11-28)
-- **A compromised service login can still issue a ₹0 statement for a lab's NEXT month** by running the whole issue
-  sequence itself (exclusive billing lock → `billing_mark_issue` → insert): the database cannot tell it from a real
-  issue, so that month's plan fee is waived with no audit row (L-5 residual; owner Q-S2: a separate issuing login when
-  hosting is designed). A bare INSERT, a later month, a month after the current one, or another lab's usage are refused.
+- **What a compromised service login can still do (MEASURED in review round 3 — the round-2 line "a ₹0 statement for
+  the next month" understated it; security I-4):** by running the code's own steps with plausible arguments it can
+  (1) issue a statement for a lab's NEXT unbilled month with invented lines — any quantity, any unit price, tax rates
+  of its choosing (each head computed correctly) — so ANY total, with NO audit row; (2) in that same transaction a
+  USAGE_REVERSAL credit note on any invoice of that lab up to what the invoice still carries, with NO audit row; (3) a
+  WAIVER credit note on any invoice up to what it still carries — always WITH an audit row (written by the database's
+  `billing_mark_waiver`), naming whatever actor it typed; (4) payments, reversals, TDS holds and cancels as the operator.
+  Refused since round 3: an invoice whose lines do not add up to its taxable value or whose heads are not their rates on
+  it (probe M10, checked at commit), and a waiver credit note written without the waiver step (probe F9). Refused since
+  round 2: a bare INSERT, a later month, a month after the current one, another lab's usage. Remedy: a separate issuing
+  login when hosting is designed (owner Q-S2); a "documents without an audit row" listing is not built (carry-forward).
 - **The database does not know the configured webhook attempt limit** (`WEBHOOK_MAX_ATTEMPTS` is a setting; the suite
   lowers it to 2): it lets PENDING → FAILED only after one recorded failed attempt. A compromised service login could mark
   such a row FAILED early, which unlocks the member's own replays (at most 3; security M-4 ruling R2-10).
-- **TDS certificates are matched to "certificate awaited" records by time** (a TDS_DEDUCTED payment recorded at or after
-  an awaited record settles it, oldest first) — there is no explicit link; a certificate for an older deduction recorded
-  late can release a newer one's hold early (spec M-5 ruling R2-18; accountant Q-A13).
+- ~~TDS certificates are matched to "certificate awaited" records by time~~ — **closed (review round 3, data M-1):** a
+  certificate names its financial year and quarter and settles that quarter's holds only; TDS payments recorded before
+  0056 carry no quarter and settle nothing (dev data).
 - **One suspension reason at a time:** after a complaint replaced non-payment and is lifted, the lab is active again even
   if it still owes (L-1 ruling R2-1; owner Q-5).
-- **A 12-digit UPI / bank reference that is also a +91 mobile number shape** (91 then 6–9) is still refused by the phone
-  check and must be reworded; two operators typing one reference differently still record two payments (K-7 matches the
-  text; Q-2's digest alternative is open).
+- ~~A 12-digit UPI / bank reference that is also a +91 mobile number shape is refused~~ — **closed (review round 3, spec
+  M-6):** a glued 12-digit "91…" bank reference is accepted; and since N-4 one reference typed with different
+  separators, case or method is ONE payment for a lab. Still open: the same transfer recorded under two DIFFERENT
+  references (its UTR once, its RRN once) is two payments (Q-2's digest alternative is open).
 - **Dev database leftovers from the round-2 money-check run:** lab B's UPI payment `412345678902`, a ₹200.00 waiver
   credit note, a COMPLAINT suspension and its lifting; the decision records written by migration 0055 for approved dev
   labs without one (`actor_user_id` `migration:0055`). Harmless test data.
 
+## NB-030 — Plan 07 review round 3 leftovers (2026-11-28)
+- **Two TDS holds can together exceed the lab's debt:** each "TDS awaited" is checked against the whole debt on its own
+  (API and database); both are listed and cancellable. The accountant may want a tighter cap (Q-A13 / Q-S4).
+- **Rupee-rounding shortfalls that build up past ₹1 are chased** (they are real debt; N-1 floors each stage at ₹1): the
+  data reviewer measured a punctual round-rupee payer past grace for ₹3.28 by day 136 — owner Q-6 (a larger minimum
+  before a non-payment suspension) and accountant Q-A16 (round invoice totals).
+- **No payment-details setting:** the statement text and the lab's view name whom to contact, not the network's bank /
+  UPI details (spec reviewer M-7, owner Q-7; carry-forward).
+- **Older TDS certificates carry no quarter:** `TDS_DEDUCTED` payments recorded before migration 0056 settle no hold.
+- **The waiver's audit row is written by the database function** (`billing_mark_waiver`), not by `record_for`: the
+  Python audit validation runs first (same schema), but a future change to the audit row's shape must change both.
+- **Dev database leftovers from the round-3 money-check run:** a TDS hold and its cancel row on "Money Check Lab A", a
+  third occurrence of the run's payment reference, lab B's 2029-shaped UPI payment and a ₹9.9-crore payment, each
+  reversed, an OPERATOR_REVIEW → COMPLAINT suspension change and its lifting. Harmless test data; the cancel row blocks a
+  downgrade below 0056 (by design).

@@ -195,20 +195,22 @@ doctor and the patient, and — if the patient agrees — into the patient's ABH
   summary in a live worker (suite only, 8 state tests); the owner `clear-unreadable-holds` against the dev database (suite
   only); several real workers at once (suite: concurrent sweeps); a real SMS provider; proxy rate limits; the lawyer's
   answers (Q-R1, Q-R8, Q-R11).
-- **2026-11-28: Plan 07 (money) BUILT, round-2 fixes done, awaiting round 3** — plan `docs/superpowers/plans/2026-11-28-plan-07-money.md`
+- **2026-11-28: Plan 07 (money) BUILT, round-3 fixes done, awaiting the coordinator's final check** — plan `docs/superpowers/plans/2026-11-28-plan-07-money.md`
   (rulings P7-1..P7-27; builder rulings in the ledger `.superpowers/sdd/2026-11-28-plan-07-money/progress.md`). Module
   `backend/app/billing/` (nothing on the order/result/list/messaging/webhook paths imports it — static test): versioned
   price lists (v1 = ₹0; `load-price-list`), plan assignments by whole India month, an append-only usage ledger written by
   a worker sweep (exactly once; the first completion only; a reversal when a billed order later ends without a result,
   E-9; late rows roll forward), one statement per lab per India month (TAX_INVOICE / INVOICE / STATEMENT, gapless
   numbers per financial year, GST split by place of supply), credit notes and waivers, manual payments through a
-  provider port, dues with grace and three reminder texts, the lab's own billing view and GSTIN, the DHIS report, and
-  webhook replay of FAILED deliveries (carry-forward). Migrations 0052–0054. **Nothing is charged:** the per-order fee
+  provider port, dues with grace and reminder texts (one "statement ready" per invoice, at most one overdue / past-grace
+  text per lab per pass), the lab's own billing view and GSTIN, the DHIS report, and webhook replay of FAILED deliveries
+  (carry-forward). Migrations 0052–0056. **Nothing is charged:** the per-order fee
   and NON_PAYMENT suspension are switched OFF. **DHIS follows NHA Corrigendum 7 (9 Apr 2026) — the design's numbers
   were right** (above 100 a month, baseline deducted, ₹10 lab / ₹5 network, Apr – Sep 2026: ENDED, so later months show
   counts only; the network also needs a WASA audit and ABDM v3 compliance).
-  **Owner decisions OD7-1..OD7-11 and lawyer/accountant questions Q-L1..Q-L6, Q-A1..Q-A8 in
-  `docs/superpowers/specs/2026-11-28-amendments-money.md` (PROPOSED). No fee may ship before the lawyer (Q-L1).**
+  **Owner decisions OD7-1..OD7-11, the reviews' owner questions Q-1..Q-7, Q-W1, Q-S1..Q-S4, and lawyer/accountant
+  questions Q-L1..Q-L6, Q-A1..Q-A16 in `docs/superpowers/specs/2026-11-28-amendments-money.md` (PROPOSED; its short box
+  points to every one). No fee may ship before the lawyer (Q-L1).**
   **Tested:** 1578 automated tests (real PostgreSQL + MinIO), two full runs at 161e471 both 1578 passed (04:52–05:01 and 05:01–05:11 UTC; host and MinIO clocks equal at start and end of each); ruff clean; live `money-check.sh` (25 steps) + family 29 + results 28 + orders 25 + catalogue 16
   + members-join 26 + foundation 14 PASSED on a fresh API + worker against the dev database migrated to 0053 (its 217
   older ledger rows swept, 0 unreconciled labs), 0 ERROR and 0 WARNING lines in the API and worker logs. **NOT tested:**
@@ -217,7 +219,7 @@ doctor and the patient, and — if the patient agrees — into the patient's ABH
   lawyer's or accountant's review; production hosting. Before plan 06/WEB read the plan-07 section of
   `plan-01-carry-forward.md` and KNOWN-BUGS NB-027.
   **Review round 1 (3 reviewers: 0 Critical, 11 Important, 22 Minor) — all fixed test-first** under the coordinator's
-  rulings K-1..K-10 (`.superpowers/sdd/2026-11-28-plan-07-money/fix-r1.md`; builder rulings R1-1..R1-33 in the ledger;
+  rulings K-1..K-10 (`.superpowers/sdd/2026-11-28-plan-07-money/fix-r1.md`; builder rulings R1-1..R1-34 in the ledger;
   owner note §6–§7): a NON_PAYMENT suspension never moves a patient's order (K-1); one billing lock for payments, the gate
   and reminders (K-3); INSERT rules on every money document as the service role (K-4); DHIS = Corrigendum 7 (K-5); plan
   06 records ABHA publications in its own table, swept by billing — no deadlock (K-6/K-9); a re-presented cheque is a new
@@ -249,7 +251,30 @@ doctor and the patient, and — if the patient agrees — into the patient's ABH
   the overdue texts across due dates live (the database clock cannot move — suite only); TDS awaited and the round-off of
   an intra-state invoice live (suite only); a real payment provider; real ABHA publications (plan 06); a PDF invoice; the
   accountant's and lawyer's answers (Q-A13..Q-A15 added); production hosting. KNOWN-BUGS NB-029 lists the round-2
-  leftovers (a compromised service login can still issue a ₹0 next-month statement through the full issue sequence).
+  leftovers (a compromised service login can still issue a ₹0 next-month statement through the full issue sequence —
+  understated: measured in round 3).
+  **Review round 3 (3 reviewers: 0 Critical, 7 Important, 18 Minor) — all fixed test-first** under the coordinator's
+  rulings N-1..N-6 (`.superpowers/sdd/2026-11-28-plan-07-money/fix-r3.md`; builder rulings R3-1..R3-23 in the ledger;
+  owner note §10–§11): the ₹1 floor is on the money each stage chases — paise left by round-rupee payments never age
+  (N-1); the issue path's two database rules each pinned, migration round-trips moved to a module that runs last (N-2);
+  "TDS awaited" bounded (approved lab, current/previous FY, started quarter without a certificate, ≤ what is owed — API and
+  database), listed, shown in both summaries and the dues list, cancellable by an audited cancel row; a certificate names
+  its quarter (N-3, data M-1); one transfer is one payment per lab whatever the method or spelling (N-4); invoices must
+  add up at commit and a waiver credit note only through `billing_mark_waiver`, which writes its audit row — the residual
+  of a stolen service login MEASURED in the owner note and NB-029 (N-5); approvals on the database clock (N-6); and every
+  minor (support contact in every text and no price without one, DHIS v3 compliance as a month, the unsuspend audit, a
+  safety reason replacing another recorded, 2029 UPI references, skipped labs reported, amounts never scanned,
+  `published_at`/`delivered_at` rules, one failing lab never stops the reminder pass, the 0055 backfill tested). Migration
+  0056. **Tested:** RED first (`round3-red.log`: 33 failed, 11 passed on 15a95d1 — each pass explained); mutations 52 of 52
+  killed (the security reviewer's 2 survivors and the data reviewer's 10, re-expressed where the code changed, and 40 of
+  mine; two needed a new test, one a source edit — ledger); two full runs at 9bfa575: runA 17:53:31–18:07:07 UTC 1731
+  passed, runB 18:07:07–18:19:58 UTC 1731 passed; host = MinIO clock at each start and end; ruff clean; live `money-check.sh` (35 steps) + family
+  29 + results 28 + orders 25 + catalogue 16 + members-join 26 + foundation 14 PASSED on a fresh API + worker (dev DB with
+  its older rows migrated 0055 → 0056), 0 ERROR / 0 WARNING / 0 Traceback lines. **NOT tested:** the ₹1 floor across
+  invoices, TDS windows and the clock-skew approval live (the database clock cannot move; suite only); an invoice with
+  invented lines refused at commit live (suite only); a real payment provider; real ABHA publications (plan 06); the
+  accountant's and lawyer's answers (Q-A16, Q-6, Q-7 added); production hosting. KNOWN-BUGS NB-030 lists the round-3
+  leftovers.
 - **No ABDM sandbox access yet** — the owner's company applies for it. Steps that need ABDM wait for it.
 - Copying from `../online-clinic/abha-identity-service` and `pharmacy-network-service` is now allowed **as the
   approved design lists** (read only there; copy, never link).

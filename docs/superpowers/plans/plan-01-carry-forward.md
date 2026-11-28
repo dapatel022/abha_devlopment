@@ -570,8 +570,7 @@ round-1 owner questions Q-1..Q-4 and Q-W1).
 - **Plan 06:** the database now refuses an `abha_publications` row unless the order's LATEST ABHA answer is AGREED, its root
   report was never withdrawn and the order has a current report (security M-3). Call `record_publication` only after
   `publishable` passed under the order lock (as planned); a refusal there is a bug in the publish path, not a billing one.
-  For DHIS: record whether the ABHA was KYC-verified (still open), and `DHIS_NETWORK_ABDM_V3_COMPLIANT` is the owner's fact
-  that turns April–June 2026 from the Category 2 to the Category 1 rate.
+  For DHIS: record whether the ABHA was KYC-verified (still open); the v3-compliance fact is now a month (round 3, below).
 - **Web plan:** the lab's billing page shows `prices_before_gst`/`gst_rate_bp`, the next price list (`next_price_list_from`,
   `next_plan_monthly_paise`) and `credit_explanation`; credit notes carry `round_off_paise` (a round-off line); the
   operator's screens need the TDS "certificate awaited" action (`POST /admin/billing/labs/{id}/tds-awaited`) and must show
@@ -582,3 +581,25 @@ round-1 owner questions Q-1..Q-4 and Q-W1).
 - **Every billing writer** takes the billing lock (exclusive, or shared + the lab's own lock) BEFORE any member/order row;
   a migration that UPDATEs a guarded table on existing rows must lift that guard for its own statement (the suite migrates
   an empty database and cannot see it — the 0055 counter backfill was found by the live migration).
+
+#### Added by plan 07 review round 3 (2026-11-28; rulings N-1..N-6)
+- **Plan 06:** call `record_publication(..., published_at=func.now())` — the DATABASE clock: the database refuses a
+  `published_at` before the order's creation or more than 5 minutes after its own clock (security M-3, DONT-DO #30).
+  `DHIS_NETWORK_ABDM_V3_COMPLIANT` is gone: the owner's fact is now the MONTH `DHIS_NETWORK_V3_COMPLIANT_FROM` (the
+  first month at Category 1 — the month after compliance was completed; empty = not compliant: July–September 2026 pay
+  nothing).
+- **Web plan:** the lab's and the operator's billing pages show `tds_held_paise` / `tds_held_until` ("₹X TDS awaits its
+  certificate until …"); the dues list shows `billing_stage_note` (TDS_AWAITED, BELOW_MINIMUM); the operator's TDS screen
+  lists the holds (`GET /admin/billing/labs/{id}/tds-awaited`) and cancels one (`POST /admin/billing/tds-awaited/{id}/
+  cancel`, Idempotency-Key); recording a TDS certificate needs `tds_financial_year` + `tds_quarter`; the issue run's
+  `skipped` (BILLING_STARTS_LATER) is shown, not hidden; the unsuspend screen shows the lab's billing stage and unpaid
+  money (the audit row has them — spec M-4); a same-amount payment typed under another method answers 200 with the
+  EXISTING payment (show "already recorded as …"). Spec reviewer M-7 / owner Q-7: a payment-details setting (bank / UPI,
+  "quote the invoice number") for the statement text and the lab's page — not built.
+- **Hosting / operations:** a separate issuing login (NB-029, measured residual in the owner note §10 N-5); until then a
+  "documents without an audit row" listing (statements and usage credit notes the code did not issue — the security
+  reviewer's detective control) is worth adding to `billing-status`; set `NETWORK_SUPPORT_PHONE` / `NETWORK_SUPPORT_EMAIL`
+  before loading a price list with prices (the loader now refuses without one).
+- **Mutation testing of database rules:** the migration round-trip tests live in `tests/test_zz_migrations_money.py`
+  (collected last); a database sabotage installed at session start is undone by any `alembic upgrade` — deselect that
+  module or re-apply the sabotage after each test (as the data reviewer's harness does).

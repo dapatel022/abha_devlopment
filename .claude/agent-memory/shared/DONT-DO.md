@@ -732,3 +732,50 @@ of the generated SQL, before it shipped)
   hex, then sent it through the reference identifier check; about 1 run in 50 the hex held a 12- or 14-digit run and the
   test failed at random. A value the SERVER generates that later passes a caller-text check is generated in a shape that
   can never match (letters only), with a deterministic test that pins a uuid holding such a run.
+
+## Repeats found in plan 07 review round 3 (each fixed test-first; the lesson above it still stands)
+- **#87 / #89 repeated (a third time):** the ₹1 "never chase paise" floor was applied to the lab's TOTAL; the only test had
+  ONE invoice — the one set-up where "the total" equals "the money being chased". With a newer invoice, 42 paise left on
+  an older one aged into "overdue", "past grace" and a NON_PAYMENT-eligible lab. Lesson #93.
+- **#79 repeated:** the issue-mark clause of the statements trigger and the "exclusive" part of the lock check could be
+  deleted with the suite green — the only test held no lock, so the lock rule refused first. Now one test per rule, each
+  setting up everything else legal (the owner writes a VALID mark for the shared-lock test) and naming its rule's words.
+- **#30 repeated:** `decide_member` wrote `verified_at` from the API host's clock and a 0055 trigger compared it with the
+  database clock ± 5 minutes: 6 minutes of skew → every approval 500. Written with `func.now()` now.
+- **#71 / #67 repeated:** the owner was told a stolen service login could at worst issue "a ₹0 statement"; probes showed
+  an invoice of any amount with no lines and a silent full write-off. Both are refused now, and the residual in the owner
+  note was MEASURED (what the same login can still do through the code's own steps, with or without an audit row).
+- **#41 repeated:** one lab whose reminder raised (a contact that no longer decrypts) ended the whole pass for every later
+  lab, every pass. A per-lab savepoint, a log line (id + error class) and a FAILED count now.
+- **#88 repeated (safety → safety):** a second, different safety reason answered 200 and stored nothing. Recorded now.
+
+## 93. A floor applied to the total instead of to what is chased (2026-11-28, plan 07 review round 3, N-1)
+- **What:** "a balance under ₹1 never ages" checked the sum of ALL unpaid money; once a newer invoice existed the sum
+  passed ₹1 and the stage was then taken from the oldest invoice with anything left — 42 paise. The texts named "₹0.42 is
+  overdue" and the suspension gate passed.
+- **Instead:** every threshold applies to the quantity the decision is ABOUT: each stage (overdue, past grace) needs its
+  own money ≥ the floor, and a text names an amount only when that amount reaches it. Test it with the small amount on
+  an OLDER item and a full newer item at different dates — and a control showing a real ₹1.00 is still chased.
+
+## 94. A test that migrates down and up in the middle of a module (2026-11-28, plan 07 review round 3, N-2)
+- **What:** a round-2 test ran `alembic downgrade` / `upgrade` mid-file; the upgrade re-created every database function,
+  silently undoing a sabotage installed at session start, so every later test ran against the healthy rules — three
+  false "survivors" for the reviewer, and real survivors could hide the same way.
+- **Instead:** migration round-trips live in their own module, collected LAST (`test_zz_migrations_*.py`); a mutation
+  harness either deselects it or re-applies the database mutation after each test.
+
+## 95. An operator action with no bound, no view and no undo (2026-11-28, plan 07 review round 3, N-3)
+- **What:** "TDS awaited" accepted any amount up to 10¹³ paise and any year ("2099-00"): one typo switched dues
+  enforcement off for a lab until 2100. No route listed holds, no summary showed them, and the append-only table had no
+  way back.
+- **Instead:** an action that suspends a control is bounded where it is typed AND in the database (plausible year,
+  started period, at most what it can affect, only for an eligible party), visible wherever the control's result is shown
+  (the stage, the summaries, a list), and reversible by an audited compensating row — never by deleting.
+
+## 96. An idempotency key narrower than the real thing it names (2026-11-28, plan 07 review round 3, N-4)
+- **What:** round 2 keyed payment references by (lab, METHOD, reference) to stop a TDS certificate colliding with a bank
+  reference — and one bank transfer typed under UPI, then BANK_TRANSFER, then CHEQUE became three credits. "utr-qz-1"
+  and "UTR-QZ-1" were two as well.
+- **Instead:** key by what identifies the real-world event (one transfer = lab + money-vs-TDS class + the reference as
+  the bank prints it, normalised), not by how the operator classified it; test the same event under every label and
+  spelling, and two different events that share a label (another lab's cheque number).
