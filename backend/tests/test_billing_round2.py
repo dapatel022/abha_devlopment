@@ -617,6 +617,12 @@ async def test_sec_m3_an_abha_publication_needs_the_patients_yes_and_a_released_
     from tests.test_plan04b_round2 import _withdraw
     await _withdraw(client, H(w.near), order_id, report_id)                 # entered in error: nothing released
     await _raises(db_session, sql, params, name="needs a released report")
+    from tests.results_helpers import add_report
+    fresh = await add_report(client, H(w.near), order_id, ("CBC", "HBA1C", "LIPID"))   # a new report is released
+    await _raises(db_session, sql, params, name="needs a released report")            # never the withdrawn root
+    async with db_session.begin_nested() as nested:
+        await db_session.execute(text(sql), {**params, "r": fresh["id"]})
+        await nested.rollback()
 
 
 async def test_d31_an_abha_publication_never_names_a_correction(client, make_member_key, owner_conn, db_session):
@@ -1091,3 +1097,26 @@ async def test_a_fake_provider_reference_never_looks_like_an_identifier(monkeypa
                                                             amount_paise=100)
     assert request.provider_ref.startswith("fake_")
     payments.refuse_identifiers_in_reference(request.provider_ref, PaymentMethod.PROVIDER)
+
+
+async def test_l5_the_next_unbilled_month_is_refused_while_it_has_not_begun(client, operator_key, make_member_key,
+                                                                            owner_conn, network, db_session):
+    """E02: the lab's NEXT unbilled month is next month (this month already issued, open month in test) — refused until
+    it begins in India; only the OWNER's test switch allows it."""
+    from app.billing.money import next_month
+    from app.billing.plans import take_billing_lock
+    from tests.billing_helpers import allow_future_months
+    month = await current_india_month(owner_conn)
+    await price_list(owner_conn)
+    lab = await approved_lab(make_member_key, owner_conn)
+    [issued] = _of(await _issue(client, operator_key, month, lab_id=lab.member_id), lab.member_id)
+    assert issued["error"] is None
+    await take_billing_lock(db_session)
+    mark = "SELECT billing_mark_issue(:l, :m)"
+    await _raises(db_session, mark, {"l": lab.member_id, "m": next_month(month)}, name="the lab's next unbilled month")
+    # E03: this month again — inside the start and the current month, but not the NEXT unbilled one
+    await _raises(db_session, mark, {"l": lab.member_id, "m": month}, name="the lab's next unbilled month")
+    await allow_future_months(owner_conn)
+    async with db_session.begin_nested() as nested:
+        await db_session.execute(text(mark), {"l": lab.member_id, "m": next_month(month)})
+        await nested.rollback()
