@@ -826,3 +826,9 @@ of the generated SQL, before it shipped)
   differed from the other sender routes.
 - **Instead:** a new route that acts on an order calls exactly the helpers its siblings call (`visible_order(…,
   own_only=True)`, `require_family_actor`), and its test compares it with a sibling (same status, code and field).
+- **#100 repeated (plan 06 security review C-9/C-10):** discovery, link init and link confirm checked only the latest
+  ABHA decision, while the publish path also applied the answer's channel and the adult-relative rule — an adult
+  relative's order with only the family APP's "yes" was discoverable and linkable, and a phone OTP could bind an order
+  already verified to another ABHA address. Every path that sends or serves the same record calls ONE gate function
+  (`policy.order_allows` / `order_allowed`), and a binding (verification, care-context address) is never overwritten
+  by a different identity; test each sibling path with the same adversarial cases.

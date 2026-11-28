@@ -95,9 +95,9 @@ def _abha_digits(value: str) -> str:
 
 
 async def _allowed(db: AsyncSession, order) -> bool:
-    from app.results.abha import latest
-    row = await latest(db, order.id)
-    return policy.discovery_allows(row.decision if row else None)
+    """Review C-9: the SAME gate as publishing (policy.order_allowed): the decision, its channel and the adult-relative
+    rule — for match, link init and link confirm alike."""
+    return await policy.order_allowed(db, order, gate="discovery")
 
 
 async def match(db: AsyncSession, lab: Member, req: DiscoverRequest) -> list[AbdmCareContext]:
@@ -350,16 +350,26 @@ async def on_link_confirm(db: AsyncSession, row: AbdmCallback, body: dict) -> No
         await db.refresh(cc)
         if not await _allowed(db, order) or not await current_roots(db, order.id, lab.id):
             continue
-        if order.abha_address_digest and order.abha_address_digest not in crypto.lookup_digests(
-                address, purpose="abha_address"):
+        mine = crypto.lookup_digests(address, purpose="abha_address")
+        if order.abha_address_digest and order.abha_address_digest not in mine:
             continue                     # P6-14: every identifier the order carries must equal the verified one
+        # Review C-10: never re-bind — an order verified to another ABHA address, or a care context already bound to
+        # another address, is skipped (no verification, no answer).
+        from app.abdm.verification import latest_verification
+        earlier = await latest_verification(db, order.id)
+        if earlier is not None and earlier.abha_address_digest not in mine:
+            continue
+        if cc.abha_address_digest is not None and cc.abha_address_digest not in mine:
+            continue
         p = protect_abha_address(address)
         hf, ef = contacts.current_fingerprints()
         db.add(AbhaVerification(order_id=order.id, method=VerificationMethod.DISCOVERY_LINK,
                                 abha_address_digest=p.digest, abha_address_encrypted=p.encrypted,
                                 abha_address_mask=p.mask, callback_id=row.id, hmac_key_fp=hf, enc_key_fp=ef))
         await db.flush()
-        if get_settings().ABDM_DISCOVERY_POLICY == "STRICT_UNLESS_DECLINED":
+        # Review C-10: a phone OTP through discovery is never the ABHA holder's act on an adult relative's order — no
+        # answer is recorded there (the gate above already required the person's own yes).
+        if get_settings().ABDM_DISCOVERY_POLICY == "STRICT_UNLESS_DECLINED" and not orders_service.adult_relative(order):
             latest = await abha.latest(db, order.id)
             if latest is None or latest.decision != abha.AbhaDecision.AGREED:
                 await abha.record_by_phr_link(db, order, callback_id=row.id)

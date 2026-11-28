@@ -27,14 +27,35 @@ def may_queue(decision) -> bool:
     return decision != AbhaDecision.DECLINED
 
 
-#: P6-15: on an adult relative's family order only the ABHA holder's own act counts.
-HOLDER_CHANNELS = frozenset({"ABHA_HOLDER_OTP", "ABDM_PHR_LINK"})
+#: P6-15 + plan 05 G-3/H-3 (security review C-9): on an adult relative's family order only the person's OWN act
+#: counts — their answer through the order's link (the phone holder) or with an M1 code sent to the ABHA's own mobile.
+#: Never the app's answer, and never a discovery code (a phone OTP is not the ABHA holder's act, C-10).
+HOLDER_CHANNELS = frozenset({"ORDER_PHONE_LINK", "ABHA_HOLDER_OTP"})
+
+
+def order_allows(decision, channel, *, adult_relative: bool, gate: str) -> bool:
+    """THE gate shared by every path that sends or serves an order's report through ABDM (review C-9): publishing and
+    serving (``gate="link"``: the link policy, OD6-1) and discovery, link init and link confirm (``gate="discovery"``:
+    OD6-3) — plus, on an adult relative's order, an AGREED answer through a holder's channel."""
+    from app.results.models import AbhaDecision
+    base = may_queue(decision) if gate == "link" else discovery_allows(decision)
+    if not base:
+        return False
+    return not adult_relative or (decision == AbhaDecision.AGREED and channel is not None
+                                  and getattr(channel, "value", channel) in HOLDER_CHANNELS)
 
 
 def allows_link(decision, channel, *, adult_relative: bool) -> bool:
-    if not may_queue(decision):
-        return False
-    return not adult_relative or (channel is not None and getattr(channel, "value", channel) in HOLDER_CHANNELS)
+    return order_allows(decision, channel, adult_relative=adult_relative, gate="link")
+
+
+async def order_allowed(db, order, *, gate: str) -> bool:
+    """``order_allows`` for an order's LATEST answer (the caller holds the order lock where it matters)."""
+    from app.orders.service import adult_relative
+    from app.results.abha import latest
+    row = await latest(db, order.id)
+    return order_allows(row.decision if row else None, row.channel if row else None,
+                        adult_relative=adult_relative(order), gate=gate)
 
 
 def sms_allowed(decision) -> bool:

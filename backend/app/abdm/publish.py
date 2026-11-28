@@ -88,7 +88,8 @@ async def _gate_state(db: AsyncSession, order) -> tuple:
     from app.results.abha import latest
     row = await latest(db, order.id)
     decision = row.decision if row else None
-    allowed = policy.allows_link(decision, row.channel if row else None, adult_relative=adult_relative(order))
+    allowed = policy.order_allows(decision, row.channel if row else None, adult_relative=adult_relative(order),
+                                  gate="link")
     lab = await db.get(Member, order.lab_member_id) if order.lab_member_id else None
     ready = lab is not None and (await lab_readiness(db, lab)).ready
     profile = await db.get(LabAbdmProfile, lab.id) if lab is not None else None
@@ -235,16 +236,10 @@ async def ensure_care_context(db: AsyncSession, order, lab, profile, verificatio
 
 
 async def serving_stopped(db: AsyncSession, care_context_id: uuid.UUID) -> bool:
-    """A "no" after linking stops serving and notifying (OD6-7) — while the latest answer is still not allowing."""
-    from app.abdm.models import AbdmCareContext as CC
-    cc = await db.get(CC, care_context_id)
+    """A "no" after linking stops serving and notifying (OD6-7) — the shared gate (policy.order_allowed, C-9)."""
     from app.orders.models import Order
-    order = await db.get(Order, cc.order_id)
-    from app.orders.service import adult_relative
-    from app.results.abha import latest
-    row = await latest(db, order.id)
-    return not policy.allows_link(row.decision if row else None, row.channel if row else None,
-                                  adult_relative=adult_relative(order))
+    cc = await db.get(AbdmCareContext, care_context_id)
+    return not await policy.order_allowed(db, await db.get(Order, cc.order_id), gate="link")
 
 
 # ------------------------------------------------------------------------------------ the gate again, at sending
