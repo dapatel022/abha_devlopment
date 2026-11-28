@@ -51,6 +51,11 @@ CLINIC_CLASH_SQL = ("SELECT count(*) FROM (SELECT 1 FROM phone_text_holds GROUP 
 #: whose downgrade would lose the data. The whole path is checked BEFORE its first step (alembic/env.py), so nothing is
 #: undone and committed before a refusal. The steps keep their own checks as backstops.
 DOWNGRADE_REFUSALS: dict[str, tuple[tuple[str, str], ...]] = {
+    "0054_money_round1": (
+        ("SELECT count(*) FROM abha_publications", "ABHA publications are recorded"),
+        ("SELECT count(*) FROM payments WHERE occurrence > 1",
+         "payments re-use a reference whose earlier payment was reversed"),
+    ),
     "0053_webhook_replay": (
         ("SELECT count(*) FROM webhook_deliveries WHERE replay_count > 0", "webhook deliveries were replayed"),
     ),
@@ -60,6 +65,8 @@ DOWNGRADE_REFUSALS: dict[str, tuple[tuple[str, str], ...]] = {
          "(SELECT count(*) FROM billing_price_lists WHERE version > 1)",
          "billing records exist (statements, payments, credit notes, usage rows, plan assignments or price lists "
          "after v1)"),
+        # Review round 1 (data M-5): a lab's own GSTIN is a record too — a downgrade would drop it silently.
+        ("SELECT count(*) FROM lab_billing_accounts WHERE gstin IS NOT NULL", "labs have entered their GSTIN"),
     ),
     "0051_family_round3": (
         ("SELECT count(*) FROM outgoing_messages WHERE app_action OR body_encrypted IS NULL",

@@ -99,6 +99,9 @@ class PaymentMethod(enum.StrEnum):
     UPI = "UPI"
     CHEQUE = "CHEQUE"
     PROVIDER = "PROVIDER"     # a payment provider's notice (FakeProvider in local/test; a real one is a later plan)
+    #: Review round 1 (owner ruling, accountant Q-A9): tax the lab deducted at source and paid to the government on the
+    #: network's behalf — recorded with the TDS certificate reference, like any payment.
+    TDS_DEDUCTED = "TDS_DEDUCTED"
 
 
 class PaymentReversalReason(enum.StrEnum):
@@ -302,6 +305,9 @@ class Statement(Base):
     total_paise: Mapped[int] = _paise()
     issued_by_actor_type: Mapped[str] = mapped_column(String(16), nullable=False)
     issued_by: Mapped[str] = mapped_column(String(128), nullable=False)
+    #: Review round 1 (K-4): the top-level transaction that inserted the row (stamped by trigger
+    #: ``statements_legal``; any value written is replaced). Lines and usage links are accepted only in it.
+    issue_xact: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
 
     __table_args__ = (
         UniqueConstraint("lab_member_id", "billing_month", name="uq_statements_lab_month"),
@@ -367,6 +373,8 @@ class CreditNote(Base):
     issued_on: Mapped[date] = mapped_column(Date, nullable=False)
     issued_by_actor_type: Mapped[str] = mapped_column(String(16), nullable=False)
     issued_by: Mapped[str] = mapped_column(String(128), nullable=False)
+    #: Review round 1 (K-4): stamped by trigger ``credit_notes_legal`` (which also checks lab, kind, cap and number).
+    issue_xact: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
 
     __table_args__ = (
         CheckConstraint(_TAX_NON_NEGATIVE, name="ck_credit_notes_non_negative"),
@@ -431,13 +439,18 @@ class Payment(Base):
     recorded_by_actor_type: Mapped[str] = mapped_column(String(16), nullable=False)
     recorded_by: Mapped[str] = mapped_column(String(128), nullable=False)
     recorded_at: Mapped[datetime] = _clock()
+    #: Review round 1 (K-7): the n-th PAYMENT with this (provider, reference) — set by trigger ``payments_legal``, which
+    #: allows a new one only when every earlier one was REVERSED (a re-presented cheque). A reversal copies its payment's.
+    occurrence: Mapped[int] = mapped_column(SmallInteger, nullable=False, server_default=text("1"))
 
     __table_args__ = (
         CheckConstraint("amount_paise > 0", name="ck_payments_amount"),
+        CheckConstraint("occurrence >= 1", name="ck_payments_occurrence"),
         CheckConstraint("provider_ref ~ '^[A-Za-z0-9/_.-]{1,64}$'", name="ck_payments_ref"),
         CheckConstraint("(kind = 'REVERSAL') = (reverses_payment_id IS NOT NULL) AND "
                         "(kind = 'REVERSAL') = (reversal_reason IS NOT NULL)", name="ck_payments_reversal"),
-        Index("uq_payments_ref", "provider", "provider_ref", unique=True, postgresql_where=text("kind = 'PAYMENT'")),
+        Index("uq_payments_ref", "provider", "provider_ref", "occurrence", unique=True,
+              postgresql_where=text("kind = 'PAYMENT'")),
         Index("uq_payments_reverses", "reverses_payment_id", unique=True, postgresql_where=text("kind = 'REVERSAL'")),
         Index("ix_payments_lab", "lab_member_id"),
     )

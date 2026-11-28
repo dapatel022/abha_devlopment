@@ -418,6 +418,25 @@ class AbhaAgreement(Base):
                       CheckConstraint(ABHA_EVIDENCE_SQL, name="ck_abha_agreements_evidence"))
 
 
+class AbhaPublication(Base):
+    """Plan 07 review round 1 (K-6, K-9): plan 06's OWN fact that one report chain (its ROOT report) was published to the
+    patient's ABHA record. Written by ``results.abha.record_publication`` in the publish transaction, with no billing
+    import and no billing lock; the billing sweep turns it into REPORT_PUBLISHED_TO_ABHA, as it does for completions.
+    Append-only (trigger + grants); a trigger checks the report is the root of this order and lab."""
+    __tablename__ = "abha_publications"
+
+    id: Mapped[uuid.UUID] = _id()
+    seq: Mapped[int] = mapped_column(BigInteger, Identity(always=True), nullable=False, unique=True)
+    order_id: Mapped[uuid.UUID] = _fk("orders")
+    root_report_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("order_reports.id",
+                                                                                     ondelete="RESTRICT"),
+                                                      nullable=False, unique=True)
+    lab_member_id: Mapped[uuid.UUID] = _fk("members")
+    published_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    recorded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False,
+                                                  server_default=text("clock_timestamp()"))
+
+
 class FileLink(Base):
     """A short-lived download link (ruling R4B-3): issued after authorisation to one credential for one file."""
     __tablename__ = "file_links"
