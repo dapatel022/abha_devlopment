@@ -20,7 +20,7 @@ from __future__ import annotations
 import uuid
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.audit.service import AuditService
@@ -76,6 +76,14 @@ def _message(decision: AbhaDecision | None) -> str:
     return "You decide whether the results of this order are added to your ABHA record."
 
 
+async def _abdm_view(db: AsyncSession, order: Order) -> tuple[str, str] | None:
+    """Plan 06 (P6-31): with ABDM on, the publish status of the ABDM path; None keeps the plan-04B texts."""
+    if not get_settings().ABDM_ENABLED:
+        return None
+    from app.abdm.publish import publish_view
+    return await publish_view(db, order)
+
+
 def _status(decision: AbhaDecision | None) -> str | None:
     if decision is None:
         return None
@@ -98,9 +106,12 @@ async def view(db: AsyncSession, order: Order) -> AbhaOut:
         return AbhaOut(can_add=False, reason=reason, question=None, message=_NOT_POSSIBLE[reason], decision=None,
                        recorded_at=None, publish_status=None, abha_mask=order.abha_mask, consent_basis=basis,
                        abha_verified=verified, abha_address_mask=order.abha_address_mask)
-    return AbhaOut(can_add=True, reason=None, question=QUESTION, message=_message(row.decision if row else None),
+    abdm = await _abdm_view(db, order)
+    status, message = abdm if abdm is not None else (_status(row.decision if row else None),
+                                                       _message(row.decision if row else None))
+    return AbhaOut(can_add=True, reason=None, question=QUESTION, message=message,
                    decision=row.decision.value if row else None, recorded_at=row.recorded_at if row else None,
-                   publish_status=_status(row.decision if row else None), abha_mask=order.abha_mask,
+                   publish_status=status, abha_mask=order.abha_mask,
                    consent_basis=basis, abha_verified=verified, abha_address_mask=order.abha_address_mask)
 
 
@@ -139,6 +150,16 @@ async def record_by_holder(db: AsyncSession, order: Order, agree: bool, *, verif
                          evidence={"abha_verification_id": verification_id}, audit=audit)
 
 
+async def record_by_phr_link(db: AsyncSession, order: Order, *, callback_id: uuid.UUID) -> AbhaOut:
+    """Plan 06 (P6-24, STRICT_UNLESS_DECLINED): the patient linked this order's report from their ABHA (PHR) app with
+    the code texted to the order's phone — an AGREED answer through ``ABDM_PHR_LINK`` (evidence: the LINK_CONFIRM
+    callback). Same rules and lock as every other answer."""
+    return await _record(db, order, True, channel=AgreementChannel.ABDM_PHR_LINK,
+                         evidence={"callback_id": callback_id},
+                         audit={"actor_key_id": None, "actor_type": "SYSTEM", "actor_user_id": "abdm:phr-link",
+                                "member_id": None})
+
+
 async def _record(db: AsyncSession, order: Order, agree: bool, *, channel: AgreementChannel, evidence: dict,
                   audit: dict, deny_if_holder_decided: bool = False) -> AbhaOut:
     from app.orders import service as orders
@@ -160,6 +181,12 @@ async def _record(db: AsyncSession, order: Order, agree: bool, *, channel: Agree
     await AuditService(db).record(**audit, action="abha.agreement_recorded", subject_type="order",
                                   subject_id=str(order.id),
                                   detail={"order_id": order.id, "decision": decision.value, "channel": channel.value})
+    # Plan 06 (OD6-7): a "no" after linking stops serving and notifying at once (both re-check the latest answer);
+    # the operator's list gets an event. Lazy import: only when a care context can exist.
+    if not agree and (await db.execute(text("SELECT EXISTS (SELECT 1 FROM abdm_care_contexts WHERE order_id = :o AND "
+                                            "state = 'LINKED')"), {"o": order.id})).scalar_one():
+        from app.abdm.linking import note_declined
+        await note_declined(db, order)
     if agree:
         current = list((await db.execute(select(OrderReport.id).where(
             OrderReport.order_id == order.id, OrderReport.superseded_at.is_(None),
@@ -176,24 +203,44 @@ async def _queue(db: AsyncSession, order: Order, report_ids: list[uuid.UUID]) ->
                       member_id=order.lab_member_id)
 
 
+async def _may_queue(decision: AbhaDecision | None) -> bool:
+    """Plan 06 (OD6-1/OD6-2): AGREED as before; with ABDM on, the link policy (AUTO_UNLESS_DECLINED: unless DECLINED)
+    and the SMS-link policy (ALWAYS: unless DECLINED) may queue too — the handler's gate decides what is sent."""
+    if decision == AbhaDecision.AGREED:
+        return True
+    if not get_settings().ABDM_ENABLED:
+        return False
+    from app.abdm import policy
+    return policy.may_queue(decision) or policy.sms_allowed(decision)
+
+
 async def queue_publish_if_agreed(db: AsyncSession, order: Order, report_ids: list[uuid.UUID]) -> None:
-    """After a new report or a correction: queue it if the patient's latest answer for this order is AGREED."""
+    """After a new report or a correction: queue it if the patient's latest answer for this order allows it."""
     row = await latest(db, order.id)
-    if row is not None and row.decision == AbhaDecision.AGREED and await why_not(db, order) is None:
+    if await _may_queue(row.decision if row else None) and await why_not(db, order) is None:
         await _queue(db, order, report_ids)
+
+
+async def note_withdrawn(db: AsyncSession, order: Order, report: OrderReport) -> None:
+    """Plan 06 (P6-26): a withdrawn report of a LINKED care context is never served again — an event for the operator.
+    Lazy import, only when a care context can exist."""
+    if (await db.execute(text("SELECT EXISTS (SELECT 1 FROM abdm_care_contexts WHERE order_id = :o)"),
+                         {"o": order.id})).scalar_one():
+        from app.abdm.linking import note_withdrawn as note
+        await note(db, order, report)
 
 
 async def publish_requested(session: AsyncSession | None, payload: dict) -> None:
     """Outbox handler body (``abha.publish_requested``). With ABDM off: nothing (the agreement stays WAITING_FOR_ABDM;
-    plan 06 publishes the waiting ones). Switched on before plan 06: fail loudly — the outbox retries and the operator
-    sees FAILED events — never a silent success."""
+    ``abdm-requeue-waiting`` queues the waiting ones after switching on). With ABDM on (plan 06): the ABDM path."""
     if not get_settings().ABDM_ENABLED:
         return
-    if session is not None and not await publishable(session, uuid.UUID(str(payload["order_id"]))):
-        return          # the patient withdrew (latest answer is not AGREED): never published (round 1, I-1)
-    if session is not None and not await report_still_current(session, uuid.UUID(str(payload["report_id"]))):
-        return          # superseded or withdrawn since it was queued: never published (round 2, D-3)
-    raise RuntimeError("ABDM publishing is not built yet (plan 06); switch ABDM_ENABLED off")
+    if session is None:
+        return
+    # Plan 06: the ABDM path — database work only (ledger rows); the gate there re-checks everything with the order
+    # locked, and again at sending.
+    from app.abdm.publish import on_publish_requested
+    await on_publish_requested(session, uuid.UUID(str(payload["order_id"])), uuid.UUID(str(payload["report_id"])))
 
 
 async def record_publication(db: AsyncSession, *, lab_id: uuid.UUID, order_id: uuid.UUID, root_report_id: uuid.UUID,

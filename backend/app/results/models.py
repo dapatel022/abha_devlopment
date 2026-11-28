@@ -560,3 +560,18 @@ class CriticalAlertContact(Base):
     created_at: Mapped[datetime] = _db_now()
 
     __table_args__ = (Index("ix_critical_alert_contacts_alert", "alert_id"),)
+
+
+# Plan 06 (migration 0057): the interpreter.
+# The CHECK constraints the migrations create on these tables, declared here so the model metadata names them all
+# (tests/test_review_round3.py compares names); the text is the database's own definition (pg_get_constraintdef).
+def _declare_checks() -> None:
+    from sqlalchemy import CheckConstraint
+    for model, name, sql in (
+    (OrderReport, "ck_order_reports_interpreter",
+     "(((interpreter_name IS NULL) = (interpreter_registration IS NULL)) AND ((interpreter_hpr_id IS NULL) OR ((interpreter_name IS NOT NULL) AND ((interpreter_hpr_id)::text ~ '^[0-9]{14}$'::text))))"),
+    ):
+        model.__table__.append_constraint(CheckConstraint(sql, name=name))
+
+
+_declare_checks()

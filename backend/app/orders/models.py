@@ -507,3 +507,22 @@ class OrderCodeAttempt(Base):
     __table_args__ = (Index("ix_order_code_attempts_lab", "lab_member_id", "created_at"),
                       Index("ix_order_code_attempts_code", "code_digest", "created_at"),
                       CheckConstraint("kind IN ('LOOKUP', 'REDEEM')", name="ck_order_code_attempts_kind"))
+
+
+# Plan 06 (migration 0057): the ABHA address columns.
+# The CHECK constraints the migrations create on these tables, declared here so the model metadata names them all
+# (tests/test_review_round3.py compares names); the text is the database's own definition (pg_get_constraintdef).
+def _declare_checks() -> None:
+    from sqlalchemy import CheckConstraint
+    for model, name, sql in (
+    (Order, "ck_orders_abha_address_complete",
+     '(((abha_address_digest IS NULL) = (abha_address_encrypted IS NULL)) AND ((abha_address_digest IS NULL) = (abha_address_mask IS NULL)))'),
+    (Patient, "ck_patients_abha_address_complete",
+     '(((abha_address_digest IS NULL) = (abha_address_encrypted IS NULL)) AND ((abha_address_digest IS NULL) = (abha_address_mask IS NULL)))'),
+    (Patient, "ck_patients_abha_address_keyed",
+     '((abha_address_digest IS NULL) OR ((hmac_key_fp IS NOT NULL) AND (enc_key_fp IS NOT NULL)))'),
+    ):
+        model.__table__.append_constraint(CheckConstraint(sql, name=name))
+
+
+_declare_checks()

@@ -10,6 +10,8 @@ import logging
 from collections.abc import Awaitable, Callable
 
 from app.abdm import dispatcher, inbox
+from app.abdm import linking as _linking  # noqa: F401 — registers the linking handlers
+from app.abdm import publish as _publish  # noqa: F401 — registers the pre-send gates
 from app.config import get_settings
 from app.errors import describe_exception
 

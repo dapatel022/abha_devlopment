@@ -470,3 +470,66 @@ class LabAbdmProfile(Base):
     updated_at: Mapped[datetime] = _ts(False, "now()")
 
     __table_args__ = (UniqueConstraint("hip_name", name="uq_lab_abdm_profiles_hip_name"),)
+
+
+# Plan 06 (migrations 0057-0060).
+# The CHECK constraints the migrations create on these tables, declared here so the model metadata names them all
+# (tests/test_review_round3.py compares names); the text is the database's own definition (pg_get_constraintdef).
+def _declare_checks() -> None:
+    from sqlalchemy import CheckConstraint
+    for model, name, sql in (
+    (AbdmCallback, "ck_abdm_callbacks_attempts",
+     '(attempts >= 0)'),
+    (AbdmCallback, "ck_abdm_callbacks_body",
+     '(((body_encrypted IS NULL) = (body_sha256 IS NULL)) AND ((body_encrypted IS NULL) OR ((hmac_key_fp IS NOT NULL) AND (enc_key_fp IS NOT NULL))))'),
+    (AbdmCallback, "ck_abdm_callbacks_dropped",
+     "(((status = 'DROPPED'::abdm_callback_status) = (drop_reason IS NOT NULL)) AND ((status = 'DROPPED'::abdm_callback_status) = (body_encrypted IS NULL)))"),
+    (AbdmCareContext, "ck_abdm_care_contexts_address",
+     '(((abha_address_digest IS NULL) = (abha_address_encrypted IS NULL)) AND ((abha_address_digest IS NULL) OR ((hmac_key_fp IS NOT NULL) AND (enc_key_fp IS NOT NULL))))'),
+    (AbdmCareContext, "ck_abdm_care_contexts_address_to_link",
+     "((state = ANY (ARRAY['PENDING_LINK'::abdm_care_context_state, 'LINK_FAILED'::abdm_care_context_state])) OR (abha_address_digest IS NOT NULL))"),
+    (AbdmCareContext, "ck_abdm_care_contexts_reference",
+     "((reference)::text ~ '^RHX[A-Z2-7]{10}$'::text)"),
+    (AbdmConsentArtefact, "ck_abdm_consent_artefacts_address",
+     '((patient_abha_address_digest IS NULL) = (patient_abha_address_encrypted IS NULL))'),
+    (AbdmHiTransferItem, "ck_abdm_hi_transfer_items_reason",
+     "((hi_status = 'ERRORED'::abdm_hi_item_status) = (reason IS NOT NULL))"),
+    (AbdmHiTransfer, "ck_abdm_hi_transfers_pages",
+     '((pages_sent >= 0) AND (attempts >= 0) AND ((pages_total IS NULL) OR (pages_sent <= pages_total)))'),
+    (AbdmHiTransfer, "ck_abdm_hi_transfers_protected",
+     '(((push_url_encrypted IS NULL) = (push_host IS NULL)) AND (((push_url_encrypted IS NULL) AND (hiu_key_encrypted IS NULL)) OR ((hmac_key_fp IS NOT NULL) AND (enc_key_fp IS NOT NULL))))'),
+    (AbdmHiTransfer, "ck_abdm_hi_transfers_refused",
+     "((status <> 'REFUSED'::abdm_transfer_status) OR (refuse_code IS NOT NULL))"),
+    (AbdmHostPause, "ck_abdm_host_pauses_count",
+     '(consecutive_1022 >= 0)'),
+    (AbdmHostPause, "ck_abdm_host_pauses_host",
+     "((host)::text = ANY ((ARRAY['gateway'::character varying, 'abha'::character varying])::text[]))"),
+    (AbdmPatientRef, "ck_abdm_patient_refs_reference",
+     "((reference)::text ~ '^RHX[A-Z2-7]{10}$'::text)"),
+    (AbdmRequest, "ck_abdm_requests_attempts",
+     '(attempts >= 0)'),
+    (AbdmRequest, "ck_abdm_requests_body",
+     '(((body_encrypted IS NULL) = (body_sha256 IS NULL)) AND ((body_encrypted IS NULL) OR ((hmac_key_fp IS NOT NULL) AND (enc_key_fp IS NOT NULL))))'),
+    (AbdmRequest, "ck_abdm_requests_no_retry_body",
+     "(((op)::text <> ALL (ARRAY['ABHA_LOGIN_OTP'::text, 'ABHA_LOGIN_VERIFY'::text, 'ABHA_VERIFY_USER'::text, 'PHR_LOGIN_OTP'::text, 'PHR_LOGIN_VERIFY'::text])) OR (body_encrypted IS NULL))"),
+    (AbhaVerificationAttempt, "ck_abha_verification_attempts_address",
+     '((abha_address_digest IS NULL) = (abha_address_encrypted IS NULL))'),
+    (AbhaVerificationAttempt, "ck_abha_verification_attempts_fp",
+     '(((txn_encrypted IS NULL) AND (abha_address_encrypted IS NULL)) OR ((hmac_key_fp IS NOT NULL) AND (enc_key_fp IS NOT NULL)))'),
+    (AbhaVerificationAttempt, "ck_abha_verification_attempts_initiator",
+     "(((initiated_by)::text = ANY ((ARRAY['PATIENT'::character varying, 'SENDER'::character varying])::text[])) AND (((initiated_by)::text = 'SENDER'::text) = (sender_member_id IS NOT NULL)))"),
+    (AbhaVerificationAttempt, "ck_abha_verification_attempts_method",
+     "((method)::text <> 'DISCOVERY_LINK'::text)"),
+    (AbhaVerification, "ck_abha_verifications_evidence",
+     " CASE (method)::text WHEN 'DISCOVERY_LINK'::text THEN ((callback_id IS NOT NULL) AND (num_nonnulls(patient_session_id, member_session_id, api_key_id, declared_actor) = 0)) ELSE ((callback_id IS NULL) AND (num_nonnulls(patient_session_id, member_session_id, api_key_id) = 1)) END"),
+    (AbhaVerification, "ck_abha_verifications_number",
+     '(((abha_digest IS NULL) = (abha_encrypted IS NULL)) AND ((abha_digest IS NULL) = (abha_mask IS NULL)))'),
+    (LabAbdmProfile, "ck_lab_abdm_profiles_dpa",
+     '((dpa_signed_on IS NULL) = (dpa_reference IS NULL))'),
+    (LabAbdmProfile, "ck_lab_abdm_profiles_hip_name",
+     "((hip_name IS NULL) OR ((hip_name)::text ~ '^[A-Za-z0-9 ]{1,15}$'::text))"),
+    ):
+        model.__table__.append_constraint(CheckConstraint(sql, name=name))
+
+
+_declare_checks()

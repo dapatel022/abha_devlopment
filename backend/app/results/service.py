@@ -809,6 +809,12 @@ async def withdraw_report(db: AsyncSession, caller: Any, order_id: uuid.UUID, re
                               report_id=report.id)
     await recompute_attention(db, order)
     await db.flush()
+    # Plan 06 (P6-26): a linked report is never served again; a restored earlier version is announced again.
+    from app.results import abha
+    for r in to_withdraw:
+        await abha.note_withdrawn(db, order, r)
+    if restore is not None:
+        await abha.queue_publish_if_agreed(db, order, [restore.id])
     await orders.message_patient(db, order, MessageTemplate.RESULT_WITHDRAWN, lab=lab)
     return order
 

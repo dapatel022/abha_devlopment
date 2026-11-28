@@ -114,7 +114,9 @@ def test_every_prefixed_handle_in_the_code_is_known():
     from app.security.identifiers import GENERATED_HANDLE_PREFIXES
     # advisory-lock keys; OTP HMAC input; plan 05: "acct:" is a family patient's SCOPE key (patients.patient_scope,
     # orders.patient_scope) — never written to a guarded field.
-    not_handles = {"invites", "otp", "uploads", "acct"}
+    # plan 06: "missing:" fills abdm_callbacks.request_id of a DROPPED callback that had no REQUEST-ID (never a guarded
+    # field).
+    not_handles = {"invites", "otp", "uploads", "acct", "missing"}
     found = set()
     for path in (BACKEND / "app").rglob("*.py"):
         found |= set(re.findall(r'f"([a-z_]+):\{', path.read_text()))

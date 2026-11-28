@@ -175,13 +175,23 @@ async def test_abha_is_not_possible_without_the_labs_hfr_id_or_an_abha_number(cl
     assert await count(owner_conn, "SELECT count(*) FROM abha_agreements") == 0
 
 
-async def test_the_publish_hook_fails_loudly_if_abdm_is_switched_on_before_plan_06(monkeypatch):
+async def test_the_publish_hook_takes_the_abdm_path_when_abdm_is_on(monkeypatch):
+    """Plan 06 (ledger Ruling A9-1) replaces the plan-04B "fail loudly" stub: with ABDM on the handler hands the event
+    to ``app.abdm.publish.on_publish_requested``; with it off, nothing happens."""
     import uuid
 
-    import pytest
-
+    from app.abdm import publish
     from app.config import get_settings
     from app.results.abha import publish_requested
+    calls = []
+
+    async def spy(session, order_id, report_id):
+        calls.append((session, order_id, report_id))
+    monkeypatch.setattr(publish, "on_publish_requested", spy)
+    ids = {"order_id": str(uuid.uuid4()), "report_id": str(uuid.uuid4())}
+    await publish_requested(object(), ids)
+    assert calls == []
     monkeypatch.setattr(get_settings(), "ABDM_ENABLED", True)
-    with pytest.raises(RuntimeError, match="plan 06"):
-        await publish_requested(None, {"order_id": str(uuid.uuid4()), "report_id": str(uuid.uuid4())})
+    session = object()
+    await publish_requested(session, ids)
+    assert calls == [(session, uuid.UUID(ids["order_id"]), uuid.UUID(ids["report_id"]))]

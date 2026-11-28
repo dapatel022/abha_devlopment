@@ -309,7 +309,9 @@ class AbhaOut(BaseModel):
     decision: Literal["AGREED", "DECLINED"] | None
     recorded_at: datetime | None
     #: DERIVED from the latest answer (never stored): WAITING_FOR_ABDM while it is AGREED.
-    publish_status: Literal["WAITING_FOR_ABDM", "NOT_REQUESTED"] | None
+    #: Plan 06 (P6-31): with ABDM on, the ABDM path's statuses (each with its own message).
+    publish_status: Literal["WAITING_FOR_ABDM", "NOT_REQUESTED", "WAITING_FOR_ABHA_CHECK", "WAITING_FOR_LAB", "ADDING",
+                            "ADDED", "STOPPED_AFTER_ADDING"] | None
     #: Round 1 (spec M-11): which ABHA number the clinic gave (masked), so a wrong one is noticed.
     abha_mask: str | None = None
     #: Plan 05 (P5-16): on a family order, the consent basis the app recorded (whose "yes" this would be).

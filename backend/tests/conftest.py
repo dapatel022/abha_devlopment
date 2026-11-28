@@ -270,4 +270,4 @@ def _hang_guard():
 
 
 # Plan 06: the fake ABDM gateway fixture (tests/abdm_helpers.py), available to every test module.
-from tests.abdm_helpers import fake_gateway  # noqa: E402,F401
+from tests.abdm_helpers import fake_gateway, no_publish_gates  # noqa: E402,F401

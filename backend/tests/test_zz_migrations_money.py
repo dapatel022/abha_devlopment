@@ -175,9 +175,10 @@ async def test_0056_upgrades_older_payments_that_share_a_reference_and_keeps_its
             "'TDS_DEDUCTED', 'manual', 'CERT-OLD-1', '2026-11-02', 'OPERATOR', 'ops:x', '2026-27', 2)"),
             {"l": lab.member_id})
         await dispose_engines()
+        head = (await owner_conn.execute(text("SELECT version_num FROM alembic_version"))).scalar_one()
         refused = _alembic("downgrade", "0055_money_round2")
         assert refused.returncode != 0 and "Nothing was downgraded" in refused.stderr, refused.stderr[-800:]
-        assert (await owner_conn.execute(text("SELECT version_num FROM alembic_version"))).scalar_one() \
-            .startswith("0056")
+        # Nothing at all was undone (the head is later than 0056 since plan 06).
+        assert (await owner_conn.execute(text("SELECT version_num FROM alembic_version"))).scalar_one() == head
     finally:
         await _back_to_head()

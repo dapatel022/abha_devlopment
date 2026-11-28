@@ -131,9 +131,10 @@ async def _seed_activity(client, make_member_key, owner_conn, fake_gateway):
     async with SessionLocal() as s:
         await queue_call(s, Op.LINK_CARE_CONTEXT, {"abhaAddress": ABHA_ADDRESS, "patient": [
             {"referenceNumber": "RHXPATIENTAAA", "display": "Meena Test", "careContexts": []}]}, facility_id=HFR_A)
-        failing = await queue_call(s, Op.CONTEXT_NOTIFY, {"abhaAddress": ABHA_ADDRESS}, facility_id=HFR_A)
+        # BRIDGE_URL has no pre-send gate (CONTEXT_NOTIFY without a care context is dropped by A9's gate).
+        failing = await queue_call(s, Op.BRIDGE_URL, {"url": "https://rhx.example.test/abdm"}, facility_id=None)
         await s.commit()
-    await fake_gateway.control.post("/_control/error-next", json={"op": "CONTEXT_NOTIFY", "http_status": 400,
+    await fake_gateway.control.post("/_control/error-next", json={"op": "BRIDGE_URL", "http_status": 400,
                                                                   "code": "ABDM-1063"})
     await dispatcher.run_once()
     await fake_gateway.control.post("/_control/chaos", json={"foreign_hip": "IN9999999999"})
@@ -176,7 +177,7 @@ async def test_admin_lists_carry_metadata_only(client, operator_key, make_member
     assert set(dropped[0]) == {"id", "kind", "status", "drop_reason", "facility_header", "received_at", "request_id",
                                "response_request_id", "attempts", "last_error"}
     failed = (await client.get(BASE + "/requests?status=FAILED", headers=OP(operator_key))).json()["items"]
-    assert [f["op"] for f in failed] == ["CONTEXT_NOTIFY"] and failed[0]["error_code"] == "ABDM-1063"
+    assert [f["op"] for f in failed] == ["BRIDGE_URL"] and failed[0]["error_code"] == "ABDM-1063"
 
 
 async def test_ledger_and_inbox_store_no_plaintext(client, operator_key, make_member_key, owner_conn, fake_gateway):

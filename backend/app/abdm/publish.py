@@ -1,12 +1,352 @@
-"""Publishing to ABHA (Task A9 fills this in). ``requeue_waiting`` is called by verification (A7) and readiness (A8)."""
+"""Publishing a report to the patient's ABHA record (P6-11..P6-15, P6-25, P6-26, P6-30, P6-31; Task A9).
+
+★ DATABASE WORK ONLY: ``on_publish_requested`` (the body of the ``abha.publish_requested`` outbox handler when ABDM is
+  on) writes ledger rows in its own transaction; the ABDM loop sends them. An ABDM outage never delays the outbox.
+★ THE GATE (P6-13), here AND again at sending (``PRE_SEND_GATES``) with the order locked: the policy allows the order's
+  LATEST answer (adult relative: only the ABHA holder's own act), the report is current, the lab is ready (approved HFR
+  id, bridge, DPA), the ABHA is verified, the quiet period has passed.
+★ ONE care context per (order, lab); opaque references; a bland display (P6-11).
+★ A publication is recorded only when ABDM CONFIRMS (``linking``), once per report chain (the root id), never through
+  billing (K-6, K-9).
+"""
 
 from __future__ import annotations
 
+import base64
+import secrets
 import uuid
 
+from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.abdm import policy
+from app.abdm.models import (
+    AbdmCareContext,
+    AbdmCareContextEvent,
+    AbdmLinkToken,
+    AbdmPatientRef,
+    AbdmRequest,
+    AbdmRequestStatus,
+    CareContextEventKind,
+    CareContextState,
+    LabAbdmProfile,
+)
+from app.abdm.operations import Op
+from app.config import get_settings
+from app.security import contacts, crypto
 
+IN_FLIGHT = (AbdmRequestStatus.QUEUED, AbdmRequestStatus.SENDING, AbdmRequestStatus.ACCEPTED)
+GENDER = {"FEMALE": "F", "MALE": "M", "OTHER": "O"}
+
+
+def opaque_reference() -> str:
+    return "RHX" + base64.b32encode(secrets.token_bytes(10)).decode()[:10]
+
+
+async def root_of(db: AsyncSession, report_id: uuid.UUID) -> uuid.UUID:
+    from app.results.models import OrderReport
+    current = report_id
+    while True:
+        parent = (await db.execute(select(OrderReport.corrects_report_id).where(OrderReport.id == current))
+                  ).scalar_one()
+        if parent is None:
+            return current
+        current = parent
+
+
+async def current_roots(db: AsyncSession, order_id: uuid.UUID, lab_id: uuid.UUID) -> dict[uuid.UUID, uuid.UUID]:
+    """{root report id: current report id} for the order's CURRENT reports at that lab."""
+    from app.results.models import OrderReport
+    out = {}
+    for rid in (await db.execute(select(OrderReport.id).where(
+            OrderReport.order_id == order_id, OrderReport.lab_member_id == lab_id, OrderReport.superseded_at.is_(None),
+            OrderReport.withdrawn_at.is_(None)).order_by(OrderReport.version))).scalars():
+        out[await root_of(db, rid)] = rid
+    return out
+
+
+async def _in_flight(db: AsyncSession, op: Op, care_context_id: uuid.UUID) -> bool:
+    return (await db.execute(select(AbdmRequest.id).where(
+        AbdmRequest.op == op, AbdmRequest.care_context_id == care_context_id,
+        AbdmRequest.status.in_(IN_FLIGHT)).limit(1))).first() is not None
+
+
+async def valid_token(db: AsyncSession, lab_id: uuid.UUID, address_digests: list[str]) -> AbdmLinkToken | None:
+    """P6-17: the newest token of (lab, ABHA address) with more than a day left."""
+    return (await db.execute(select(AbdmLinkToken).where(
+        AbdmLinkToken.lab_member_id == lab_id, AbdmLinkToken.abha_address_digest.in_(address_digests),
+        AbdmLinkToken.expires_at > func.now() + text("interval '1 day'"))
+        .order_by(AbdmLinkToken.obtained_at.desc()).limit(1))).scalar_one_or_none()
+
+
+async def _gate_state(db: AsyncSession, order) -> tuple:
+    """(decision row, allows_link, sms_allowed, lab ready, lab, profile, verification) for a LOCKED order."""
+    from app.abdm.readiness import lab_readiness
+    from app.abdm.verification import latest_verification
+    from app.members.models import Member
+    from app.orders.service import adult_relative
+    from app.results.abha import latest
+    row = await latest(db, order.id)
+    decision = row.decision if row else None
+    allowed = policy.allows_link(decision, row.channel if row else None, adult_relative=adult_relative(order))
+    lab = await db.get(Member, order.lab_member_id) if order.lab_member_id else None
+    ready = lab is not None and (await lab_readiness(db, lab)).ready
+    profile = await db.get(LabAbdmProfile, lab.id) if lab is not None else None
+    return row, allowed, policy.sms_allowed(decision), ready, lab, profile, await latest_verification(db, order.id)
+
+
+async def _locked(db: AsyncSession, order_id: uuid.UUID):
+    from app.orders import service as orders
+    from app.orders.models import Order
+    order = await db.get(Order, order_id)
+    await orders.lock_parties(db, order)
+    return await orders.lock_order(db, order_id)
+
+
+async def _quiet_left(db: AsyncSession, report_id: uuid.UUID) -> float:
+    minutes = int(get_settings().ABDM_LINK_QUIET_MINUTES)
+    if minutes <= 0:
+        return 0.0
+    return float((await db.execute(text(
+        "SELECT greatest(0, extract(epoch FROM (created_at + make_interval(mins => :m) - now()))) FROM order_reports "
+        "WHERE id = :r"), {"m": minutes, "r": report_id})).scalar_one())
+
+
+async def on_publish_requested(db: AsyncSession, order_id: uuid.UUID, report_id: uuid.UUID) -> None:
+    from app.abdm.ledger import queue_call
+    from app.outbox.service import enqueue
+    from app.results.abha import report_still_current
+    from app.results.models import OrderReport
+    order = await _locked(db, order_id)
+    report = await db.get(OrderReport, report_id)
+    if report is None or not await report_still_current(db, report_id) or report.lab_member_id != order.lab_member_id:
+        return
+    _row, allowed, sms, ready, lab, profile, verification = await _gate_state(db, order)
+    if not ready:
+        return                         # WAITING_FOR_LAB: readiness re-queues (P6-30)
+    if not allowed and not sms:
+        return
+    left = await _quiet_left(db, report_id)
+    if left > 0:                       # OD6-4: a mistake caught quickly never reaches ABHA
+        await enqueue(db, event_type="abha.publish_requested", payload={"order_id": order_id, "report_id": report_id},
+                      member_id=order.lab_member_id, delay_seconds=left + 1)
+        return
+    if verification is None:
+        if sms and not (await db.execute(select(AbdmRequest.id).where(
+                AbdmRequest.op == Op.SMS_NOTIFY, AbdmRequest.order_id == order_id).limit(1))).first():
+            phone = crypto.decrypt(order.phone_encrypted)
+            await queue_call(db, Op.SMS_NOTIFY, {"notification": {
+                "phoneNo": phone[-10:], "hip": {"id": lab.hfr_id, "name": profile.hip_name}}},
+                facility_id=lab.hfr_id, order_id=order_id)
+        return                         # WAITING_FOR_ABHA_CHECK
+    if not allowed:
+        return
+    cc = await ensure_care_context(db, order, lab, profile, verification)
+    address = crypto.decrypt(verification.abha_address_encrypted)
+    token = await valid_token(db, lab.id, crypto.lookup_digests(address, purpose="abha_address"))
+    if token is None:
+        if not await _in_flight(db, Op.GENERATE_LINK_TOKEN, cc.id):
+            body = {"abhaAddress": address, "name": order.patient_name,
+                    "gender": GENDER.get(order.patient_sex.value, "O"),
+                    "yearOfBirth": order.patient_birth_date.year if order.patient_birth_date else None}
+            if verification.abha_encrypted:
+                from app.abdm.abha_ids import format_abha_number
+                body["abhaNumber"] = format_abha_number(crypto.decrypt(verification.abha_encrypted))
+            await queue_call(db, Op.GENERATE_LINK_TOKEN, {k: v for k, v in body.items() if v is not None},
+                             facility_id=lab.hfr_id, order_id=order_id, care_context_id=cc.id)
+        return
+    if cc.state != CareContextState.LINKED:
+        if not await _in_flight(db, Op.LINK_CARE_CONTEXT, cc.id):
+            await queue_link(db, order, cc, lab, token, address)
+        return
+    # LINKED: a new chain or a new version (a correction) is announced (design §4.2b: the replacement).
+    root = await root_of(db, report_id)
+    published = (await db.execute(text("SELECT 1 FROM abha_publications WHERE root_report_id = :r"),
+                                  {"r": root})).first() is not None
+    if published and root == report_id:
+        return
+    if (await db.execute(select(AbdmRequest.id).where(
+            AbdmRequest.op == Op.CONTEXT_NOTIFY, AbdmRequest.care_context_id == cc.id,
+            AbdmRequest.root_report_id == root, AbdmRequest.created_at >= report.created_at).limit(1))).first():
+        return
+    if await serving_stopped(db, cc.id):
+        return
+    await queue_call(db, Op.CONTEXT_NOTIFY, {"notification": {
+        "patient": {"id": address}, "careContextReference": cc.reference, "hiTypes": ["DiagnosticReport"],
+        "date": report.created_at.isoformat(), "hip": {"id": lab.hfr_id}}},
+        facility_id=lab.hfr_id, order_id=order_id, care_context_id=cc.id, root_report_id=root)
+
+
+async def queue_link(db: AsyncSession, order, cc: AbdmCareContext, lab, token: AbdmLinkToken, address: str) -> None:
+    from app.abdm.ledger import queue_call
+    ref = await db.get(AbdmPatientRef, cc.patient_ref_id)
+    row = await queue_call(db, Op.LINK_CARE_CONTEXT, {"abhaAddress": address, "patient": [{
+        "referenceNumber": ref.reference, "display": order.patient_name,
+        "careContexts": [{"referenceNumber": cc.reference, "display": cc.display}],
+        "hiType": "DiagnosticReport", "count": 1}]},
+        facility_id=lab.hfr_id, order_id=order.id, care_context_id=cc.id, link_token_id=token.id)
+    for root in await current_roots(db, order.id, lab.id):
+        db.add(AbdmCareContextEvent(care_context_id=cc.id, kind=CareContextEventKind.LINK_REQUESTED,
+                                    root_report_id=root, request_id=row.id))
+    if cc.state != CareContextState.LINKING:
+        cc.state = CareContextState.LINKING
+    await db.flush()
+
+
+async def ensure_care_context(db: AsyncSession, order, lab, profile, verification) -> AbdmCareContext:
+    from sqlalchemy.dialects.postgresql import insert
+
+    from app.abdm.policy import care_context_display
+    from app.results.models import OrderReport
+    digest, encrypted = verification.abha_address_digest, verification.abha_address_encrypted
+    address = crypto.decrypt(encrypted)
+    digests = crypto.lookup_digests(address, purpose="abha_address")
+    ref = (await db.execute(select(AbdmPatientRef).where(
+        AbdmPatientRef.lab_member_id == lab.id, AbdmPatientRef.abha_address_digest.in_(digests)))).scalar_one_or_none()
+    hf, ef = contacts.current_fingerprints()
+    if ref is None:
+        await db.execute(insert(AbdmPatientRef).values(
+            lab_member_id=lab.id, abha_address_digest=crypto.lookup_digest(address, purpose="abha_address"),
+            abha_address_encrypted=crypto.encrypt(address), hmac_key_fp=hf, enc_key_fp=ef,
+            reference=opaque_reference()).on_conflict_do_nothing())
+        ref = (await db.execute(select(AbdmPatientRef).where(
+            AbdmPatientRef.lab_member_id == lab.id, AbdmPatientRef.abha_address_digest.in_(digests)))).scalar_one()
+    cc = (await db.execute(select(AbdmCareContext).where(
+        AbdmCareContext.order_id == order.id, AbdmCareContext.lab_member_id == lab.id))).scalar_one_or_none()
+    if cc is None:
+        first = (await db.execute(select(func.min(OrderReport.created_at)).where(
+            OrderReport.order_id == order.id, OrderReport.lab_member_id == lab.id))).scalar_one()
+        cc = AbdmCareContext(order_id=order.id, lab_member_id=lab.id, reference=opaque_reference(),
+                             display=care_context_display(profile.hip_name, first), patient_ref_id=ref.id,
+                             abha_address_digest=crypto.lookup_digest(address, purpose="abha_address"),
+                             abha_address_encrypted=crypto.encrypt(address), hmac_key_fp=hf, enc_key_fp=ef,
+                             state=CareContextState.PENDING_TOKEN)
+        db.add(cc)
+        await db.flush()
+    elif cc.abha_address_digest is None:
+        cc.abha_address_digest = crypto.lookup_digest(address, purpose="abha_address")
+        cc.abha_address_encrypted = crypto.encrypt(address)
+        cc.hmac_key_fp, cc.enc_key_fp = hf, ef
+        if cc.patient_ref_id is None:
+            cc.patient_ref_id = ref.id
+        await db.flush()
+    del digest
+    return cc
+
+
+async def serving_stopped(db: AsyncSession, care_context_id: uuid.UUID) -> bool:
+    """A "no" after linking stops serving and notifying (OD6-7) — while the latest answer is still not allowing."""
+    from app.abdm.models import AbdmCareContext as CC
+    cc = await db.get(CC, care_context_id)
+    from app.orders.models import Order
+    order = await db.get(Order, cc.order_id)
+    from app.orders.service import adult_relative
+    from app.results.abha import latest
+    row = await latest(db, order.id)
+    return not policy.allows_link(row.decision if row else None, row.channel if row else None,
+                                  adult_relative=adult_relative(order))
+
+
+# ------------------------------------------------------------------------------------ the gate again, at sending
+async def _gate(db: AsyncSession, req: AbdmRequest, *, sms: bool = False) -> bool:
+    if req.order_id is None:
+        return False
+    order = await _locked(db, req.order_id)
+    _row, allowed, sms_ok, ready, lab, _profile, verification = await _gate_state(db, order)
+    if not ready or lab is None or lab.hfr_id != req.facility_id:
+        return False
+    if sms:
+        return sms_ok and verification is None
+    if not allowed or verification is None:
+        return False
+    roots = await current_roots(db, order.id, lab.id)
+    if not roots:
+        return False                   # withdrawn (or superseded by nothing): never linked
+    if req.root_report_id is not None and req.root_report_id not in roots:
+        return False
+    for rid in roots.values():
+        if await _quiet_left(db, rid) > 0 and req.op == Op.LINK_CARE_CONTEXT:
+            return False
+    return True
+
+
+async def gate_link(db: AsyncSession, req: AbdmRequest) -> bool:
+    return await _gate(db, req)
+
+
+async def gate_sms(db: AsyncSession, req: AbdmRequest) -> bool:
+    return await _gate(db, req, sms=True)
+
+
+def register_gates() -> None:
+    from app.abdm import dispatcher
+    dispatcher.PRE_SEND_GATES.update({Op.GENERATE_LINK_TOKEN: gate_link, Op.LINK_CARE_CONTEXT: gate_link,
+                                      Op.CONTEXT_NOTIFY: gate_link, Op.SMS_NOTIFY: gate_sms})
+
+
+register_gates()
+
+
+# ------------------------------------------------------------------------------------ re-queueing (P6-30)
 async def requeue_waiting(db: AsyncSession, *, lab_id: uuid.UUID | None = None,
                           order_id: uuid.UUID | None = None) -> int:
-    return 0
+    """Queue ``abha.publish_requested`` for every CURRENT report of the orders (at their current lab) whose latest
+    answer the policy allows — or lets the SMS link go. Idempotent: the gate and the unique publication row stop
+    duplicates."""
+    from app.orders.models import Order
+    from app.outbox.service import enqueue
+    from app.results.models import AbhaAgreement, OrderReport
+    latest = (select(AbhaAgreement.decision).where(AbhaAgreement.order_id == Order.id)
+              .order_by(AbhaAgreement.seq.desc()).limit(1).correlate(Order).scalar_subquery())
+    q = (select(OrderReport.id, OrderReport.order_id, OrderReport.lab_member_id, latest.label("decision"))
+         .join(Order, Order.id == OrderReport.order_id)
+         .where(OrderReport.superseded_at.is_(None), OrderReport.withdrawn_at.is_(None),
+                OrderReport.lab_member_id == Order.lab_member_id))
+    if lab_id is not None:
+        q = q.where(OrderReport.lab_member_id == lab_id)
+    if order_id is not None:
+        q = q.where(OrderReport.order_id == order_id)
+    n = 0
+    for rid, oid, lid, decision in (await db.execute(q.order_by(OrderReport.created_at))).all():
+        if policy.may_queue(decision) or policy.sms_allowed(decision):
+            await enqueue(db, event_type="abha.publish_requested", payload={"order_id": oid, "report_id": rid},
+                          member_id=lid)
+            n += 1
+    return n
+
+
+# ------------------------------------------------------------------------------------ what the patient sees (P6-31)
+MESSAGES = {
+    "WAITING_FOR_ABHA_CHECK": "Thank you. Before the results of this order are added, please confirm your ABHA: ABDM "
+                              "will send a code to the mobile number registered with your ABHA.",
+    "WAITING_FOR_LAB": "Thank you. This lab is not yet connected to ABHA. The results of this order will be added when "
+                       "it is. Nothing has been sent yet.",
+    "ADDING": "The results of this order are being added to your ABHA record.",
+    "ADDED": "The results of this order were added to your ABHA record. Later corrections will be added too.",
+    "STOPPED_AFTER_ADDING": "We will not send the results of this order to anyone through ABHA from now on. Results "
+                            "already added stay in any ABHA app that has already fetched them: ABDM gives us no way to "
+                            "remove them.",
+}
+
+
+async def publish_view(db: AsyncSession, order) -> tuple[str, str] | None:
+    """(status, message) while ABDM is on, or None to keep the plan-04B texts (WAITING_FOR_ABDM / NOT_REQUESTED)."""
+    from app.results.models import AbhaDecision
+    row, allowed, _sms, ready, lab, _profile, verification = await _gate_state(db, order)
+    decision = row.decision if row else None
+    linked = lab is not None and (await db.execute(select(AbdmCareContext.id).where(
+        AbdmCareContext.order_id == order.id, AbdmCareContext.lab_member_id == lab.id,
+        AbdmCareContext.state == CareContextState.LINKED))).first() is not None
+    if not allowed:
+        if linked:
+            return "STOPPED_AFTER_ADDING", MESSAGES["STOPPED_AFTER_ADDING"]
+        if decision == AbhaDecision.AGREED:
+            return "WAITING_FOR_ABHA_CHECK", MESSAGES["WAITING_FOR_ABHA_CHECK"]   # adult relative: the holder's act
+        return None
+    if linked:
+        return "ADDED", MESSAGES["ADDED"]
+    if not ready:
+        return "WAITING_FOR_LAB", MESSAGES["WAITING_FOR_LAB"]
+    if verification is None:
+        return "WAITING_FOR_ABHA_CHECK", MESSAGES["WAITING_FOR_ABHA_CHECK"]
+    return "ADDING", MESSAGES["ADDING"]

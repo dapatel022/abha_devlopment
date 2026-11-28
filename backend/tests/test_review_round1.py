@@ -282,6 +282,13 @@ APP_ROLE_ALLOWLIST = {
     "billing_issue_policy": set(),
     # Plan 07 review round 3 (N-5): the waiver marks are the OWNER's too.
     "billing_credit_marks": set(),
+    # Plan 06 (migration 0057): the ABDM connector's tables — INSERT and SELECT; UPDATE only on chosen columns (each
+    # guarded by its trigger), never DELETE.
+    **{t: {"SELECT", "INSERT"} for t in (
+        "abdm_requests", "abdm_callbacks", "abdm_host_pauses", "abdm_link_tokens", "abdm_patient_refs",
+        "abdm_care_contexts", "abdm_care_context_events", "abdm_consent_artefacts", "abdm_consent_events",
+        "abdm_hi_transfers", "abdm_hi_transfer_items", "abha_verifications", "abha_verification_attempts",
+        "lab_abdm_profiles")},
 }
 
 

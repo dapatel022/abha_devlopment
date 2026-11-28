@@ -142,3 +142,72 @@ def all_routes(app) -> list:
     for entry in app.routes:
         out.extend(getattr(getattr(entry, "original_router", None), "routes", None) or [entry])
     return out
+
+
+# --------------------------------------------------------------------------- plan 06 A9+: a lab ready for ABDM, an order
+async def ready_lab(owner_conn, lab_id, hfr: str = HFR_A, hip: str = "LabA NET") -> None:
+    """Every readiness input set directly (the operator API is tested in test_abdm_readiness)."""
+    await lab_with_hfr(owner_conn, lab_id, hfr)
+    await owner_conn.execute(text(
+        "INSERT INTO lab_abdm_profiles (lab_member_id, hip_name, bridge_is_hip, bridge_checked_at, dpa_signed_on, "
+        "dpa_reference) VALUES (:m, :h, true, now(), current_date, 'DPA-TEST-1') ON CONFLICT (lab_member_id) DO UPDATE "
+        "SET hip_name = EXCLUDED.hip_name, bridge_is_hip = true, bridge_checked_at = now(), dpa_signed_on = "
+        "current_date, dpa_reference = 'DPA-TEST-1'"), {"m": lab_id, "h": hip})
+
+
+async def abdm_order(client, make_member_key, owner_conn, phone: str, *, number=ABHA_NUMBER, address=ABHA_ADDRESS,
+                     ready: bool = True, report: bool = True, tests=("CBC", "HBA1C", "LIPID"), hip: str = "LabA NET",
+                     hfr: str = HFR_A, patient_over: dict | None = None, **kw):
+    """An order with an ABHA number and address at the NEAR lab (ready for ABDM), sampled, with one report."""
+    from tests.results_helpers import H, add_report, at_sample
+    patient = {"full_name": "Meena Test", "phone": phone, "age_years": 42, "sex": "FEMALE"}
+    if number:
+        patient["abha_number"] = number
+    if address:
+        patient["abha_address"] = address
+    patient.update(patient_over or {})
+    patient = {k: v for k, v in patient.items() if v is not None}
+    w, order_id = await at_sample(client, make_member_key, owner_conn, phone=phone, patient=patient, **kw)
+    if ready:
+        await ready_lab(owner_conn, w.near.member_id, hfr=hfr, hip=hip)
+    else:
+        await lab_with_hfr(owner_conn, w.near.member_id, hfr)
+    rep = await add_report(client, H(w.near), order_id, list(tests)) if report else None
+    return w, order_id, rep
+
+
+async def patient_answers(client, phone: str, agree: bool = True) -> dict:
+    from tests.test_patient_links import open_order
+    patient = await open_order(client, phone)
+    r = await client.post("/api/v1/patient/order/abha", json={"agree": agree}, headers=patient)
+    assert r.status_code == 200, r.text
+    return patient
+
+
+async def patient_verifies(client, patient: dict, agree: bool | None = None) -> dict:
+    r = await client.post("/api/v1/patient/order/abha/verify/start", json={"method": "ABHA_NUMBER"}, headers=patient)
+    assert r.status_code == 200, r.text
+    body = {"attempt_id": r.json()["attempt_id"], "otp": "123456", **({"agree": agree} if agree is not None else {})}
+    r = await client.post("/api/v1/patient/order/abha/verify/confirm", json=body, headers=patient)
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+async def linked_order(client, make_member_key, owner_conn, phone: str, **kw):
+    """A report LINKED to the patient's ABHA through the fake gateway (agree → verify → token → link → confirmed)."""
+    w, order_id, rep = await abdm_order(client, make_member_key, owner_conn, phone, **kw)
+    patient = await patient_answers(client, phone)
+    await patient_verifies(client, patient)
+    await drain()
+    state = (await owner_conn.execute(text("SELECT state FROM abdm_care_contexts WHERE order_id = :o"),
+                                      {"o": order_id})).scalar_one()
+    assert state == "LINKED"
+    return w, order_id, rep, patient
+
+
+@pytest_asyncio.fixture
+async def no_publish_gates(monkeypatch):
+    """For tests of the ledger, dispatcher and receiver: rows with no order behind them are still sent (the A9 publish
+    gates, registered once app.abdm.publish is imported, would drop them — they are tested in test_abdm_publish)."""
+    from app.abdm import dispatcher
+    monkeypatch.setattr(dispatcher, "PRE_SEND_GATES", {})

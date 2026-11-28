@@ -51,6 +51,15 @@ CLINIC_CLASH_SQL = ("SELECT count(*) FROM (SELECT 1 FROM phone_text_holds GROUP 
 #: whose downgrade would lose the data. The whole path is checked BEFORE its first step (alembic/env.py), so nothing is
 #: undone and committed before a refusal. The steps keep their own checks as backstops.
 DOWNGRADE_REFUSALS: dict[str, tuple[tuple[str, str], ...]] = {
+    # Plan 06 security review C-7: below 0060 the ABHA-code budgets cannot tell patients' codes from senders'.
+    "0060_abha_attempt_initiator": (
+        ("SELECT count(*) FROM abha_verification_attempts", "ABHA verification attempts are recorded"),
+    ),
+    # Plan 06 security review C-6: below 0059 a claimed (submitted) ABHA code could be submitted again.
+    "0059_abha_attempt_claim": (
+        ("SELECT count(*) FROM abha_verification_attempts WHERE otp_submitted_at IS NOT NULL",
+         "ABHA codes were submitted"),
+    ),
     # Plan 06 security review C-1: code below 0058 cannot load a callback dropped for its token.
     "0058_abdm_callback_tokens": (
         ("SELECT count(*) FROM abdm_callbacks WHERE drop_reason::text IN ('BAD_TOKEN', 'TOKEN_EXPIRED', "

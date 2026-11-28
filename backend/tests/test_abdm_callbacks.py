@@ -8,6 +8,7 @@ import time
 import uuid
 from contextlib import contextmanager
 
+import pytest
 from sqlalchemy import text
 
 from tests.abdm_helpers import ABHA_ADDRESS, HFR_A, HFR_B, lab_with_hfr, ledger
@@ -41,6 +42,9 @@ async def _labs(make_member_key, owner_conn):
     await lab_with_hfr(owner_conn, a.member_id, HFR_A)
     await lab_with_hfr(owner_conn, b.member_id, HFR_B)
     return a, b
+
+
+pytestmark = pytest.mark.usefixtures("no_publish_gates")
 
 
 async def _queue_and_send(op="LINK_CARE_CONTEXT", facility=HFR_A):
