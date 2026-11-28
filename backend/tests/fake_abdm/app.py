@@ -68,7 +68,7 @@ def make_fake(state: FakeState, *, our_app=None, our_base_url: str | None = None
         if hip:
             headers["X-HIP-ID"] = hip
         if bearer if bearer is not None else not state.drop_bearer:
-            headers["Authorization"] = "Bearer fake-callback-token"
+            headers["Authorization"] = "Bearer " + state.callback_token()
         headers.update(raw_headers or {})
         content = body if isinstance(body, bytes) else json.dumps(body).encode()
         path = CALLBACK_PATHS[kind]
@@ -92,6 +92,16 @@ def make_fake(state: FakeState, *, our_app=None, our_base_url: str | None = None
         entry = FakeRequest(op=op, method=request.method, path=request.url.path, headers=headers, body=body)
         state.requests.append(entry)
         return entry
+
+    @app.get("/_test/jwks")
+    async def jwks():
+        return state.jwks()
+
+    @app.get("/_test/callback-key")
+    async def callback_key():
+        """For the live check: the TEST public key our API is configured with (no secret)."""
+        return {"public_key": state.callback_public_key_b64(), "issuer": state.token_issuer,
+                "audience": state.token_audience}
 
     @app.get("/health")
     async def health():

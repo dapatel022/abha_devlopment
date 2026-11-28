@@ -66,6 +66,11 @@ class AbdmDropReason(enum.StrEnum):
     BAD_BODY = "BAD_BODY"
     TOO_LARGE = "TOO_LARGE"
     LATE = "LATE"
+    #: Security review C-1 (migration 0058): the bearer token did not verify.
+    BAD_TOKEN = "BAD_TOKEN"
+    TOKEN_EXPIRED = "TOKEN_EXPIRED"
+    TOKEN_WRONG_AUDIENCE = "TOKEN_WRONG_AUDIENCE"
+    TOKEN_WRONG_ISSUER = "TOKEN_WRONG_ISSUER"
 
 
 class CareContextState(enum.StrEnum):

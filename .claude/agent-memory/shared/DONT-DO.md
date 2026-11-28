@@ -779,3 +779,23 @@ of the generated SQL, before it shipped)
 - **Instead:** key by what identifies the real-world event (one transfer = lab + money-vs-TDS class + the reference as
   the bank prints it, normalised), not by how the operator classified it; test the same event under every label and
   spelling, and two different events that share a label (another lab's cheque number).
+
+## 97. Secrets or health data on a child process's command line (2026-11-29, plan 06 security review C-3)
+- **What:** the optional `fidelius-cli` encryption backend ran `java -jar … <data> <nonces> <private key> <peer key>`:
+  the transfer's private key and the plaintext health record sat in the process's argv, readable by any local user
+  through `ps` or `/proc/<pid>/cmdline`, and in any crash or audit log that records command lines.
+- **Instead:** never put a secret or personal/health data in argv or the environment of a child process. Keep the
+  product path in-process (the Python implementation is the only one); a comparison with an external tool is a
+  TEST-ONLY helper with throwaway keys and synthetic text, passed by stdin or a 0600 temporary file. A static test
+  refuses `subprocess` in `app/abdm` and `app/fhir`.
+
+## 98. A public receiver that trusts "a bearer token is present" and reads the body before its cheap checks (2026-11-29, plan 06 security review C-1 / C-2)
+- **What:** the ABDM callback receiver accepted any non-empty bearer token (the plan's P6-6 "presence only" until NHA
+  publishes its key), so anyone who knew our URL and a lab's HFR id could post a "consent granted" that became work;
+  and it read (and the app-wide NUL check parsed) the whole body before checking the bearer or the facility, up to the
+  1 MiB app limit, for an unauthenticated caller.
+- **Instead:** a verifier seam (RS256: issuer, audience, expiry, signature against configured keys / a JWKS) used on
+  every callback, with the fake gateway SIGNING its callbacks so the path runs in every test; the service refuses to
+  start with ABDM on and presence-only checking outside local/test. Do the cheap header checks first, refuse a declared
+  Content-Length over the cap unread, then read in chunks and stop at the cap; mark such a route so no app-wide
+  dependency reads its body first (`__raw_body__`). Test with a raw ASGI request that counts the bytes handed over.

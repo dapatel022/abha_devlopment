@@ -205,6 +205,11 @@ async def note_nul_bytes(request: Request) -> None:
     found = "\x00" in request.scope.get("path", "") or any(
         "\x00" in key or "\x00" in value for key, value in request.query_params.multi_items())
     content_type = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+    if getattr(request.scope.get("endpoint"), "__raw_body__", False):
+        # Plan 06 security review C-2: the ABDM callback routes read their own body, in chunks, AFTER their header checks
+        # (and store it encrypted, never into SQL text); nothing reads it before them.
+        request.state.nul_found = found
+        return
     upload = getattr(request.scope.get("endpoint"), "__binary_upload__", None)
     if upload is not None and content_type != upload[0]:
         raise ApiError(415, upload[1], f"Send the file as Content-Type: {upload[0]}", None)

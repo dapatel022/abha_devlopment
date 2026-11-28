@@ -56,6 +56,10 @@ class FakeState:
     #: The accounts LOGIN_VERIFY returns (default: the profile's own number).
     accounts: list[dict] | None = None
     counter: int = 0
+    #: Review C-1: the fake signs every callback's bearer token (RS256) with this TEST key; our receiver verifies it.
+    callback_key: rsa.RSAPrivateKey = field(default_factory=_rsa_key)
+    token_issuer: str = "https://fake-abdm.test/gateway"
+    token_audience: str = "rhx-bridge-test"
     #: The fake HIU (tests/fake_abdm/hiu.py) — what it received and decrypted.
     hiu: Any = None
 
@@ -64,6 +68,35 @@ class FakeState:
         der = key.public_key().public_bytes(serialization.Encoding.DER,
                                             serialization.PublicFormat.SubjectPublicKeyInfo)
         return base64.b64encode(der).decode()
+
+    def callback_public_key_b64(self) -> str:
+        der = self.callback_key.public_key().public_bytes(serialization.Encoding.DER,
+                                                          serialization.PublicFormat.SubjectPublicKeyInfo)
+        return base64.b64encode(der).decode()
+
+    def callback_token(self) -> str:
+        import json
+        import time
+
+        from cryptography.hazmat.primitives import hashes
+        from cryptography.hazmat.primitives.asymmetric import padding
+
+        def b64(data: bytes) -> str:
+            return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
+        now = int(time.time())
+        head = b64(json.dumps({"alg": "RS256", "typ": "JWT", "kid": "fake-1"}).encode())
+        body = b64(json.dumps({"iss": self.token_issuer, "aud": self.token_audience, "iat": now,
+                               "exp": now + 300}).encode())
+        sig = self.callback_key.sign(f"{head}.{body}".encode(), padding.PKCS1v15(), hashes.SHA256())
+        return f"{head}.{body}.{b64(sig)}"
+
+    def jwks(self) -> dict:
+        numbers = self.callback_key.public_key().public_numbers()
+
+        def b64(n: int) -> str:
+            return base64.urlsafe_b64encode(n.to_bytes((n.bit_length() + 7) // 8, "big")).rstrip(b"=").decode()
+        return {"keys": [{"kty": "RSA", "kid": "fake-1", "use": "sig", "alg": "RS256", "n": b64(numbers.n),
+                          "e": b64(numbers.e)}]}
 
     def next_id(self, prefix: str) -> str:
         self.counter += 1

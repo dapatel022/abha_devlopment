@@ -119,7 +119,17 @@ class Settings(BaseSettings):
     ABDM_REQUIRE_LAB_DPA: bool = True
     ABDM_STRUCTURED_REPORTS: Literal["WHEN_AVAILABLE", "REQUIRED"] = "WHEN_AVAILABLE"
     #: Mechanics.
-    ABDM_CALLBACK_TOKEN_CHECK: Literal["PRESENCE"] = "PRESENCE"
+    #: Security review C-1: how a callback's bearer token is checked. PRESENCE (a non-empty token) is allowed only in
+    #: local/test; outside them ABDM_ENABLED=true needs JWT — an RS256 token whose issuer, audience, expiry and signature
+    #: (against ABDM_CALLBACK_TOKEN_PUBLIC_KEYS and/or ABDM_CALLBACK_JWKS_URL) are verified. Part B (B8) binds these to
+    #: ABDM's REAL keys and claims (NHA has not published them: ticket Q3).
+    ABDM_CALLBACK_TOKEN_VERIFY: Literal["PRESENCE", "JWT"] = "PRESENCE"
+    ABDM_CALLBACK_TOKEN_ISSUER: str | None = None
+    ABDM_CALLBACK_TOKEN_AUDIENCE: str | None = None
+    #: Comma-separated base64 DER SubjectPublicKeyInfo RSA public keys.
+    ABDM_CALLBACK_TOKEN_PUBLIC_KEYS: Annotated[list[str], NoDecode] = []
+    ABDM_CALLBACK_JWKS_URL: str | None = None
+    ABDM_CALLBACK_TOKEN_LEEWAY_SECONDS: int = 30
     ABDM_TOKEN_REFRESH_MARGIN_SECONDS: int = 60
     ABDM_HTTP_TIMEOUT_SECONDS: float = 10
     ABDM_MAX_ATTEMPTS: int = 8
@@ -136,8 +146,6 @@ class Settings(BaseSettings):
     ABDM_CERT_CACHE_SECONDS: int = 3600
     ABHA_VERIFY_OTP_PER_ORDER_PER_DAY: int = 3
     ABHA_VERIFY_ATTEMPT_MINUTES: int = 10
-    FIDELIUS_BACKEND: Literal["python", "cli"] = "python"
-    FIDELIUS_CLI_JAR: str | None = None
 
     #: Where people open links (invites). The web app (plan WEB) serves /join/<token>.
     PUBLIC_WEB_BASE_URL: str = "http://localhost:5173"
@@ -361,6 +369,13 @@ class Settings(BaseSettings):
             raise ValueError("a document prefix is 1-4 capital letters A-Z")
         return v
 
+    @field_validator("ABDM_CALLBACK_TOKEN_PUBLIC_KEYS", mode="before")
+    @classmethod
+    def _split_token_keys(cls, v: object) -> object:
+        if isinstance(v, str):
+            return [part.strip() for part in v.split(",") if part.strip()]
+        return v
+
     @field_validator("AUDIT_REF_KEYS_RETIRED", mode="before")
     @classmethod
     def _split_retired(cls, v: object) -> object:
@@ -463,7 +478,7 @@ class Settings(BaseSettings):
     def _abdm_settings_are_coherent(self) -> None:
         """Plan 06 (Global Constraints): the switch needs its credentials; the fake gateway's overrides and a plain-HTTP
         callback base only in local/test; ABHA creation is not built; the DPA requirement stays on outside local/test;
-        the cli Fidelius backend needs a readable jar; every number is positive. Never echoes a value."""
+        every number is positive (the fidelius-cli backend was removed: review C-3). Never echoes a value."""
         local = self.ENVIRONMENT in ("local", "test")
         if self.ABDM_ENABLED:
             missing = [n for n in ("ABDM_CLIENT_ID", "ABDM_CLIENT_SECRET", "ABDM_CALLBACK_PUBLIC_BASE_URL")
@@ -478,14 +493,11 @@ class Settings(BaseSettings):
             raise ValueError("ABDM_CALLBACK_PUBLIC_BASE_URL must be https outside local/test")
         if not self.ABDM_CALLBACK_MOUNT.startswith("/") or self.ABDM_CALLBACK_MOUNT.endswith("/"):
             raise ValueError("ABDM_CALLBACK_MOUNT starts with / and does not end with /")
+        self._callback_token_verifier_is_working(local)
         if self.ABHA_CREATION_ENABLED:
             raise ValueError("ABHA_CREATION_ENABLED=true is refused: ABHA creation is not built (OD6-5)")
         if not self.ABDM_REQUIRE_LAB_DPA and not local:
             raise ValueError("ABDM_REQUIRE_LAB_DPA=false is allowed only in local/test (OD6-6)")
-        if self.FIDELIUS_BACKEND == "cli":
-            jar = self.FIDELIUS_CLI_JAR
-            if not jar or not Path(jar).is_file() or not os.access(jar, os.R_OK):
-                raise ValueError("FIDELIUS_BACKEND=cli needs FIDELIUS_CLI_JAR naming a readable jar")
         for name in ("ABDM_TOKEN_REFRESH_MARGIN_SECONDS", "ABDM_HTTP_TIMEOUT_SECONDS", "ABDM_MAX_ATTEMPTS",
                      "ABDM_CALLBACK_WAIT_MINUTES", "ABDM_BACKOFF_1022_SECONDS", "ABDM_BACKOFF_MAX_SECONDS",
                      "ABDM_BLOCK_1027_HOURS", "ABDM_POLL_SECONDS", "ABDM_DISCOVERY_BUDGET_SECONDS",
@@ -496,6 +508,31 @@ class Settings(BaseSettings):
                 raise ValueError(f"{name} must be positive")
         if self.ABDM_LINK_QUIET_MINUTES < 0:
             raise ValueError("ABDM_LINK_QUIET_MINUTES must not be negative (0 = link at once)")
+
+    def _callback_token_verifier_is_working(self, local: bool) -> None:
+        """Security review C-1: outside local/test, ABDM on means callbacks are VERIFIED (never presence only)."""
+        if self.ABDM_ENABLED and not local and self.ABDM_CALLBACK_TOKEN_VERIFY != "JWT":
+            raise ValueError("ABDM_ENABLED=true outside local/test needs ABDM_CALLBACK_TOKEN_VERIFY=JWT (a working "
+                             "callback-token verifier); presence-only checking is for local/test")
+        if self.ABDM_CALLBACK_TOKEN_VERIFY != "JWT":
+            return
+        if not self.ABDM_CALLBACK_TOKEN_ISSUER or not self.ABDM_CALLBACK_TOKEN_AUDIENCE:
+            raise ValueError("ABDM_CALLBACK_TOKEN_VERIFY=JWT needs ABDM_CALLBACK_TOKEN_ISSUER and "
+                             "ABDM_CALLBACK_TOKEN_AUDIENCE")
+        if not self.ABDM_CALLBACK_TOKEN_PUBLIC_KEYS and not self.ABDM_CALLBACK_JWKS_URL:
+            raise ValueError("ABDM_CALLBACK_TOKEN_VERIFY=JWT needs ABDM_CALLBACK_TOKEN_PUBLIC_KEYS or "
+                             "ABDM_CALLBACK_JWKS_URL")
+        from app.abdm.tokens import load_public_key
+        for key in self.ABDM_CALLBACK_TOKEN_PUBLIC_KEYS:
+            try:
+                load_public_key(key)
+            except ValueError:
+                raise ValueError("ABDM_CALLBACK_TOKEN_PUBLIC_KEYS holds a value that is not an RSA public key "
+                                 "(base64 DER SubjectPublicKeyInfo)") from None
+        if self.ABDM_CALLBACK_JWKS_URL and not local and not self.ABDM_CALLBACK_JWKS_URL.startswith("https://"):
+            raise ValueError("ABDM_CALLBACK_JWKS_URL must be https outside local/test")
+        if self.ABDM_CALLBACK_TOKEN_LEEWAY_SECONDS < 0 or self.ABDM_CALLBACK_TOKEN_LEEWAY_SECONDS > 300:
+            raise ValueError("ABDM_CALLBACK_TOKEN_LEEWAY_SECONDS is 0-300")
 
     @property
     def abdm_cm_id(self) -> str:

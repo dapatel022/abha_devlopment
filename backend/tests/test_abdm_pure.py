@@ -218,10 +218,6 @@ def test_abdm_settings_validator(monkeypatch):
     with pytest.raises(ValidationError, match="ABDM_REQUIRE_LAB_DPA"):
         _settings(ABDM_REQUIRE_LAB_DPA=False, **prod_env)
     _settings(ABDM_REQUIRE_LAB_DPA=False)
-    with pytest.raises(ValidationError, match="FIDELIUS_CLI_JAR"):
-        _settings(FIDELIUS_BACKEND="cli")
-    with pytest.raises(ValidationError, match="FIDELIUS_CLI_JAR"):
-        _settings(FIDELIUS_BACKEND="cli", FIDELIUS_CLI_JAR="/nonexistent/fidelius.jar")
     for name in ("ABDM_TOKEN_REFRESH_MARGIN_SECONDS", "ABDM_HTTP_TIMEOUT_SECONDS", "ABDM_MAX_ATTEMPTS",
                  "ABDM_CALLBACK_WAIT_MINUTES", "ABDM_BACKOFF_1022_SECONDS", "ABDM_BACKOFF_MAX_SECONDS",
                  "ABDM_BLOCK_1027_HOURS", "ABDM_POLL_SECONDS", "ABDM_DISCOVERY_BUDGET_SECONDS",

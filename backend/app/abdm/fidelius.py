@@ -7,7 +7,10 @@ appended; base64. Public keys travel base64 in X.509 SubjectPublicKeyInfo form.
 
 ★ PROVEN ONLY AGAINST THE STANDARDS, NOT AGAINST fidelius-cli (ledger Ruling G0-2 / A5-1): the reference tool may use
   BouncyCastle's Weierstrass encoding of curve25519 (research §4.5), in which case these keys will not interoperate with
-  a real HIU. Part B (B5) decides; ``FIDELIUS_BACKEND=cli`` is the fallback.
+  a real HIU. Part B (B5) decides, and any fix stays in THIS module.
+★ THE ONLY ENCRYPTION PATH (security review C-3): no child process, no Java. A fidelius-cli comparison, once the owner
+  allows the download, is a TEST-ONLY helper under backend/tests/ with throwaway keys and synthetic text passed by stdin
+  or a 0600 temporary file — never on a command line (DONT-DO #97).
 ★ A private key lives in memory only: never serialised, never in a repr, never logged.
 """
 
@@ -16,14 +19,11 @@ from __future__ import annotations
 import base64
 import hashlib
 import secrets
-import subprocess
 
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
-
-from app.config import get_settings
 
 NONCE_BYTES = 32
 
@@ -82,30 +82,12 @@ def _key_and_iv(ours: KeyMaterial, peer_public_key_b64: str, peer_nonce_b64: str
     return key, xored[-12:]
 
 
-def _cli(mode: str, data: str, ours: KeyMaterial, peer_public_key_b64: str, peer_nonce_b64: str) -> str:
-    """``FIDELIUS_BACKEND=cli``: the pinned fidelius-cli jar, arguments only (never a shell), 10 s timeout.
-    UNVERIFIED (the jar was not available, ledger Ruling A5-2): the argument order follows fidelius-cli's README as
-    remembered, and the private key must be handed to it — B5 confirms or replaces this before it is used."""
-    private = base64.b64encode(ours._private.private_bytes(
-        serialization.Encoding.Raw, serialization.PrivateFormat.Raw, serialization.NoEncryption())).decode()
-    args = ["java", "-jar", get_settings().FIDELIUS_CLI_JAR, mode, data, ours.nonce_b64, peer_nonce_b64, private,
-            peer_public_key_b64]
-    done = subprocess.run(args, capture_output=True, text=True, timeout=10, check=False)
-    if done.returncode != 0:
-        raise ValueError("fidelius-cli failed")
-    return done.stdout.strip()
-
-
 def encrypt(plaintext: bytes, *, ours: KeyMaterial, peer_public_key_b64: str, peer_nonce_b64: str) -> str:
-    if get_settings().FIDELIUS_BACKEND == "cli":
-        return _cli("e", base64.b64encode(plaintext).decode(), ours, peer_public_key_b64, peer_nonce_b64)
     key, iv = _key_and_iv(ours, peer_public_key_b64, peer_nonce_b64)
     return base64.b64encode(AESGCM(key).encrypt(iv, plaintext, None)).decode()
 
 
 def decrypt(ciphertext_b64: str, *, ours: KeyMaterial, peer_public_key_b64: str, peer_nonce_b64: str) -> bytes:
-    if get_settings().FIDELIUS_BACKEND == "cli":
-        return base64.b64decode(_cli("d", ciphertext_b64, ours, peer_public_key_b64, peer_nonce_b64))
     key, iv = _key_and_iv(ours, peer_public_key_b64, peer_nonce_b64)
     return AESGCM(key).decrypt(iv, base64.b64decode(ciphertext_b64), None)
 

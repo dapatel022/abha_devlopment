@@ -93,8 +93,15 @@ async def fake_gateway(monkeypatch):
                         ("ABDM_ABHA_BASE_URL", FAKE_BASE),
                         ("ABDM_CALLBACK_PUBLIC_BASE_URL", "http://ours.test/abdm"), ("ABDM_LINK_QUIET_MINUTES", 0)):
         monkeypatch.setattr(settings, name, value)
-    our_app = create_app()
     state = FakeState()
+    for name, value in (("ABDM_CALLBACK_TOKEN_VERIFY", "JWT"), ("ABDM_CALLBACK_TOKEN_ISSUER", state.token_issuer),
+                        ("ABDM_CALLBACK_TOKEN_AUDIENCE", state.token_audience),
+                        ("ABDM_CALLBACK_TOKEN_PUBLIC_KEYS", [state.callback_public_key_b64()]),
+                        ("ABDM_CALLBACK_JWKS_URL", None)):
+        monkeypatch.setattr(settings, name, value)
+    from app.abdm import tokens
+    tokens.reset_cache()
+    our_app = create_app()
     fake_app = make_fake(state, our_app=our_app)
     abdm_client.set_transport_for_tests(httpx.ASGITransport(app=fake_app))
     abdm_client.reset_for_tests()

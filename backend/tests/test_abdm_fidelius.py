@@ -165,3 +165,35 @@ def test_spki_public_key_shape():
     assert km.public_key_b64 == _spki_b64(ALICE_PUB)
     der = base64.b64decode(km.public_key_b64)
     assert der.startswith(H("302a300506032b656e032100")) and der.endswith(ALICE_PUB)   # X25519 SPKI (RFC 8410)
+
+
+# --------------------------------------------------------------------------- review C-3: no child process, no Java
+def test_no_cli_backend_and_no_subprocess_in_abdm():
+    """Security review C-3: the optional fidelius-cli backend put the private key and the health data on a java command
+    line (visible to any local user through ps or /proc). The Python implementation is the ONLY encryption path."""
+    import ast
+    from pathlib import Path
+
+    from app.config import Settings
+    assert not any(name.startswith("FIDELIUS") for name in Settings.model_fields)
+    root = Path(__file__).resolve().parents[1] / "app"
+    for path in list((root / "abdm").glob("*.py")) + list((root / "fhir").glob("*.py")):
+        tree = ast.parse(path.read_text())
+        for node in ast.walk(tree):
+            names = ([a.name for a in node.names] if isinstance(node, ast.Import)
+                     else [node.module or ""] if isinstance(node, ast.ImportFrom) else [])
+            assert not any(n.split(".")[0] in ("subprocess", "multiprocessing") for n in names), path
+            if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id == "os":
+                assert not node.attr.startswith(("system", "popen", "exec", "spawn", "fork")), path
+
+
+def test_encryption_works_with_no_java(monkeypatch):
+    import shutil
+
+    from app.abdm.fidelius import decrypt, encrypt, generate_key_material
+    monkeypatch.setenv("PATH", "/nonexistent")
+    monkeypatch.delenv("JAVA_HOME", raising=False)
+    assert shutil.which("java") is None
+    hip, hiu = generate_key_material(), generate_key_material()
+    ct = encrypt(b"report", ours=hip, peer_public_key_b64=hiu.public_key_b64, peer_nonce_b64=hiu.nonce_b64)
+    assert decrypt(ct, ours=hiu, peer_public_key_b64=hip.public_key_b64, peer_nonce_b64=hip.nonce_b64) == b"report"

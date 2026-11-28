@@ -10,5 +10,5 @@ if [[ ! -r "$JAR" ]]; then
   echo "Refusing: $JAR is missing — run scripts/abdm/fetch-tools.sh first (needs the owner's permission)." >&2
   exit 1
 fi
-echo "fidelius-cli found; write the generation steps against its README before the first run (B5)." >&2
+echo "fidelius-cli found: write the comparison as a TEST-ONLY helper under backend/tests/ (throwaway keys, synthetic text, passed by stdin or a 0600 temp file — never argv; review C-3)." >&2
 exit 1
