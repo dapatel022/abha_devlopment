@@ -88,10 +88,10 @@ async def _sweep() -> dict[str, int]:
             return totals
 
 
-async def _status() -> tuple[int | None, str, dict[str, int], list]:
+async def _status() -> tuple[int | None, str, dict[str, int], list, list]:
     from sqlalchemy import func, select
 
-    from app.billing import plans, prices, usage
+    from app.billing import dues, plans, prices, usage
     from app.billing.models import LabBillingAccount, UsageEvent, UsageType
     from app.billing.money import format_month
     async with SessionLocal() as session:
@@ -101,13 +101,17 @@ async def _status() -> tuple[int | None, str, dict[str, int], list]:
         for usage_type, n in await session.execute(select(UsageEvent.usage_type, func.count()).where(
                 UsageEvent.billing_month == month).group_by(UsageEvent.usage_type)):
             counts[UsageType(usage_type).value] = n
-        unreconciled = []
+        unreconciled, holds = [], []
+        today = await plans.india_today(session)
         for lab_id in (await session.execute(select(LabBillingAccount.lab_member_id)
                                              .order_by(LabBillingAccount.lab_member_id))).scalars():
             check = await usage.reconcile(session, lab_id)
             if not check.ok:
                 unreconciled.append((lab_id, len(check.missing), len(check.extra), len(check.unbilled)))
-        return (in_force.version if in_force else None), format_month(month), counts, unreconciled
+            held, until = await dues.tds_held(session, lab_id, today)       # review round 3 (N-3): holds are visible
+            if held:
+                holds.append((lab_id, held, until))
+        return (in_force.version if in_force else None), format_month(month), counts, unreconciled, holds
 
 
 async def _load_price_list(path: str, actor: str, dry_run: bool) -> tuple[int, bool]:
@@ -150,7 +154,8 @@ def handle(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
                 parser.error("--order-fee-zero needs --lab")
             for r in asyncio.run(_run(_issue(args.through, args.actor, args.lab, args.allow_open_month,
                                              args.order_fee_zero))):
-                state = f"error {r.error}" if r.error else ("already_issued" if r.already_issued else "issued")
+                state = (f"error {r.error}" if r.error else f"skipped {r.skipped}" if r.skipped
+                         else "already_issued" if r.already_issued else "issued")
                 failed = failed or r.error is not None
                 print(f"{r.lab_id}\t{r.month:%Y-%m}\t{state}\t{r.statement_id or '-'}\tcredit_notes "
                       f"{len(r.credit_note_ids)}")
@@ -174,7 +179,7 @@ def handle(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
                 print(f"{key}\t{n}")
             return 0
         if args.command == "billing-status":
-            version, month, counts, unreconciled = asyncio.run(_run(_status()))
+            version, month, counts, unreconciled, holds = asyncio.run(_run(_status()))
             print(f"price_list_in_force\t{version if version is not None else 'none'}")
             print(f"month\t{month}")
             for key, n in counts.items():
@@ -182,6 +187,9 @@ def handle(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
             print(f"unreconciled_labs\t{len(unreconciled)}")
             for lab_id, missing, extra, unbilled in unreconciled:
                 print(f"{lab_id}\tmissing {missing}\textra {extra}\tunbilled_before_start {unbilled}")
+            print(f"tds_holds\t{len(holds)}")
+            for lab_id, held, until in holds:
+                print(f"{lab_id}\ttds_held_paise {held}\tuntil {until:%Y-%m-%d}")
             return 0
     except ApiError as exc:
         print(f"error: {exc.code}", file=sys.stderr)

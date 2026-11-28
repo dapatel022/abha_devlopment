@@ -15,8 +15,10 @@
   import and no billing lock — a billing fault or lock can never delay a consented ABHA push, and the publish path can
   never deadlock with the sweep.
 ★ ACCOUNTS (review round 1, K-8): only for a lab that is APPROVED now, starting in ``lab_billing_start(lab)`` — the India
-  month of its FIRST approval decision (audit record), else of ``verified_at`` (labs approved by owner SQL), else now.
-  Never ``verified_at`` alone: a REJECT sets it too.
+  month of its FIRST approval decision (audit record), else now. Review round 2 (R2-8, NB-028 closed) removed the
+  ``verified_at`` fallback: migration 0055 wrote a decision record for every approved lab that had none, and a REJECT
+  sets ``verified_at`` too. Review round 3 (security M-1): the database refuses an account starting after the current
+  India month.
 """
 
 from __future__ import annotations

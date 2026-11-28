@@ -463,7 +463,9 @@ async def decide_member(db: AsyncSession, caller: Caller, member_id: uuid.UUID, 
         apply_pending_changes(member)
     else:
         member.verification_status = VerificationStatus.REJECTED
-    member.verified_at = datetime.now(timezone.utc)
+    # Plan 07 review round 3 (N-6, DONT-DO #30): the DATABASE clock — the 0055 rule compares verified_at with it, and a
+    # host clock a few minutes ahead must never fail an approval.
+    member.verified_at = (await db.execute(select(func.now()))).scalar_one()
     member.verified_by = actor_handle(caller)
     member.verification_note = body.note
     # ★ A decision changes what the next decision rests on: a second decision made on the same version
@@ -657,7 +659,10 @@ async def suspend(db: AsyncSession, caller: Caller, member_id: uuid.UUID, reason
     Review round 2 (L-1): a SAFETY reason (anything but NON_PAYMENT) always wins over the money reason — it REPLACES a
     NON_PAYMENT suspension (audited ``member.suspension_reason_changed`` with the old and new reason, and its R-01
     consequences run: waiting orders go back to their patients, texted); NON_PAYMENT never replaces a safety reason
-    (409 ``ALREADY_SUSPENDED``, naming the current reason). The lock is the LAB's billing lock (data M-3)."""
+    (409 ``ALREADY_SUSPENDED``, naming the current reason). The lock is the LAB's billing lock (data M-3).
+
+    Review round 3 (security M-5): a safety reason replacing ANOTHER safety reason is stored and audited
+    (``member.suspension_reason_changed``, old and new reason); the same reason again changes nothing."""
     from app.members.models import SuspensionReason
     if reason == "NON_PAYMENT" or await _is_lab(db, member_id):
         from app.billing.plans import take_lab_billing_lock
@@ -682,6 +687,17 @@ async def suspend(db: AsyncSession, caller: Caller, member_id: uuid.UUID, reason
                                  "billing_stage": await _billing_stage(db, member)})
         from app.orders.lab import announce_unavailable
         await announce_unavailable(db, member)  # the safety reason's R-01 consequences (plan 04A ruling O-8)
+        return member
+    if current is not None and current.value != reason:
+        # Review round 3 (security M-5): one safety reason replacing another is recorded — never a silent 200 (the
+        # orders already went back when the first safety suspension began).
+        member.suspension_reason = SuspensionReason(reason)
+        await db.flush()
+        detail = {"from_reason": current.value, "reason": reason}
+        if member.kind == MemberKind.LAB:
+            detail["billing_stage"] = await _billing_stage(db, member)
+        await record_for(db, caller, action="member.suspension_reason_changed", subject_type="member",
+                         subject_id=member.id, member_id=member.id, detail=detail)
         return member
     if member.suspended_at is None:
         member.suspended_at = datetime.now(timezone.utc)
@@ -708,13 +724,25 @@ async def _is_lab(db: AsyncSession, member_id: uuid.UUID) -> bool:
 
 
 async def unsuspend(db: AsyncSession, caller: Caller, member_id: uuid.UUID) -> Member:
+    """Review round 3 (spec M-4): the audit row names the reason lifted and, for a LAB, its billing stage and the money
+    unpaid at that moment (read under the lab's billing lock, taken before the member row, as ``suspend`` does) — an
+    owing lab becoming active is visible to the operator."""
+    lab = await _is_lab(db, member_id)
+    if lab:
+        from app.billing.plans import take_lab_billing_lock
+        await take_lab_billing_lock(db, member_id)
     member = await get_member(db, member_id, for_update=True)
     if member.suspended_at is not None:
+        detail: dict = {"lifted_reason": member.suspension_reason.value if member.suspension_reason else None}
+        if lab:
+            from app.billing import dues
+            owed = await dues.dues_for(db, member.id)
+            detail.update(billing_stage=owed.stage.value, unpaid_paise=max(owed.balance_paise, 0))
         member.suspended_at = None
         member.suspension_reason = None
         await db.flush()
         await record_for(db, caller, action="member.unsuspended", subject_type="member", subject_id=member.id,
-                         member_id=member.id, detail={})
+                         member_id=member.id, detail=detail)
     return member
 
 

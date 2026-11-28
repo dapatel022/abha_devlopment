@@ -23,6 +23,10 @@
   BILLING_MIN_CREDIT_NOTE_PAISE is folded into it — no credit note under that on its own (L-3, data M-7); a waiver may
   name any invoice of the lab with money on it, capped by what that invoice still carries AND what the lab owes in all
   (spec M-4, L-7), and refused as INVOICE_PAID only when the lab owes nothing.
+★ Review round 3 (N-5): the database checks at commit that an invoice's lines add up to its taxable value and each tax
+  head is its rate on it; a WAIVER credit note needs ``billing_mark_waiver`` (which writes its audit row) and a usage
+  reversal note a statement of the same transaction. A lab whose billing starts after the month asked for is reported
+  as skipped (security M-1).
 """
 
 from __future__ import annotations
@@ -296,6 +300,7 @@ class IssueResult:
     already_issued: bool = False
     error: str | None = None
     credit_note_ids: list[uuid.UUID] = field(default_factory=list)
+    skipped: str | None = None
 
 
 async def _last_billed(db: AsyncSession, lab_id: uuid.UUID) -> date | None:
@@ -537,6 +542,9 @@ async def issue_through(db_factory: Callable[[], AsyncSession], *, through: date
                 existing = await _statement_for(db, lab, through)
             if existing is not None:
                 results.append(IssueResult(lab, through, existing.id, already_issued=True))
+            elif account.billing_start_month > through:
+                # security M-1 (round 3): never skipped silently — its billing starts after the month asked for
+                results.append(IssueResult(lab, account.billing_start_month, skipped="BILLING_STARTS_LATER"))
             continue
         while month <= through:
             outcome = await _issue_month(db_factory, lab, month, caller_or_actor, order_fee_zero=order_fee_zero)
@@ -604,7 +612,10 @@ async def waive(db: AsyncSession, statement_id: uuid.UUID, *, amount_paise: int,
         raise ApiError(422, "WAIVER_TOO_SMALL", "The amount is too small to carry its tax", "amount_paise")
     today = await india_today(db)
     fy = financial_year(today)
-    note = CreditNote(credit_note_no=await next_document_no(db, get_settings().BILLING_CREDIT_NOTE_PREFIX, fy,
+    note_id = uuid.uuid4()
+    await _mark_waiver(db, note_id, statement, total, reason, caller)
+    note = CreditNote(id=note_id,
+                      credit_note_no=await next_document_no(db, get_settings().BILLING_CREDIT_NOTE_PREFIX, fy,
                                                             CounterKind.CREDIT_NOTE),
                       financial_year=fy, lab_member_id=statement.lab_member_id, kind=CreditNoteKind.WAIVER,
                       against_statement_id=statement.id, waiver_reason=reason,
@@ -613,11 +624,22 @@ async def waive(db: AsyncSession, statement_id: uuid.UUID, *, amount_paise: int,
                       issued_by=actor_handle(caller), **_tax_values(tax))
     db.add(note)
     await db.flush()
-    await record_for(db, caller, action="billing.waiver_issued", subject_type="credit_note", subject_id=note.id,
-                     member_id=statement.lab_member_id,
-                     detail={"credit_note_id": note.id, "against_statement_id": statement.id,
-                             "amount_paise": total, "reason": reason.value})
     return note
+
+
+async def _mark_waiver(db: AsyncSession, note_id: uuid.UUID, statement: Statement, total: int, reason: WaiverReason,
+                       caller: Any) -> None:
+    """Review round 3 (N-5): the waiver's audit row is written by the database's ``billing_mark_waiver`` (SECURITY
+    DEFINER, owner role) together with the mark the credit-note trigger requires — a waiver credit note without its
+    audit row cannot exist. The detail is checked here first, exactly as ``record_for`` would."""
+    from app.payloads import validate_audit_detail
+    from app.security.identifiers import assert_no_identifier
+    validate_audit_detail("billing.waiver_issued", {"credit_note_id": note_id, "against_statement_id": statement.id,
+                                                    "amount_paise": total, "reason": reason.value})
+    assert_no_identifier(caller.actor_user_id, "actor_user_id")
+    await db.execute(text("SELECT billing_mark_waiver(:n, :lab, :s, :t, :r, :k, :at, :au)"),
+                     {"n": note_id, "lab": statement.lab_member_id, "s": statement.id, "t": total, "r": reason.value,
+                      "k": caller.key_id, "at": caller.actor_type, "au": caller.actor_user_id})
 
 
 # =========================================================================== views (operator and lab)

@@ -190,7 +190,8 @@ async def record_publication(db: AsyncSession, *, lab_id: uuid.UUID, order_id: u
     calls it in its publish transaction, once per chain (the ROOT report id, so a corrected report published as a
     replacement never counts again). It imports nothing from billing and takes no billing lock: the billing sweep reads
     this table later. Lock order for plan 06: the order row first, then this insert. Returns True when it wrote the
-    row."""
+    row. Plan 07 review round 3 (security M-3, N-6): pass ``published_at=func.now()`` (the DATABASE clock) — the
+    database refuses a time before the order was created or more than 5 minutes after its own clock (DONT-DO #30)."""
     from sqlalchemy.dialects.postgresql import insert
 
     from app.results.models import AbhaPublication

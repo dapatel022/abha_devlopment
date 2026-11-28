@@ -163,7 +163,11 @@ async def test_suspension_flips_can_receive_and_back(client, operator_key, make_
     # Plan 07 review round 1 (security M-6): a LAB's suspension records its billing stage at that moment.
     assert [(a.action, a.detail) for a in actions] == [("member.suspended", {"reason": "COMPLAINT",
                                                                              "billing_stage": "CLEAR"}),
-                                                       ("member.unsuspended", {})]
+                                                       # review round 3 (spec M-4): the lifting names the reason
+                                                       # lifted, the lab's billing stage and its unpaid money
+                                                       ("member.unsuspended", {"lifted_reason": "COMPLAINT",
+                                                                               "billing_stage": "CLEAR",
+                                                                               "unpaid_paise": 0})]
 
 
 async def test_rejected_member_never_receives(client, operator_key, make_member_key, owner_conn):

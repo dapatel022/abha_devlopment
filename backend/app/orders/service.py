@@ -785,7 +785,19 @@ def _is_mobile(digits: str) -> bool:
     return len(digits) == 10 and digits[0] in "6789" and not digits.endswith("000000")
 
 
-def _run_is_identifier(text: str, start: int, end: int, run: str, aadhaar: bool = True) -> bool:
+def _bank_reference_run(text: str, start: int, groups: list[str], i: int, digits: str) -> bool:
+    """Plan 07 review round 3 (spec M-6): in a bank / UPI reference, 12 digits starting "91" with the 91 GLUED to what
+    follows (one group: "916014123456", "9160 1412 3456") are a transaction reference — a UPI RRN of days 160–199 of
+    2029 has exactly this shape — not "+91" and a mobile number. Written as a phone number it is still one: "+91" or a
+    phone word before it, or "91" as a group of its own ("91 98765 43210")."""
+    if len(digits) != 12 or not digits.startswith("91") or len(groups[i]) <= 2:
+        return False
+    before = text[:start] if i == 0 else ""
+    return not (before.rstrip().endswith("+") or _PHONE_BEFORE.search(before))
+
+
+def _run_is_identifier(text: str, start: int, end: int, run: str, aadhaar: bool = True,
+                       bank_reference: bool = False) -> bool:
     groups = _SEPARATORS.split(run)
     seps = _SEPARATORS.findall(run)
     for i in range(len(groups)):
@@ -798,6 +810,8 @@ def _run_is_identifier(text: str, start: int, end: int, run: str, aadhaar: bool 
                 return True
             number, prefixed = _strip_country(digits)
             if not _is_mobile(number):
+                continue
+            if bank_reference and prefixed and _bank_reference_run(text, start, groups, i, digits):
                 continue
             window, window_seps = groups[i:j + 1], seps[i:j]
             prefixed = prefixed or (i > 0 and groups[i - 1] in _PREFIX_GROUPS)
@@ -816,13 +830,16 @@ def _run_is_identifier(text: str, start: int, end: int, run: str, aadhaar: bool 
     return False
 
 
-def refuse_identifiers_in_text(value: str | None, field: str, *, aadhaar: bool = True) -> None:
+def refuse_identifiers_in_text(value: str | None, field: str, *, aadhaar: bool = True,
+                               bank_reference: bool = False) -> None:
     """Refuse a phone or Aadhaar number in free text. ``aadhaar=False`` (plan 07 review round 2, L-6: a bank or UPI
-    transaction reference, where 12-digit runs are the normal shape) keeps the phone check only."""
+    transaction reference, where 12-digit runs are the normal shape) keeps the phone check only; ``bank_reference``
+    (round 3, spec M-6) also reads a glued 12-digit "91…" run as a reference, not as "+91" and a mobile number."""
     if not value:
         return
     text = _normalise_digits(value)
-    if any(_run_is_identifier(text, m.start(), m.end(), m.group(0), aadhaar) for m in _RUN.finditer(text)):
+    if any(_run_is_identifier(text, m.start(), m.end(), m.group(0), aadhaar, bank_reference)
+           for m in _RUN.finditer(text)):
         raise ApiError(422, "IDENTIFIER_IN_TEXT", "Do not type a phone or Aadhaar number here", field)
 
 

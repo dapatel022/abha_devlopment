@@ -81,6 +81,9 @@ class IssueResultOut(BaseModel):
     already_issued: bool
     error: str | None
     credit_note_ids: list[uuid.UUID]
+    #: Review round 3 (security M-1): a lab the run passed over, and why (BILLING_STARTS_LATER: its billing starts
+    #: in ``billing_month``, after the month asked for) — never skipped silently.
+    skipped: str | None = None
 
 
 class IssueResultsOut(BaseModel):
@@ -162,8 +165,13 @@ class StatementOut(BaseModel):
     credit_notes: list[CreditNoteRefOut]
 
 
+#: Review round 3 (security M-2): an amount typed by the operator is at most ₹100 crore (above it: 422) — and an amount
+#: is never read as an identifier, whatever its digits look like.
+InputPaise = Annotated[int, Field(gt=0, le=10**11)]
+
+
 class WaiveIn(_In):
-    amount_paise: Annotated[int, Field(gt=0, le=10**13)]
+    amount_paise: InputPaise
     reason: WaiverReason
 
 
@@ -188,11 +196,17 @@ Reference = Annotated[str, Field(pattern=r"^[A-Za-z0-9/_.-]{1,64}$")]
 ManualMethod = Annotated[PaymentMethod, Field(description="BANK_TRANSFER, UPI or CHEQUE")]
 
 
+FinancialYear = Annotated[str, Field(pattern=r"^[0-9]{4}-[0-9]{2}$", examples=["2026-27"])]
+
+
 class PaymentIn(_In):
-    amount_paise: Annotated[int, Field(gt=0, le=10**13)]
+    amount_paise: InputPaise
     method: ManualMethod
     reference: Reference
     received_on: date
+    #: Review round 3 (data M-1): a TDS certificate (TDS_DEDUCTED) names the financial year and quarter it covers.
+    tds_financial_year: FinancialYear | None = None
+    tds_quarter: Annotated[int, Field(ge=1, le=4)] | None = None
 
 
 class PaymentReverseIn(_In):
@@ -210,6 +224,8 @@ class PaymentOut(BaseModel):
     #: Review round 1 (spec M-1): for a REVERSAL, why (a code, never free text) and which payment it reverses.
     reversal_reason: PaymentReversalReason | None = None
     reverses_payment_id: uuid.UUID | None = None
+    tds_financial_year: str | None = None
+    tds_quarter: int | None = None
 
 
 class BillingSummaryOut(BaseModel):
@@ -236,12 +252,15 @@ class BillingSummaryOut(BaseModel):
     next_price_list_from: Month | None
     next_plan_monthly_paise: int | None
     credit_explanation: str | None
+    #: Review round 3 (N-3, spec M-5): TDS awaiting its certificate — it does not age until ``tds_held_until``.
+    tds_held_paise: int = 0
+    tds_held_until: date | None = None
 
 
 class TdsAwaitedIn(_In):
     """Review round 2 (spec M-5): TDS a lab deducted, its certificate (Form 16A) awaited."""
-    amount_paise: Annotated[int, Field(gt=0, le=10**13)]
-    financial_year: Annotated[str, Field(pattern=r"^[0-9]{4}-[0-9]{2}$")]
+    amount_paise: InputPaise
+    financial_year: FinancialYear
     quarter: Annotated[int, Field(ge=1, le=4)]
 
 
@@ -252,6 +271,17 @@ class TdsAwaitedOut(BaseModel):
     financial_year: str
     quarter: int
     held_until: date
+    #: Review round 3 (N-3): cancelled (by an audited cancel row), what its quarter's certificates settled, and what it
+    #: still holds today.
+    cancelled: bool = False
+    cancel_id: uuid.UUID | None = None
+    recorded_at: datetime | None = None
+    certified_paise: int = 0
+    tds_held_paise: int = 0
+
+
+class TdsAwaitedListOut(BaseModel):
+    items: list[TdsAwaitedOut]
 
 
 class DuesItemOut(BaseModel):
@@ -260,6 +290,10 @@ class DuesItemOut(BaseModel):
     billing_stage: str
     oldest_unpaid_statement_id: uuid.UUID | None
     oldest_unpaid_due_on: date | None
+    #: Review round 3 (N-3): the TDS held and until when; why the stage is what it is (TDS_AWAITED, BELOW_MINIMUM).
+    tds_held_paise: int = 0
+    tds_held_until: date | None = None
+    billing_stage_note: str | None = None
 
 
 class DuesOut(BaseModel):
@@ -340,4 +374,6 @@ BILLING_KEYS: frozenset[str] = frozenset({
     # review round 2
     "round_off_paise", "prices_before_gst", "gst_rate_bp", "next_price_list_version", "next_price_list_from",
     "next_plan_monthly_paise", "credit_explanation", "tds_awaited_id", "held_until", "rate_category",
-    "past_claim_window"})
+    "past_claim_window",
+    # review round 3
+    "tds_held_paise", "tds_held_until", "billing_stage_note", "tds_financial_year", "tds_quarter", "certified_paise"})

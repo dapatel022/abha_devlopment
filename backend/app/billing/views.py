@@ -18,7 +18,8 @@ from app.members.models import Member
 def payment_out(p: Payment) -> PaymentOut:
     return PaymentOut(payment_id=p.id, lab_id=p.lab_member_id, payment_kind=p.kind, amount_paise=p.amount_paise,
                       method=p.method, reference=p.provider_ref, received_on=p.received_on,
-                      reversal_reason=p.reversal_reason, reverses_payment_id=p.reverses_payment_id)
+                      reversal_reason=p.reversal_reason, reverses_payment_id=p.reverses_payment_id,
+                      tds_financial_year=p.tds_financial_year, tds_quarter=p.tds_quarter)
 
 
 def place_of_supply_state(member: Member, gstin: str | None) -> str | None:
@@ -84,4 +85,13 @@ async def billing_summary(db: AsyncSession, lab_id: uuid.UUID) -> BillingSummary
         next_price_list_from=month_text(upcoming.effective_from) if upcoming else None,
         next_plan_monthly_paise=next_price,
         credit_explanation=(await credit_explanation(db, lab_id, -owed.balance_paise)
-                            if owed.balance_paise < 0 else None))
+                            if owed.balance_paise < 0 else None),
+        tds_held_paise=owed.tds_held_paise, tds_held_until=owed.tds_held_until)
+
+
+def tds_hold_out(hold):
+    from app.billing.schemas import TdsAwaitedOut
+    return TdsAwaitedOut(tds_awaited_id=hold.id, lab_id=hold.lab_id, amount_paise=hold.amount_paise,
+                         financial_year=hold.financial_year, quarter=hold.quarter, held_until=hold.held_until,
+                         cancelled=hold.cancelled, cancel_id=hold.cancel_id, recorded_at=hold.recorded_at,
+                         certified_paise=hold.certified_paise, tds_held_paise=hold.held_paise)

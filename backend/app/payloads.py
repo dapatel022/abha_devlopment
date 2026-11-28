@@ -73,6 +73,8 @@ def assert_clean_values(value: Any, path: str = "payload") -> None:
     that is what refused ``phone_verified``)."""
     if isinstance(value, dict):
         for key, item in value.items():
+            if str(key).endswith("_paise") and isinstance(item, int) and not isinstance(item, bool):
+                continue    # plan 07 round 3 (security M-2): an amount of money is never an identifier
             assert_clean_values(item, f"{path}.{key}")
     elif isinstance(value, (list, tuple)):
         for index, item in enumerate(value):
@@ -277,7 +279,15 @@ register_audit("member.verification_decided", VerificationDecidedDetail)
 register_audit("doctor.verification_decided", DoctorVerificationDecidedDetail)
 register_audit("member.suspended", SuspendedDetail)
 register_audit("member.suspension_reason_changed", SuspensionReasonChangedDetail)
-register_audit("member.unsuspended", EmptyDetail)
+class UnsuspendedDetail(Payload):
+    """Plan 07 review round 3 (spec M-4): the reason lifted and, for a LAB, its billing stage and the money it owed at
+    that moment — so the operator sees an owing lab become active. Codes and paise only."""
+    lifted_reason: SuspensionReason | None = None
+    billing_stage: Literal["CLEAR", "DUE", "OVERDUE", "PAST_GRACE"] | None = None
+    unpaid_paise: Annotated[int, Field(ge=0, le=10**13)] | None = None
+
+
+register_audit("member.unsuspended", UnsuspendedDetail)
 register_audit("member.channel_revoked", EmptyDetail)
 register_audit("member.accepting_orders_changed", AcceptingOrdersDetail)
 register_audit("app_authorisation.granted", AuthorisationGrantedDetail)
@@ -727,7 +737,15 @@ class TdsAwaitedRecordedDetail(Payload):
     quarter: Annotated[int, Field(ge=1, le=4)]
 
 
+class TdsAwaitedCancelledDetail(Payload):
+    """Review round 3 (N-3): the operator cancelled a TDS hold (a cancel row) — ids and the amount only."""
+    tds_awaited_id: uuid.UUID
+    cancel_id: uuid.UUID
+    amount_paise: Paise
+
+
 register_audit("billing.payment_recorded", PaymentRecordedDetail)
+register_audit("billing.tds_awaited_cancelled", TdsAwaitedCancelledDetail)
 register_audit("billing.tds_awaited_recorded", TdsAwaitedRecordedDetail)
 register_audit("billing.payment_reversed", PaymentReversedDetail)
 

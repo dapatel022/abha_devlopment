@@ -335,9 +335,12 @@ def test_k5_the_defaults_are_corrigendum_7():
     assert defaults["DHIS_MIN_RECORDS_PER_MONTH"] == 100 and defaults["DHIS_NETWORK_MIN_FACILITIES"] == 10
 
 
-async def test_k5_inside_the_window_the_first_100_are_deducted(make_member_key, owner_conn):
+async def test_k5_inside_the_window_the_first_100_are_deducted(make_member_key, owner_conn, monkeypatch):
+    from app.config import get_settings
     from tests.billing_helpers import published_reports
-    month = date(2026, 7, 1)                    # review round 2 (spec M-6): July — Category 1 (April–June pay Category 2)
+    # review round 3 (spec M-3): July is Category 1 only for a network v3 compliant from July (else it pays nothing)
+    monkeypatch.setattr(get_settings(), "DHIS_NETWORK_V3_COMPLIANT_FROM", "2026-07")
+    month = date(2026, 7, 1)
     lab = await approved_lab(make_member_key, owner_conn, name="DHIS R1 Lab – TEST ONLY")
     await published_reports(owner_conn, lab.member_id, [(_digest(f"in{i}"), _at(month, 1 + i % 25)) for i in range(107)])
     report = await _dhis(month)
@@ -356,7 +359,7 @@ async def test_k5_april_is_inside_october_has_ended_march_has_not_started(make_m
     april, october, march = (await _dhis(date(2026, 4, 1)), await _dhis(date(2026, 10, 1)),
                              await _dhis(date(2026, 3, 1)))
     # review round 2 (spec M-6): April 2026 is inside the window, at the Category 2 rate (₹5) — the network was not ABDM
-    # v3 compliant then (DHIS_NETWORK_ABDM_V3_COMPLIANT false)
+    # v3 compliant then (round 3: DHIS_NETWORK_V3_COMPLIANT_FROM empty)
     assert (april.scheme_active, april.note, april.labs[0].amount_paise, april.rate_category) == (True, None, 500,
                                                                                                   "CATEGORY_2")
     assert (october.scheme_active, october.note, october.labs[0].amount_paise) == (False, "SCHEME_PERIOD_ENDED", None)
@@ -368,7 +371,8 @@ async def test_k5_the_network_amount_counts_one_abha_once_across_labs(make_membe
     from app.config import get_settings
     from tests.billing_helpers import published_reports
     monkeypatch.setattr(get_settings(), "DHIS_NETWORK_MIN_FACILITIES", 2)
-    month = date(2026, 7, 1)                    # review round 2: a Category 1 month
+    monkeypatch.setattr(get_settings(), "DHIS_NETWORK_V3_COMPLIANT_FROM", "2026-07")    # round 3: Category 1 from July
+    month = date(2026, 7, 1)
     a = await approved_lab(make_member_key, owner_conn, name="DHIS R1 Lab A – TEST ONLY")
     b = await approved_lab(make_member_key, owner_conn, name="DHIS R1 Lab B – TEST ONLY")
     shared = [_digest(f"shared{i}") for i in range(102)]
@@ -865,8 +869,8 @@ async def test_spec_m1_the_lab_sees_its_prices_next_plan_credit_tax_and_reversal
 def test_spec_m2_reminder_texts_follow_the_suspension_switch():
     from app.messaging import templates
     issued = templates.billing_statement_issued("N", "November 2026", "₹1.00", "13 Dec 2026")
-    # review round 2 (spec M-7): with no support contact set, the text promises none — it points at the lab API
-    assert "dashboard" not in issued and "lab API" in issued
+    # review round 3 (spec M-7): with no support contact set, the text says "contact the network team" — never an API
+    assert "dashboard" not in issued and "API" not in issued and "contact the network team" in issued
     off = templates.billing_past_grace("N", "₹1.00", "November 2026", 30, suspension_possible=False)
     on = templates.billing_past_grace("N", "₹1.00", "November 2026", 30, suspension_possible=True)
     assert "listing are not affected" in off
@@ -1045,12 +1049,14 @@ async def test_ruling_tds_deducted_is_recorded_as_a_payment(client, operator_key
     w, s = await _invoice(client, operator_key, make_member_key, owner_conn)
     r = await client.post(f"/api/v1/admin/billing/labs/{w.near.member_id}/payments",
                           json={"amount_paise": 2_405, "method": "TDS_DEDUCTED", "reference": "TDS-CERT-2026-Q3",
-                                "received_on": s.issued_on.isoformat()}, headers=OP(operator_key))
+                                "received_on": s.issued_on.isoformat(), "tds_financial_year": "2026-27",
+                                "tds_quarter": 3}, headers=OP(operator_key))
     assert r.status_code == 201, r.text
     assert (r.json()["method"], r.json()["amount_paise"]) == ("TDS_DEDUCTED", 2_405)
     bad = await client.post(f"/api/v1/admin/billing/labs/{w.near.member_id}/payments",
                             json={"amount_paise": 2_405, "method": "TDS_DEDUCTED", "reference": "TDS-412345678901",
-                                  "received_on": s.issued_on.isoformat()}, headers=OP(operator_key))
+                                  "received_on": s.issued_on.isoformat(), "tds_financial_year": "2026-27",
+                                  "tds_quarter": 3}, headers=OP(operator_key))
     assert (bad.status_code, bad.json()["detail"]["code"]) == (422, "IDENTIFIER_IN_TEXT")
 
 

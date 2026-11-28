@@ -34,6 +34,7 @@ from app.billing.schemas import (
     StatementOut,
     StatementsOut,
     TdsAwaitedIn,
+    TdsAwaitedListOut,
     TdsAwaitedOut,
     WaiveIn,
     month_text,
@@ -95,7 +96,8 @@ async def issue_statements(body: IssueIn, caller: OperatorCaller, db: DbSession)
                                              order_fee_zero=body.order_fee_zero)
     return IssueResultsOut(results=[IssueResultOut(lab_id=r.lab_id, billing_month=month_text(r.month),
                                                    statement_id=r.statement_id, already_issued=r.already_issued,
-                                                   error=r.error, credit_note_ids=r.credit_note_ids)
+                                                   error=r.error, credit_note_ids=r.credit_note_ids,
+                                                   skipped=r.skipped)
                                     for r in results])
 
 
@@ -133,7 +135,22 @@ async def list_dues(caller: OperatorCaller, db: DbSession, stage: dues.DuesStage
     found = await dues.labs_in_stage(db, stage)
     return DuesOut(items=[DuesItemOut(lab_id=lab_id, balance_paise=d.balance_paise, billing_stage=d.stage.value,
                                       oldest_unpaid_statement_id=d.oldest_unpaid_statement_id,
-                                      oldest_unpaid_due_on=d.oldest_unpaid_due_on) for lab_id, d in found])
+                                      oldest_unpaid_due_on=d.oldest_unpaid_due_on, tds_held_paise=d.tds_held_paise,
+                                      tds_held_until=d.tds_held_until, billing_stage_note=d.stage_note)
+                          for lab_id, d in found])
+
+
+@router.post("/tds-awaited/{tds_awaited_id}/cancel", status_code=201, response_model=TdsAwaitedOut)
+async def cancel_tds_awaited(tds_awaited_id: uuid.UUID, caller: OperatorCaller, db: DbSession, idem: IdempotencyDep):
+    """Review round 3 (N-3): withdraw a mistaken TDS hold — an audited cancel row; the money ages again at once."""
+    if idem.key is None:
+        raise ApiError(422, "IDEMPOTENCY_KEY_REQUIRED", "Cancelling a TDS hold needs an Idempotency-Key",
+                       "Idempotency-Key")
+    if (replay := await idem.begin(caller, {"tds_awaited_id": str(tds_awaited_id)})) is not None:
+        return replay
+    hold, _cancel = await payments.cancel_tds_awaited(db, tds_awaited_id, caller=caller)
+    [view] = [h for h in await dues.tds_holds(db, hold.lab_member_id, await plans.india_today(db)) if h.id == hold.id]
+    return await idem.finish(201, views.tds_hold_out(view))
 
 
 @router.post("/payments/{payment_id}/reverse", status_code=201, response_model=PaymentOut)
@@ -157,11 +174,20 @@ async def record_payment(lab_id: uuid.UUID, body: PaymentIn, caller: OperatorCal
     if body.received_on > await plans.india_today(db):
         raise ApiError(422, "RECEIVED_ON_IN_THE_FUTURE", "A payment cannot be received in the future", "received_on")
     notice = payments.PaymentNotice(provider=payments.ManualProvider.name, provider_ref=body.reference, lab_id=lab_id,
-                                    amount_paise=body.amount_paise, received_on=body.received_on, method=body.method)
+                                    amount_paise=body.amount_paise, received_on=body.received_on, method=body.method,
+                                    tds_financial_year=body.tds_financial_year, tds_quarter=body.tds_quarter)
     row, created = await payments.record_payment(db, notice, actor_type=caller.actor_type,
                                                  actor=actor_handle(caller), caller=caller)
     out = views.payment_out(row)
     return out if created else JSONResponse(status_code=200, content=out.model_dump(mode="json"))
+
+
+@router.get("/labs/{lab_id}/tds-awaited", response_model=TdsAwaitedListOut)
+async def list_tds_awaited(lab_id: uuid.UUID, caller: OperatorCaller, db: DbSession):
+    """Review round 3 (N-3): every TDS hold of the lab — cancelled or not, settled or not, and what it holds today."""
+    await plans.lab_member(db, lab_id)
+    return TdsAwaitedListOut(items=[views.tds_hold_out(h) for h in await dues.tds_holds(
+        db, lab_id, await plans.india_today(db))])
 
 
 @router.post("/labs/{lab_id}/tds-awaited", status_code=201, response_model=TdsAwaitedOut)
@@ -179,7 +205,8 @@ async def tds_awaited(lab_id: uuid.UUID, body: TdsAwaitedIn, caller: OperatorCal
     return await idem.finish(201, TdsAwaitedOut(
         tds_awaited_id=row.id, lab_id=row.lab_member_id, amount_paise=row.amount_paise,
         financial_year=row.financial_year, quarter=row.quarter,
-        held_until=dues.tds_held_until(row.financial_year, row.quarter)))
+        held_until=dues.tds_held_until(row.financial_year, row.quarter), recorded_at=row.recorded_at,
+        tds_held_paise=row.amount_paise))
 
 
 @router.get("/labs/{lab_id}/summary", response_model=BillingSummaryOut)
