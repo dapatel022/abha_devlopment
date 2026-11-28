@@ -208,16 +208,22 @@ async def test_non_payment_suspension_needs_past_grace_when_switched_on(client, 
 
 
 def test_the_reminder_texts():
+    """Review round 1 (spec M-2, K-10): no dashboard promise; the overdue texts name everything unpaid and the month of
+    the oldest part; "listing not affected" only while suspension for non-payment is switched off."""
     from app.messaging import templates
     issued = templates.billing_statement_issued("Order Network – TEST", "November 2026", "₹1,202.42", "13 Dec 2026")
     assert issued == ("Order Network – TEST: your statement for November 2026 is ready. Amount due ₹1,202.42 by "
-                      "13 Dec 2026. Details are in your lab dashboard.")
-    overdue = templates.billing_overdue(None, "₹1,202.42", "November 2026", "13 Dec 2026")
-    assert overdue == ("The order network: ₹1,202.42 for November 2026 was due on 13 Dec 2026. Your orders, results "
-                       "and listing are not affected.")
-    grace = templates.billing_past_grace("N", "₹1.00", "November 2026", 30)
-    assert grace == ("N: ₹1.00 for November 2026 is now more than 30 days overdue. Your orders, results and listing "
-                     "are not affected. Please contact the network.")
+                      "13 Dec 2026. For the details, contact the network or read it through the network's lab API.")
+    overdue = templates.billing_overdue(None, "₹1,202.42", "November 2026", "13 Dec 2026", suspension_possible=False)
+    assert overdue == ("The order network: ₹1,202.42 is overdue (the oldest part, for November 2026, was due on "
+                       "13 Dec 2026). Your orders, results and listing are not affected.")
+    grace = templates.billing_past_grace("N", "₹1.00", "November 2026", 30, suspension_possible=False)
+    assert grace == ("N: ₹1.00 is unpaid and more than 30 days overdue (the oldest part is for November 2026). Your "
+                     "orders, results and listing are not affected. Please contact the network.")
+    grace_on = templates.billing_past_grace("N", "₹1.00", "November 2026", 30, suspension_possible=True)
+    assert grace_on == ("N: ₹1.00 is unpaid and more than 30 days overdue (the oldest part is for November 2026). The "
+                        "network may stop new orders to your lab until it is paid; orders already sent to you and your "
+                        "results are not affected. Please contact the network.")
 
 
 @pytest.mark.parametrize("stage", ["DUE", "NOPE"])

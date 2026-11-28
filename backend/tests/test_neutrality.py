@@ -346,27 +346,42 @@ async def _billing_rows(owner_conn, rng: random.Random, chosen: list[uuid.UUID])
                     {"l": lab_id, "k": kind, "o": order_id, "d": rng.randrange(0, 20), "s": extra.get("send_id")})
                 written += 1
     rich = chosen[0]
-    statement = (await owner_conn.execute(text(
-        "INSERT INTO statements (lab_member_id, billing_month, kind, invoice_no, financial_year, issued_on, due_on, "
-        "plan, trial, price_list_version, supplier_name, supplier_gstin, supplier_state, supplier_address, "
-        "recipient_name, recipient_gstin, recipient_state, place_of_supply, sac_code, taxable_paise, cgst_rate_bp, "
-        "cgst_paise, sgst_rate_bp, sgst_paise, igst_rate_bp, igst_paise, total_paise, issued_by_actor_type, issued_by) "
-        "VALUES (:l, :m, 'TAX_INVOICE', 'NW/2627/09999', '2026-27', current_date - 100, current_date - 85, 'API', "
-        "false, 1, 'N', '29AAACN1234Q1Z6', 'KA', 'A', 'R', '29ABCDE1234F1ZW', 'KA', 'KA', '998319', 8474576271, 900, "
-        "762711864, 900, 762711865, 0, 0, 10000000000, 'CLI', 'ops:test') RETURNING id"),
-        {"l": rich, "m": month})).scalar_one()
-    for n, item in enumerate(("PLAN_MONTHLY", "ORDER_COMPLETED", "ORDER_COMPLETED_NOT_BILLABLE",
-                              "REPORT_PUBLISHED_TO_ABHA", "API_ORDER_RECEIVED"), start=1):
-        await owner_conn.execute(text(
-            "INSERT INTO statement_lines (statement_id, line_no, item, description, quantity, unit_paise, amount_paise) "
-            "VALUES (:s, :n, CAST(:i AS billing_line_item), 'x', 1, :u, :u)"),
-            {"s": statement, "n": n, "i": item, "u": 8474576271 if n == 1 else 0})
-    await owner_conn.execute(text(
-        "INSERT INTO credit_notes (credit_note_no, financial_year, lab_member_id, kind, against_statement_id, "
-        "waiver_reason, place_of_supply, taxable_paise, cgst_rate_bp, cgst_paise, sgst_rate_bp, sgst_paise, "
-        "igst_rate_bp, igst_paise, total_paise, issued_on, issued_by_actor_type, issued_by) VALUES ('NWC/2627/09999', "
-        "'2026-27', :l, 'WAIVER', :s, 'GOODWILL', 'KA', 100, 0, 0, 0, 0, 0, 0, 100, current_date, 'CLI', 'ops:test')"),
-        {"l": rich, "s": statement})
+    # Plan 07 review round 1 (K-4): numbers come from their counters, and a statement's lines are written in the
+    # transaction that issues it — as the code does.
+    from tests.conftest import _owner_engine
+    engine = _owner_engine()
+    async with engine.begin() as conn:
+        for series in ("NW", "NWC"):
+            await conn.execute(text("INSERT INTO document_counters (series, financial_year, next_no) VALUES "
+                                    "(:s, '2026-27', 1) ON CONFLICT DO NOTHING"), {"s": series})
+            await conn.execute(text("UPDATE document_counters SET next_no = next_no + 1 WHERE series = :s AND "
+                                    "financial_year = '2026-27'"), {"s": series})
+        number = (await conn.execute(text("SELECT next_no - 1 FROM document_counters WHERE series = 'NW' AND "
+                                          "financial_year = '2026-27'"))).scalar_one()
+        statement = (await conn.execute(text(
+            "INSERT INTO statements (lab_member_id, billing_month, kind, invoice_no, financial_year, issued_on, "
+            "due_on, plan, trial, price_list_version, supplier_name, supplier_gstin, supplier_state, supplier_address, "
+            "recipient_name, recipient_gstin, recipient_state, place_of_supply, sac_code, taxable_paise, cgst_rate_bp, "
+            "cgst_paise, sgst_rate_bp, sgst_paise, igst_rate_bp, igst_paise, total_paise, issued_by_actor_type, "
+            "issued_by) VALUES (:l, :m, 'TAX_INVOICE', :no, '2026-27', current_date - 100, current_date - 85, "
+            "'API', false, 1, 'N', '29AAACN1234Q1Z6', 'KA', 'A', 'R', '29ABCDE1234F1ZW', 'KA', 'KA', '998319', "
+            "8474576271, 900, 762711864, 900, 762711865, 0, 0, 10000000000, 'CLI', 'ops:test') RETURNING id"),
+            {"l": rich, "m": month, "no": f"NW/2627/{number:05d}"})).scalar_one()
+        for n, item in enumerate(("PLAN_MONTHLY", "ORDER_COMPLETED", "ORDER_COMPLETED_NOT_BILLABLE",
+                                  "REPORT_PUBLISHED_TO_ABHA", "API_ORDER_RECEIVED"), start=1):
+            await conn.execute(text(
+                "INSERT INTO statement_lines (statement_id, line_no, item, description, quantity, unit_paise, "
+                "amount_paise) VALUES (:s, :n, CAST(:i AS billing_line_item), 'x', 1, :u, :u)"),
+                {"s": statement, "n": n, "i": item, "u": 8474576271 if n == 1 else 0})
+        credit_no = (await conn.execute(text("SELECT next_no - 1 FROM document_counters WHERE series = 'NWC' AND "
+                                             "financial_year = '2026-27'"))).scalar_one()
+        await conn.execute(text(
+            "INSERT INTO credit_notes (credit_note_no, financial_year, lab_member_id, kind, against_statement_id, "
+            "waiver_reason, place_of_supply, taxable_paise, cgst_rate_bp, cgst_paise, sgst_rate_bp, sgst_paise, "
+            "igst_rate_bp, igst_paise, total_paise, issued_on, issued_by_actor_type, issued_by) VALUES (:no, "
+            "'2026-27', :l, 'WAIVER', :s, 'GOODWILL', 'KA', 100, 0, 0, 0, 0, 0, 0, 100, current_date, 'CLI', "
+            "'ops:test')"), {"l": rich, "s": statement, "no": f"NWC/2627/{credit_no:05d}"})
+    await engine.dispose()
     paid = (await owner_conn.execute(text(
         "INSERT INTO payments (lab_member_id, kind, amount_paise, method, provider, provider_ref, received_on, "
         "recorded_by_actor_type, recorded_by) VALUES (:l, 'PAYMENT', 5000, 'UPI', 'manual', 'NEUTRAL-1', current_date, "

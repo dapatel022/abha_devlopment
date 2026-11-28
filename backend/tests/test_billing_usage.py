@@ -201,19 +201,22 @@ async def test_concurrent_sweeps_write_each_row_once(client, make_member_key, ow
     assert len(await _rows(owner_conn, usage_type="API_ORDER_RECEIVED")) == 10
 
 
-async def test_record_abha_publication_once_per_chain(client, make_member_key, owner_conn):
-    from app.billing import usage
+async def test_an_abha_publication_is_ledgered_once_per_chain(client, make_member_key, owner_conn):
+    """Review round 1 (K-6): plan 06 records its own fact; the sweep writes the ledger row, once per report chain."""
     from app.db import SessionLocal
+    from app.results import abha
     w, order_id = await completed_order(client, make_member_key, owner_conn)
     report_id = (await owner_conn.execute(text("SELECT id FROM order_reports WHERE order_id = :o"),
                                           {"o": order_id})).scalar_one()
     published = datetime.now(timezone.utc)
     async with SessionLocal() as s:
-        assert await usage.record_abha_publication(s, lab_id=w.near.member_id, order_id=uuid.UUID(order_id),
-                                                   root_report_id=report_id, published_at=published) is True
-        assert await usage.record_abha_publication(s, lab_id=w.near.member_id, order_id=uuid.UUID(order_id),
-                                                   root_report_id=report_id, published_at=published) is False
+        assert await abha.record_publication(s, lab_id=w.near.member_id, order_id=uuid.UUID(order_id),
+                                             root_report_id=report_id, published_at=published) is True
+        assert await abha.record_publication(s, lab_id=w.near.member_id, order_id=uuid.UUID(order_id),
+                                             root_report_id=report_id, published_at=published) is False
         await s.commit()
+    await sweep()
+    await sweep()
     assert len(await _rows(owner_conn, usage_type="REPORT_PUBLISHED_TO_ABHA")) == 1
 
 

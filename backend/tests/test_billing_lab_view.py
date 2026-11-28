@@ -118,7 +118,9 @@ async def test_gstin_profile_rules(client, operator_key, make_member_key, owner_
     assert (r.status_code, r.json()["detail"]["code"]) == (403, "ROLE_NOT_ALLOWED")
     # A statement issued now snapshots the GSTIN; clearing it later never rewrites that statement.
     sid = _of(await _issue(client, operator_key, month, lab_id=lab.member_id), lab.member_id)[0]["statement_id"]
-    r = await client.put(url, json={"gstin": None}, headers=H(lab))
+    r = await client.put(url, json={"gstin": None}, headers=H(lab))        # review round 1 (security M-4)
+    assert (r.status_code, r.json()["detail"]["code"]) == (403, "LAB_ADMIN_SESSION_REQUIRED")
+    r = await client.put(url, json={"gstin": None}, headers=admin)
     assert r.status_code == 200 and r.json() == {"gstin": None, "place_of_supply_state": "KA"}
     out = (await client.get(f"{BASE}/statements/{sid}", headers=H(lab))).json()
     assert out["recipient"]["gstin"] == "29ABCDE1234F1ZW"

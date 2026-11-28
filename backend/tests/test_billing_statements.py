@@ -455,22 +455,24 @@ async def test_waive_creates_a_credit_note_and_never_exceeds_outstanding(client,
     r = await client.post(url, json=payload, headers={**OP(operator_key), "Idempotency-Key": "waive-test-0001"})
     assert r.status_code == 201, r.text
     note = r.json()
-    assert re.fullmatch(r"NWC/\d{4}/00001", note["credit_note_no"]) and note["total_paise"] == 2_000
+    # Review round 1 (data M-1): CGST = SGST on the same taxable value; the taxable value is capped, so the note is
+    # the largest that fits in ₹20.00 — ₹19.98.
+    assert re.fullmatch(r"NWC/\d{4}/00001", note["credit_note_no"]) and note["total_paise"] == 1_998
     assert note["credit_note_kind"] == "WAIVER"
-    assert note["taxable_paise"] + note["cgst_paise"] + note["sgst_paise"] + note["igst_paise"] == 2_000
-    assert (note["taxable_paise"], note["cgst_paise"], note["sgst_paise"]) == (1_695, 153, 152)
+    assert note["taxable_paise"] + note["cgst_paise"] + note["sgst_paise"] + note["igst_paise"] == 1_998
+    assert (note["taxable_paise"], note["cgst_paise"], note["sgst_paise"]) == (1_694, 152, 152)
     again = await client.post(url, json=payload, headers={**OP(operator_key), "Idempotency-Key": "waive-test-0001"})
     assert again.status_code == 201 and again.json()["credit_note_no"] == note["credit_note_no"]
     assert (await owner_conn.execute(text("SELECT count(*) FROM credit_notes"))).scalar_one() == 1
-    r = await client.post(url, json={"amount_paise": 118_243, "reason": "GOODWILL"},
+    r = await client.post(url, json={"amount_paise": 118_245, "reason": "GOODWILL"},
                           headers={**OP(operator_key), "Idempotency-Key": "waive-test-0002"})
     assert (r.status_code, r.json()["detail"]["code"]) == (422, "WAIVER_TOO_LARGE")
-    r = await client.post(url, json={"amount_paise": 118_242, "reason": "DISPUTE_SETTLED"},
+    r = await client.post(url, json={"amount_paise": 118_244, "reason": "DISPUTE_SETTLED"},
                           headers={**OP(operator_key), "Idempotency-Key": "waive-test-0003"})
     assert r.status_code == 201 and r.json()["credit_note_no"].endswith("/00002")
     audit = (await owner_conn.execute(text("SELECT detail FROM audit_events WHERE action = 'billing.waiver_issued' "
                                            "ORDER BY occurred_at"))).scalars().all()
-    assert [a["amount_paise"] for a in audit] == [2_000, 118_242]
+    assert [a["amount_paise"] for a in audit] == [1_998, 118_244]
     bad = await client.post("/api/v1/admin/billing/statements/" + str(uuid.uuid4()) + "/waive", json=payload,
                             headers={**OP(operator_key), "Idempotency-Key": "waive-test-0004"})
     assert (bad.status_code, bad.json()["detail"]["code"]) == (404, "STATEMENT_NOT_FOUND")

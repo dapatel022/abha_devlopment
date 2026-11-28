@@ -90,8 +90,10 @@ async def test_row_for_a_billed_month_rolls_forward_marked_late(client, make_mem
     moment = datetime(2026, 11, 15, 6, 0, tzinfo=timezone.utc)
     rolled = await _usage(owner_conn, w.near.member_id, order_id, moment)
     assert (rolled.billing_month, rolled.late) == (date(2026, 12, 1), True)
-    on_time = await _usage(owner_conn, w.mid.member_id, order_id, moment, usage_type="ORDER_COMPLETED_REVERSED",
-                           reverses_id=rolled.id)
+    # A lab with no statement keeps the row's own month (review round 1, K-4: a reversal now names a completion of
+    # the same order and lab, so the other lab's row is its own completion of another order).
+    w2, order2 = await at_sample(client, make_member_key, owner_conn, phone="+919812300488")
+    on_time = await _usage(owner_conn, w2.near.member_id, order2, moment)
     assert (on_time.billing_month, on_time.late) == (date(2026, 11, 1), False)
     # A row for a month AFTER the last statement keeps its own month.
     send = (await owner_conn.execute(text("SELECT current_send_id FROM orders WHERE id = :o"),
@@ -109,13 +111,17 @@ async def test_ledger_and_documents_are_append_only(client, make_member_key, own
         "INSERT INTO lab_plan_assignments (lab_member_id, plan, effective_from, reason, assigned_by_actor_type, "
         "assigned_by) VALUES (:l, 'STANDARD', '2026-11-01', 'test', 'CLI', 'ops:test')"), {"l": lab})
     usage = await _usage(owner_conn, lab, order_id, datetime(2026, 11, 2, tzinfo=timezone.utc))
-    statement = await _statement(owner_conn, lab, date(2026, 11, 1))
-    await owner_conn.execute(text(
-        "INSERT INTO statement_lines (statement_id, line_no, item, description, quantity, unit_paise, amount_paise) "
-        "VALUES (:s, 1, 'PLAN_MONTHLY', 'Free plan', 1, 0, 0)"), {"s": statement})
-    await owner_conn.execute(text(
-        "INSERT INTO statement_usage (usage_event_id, statement_id, unit_paise) VALUES (:u, :s, 0)"),
-        {"u": usage.id, "s": statement})
+    from tests.conftest import _owner_engine
+    engine = _owner_engine()
+    async with engine.begin() as conn:       # review round 1 (K-4): lines only in the issuing transaction
+        statement = await _statement(conn, lab, date(2026, 11, 1))
+        await conn.execute(text(
+            "INSERT INTO statement_lines (statement_id, line_no, item, description, quantity, unit_paise, "
+            "amount_paise) VALUES (:s, 1, 'PLAN_MONTHLY', 'Free plan', 1, 0, 0)"), {"s": statement})
+        await conn.execute(text(
+            "INSERT INTO statement_usage (usage_event_id, statement_id, unit_paise) VALUES (:u, :s, 0)"),
+            {"u": usage.id, "s": statement})
+    await engine.dispose()
     await owner_conn.execute(text(
         "INSERT INTO payments (lab_member_id, kind, amount_paise, method, provider, provider_ref, received_on, "
         "recorded_by_actor_type, recorded_by) VALUES (:l, 'PAYMENT', 100, 'UPI', 'manual', 'UPI-1', '2026-11-03', "
@@ -189,6 +195,11 @@ async def test_usage_shape_and_once_indexes(client, make_member_key, owner_conn)
 
 async def test_statement_checks(make_member_key, owner_conn):
     lab = await approved_lab(make_member_key, owner_conn)
+    # Review round 1 (K-4): an invoice number must be the one its counter just issued — issue NW/2627/00001 first, so
+    # each refusal below is the CHECK under test (DONT-DO #79).
+    await owner_conn.execute(text("INSERT INTO document_counters (series, financial_year, next_no) VALUES "
+                                  "('NW', '2026-27', 1)"))
+    await owner_conn.execute(text("UPDATE document_counters SET next_no = 2 WHERE series = 'NW'"))
     supplier = {"supplier_name": "Network – TEST", "supplier_state": "KA", "supplier_address": "1 Road"}
     month = date(2026, 11, 1)
     with pytest.raises(DBAPIError) as caught:
@@ -226,7 +237,7 @@ async def test_counters_move_up_by_one_and_accounts_keep_their_start(make_member
     await owner_conn.execute(text("INSERT INTO document_counters (series, financial_year, next_no) "
                                   "VALUES ('NW', '2026-27', 1)"))
     await owner_conn.execute(text("INSERT INTO lab_billing_accounts (lab_member_id, billing_start_month) "
-                                  "VALUES (:l, '2026-11-01')"), {"l": lab.member_id})
+                                  "VALUES (:l, india_month(now()))"), {"l": lab.member_id})
     await _raises(db_session, "UPDATE document_counters SET next_no = next_no + 2", name="only moves up by one")
     await _raises(db_session, "UPDATE document_counters SET next_no = next_no - 1", name="only moves up by one")
     await _raises(db_session, "UPDATE document_counters SET financial_year = '2027-28'", name="permission denied")

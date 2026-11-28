@@ -160,7 +160,9 @@ async def test_suspension_flips_can_receive_and_back(client, operator_key, make_
     assert (await eligibility(client, lab))["can_receive_orders"] is True
     actions = (await owner_conn.execute(text(
         "SELECT action, detail FROM audit_events WHERE action LIKE 'member.%suspended' ORDER BY occurred_at"))).all()
-    assert [(a.action, a.detail) for a in actions] == [("member.suspended", {"reason": "COMPLAINT"}),
+    # Plan 07 review round 1 (security M-6): a LAB's suspension records its billing stage at that moment.
+    assert [(a.action, a.detail) for a in actions] == [("member.suspended", {"reason": "COMPLAINT",
+                                                                             "billing_stage": "CLEAR"}),
                                                        ("member.unsuspended", {})]
 
 

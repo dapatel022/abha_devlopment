@@ -165,8 +165,11 @@ async def test_assign_plan_refusals(client, operator_key, make_member_key, owner
     other = await approved_lab(make_member_key, owner_conn, name="Other Lab – TEST ONLY")
     clinic = await approved_clinic(make_member_key, owner_conn)
 
-    async def post(member_id, body):
-        return await client.post(f"/api/v1/admin/billing/labs/{member_id}/plan", json=body, headers=OP(operator_key))
+    keys = iter(range(1, 100))
+
+    async def post(member_id, body):           # review round 1 (security M-7): every call its own Idempotency-Key
+        return await client.post(f"/api/v1/admin/billing/labs/{member_id}/plan", json=body,
+                                 headers={**OP(operator_key), "Idempotency-Key": f"plan-refusal-{next(keys)}"})
     r = await post(clinic.member_id, _assign_body(month))
     assert (r.status_code, r.json()["detail"]["code"]) == (404, "LAB_NOT_FOUND")
     r = await post(lab.member_id, _assign_body(previous_month(month)))
@@ -200,7 +203,7 @@ async def test_assign_plan_is_operator_only_and_audited(client, operator_key, ma
     assert r.status_code == 403
     r = await client.post(url, json=_assign_body(month), headers={"X-API-Key": operator_key.raw})
     assert (r.status_code, r.json()["detail"]["code"]) == (400, "ACTOR_REQUIRED")
-    r = await client.post(url, json=_assign_body(month), headers=OP(operator_key))
+    r = await client.post(url, json=_assign_body(month), headers={**OP(operator_key), "Idempotency-Key": "plan-a-1"})
     assert r.status_code == 201, r.text
     out = r.json()
     assert out["billing_plan"] == "STANDARD" and out["effective_from"] == f"{month:%Y-%m}" and out["trial_until"] is None
@@ -210,7 +213,8 @@ async def test_assign_plan_is_operator_only_and_audited(client, operator_key, ma
     account = (await owner_conn.execute(text("SELECT billing_start_month FROM lab_billing_accounts WHERE "
                                              "lab_member_id = :l"), {"l": lab.member_id})).scalar_one()
     assert account == month                     # approved this month (verified_at = now())
-    r = await client.post(url, json=_assign_body(month, plan="API", trial=month), headers=OP(operator_key))
+    r = await client.post(url, json=_assign_body(month, plan="API", trial=month),
+                          headers={**OP(operator_key), "Idempotency-Key": "plan-a-2"})
     assert r.status_code == 201 and r.json()["trial_until"] == f"{month:%Y-%m}"
     listed = await client.get("/api/v1/admin/billing/price-lists", headers=OP(operator_key))
     assert listed.status_code == 200

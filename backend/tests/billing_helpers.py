@@ -94,11 +94,12 @@ def set_network(monkeypatch):
 async def published_reports(owner_conn, lab_id, rows: list[tuple[str, datetime]], *, hfr_id: str | None = None):
     """Plan 07 Task 8: ABHA publications for DHIS tests. Orders with the given ABHA digests (one per digest) and one
     report per publication are written by SQL (as the neutrality test does), then each is recorded through
-    ``usage.record_abha_publication`` — the one writer plan 06 will call."""
+    ``results.abha.record_publication`` — plan 06's own fact (review round 1, K-6) — and the billing sweep turns them
+    into ledger rows."""
     import uuid as _uuid
 
-    from app.billing import usage
     from app.db import SessionLocal
+    from app.results import abha
     if hfr_id is not None:
         await owner_conn.execute(text("UPDATE members SET hfr_id = :h WHERE id = :l"), {"h": hfr_id, "l": lab_id})
     clinic = (await owner_conn.execute(text(
@@ -143,6 +144,8 @@ async def published_reports(owner_conn, lab_id, rows: list[tuple[str, datetime]]
         publications.append((order_id, report_id, published_at))
     async with SessionLocal() as s:
         for order_id, report_id, published_at in publications:
-            assert await usage.record_abha_publication(s, lab_id=lab_id, order_id=order_id, root_report_id=report_id,
-                                                       published_at=published_at)
+            assert await abha.record_publication(s, lab_id=lab_id, order_id=order_id, root_report_id=report_id,
+                                                 published_at=published_at)
         await s.commit()
+    while (await sweep(lab_id=lab_id))["REPORT_PUBLISHED_TO_ABHA"]:
+        pass

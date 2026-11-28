@@ -243,7 +243,8 @@ APP_ROLE_ALLOWLIST = {
     "patient_sessions": {"SELECT", "INSERT", "UPDATE"},
     "order_code_attempts": {"SELECT", "INSERT"},
     "member_webhook_secrets": {"SELECT", "INSERT", "UPDATE"},  # revoked, never deleted
-    "webhook_deliveries": {"SELECT", "INSERT", "UPDATE"},      # the delivery log: kept (retention: NB-004)
+    # the delivery log: kept (retention: NB-004). Plan 07 round 1 (security M-1): column UPDATE only, with a trigger.
+    "webhook_deliveries": {"SELECT", "INSERT"},
     # Plan 04B: results. Values and ABHA agreements are never rewritten (trigger as well); nothing is deleted.
     # Round 1 (security M-4): UPDATE only on named COLUMNS (test_results_schema lists them), none table-wide.
     "report_files": {"SELECT", "INSERT"},          # column UPDATE: key rotation re-wraps the data key
@@ -272,6 +273,8 @@ APP_ROLE_ALLOWLIST = {
     "document_counters": {"SELECT", "INSERT"},
     "payments": {"SELECT", "INSERT"},
     "billing_reminders": {"SELECT", "INSERT"},
+    # Plan 07 review round 1 (K-6): plan 06's own fact that a report chain reached ABHA — append-only.
+    "abha_publications": {"SELECT", "INSERT"},
 }
 
 

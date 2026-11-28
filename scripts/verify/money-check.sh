@@ -18,6 +18,13 @@
 #     no billing field in the clinic's or patient's views or the EHR's webhooks; the DHIS report outside the scheme;
 #   - a webhook refused three times → FAILED → replayed by the EHR → delivered and signed;
 #   - nothing secret in logs, audit details, outbox payloads, webhook payloads or idempotency answers.
+# Review round 1 (2026-11-28) added: plan assignment needs an Idempotency-Key (a replay returns the same assignment);
+# each lab sees only its own statements, payments and usage (K-2); the service role cannot add a line to an issued
+# statement (K-4, as network_app); a re-presented reference after a bounce is a NEW payment (K-7); the waiver keeps
+# CGST = SGST (₹19.98 for ₹20.00, data M-1); the invoice carries the numeric state code and "no reverse charge"
+# (spec M-4); DHIS follows Corrigendum 7 (June 2026 inside, October 2026 ended; the network's conditions listed, K-5).
+# K-1 (a NON_PAYMENT suspension never moves a SENT order) needs a lab past grace — the database clock cannot be moved
+# live, so it is tested in the suite only (tests/test_billing_round1.py).
 #
 # Needs: OPERATOR_KEY, API_LOG, WORKER_LOG; API_BASE default http://127.0.0.1:8300. Run the API with
 #   BILLING_PER_ORDER_FEE_ALLOWED=true NETWORK_LEGAL_NAME="Order Network – TEST ONLY" NETWORK_GSTIN=29AAACN1234Q1Z6
@@ -36,6 +43,7 @@ export BILLING_PER_ORDER_FEE_ALLOWED=true NETWORK_LEGAL_NAME="Order Network – 
 export NETWORK_STATE=KA NETWORK_ADDRESS="1 Test Road, Bengaluru 560034"
 from_file() { grep -E "^$1=" "$2" | head -1 | cut -d= -f2-; }
 OWNER_URL="$(from_file MIGRATION_DATABASE_URL "$BACKEND/alembic/.env")"; OWNER_URL="${OWNER_URL/+asyncpg/}"
+APP_URL="$(from_file DATABASE_URL "$BACKEND/.env")"; APP_URL="${APP_URL/+asyncpg/}"; APP_URL="${APP_URL%%\?*}"
 
 pg() {  # credentials via PG* variables of psql's own process, never argv
   local url="${1#postgresql://}"; shift
@@ -65,7 +73,7 @@ LAB_A_GSTIN="29ABCDE1234F1ZW"; remember "$LAB_A_GSTIN"
 LAB_STREET="7 Money Check Road"; remember "$LAB_STREET"
 RUN_ID="$(rnd)$(rnd)"
 PAY_REF="UPI-LIVE-$RUN_ID"; remember "$PAY_REF"
-BILLING_KEYS='["billing_plan","billing_stage","balance_paise","usage_counts","invoice_no","credit_note_no","credit_notes","credit_note_kind","gstin","trial_until","price_list_version","taxable_paise","cgst_paise","sgst_paise","igst_paise","due_on","document_kind","payment_kind"]'
+BILLING_KEYS='["billing_plan","billing_stage","balance_paise","usage_counts","invoice_no","credit_note_no","credit_notes","credit_note_kind","gstin","trial_until","price_list_version","taxable_paise","cgst_paise","sgst_paise","igst_paise","due_on","document_kind","payment_kind","plan_monthly_paise","order_fee_paise","next_billing_plan","next_billing_plan_from","reversal_reason","reverses_payment_id","place_of_supply_code","reverse_charge","network_conditions"]'
 
 STEP=0
 fail() { echo "FAILED at step $STEP: $*" >&2; exit 1; }
@@ -274,10 +282,16 @@ call PUT /api/v1/lab/billing/profile "bearer:$LAB_A_TOKEN" '{"gstin":"33ABCDE123
 # ============================================================================================== plans
 LIST_BEFORE=$(lab_order); echo "→ list order of lab A and lab B before any plan or invoice: $LIST_BEFORE"
 [[ "$LIST_BEFORE" == *","* ]] || fail "both labs must be listed"
-step "the operator assigns lab A STANDARD and lab B API from $MONTH (no trial); a member key is refused"
-call POST "/api/v1/admin/billing/labs/$LAB_A/plan" op "{\"plan\":\"STANDARD\",\"effective_from\":\"$MONTH\",\"trial_until\":null,\"reason\":\"money check\"}"
-expect 201; [[ "$(field .billing_plan)" == "STANDARD" ]] || fail "plan A"
-call POST "/api/v1/admin/billing/labs/$LAB_B/plan" op "{\"plan\":\"API\",\"effective_from\":\"$MONTH\",\"trial_until\":null,\"reason\":\"money check\"}"
+step "the operator assigns lab A STANDARD and lab B API from $MONTH (no trial; Idempotency-Key required, a replay is the same assignment); a member key is refused"
+PLAN_A="{\"plan\":\"STANDARD\",\"effective_from\":\"$MONTH\",\"trial_until\":null,\"reason\":\"money check\"}"
+call POST "/api/v1/admin/billing/labs/$LAB_A/plan" op "$PLAN_A"; expect 422
+[[ "$(code)" == "IDEMPOTENCY_KEY_REQUIRED" ]] || fail "plan without a key"
+call POST "/api/v1/admin/billing/labs/$LAB_A/plan" op "$PLAN_A" "Idempotency-Key: mc-plan-a-$RUN_ID"
+expect 201; [[ "$(field .billing_plan)" == "STANDARD" ]] || fail "plan A"; ASSIGNMENT_A=$(field .assignment_id)
+call POST "/api/v1/admin/billing/labs/$LAB_A/plan" op "$PLAN_A" "Idempotency-Key: mc-plan-a-$RUN_ID"
+expect 201; [[ "$(field .assignment_id)" == "$ASSIGNMENT_A" ]] || fail "plan replay"
+[[ "$(owner_sql "SELECT count(*) FROM lab_plan_assignments WHERE lab_member_id = '$LAB_A'")" == "1" ]] || fail "two plan rows"
+call POST "/api/v1/admin/billing/labs/$LAB_B/plan" op "{\"plan\":\"API\",\"effective_from\":\"$MONTH\",\"trial_until\":null,\"reason\":\"money check\"}" "Idempotency-Key: mc-plan-b-$RUN_ID"
 expect 201
 call POST "/api/v1/admin/billing/labs/$LAB_B/plan" "key:$APP_KEY" "{\"plan\":\"FREE\",\"effective_from\":\"$MONTH\",\"reason\":\"x\"}"; expect 403
 
@@ -349,6 +363,7 @@ TOTALS=$(field '"\(.document_kind)|\(.taxable_paise)|\(.cgst_paise)|\(.sgst_pais
 echo "→ lab A: $TOTALS"; [[ "$TOTALS" == "TAX_INVOICE|101900|9171|9171|0|120242|KA" ]] || fail "lab A totals"
 DUE_OK=$(owner_sql "SELECT due_on = issued_on + 15 FROM statements WHERE id = '$SA'"); [[ "$DUE_OK" == "t" ]] || fail "due date"
 INV_A=$(field .invoice_no)
+[[ "$(field '"\(.place_of_supply_code)|\(.reverse_charge)"')" == "29|false" ]] || fail "state code / reverse charge"
 call GET "/api/v1/admin/billing/statements/$SB" op; expect 200
 TOTALS_B=$(field '"\(.document_kind)|\(.taxable_paise)|\(.igst_paise)|\(.cgst_paise)|\(.total_paise)|\(.place_of_supply_state)|\(.recipient.gstin)"')
 echo "→ lab B: $TOTALS_B"; [[ "$TOTALS_B" == "TAX_INVOICE|199900|35982|0|235882|TN|null" ]] || fail "lab B totals"
@@ -357,6 +372,14 @@ INV_B=$(field .invoice_no); echo "→ invoice numbers: A $INV_A, B $INV_B"
 [[ "$INV_B" =~ ^NW/[0-9]{4}/([0-9]{5})$ ]] || fail "invoice number shape"; NB=$((10#${BASH_REMATCH[1]}))
 [[ "$NB" == "$((NA + 1))" ]] || fail "B's number is not A's + 1"
 [[ "$(owner_sql "SELECT count(*) FROM statement_usage WHERE statement_id = '$SA'")" == "7" ]] || fail "statement usage rows"
+
+step "the database refuses the service role a new line on lab A's issued invoice (review round 1, K-4)"
+echo "\$ psql (network_app) -c \"INSERT INTO statement_lines (...) VALUES ('<lab A invoice>', 9, 'ORDER_COMPLETED', 'x', 50, 10000, 500000)\""
+ROLE_AND_ERROR=$( { pg "$APP_URL" -tA -c "SELECT current_user"; pg "$APP_URL" -tA -v ON_ERROR_STOP=1 -c "INSERT INTO statement_lines (statement_id, line_no, item, description, quantity, unit_paise, amount_paise) VALUES ('$SA', 9, 'ORDER_COMPLETED', 'x', 50, 10000, 500000)"; } 2>&1 )
+echo "→ $(tr '\n' ' ' <<<"$ROLE_AND_ERROR" | cut -c1-200)"
+grep -q "^network_app" <<<"$ROLE_AND_ERROR" || fail "not the service role"
+grep -q "only in the transaction that issues it" <<<"$ROLE_AND_ERROR" || fail "the line was not refused"
+[[ "$(owner_sql "SELECT count(*) FROM statement_lines WHERE statement_id = '$SA'")" == "5" ]] || fail "a line was added"
 
 step "issuing again: already issued, the same ids and numbers; no new audit rows"
 AUDITS=$(owner_sql "SELECT count(*) FROM audit_events WHERE action = 'billing.statement_issued'")
@@ -406,11 +429,36 @@ call GET "/api/v1/admin/billing/labs/$LAB_A/summary" op; expect 200
 step "the operator waives ₹20 of lab A's invoice (Idempotency-Key) → a credit note; balance ₹1,182.42; the same key again → the same note"
 call POST "/api/v1/admin/billing/statements/$SA/waive" op '{"amount_paise":2000,"reason":"GOODWILL"}' "Idempotency-Key: mc-waive-$RUN_ID"
 expect 201; NOTE=$(field .credit_note_no)
-[[ "$NOTE" =~ ^NWC/[0-9]{4}/[0-9]{5}$ && "$(field .total_paise)" == "2000" ]] || fail "credit note"
-[[ "$(field '.taxable_paise + .cgst_paise + .sgst_paise + .igst_paise')" == "2000" ]] || fail "credit note parts"
+# review round 1 (data M-1): CGST = SGST on the same taxable value — the largest such note within ₹20.00 is ₹19.98
+[[ "$NOTE" =~ ^NWC/[0-9]{4}/[0-9]{5}$ && "$(field .total_paise)" == "1998" ]] || fail "credit note"
+[[ "$(field '"\(.taxable_paise)|\(.cgst_paise)|\(.sgst_paise)|\(.igst_paise)"')" == "1694|152|152|0" ]] || fail "credit note parts"
 call POST "/api/v1/admin/billing/statements/$SA/waive" op '{"amount_paise":2000,"reason":"GOODWILL"}' "Idempotency-Key: mc-waive-$RUN_ID"
 expect 201; [[ "$(field .credit_note_no)" == "$NOTE" ]] || fail "not the same note"
-call GET /api/v1/lab/billing/summary "bearer:$LAB_A_TOKEN"; expect 200; [[ "$(field .balance_paise)" == "118242" ]] || fail "balance"
+call GET /api/v1/lab/billing/summary "bearer:$LAB_A_TOKEN"; expect 200; [[ "$(field .balance_paise)" == "118244" ]] || fail "balance"
+call GET "/api/v1/lab/billing/statements/$SA" "bearer:$LAB_A_TOKEN"; expect 200
+[[ "$(field '.credit_notes[0] | "\(.taxable_paise)|\(.cgst_paise)|\(.sgst_paise)"')" == "1694|152|152" ]] || fail "the lab sees the note's tax"
+
+step "the bounced reference re-presented: a NEW payment (201), the same again → 200 (that id); lab A CLEAR (review round 1, K-7)"
+REPAY="{\"amount_paise\":118244,\"method\":\"UPI\",\"reference\":\"$PAY_REF\",\"received_on\":\"$(owner_sql "SELECT issued_on FROM statements WHERE id = '$SA'")\"}"
+call POST "/api/v1/admin/billing/labs/$LAB_A/payments" op "$REPAY"; expect 201; REPAID=$(field .payment_id)
+[[ "$REPAID" != "$PAYMENT" ]] || fail "the reversed payment was returned"
+call POST "/api/v1/admin/billing/labs/$LAB_A/payments" op "$REPAY"; expect 200; [[ "$(field .payment_id)" == "$REPAID" ]] || fail "replay"
+[[ "$(owner_sql "SELECT string_agg(kind || ':' || occurrence, ',' ORDER BY recorded_at) FROM payments WHERE provider_ref = '$PAY_REF'")" == "PAYMENT:1,REVERSAL:1,PAYMENT:2" ]] || fail "payment rows"
+call GET /api/v1/lab/billing/summary "bearer:$LAB_A_TOKEN"; expect 200
+[[ "$(field '"\(.balance_paise)|\(.billing_stage)"')" == "0|CLEAR" ]] || fail "lab A not clear"
+call GET /api/v1/lab/billing/payments "bearer:$LAB_A_TOKEN"; expect 200
+[[ "$(field '[.items[] | select(.payment_kind == "REVERSAL") | "\(.reversal_reason)|\(.reverses_payment_id)"] | join(",")')" == "BOUNCED|$PAYMENT" ]] || fail "the lab sees the reversal's reason"
+
+step "each lab sees only its own billing: lab B's statements, payments and usage hold nothing of lab A's; lab A's invoice → 404 for lab B (review round 1, K-2)"
+call GET /api/v1/lab/billing/statements "bearer:$LAB_B_TOKEN"; expect 200
+[[ "$(field '[.items[].statement_id] | join(",")')" == "$SB" ]] || fail "lab B's statements"
+call GET /api/v1/lab/billing/payments "bearer:$LAB_B_TOKEN"; expect 200
+[[ "$(field '.items | length')" == "0" ]] || fail "lab B sees payments"; grep -qF "$PAY_REF" <<<"$BODY" && fail "lab A's reference"
+call GET "/api/v1/lab/billing/usage?month=$MONTH" "bearer:$LAB_B_TOKEN"; expect 200
+for o in "$O1" "$O2" "$O3" "$O4" "$O5"; do grep -qF "$o" <<<"$BODY" && fail "lab A's order in lab B's usage"; done
+call GET "/api/v1/lab/billing/statements/$SA" "bearer:$LAB_B_TOKEN"; expect 404
+[[ "$(code)" == "STATEMENT_NOT_FOUND" ]] || fail "lab B read lab A's invoice"
+echo "→ none of lab A's ids, references or orders"
 
 step "suspending lab B for NON_PAYMENT is refused: switched off (P7-19)"
 call POST "/api/v1/admin/members/$LAB_B/suspend" op '{"reason":"NON_PAYMENT"}'; expect 422
@@ -434,9 +482,13 @@ echo "→ billing keys in the EHR's stored webhook payloads: $STORED_KEYS"; [[ "
 grep -qF "$INV_A" "$HOOKS" && fail "an invoice number reached a webhook"
 echo "→ none"
 
-step "the DHIS report for $MONTH: outside the scheme window — counts only, amounts null"
+step "the DHIS report (Corrigendum 7, review round 1 K-5): $MONTH and 2026-10 ended — counts only, amounts null; 2026-06 inside the window; the network's conditions listed"
 cli dhis-report --month "$MONTH" | tee "$WORK/dhis" | sed 's/^/→ /'
 grep -q "^scheme_active	false	note	SCHEME_PERIOD_ENDED" "$WORK/dhis" && grep -q "^network_amount_paise	null" "$WORK/dhis" || fail "DHIS"
+grep -q "^network_conditions	WASA_SECURITY_AUDIT,ABDM_V3_COMPLIANCE" "$WORK/dhis" || fail "DHIS conditions"
+cli dhis-report --month 2026-10 | grep -q "^scheme_active	false	note	SCHEME_PERIOD_ENDED" || fail "October 2026"
+cli dhis-report --month 2026-06 | tee "$WORK/dhis-june" | sed 's/^/→ /'
+grep -q "^scheme_active	true	note	-" "$WORK/dhis-june" && grep -q "^network_amount_paise	0" "$WORK/dhis-june" || fail "June 2026"
 
 # ============================================================================================== webhook replay
 step "webhook replay: the EHR's receiver refuses (400) → the delivery FAILS after 3 attempts → the EHR replays it → delivered, signed"
