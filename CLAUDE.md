@@ -104,7 +104,7 @@ doctor and the patient, and — if the patient agrees — into the patient's ABH
   SMS delivery; uploads over a slow network; MinIO with TLS or a KMS; production hosting/proxy; ABDM publishing (plan
   06); family orders end to end (plan 05); the web pages; the per-phone text ceiling (not built, NB-017). Before plan 05
   read the 04B section of `plan-01-carry-forward.md` and KNOWN-BUGS NB-004/NB-014/NB-015/NB-017/NB-018.
-- **2026-11-27: Plan 05 (family-ordered tests) BUILT — round-3 fixes done, awaiting the coordinator's final check** — plan
+- **2026-11-27: Plan 05 (family-ordered tests) DONE — 3 review rounds (3 reviewers each), all fixed; confirmed 2026-11-28** by the coordinator's own full run at 57953e9: 1472 passed, ruff clean (pytest 520 s; host, PostgreSQL and MinIO clocks equal at start and when rechecked after the run — one end reading showed MinIO 6 min behind during a Docker VM stall under host load, equal again 15 s later, NB-006). Plan
   `docs/superpowers/plans/2026-11-27-plan-05-family-orders.md` (rulings P5-1..P5-23; builder rulings in the ledger
   `.superpowers/sdd/2026-11-27-plan-05-family-orders/progress.md`). An approved family (PHR) app orders through the same
   public door with no doctor and no clinic: family block (account, relationship, consent basis/time/wording version),

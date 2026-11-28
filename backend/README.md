@@ -263,7 +263,7 @@ Design: `docs/superpowers/specs/2026-11-23-lab-order-network-design.md`.
 SMS/WhatsApp/email provider; retention jobs (KNOWN-BUGS NB-004); editing a doctor's registration (add a new record and
 deactivate the old one).
 
-## What exists (plan 05, family orders — built, round-3 fixes done, awaiting the coordinator's final check)
+## What exists (plan 05, family orders — DONE: 3 review rounds, all fixed; 1472 tests)
 Owner note (PROPOSED, decisions OD-1..OD-5 pending): `docs/superpowers/specs/2026-11-27-amendments-family.md`.
 - **Who:** an APPROVED, channel-confirmed, not-suspended `APP` member with `app_kind = PHR`, through the same
   `POST /api/v1/orders` (Idempotency-Key required). No code names a particular app (separation rule 2; a test scans

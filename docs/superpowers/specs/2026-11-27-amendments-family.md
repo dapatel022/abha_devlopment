@@ -1,7 +1,7 @@
 # Amendments to the lab-order design — family-ordered tests (plan 05)
 
 **Status: PROPOSED — for the owner to confirm.** Written 2026-11-27 after building plan 05; updated after review rounds
-1, 2 and 3 (plan 05 is built, round-3 fixes done, awaiting the coordinator's final check). The rulings of round 1
+1, 2 and 3 (plan 05 is DONE as built; this note stays PROPOSED until the owner confirms it). The rulings of round 1
 (G-1..G-12), round 2 (H-1..H-9) and round 3 (J-1..J-10) are in §13 — the ones marked **[confirm]** need your answer —
 and the questions for you are in §14.
 
