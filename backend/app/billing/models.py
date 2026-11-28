@@ -22,6 +22,7 @@ from sqlalchemy import (
     BigInteger,
     Boolean,
     CheckConstraint,
+    Computed,
     Date,
     DateTime,
     ForeignKey,
@@ -435,8 +436,14 @@ class CounterKind:
     CREDIT_NOTE = "CREDIT_NOTE"
 
 
+#: Review round 3 (N-4): the reference class and the normalised reference of a payment (also in migration 0056).
+PAYMENT_REF_CLASS = "(CASE WHEN method = 'TDS_DEDUCTED' THEN 'TDS' ELSE 'MONEY' END)"
+PAYMENT_REF_NORMALISED = "upper(translate(provider_ref, ' -./', ''))"
+
+
 class Payment(Base):
-    """P7-16: a payment received from a lab, or the REVERSAL of one. Idempotent by (provider, reference)."""
+    """P7-16: a payment received from a lab, or the REVERSAL of one. Idempotent by (lab, reference class, normalised
+    reference) among live payments (review round 3, N-4)."""
     __tablename__ = "payments"
     __mapper_args__: ClassVar[dict] = _EAGER
 
@@ -458,6 +465,14 @@ class Payment(Base):
     #: ``payments_legal``, which allows a new one only when every earlier one was REVERSED (a re-presented cheque). A
     #: reversal copies its payment's. Review round 2 (data M-2): a reference is unique per lab and method, not globally.
     occurrence: Mapped[int] = mapped_column(SmallInteger, nullable=False, server_default=text("1"))
+    #: Review round 3 (data M-1): a TDS certificate (TDS_DEDUCTED) names the financial year and quarter it covers — it
+    #: settles the "TDS awaited" hold of THAT quarter (never matched by time). NULL for every other method.
+    tds_financial_year: Mapped[str | None] = mapped_column(String(7), nullable=True)
+    tds_quarter: Mapped[int | None] = mapped_column(SmallInteger, nullable=True)
+    #: Review round 3 (N-4): computed by the database (STORED generated columns), never written.
+    ref_class: Mapped[str] = mapped_column(String(5), Computed(PAYMENT_REF_CLASS, persisted=True), nullable=False)
+    ref_normalised: Mapped[str] = mapped_column(String(64), Computed(PAYMENT_REF_NORMALISED, persisted=True),
+                                                nullable=False)
 
     __table_args__ = (
         CheckConstraint("amount_paise > 0", name="ck_payments_amount"),
@@ -465,7 +480,12 @@ class Payment(Base):
         CheckConstraint("provider_ref ~ '^[A-Za-z0-9/_.-]{1,64}$'", name="ck_payments_ref"),
         CheckConstraint("(kind = 'REVERSAL') = (reverses_payment_id IS NOT NULL) AND "
                         "(kind = 'REVERSAL') = (reversal_reason IS NOT NULL)", name="ck_payments_reversal"),
-        Index("uq_payments_ref", "provider", "lab_member_id", "method", "provider_ref", "occurrence", unique=True,
+        CheckConstraint("(tds_financial_year IS NULL) = (tds_quarter IS NULL) AND (tds_financial_year IS NULL OR "
+                        "(method = 'TDS_DEDUCTED' AND tds_financial_year ~ '^[0-9]{4}-[0-9]{2}$' AND tds_quarter "
+                        "BETWEEN 1 AND 4))", name="ck_payments_tds_quarter"),
+        #: Review round 3 (N-4): one live payment per (lab, reference class, normalised reference): MONEY (every
+        #: method but a TDS certificate) or TDS; without spaces, dashes, dots and slashes, upper case.
+        Index("uq_payments_ref", "lab_member_id", "ref_class", "ref_normalised", "occurrence", unique=True,
               postgresql_where=text("kind = 'PAYMENT'")),
         Index("uq_payments_reverses", "reverses_payment_id", unique=True, postgresql_where=text("kind = 'REVERSAL'")),
         Index("ix_payments_lab", "lab_member_id"),
@@ -505,12 +525,16 @@ class TdsAwaited(Base):
     recorded_by_actor_type: Mapped[str] = mapped_column(String(16), nullable=False)
     recorded_by: Mapped[str] = mapped_column(String(128), nullable=False)
     recorded_at: Mapped[datetime] = _clock()
+    #: Review round 3 (N-3): a CANCEL ROW names the hold it cancels (same lab, amount, year and quarter; once per hold —
+    #: the table stays append-only).
+    cancels_id: Mapped[uuid.UUID | None] = _fk("tds_awaited", nullable=True)
 
     __table_args__ = (
         CheckConstraint("amount_paise > 0", name="ck_tds_awaited_amount"),
         CheckConstraint("quarter BETWEEN 1 AND 4", name="ck_tds_awaited_quarter"),
         CheckConstraint("financial_year ~ '^[0-9]{4}-[0-9]{2}$'", name="ck_tds_awaited_fy"),
         Index("ix_tds_awaited_lab", "lab_member_id", "recorded_at"),
+        Index("uq_tds_awaited_cancels", "cancels_id", unique=True, postgresql_where=text("cancels_id IS NOT NULL")),
     )
 
 
@@ -522,6 +546,20 @@ class BillingIssueMark(Base):
     xact: Mapped[int] = mapped_column(BigInteger, primary_key=True)
     lab_member_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
     billing_month: Mapped[date] = mapped_column(Date, primary_key=True)
+    marked_at: Mapped[datetime] = _clock()
+
+
+class BillingCreditMark(Base):
+    """Review round 3 (N-5): written ONLY by ``billing_mark_waiver`` (SECURITY DEFINER, owner role), which also writes
+    the waiver's audit row — the credit-note trigger requires the mark of its own transaction for that note, lab,
+    invoice and total. The service role has no privilege on this table."""
+    __tablename__ = "billing_credit_marks"
+
+    xact: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    credit_note_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
+    lab_member_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    against_statement_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    total_paise: Mapped[int] = mapped_column(BigInteger, nullable=False)
     marked_at: Mapped[datetime] = _clock()
 
 

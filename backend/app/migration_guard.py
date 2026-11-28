@@ -51,6 +51,12 @@ CLINIC_CLASH_SQL = ("SELECT count(*) FROM (SELECT 1 FROM phone_text_holds GROUP 
 #: whose downgrade would lose the data. The whole path is checked BEFORE its first step (alembic/env.py), so nothing is
 #: undone and committed before a refusal. The steps keep their own checks as backstops.
 DOWNGRADE_REFUSALS: dict[str, tuple[tuple[str, str], ...]] = {
+    # Plan 07 review round 3: below 0056 a cancel row would read as a NEW hold, and a certificate's quarter is lost.
+    "0056_money_round3": (
+        ("SELECT count(*) FROM tds_awaited WHERE cancels_id IS NOT NULL", "TDS holds were cancelled (cancel rows)"),
+        ("SELECT count(*) FROM payments WHERE tds_financial_year IS NOT NULL",
+         "TDS certificates name their financial year and quarter"),
+    ),
     "0055_money_round2": (
         ("SELECT count(*) FROM credit_notes WHERE round_off_paise > 0", "credit notes carry a round-off line"),
         ("SELECT count(*) FROM tds_awaited", "TDS deductions are recorded as awaiting their certificate"),

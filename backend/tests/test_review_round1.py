@@ -280,6 +280,8 @@ APP_ROLE_ALLOWLIST = {
     "tds_awaited": {"SELECT", "INSERT"},
     "billing_issue_marks": set(),
     "billing_issue_policy": set(),
+    # Plan 07 review round 3 (N-5): the waiver marks are the OWNER's too.
+    "billing_credit_marks": set(),
 }
 
 
