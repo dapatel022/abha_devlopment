@@ -41,10 +41,16 @@ class DeliveryOut(BaseModel):
     created_at: datetime
     last_attempt_at: datetime | None
     delivered_at: datetime | None
+    #: Plan 07 (P7-25): how often this delivery was replayed (at most WEBHOOK_MAX_REPLAYS).
+    replay_count: int
 
 
 class DeliveryPage(BaseModel):
     items: list[DeliveryOut]
+
+
+class ReplayedOut(BaseModel):
+    replayed: int
 
 
 @router.post("/webhook-secret", status_code=201, response_model=SecretOut)
@@ -63,3 +69,22 @@ async def deliveries(caller: MemberCaller, _: AdminRole, db: DbSession, status: 
         query = query.where(WebhookDelivery.status == status)
     rows = (await db.execute(query.order_by(WebhookDelivery.created_at.desc()).limit(limit))).scalars()
     return DeliveryPage(items=[DeliveryOut.model_validate(r, from_attributes=True) for r in rows])
+
+
+
+# ---- plan 07 (P7-25): replay FAILED deliveries. Literal route before /{id}.
+
+
+@router.post("/webhook-deliveries/replay-failed", response_model=ReplayedOut)
+async def replay_failed(caller: MemberCaller, _: AdminRole, db: DbSession):
+    """Re-queue up to 200 of your FAILED deliveries (each at most WEBHOOK_MAX_REPLAYS times)."""
+    return ReplayedOut(replayed=len(await service.replay(db, caller)))
+
+
+@router.post("/webhook-deliveries/{delivery_id}/replay", response_model=DeliveryOut)
+async def replay_one(delivery_id: uuid.UUID, caller: MemberCaller, _: AdminRole, db: DbSession):
+    """Re-queue one FAILED delivery: 404 not yours, 409 NOT_FAILED, 409 REPLAY_LIMIT."""
+    await service.replay(db, caller, delivery_id=delivery_id)
+    row = (await db.execute(select(WebhookDelivery).where(WebhookDelivery.id == delivery_id)
+                            .execution_options(populate_existing=True))).scalar_one()
+    return DeliveryOut.model_validate(row, from_attributes=True)

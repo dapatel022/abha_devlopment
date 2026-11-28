@@ -160,3 +160,55 @@ def sign(secret: str, raw: bytes, timestamp: int | None = None) -> str:
     t = int(time.time()) if timestamp is None else timestamp
     digest = hmac.new(secret.encode("utf-8"), f"{t}.".encode() + raw, hashlib.sha256).hexdigest()
     return f"t={t},v1={digest}"
+
+
+# =========================================================================== replay (plan 07, P7-25)
+
+#: At most this many delivery ids in one replay audit row (and one bulk replay).
+REPLAY_BATCH = 200
+
+
+def _not_found():
+    from app.errors import ApiError
+    return ApiError(404, "DELIVERY_NOT_FOUND", "No delivery with this id in your log", "delivery_id")
+
+
+async def replay(db: AsyncSession, caller, *, delivery_id: uuid.UUID | None = None, limit: int = REPLAY_BATCH
+                 ) -> list[uuid.UUID]:
+    """Re-queue the caller's OWN permanently FAILED deliveries (one, or up to ``limit``), each at most
+    WEBHOOK_MAX_REPLAYS times: PENDING again, a fresh attempt budget, due now. At delivery the dispatcher checks the
+    member's authorisation (``may_receive``) and URL again. A stale attempt cannot record over it (FAILED rows hold no
+    lease, and the outcome is fenced on ``attempts``). Audited, ids only."""
+    from sqlalchemy import func
+
+    from app.audit.service import record_for
+    from app.config import get_settings
+    from app.errors import ApiError
+    from app.webhooks.models import DeliveryStatus, WebhookDelivery
+    most = get_settings().WEBHOOK_MAX_REPLAYS
+    if delivery_id is not None:
+        row = (await db.execute(select(WebhookDelivery).where(WebhookDelivery.id == delivery_id,
+                                                              WebhookDelivery.member_id == caller.member_id)
+                                .with_for_update())).scalar_one_or_none()
+        if row is None:
+            raise _not_found()
+        if row.status != DeliveryStatus.FAILED:
+            raise ApiError(409, "NOT_FAILED", "Only a FAILED delivery can be replayed", "delivery_id")
+        if row.replay_count >= most:
+            raise ApiError(409, "REPLAY_LIMIT", "This delivery was replayed as often as allowed; ask the network",
+                           "delivery_id")
+        ids = [row.id]
+    else:
+        ids = list((await db.execute(select(WebhookDelivery.id).where(
+            WebhookDelivery.member_id == caller.member_id, WebhookDelivery.status == DeliveryStatus.FAILED,
+            WebhookDelivery.replay_count < most).order_by(WebhookDelivery.created_at)
+            .limit(min(limit, REPLAY_BATCH)).with_for_update(skip_locked=True))).scalars())
+    if not ids:
+        return []
+    await db.execute(update(WebhookDelivery).where(WebhookDelivery.id.in_(ids)).values(
+        status=DeliveryStatus.PENDING, attempts=0, available_at=func.now(), last_error=None, last_status_code=None,
+        leased_until=None, replay_count=WebhookDelivery.replay_count + 1).execution_options(synchronize_session=False))
+    await record_for(db, caller, action="webhook.delivery_replayed", subject_type="member",
+                     subject_id=caller.member_id, member_id=caller.member_id,
+                     detail={"count": len(ids), "delivery_ids": ids})
+    return ids

@@ -707,3 +707,13 @@ class BillingProfileChangedDetail(Payload):
 
 
 register_audit("billing.profile_changed", BillingProfileChangedDetail)
+
+
+
+class WebhookDeliveryReplayedDetail(Payload):
+    """Plan 07 (P7-25): which deliveries the member re-queued — ids only, at most 200."""
+    count: Annotated[int, Field(ge=1, le=200)]
+    delivery_ids: Annotated[list[uuid.UUID], Field(min_length=1, max_length=200)]
+
+
+register_audit("webhook.delivery_replayed", WebhookDeliveryReplayedDetail)

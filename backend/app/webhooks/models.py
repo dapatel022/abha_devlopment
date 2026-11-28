@@ -14,7 +14,17 @@ import enum
 import uuid
 from datetime import datetime
 
-from sqlalchemy import DateTime, ForeignKey, Index, Integer, String, Text, UniqueConstraint, text
+from sqlalchemy import (
+    DateTime,
+    ForeignKey,
+    Index,
+    Integer,
+    SmallInteger,
+    String,
+    Text,
+    UniqueConstraint,
+    text,
+)
 from sqlalchemy import Enum as SAEnum
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
@@ -76,6 +86,9 @@ class WebhookDelivery(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False,
                                                  server_default=text("now()"))
     delivered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    #: Plan 07 (P7-25): times the member re-queued this FAILED delivery (at most WEBHOOK_MAX_REPLAYS; the database lets
+    #: it only go up by one, together with FAILED → PENDING — migration 0053).
+    replay_count: Mapped[int] = mapped_column(SmallInteger, nullable=False, default=0, server_default=text("0"))
 
     __table_args__ = (
         UniqueConstraint("member_id", "event_id", name="uq_webhook_deliveries_member_event"),
