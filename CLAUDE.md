@@ -195,7 +195,7 @@ doctor and the patient, and — if the patient agrees — into the patient's ABH
   summary in a live worker (suite only, 8 state tests); the owner `clear-unreadable-holds` against the dev database (suite
   only); several real workers at once (suite: concurrent sweeps); a real SMS provider; proxy rate limits; the lawyer's
   answers (Q-R1, Q-R8, Q-R11).
-- **2026-11-28: Plan 07 (money) BUILT, round-3 fixes done, awaiting the coordinator's final check** — plan `docs/superpowers/plans/2026-11-28-plan-07-money.md`
+- **2026-11-28: Plan 07 (money) DONE — 3 review rounds (3 reviewers each), all fixed; confirmed 2026-11-29 by the coordinator's own full run at 54d5b08: 1731 passed, ruff clean (pytest 742 s; host and MinIO clocks equal at start and end).** Plan `docs/superpowers/plans/2026-11-28-plan-07-money.md`
   (rulings P7-1..P7-27; builder rulings in the ledger `.superpowers/sdd/2026-11-28-plan-07-money/progress.md`). Module
   `backend/app/billing/` (nothing on the order/result/list/messaging/webhook paths imports it — static test): versioned
   price lists (v1 = ₹0; `load-price-list`), plan assignments by whole India month, an append-only usage ledger written by

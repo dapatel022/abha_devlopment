@@ -351,7 +351,7 @@ Owner note (PROPOSED, decisions OD-1..OD-5 pending): `docs/superpowers/specs/202
 - Migrations 0042–0051; a downgrade that would lose rows (family orders, texts naming their sender or clinic, key
   fingerprints, round-3 data) is refused before its first step, whatever the target — `base` included (round 3, J-7).
 
-## What exists (plan 07, money — BUILT, round-3 fixes done, awaiting the coordinator's final check)
+## What exists (plan 07, money — DONE: 3 review rounds, all fixed; 1731 tests)
 Review round 3 (rulings N-1..N-6, migration 0056): the ₹1 floor (`BILLING_MIN_DUE_PAISE`) applies to the money EACH
 stage chases (OVERDUE needs ≥ ₹1 past its due date, PAST_GRACE ≥ ₹1 past due + grace; texts never name less); "TDS
 awaited" only for an approved lab, the current or previous India FY, a started quarter without a certificate, at most
