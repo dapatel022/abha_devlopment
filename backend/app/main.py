@@ -82,6 +82,10 @@ def create_app() -> FastAPI:
     app.include_router(files_router)
     app.include_router(billing_admin_router)
     app.include_router(billing_lab_router)
+    # Plan 06: ABDM's callbacks, at fixed paths under ABDM_CALLBACK_MOUNT (outside /api/v1, not in the public schema).
+    # Every route answers 404 ABDM_OFF while ABDM_ENABLED is false.
+    from app.abdm.callbacks import make_router as abdm_callback_router
+    app.include_router(abdm_callback_router())
 
     @app.get("/health", include_in_schema=False)
     async def health() -> dict:

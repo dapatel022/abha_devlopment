@@ -465,6 +465,12 @@ only. Keep `/ready` off the public proxy. The app's own limits are database-back
 and keyed on the protected destination (3 OTP requests per number per 15 minutes, 10 per day; 3 sign-ups per
 destination per day; 100 public sign-ups per hour overall). No proxy exists yet (no hosting).
 
+**Plan 06 — ABDM callbacks** `POST /abdm/api/v3/*` (the nine paths in `app/abdm/operations.py` `CALLBACK_PATHS`) are
+public too: ABDM's gateway posts to them. The proxy must rate-limit them per client address and cap their bodies at
+**256 KB** (the app drops anything larger, `TOO_LARGE`). They answer 202 with an empty body to everything — drops and
+repeats included — and 404 `ABDM_OFF` while ABDM is switched off. Callback-token SIGNATURES are not verified yet (P6-6,
+Part B task B8): no real report may be served before B8. Hosting needs a stable public HTTPS address in India for them.
+
 ## Where secrets live (one folder each; every `.env` is git-ignored)
 | File | Read by | Holds |
 |---|---|---|

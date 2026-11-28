@@ -127,3 +127,11 @@ async def move_ledger_due(owner_conn) -> None:
     await owner_conn.execute(text("UPDATE abdm_requests SET available_at = now() - interval '1 second' "
                                   "WHERE status IN ('QUEUED', 'SENDING')"))
     await owner_conn.execute(text("UPDATE abdm_host_pauses SET paused_until = now() - interval '1 second'"))
+
+
+def all_routes(app) -> list:
+    """Every route, including those of nested routers (FastAPI 0.165 nests included routers — DONT-DO #14)."""
+    out = []
+    for entry in app.routes:
+        out.extend(getattr(getattr(entry, "original_router", None), "routes", None) or [entry])
+    return out

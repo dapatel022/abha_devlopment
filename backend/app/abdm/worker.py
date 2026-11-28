@@ -9,14 +9,14 @@ import contextlib
 import logging
 from collections.abc import Awaitable, Callable
 
-from app.abdm import dispatcher
+from app.abdm import dispatcher, inbox
 from app.config import get_settings
 from app.errors import describe_exception
 
 logger = logging.getLogger(__name__)
 
 #: Each pass returns how much it did. Task A4 appends the inbox, Task A10 the transfers.
-PASSES: list[Callable[[], Awaitable[int]]] = [dispatcher.run_once]
+PASSES: list[Callable[[], Awaitable[int]]] = [dispatcher.run_once, inbox.run_once]
 
 
 async def run_passes() -> int:
