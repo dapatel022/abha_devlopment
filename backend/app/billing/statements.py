@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 from datetime import date, timedelta
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import BigInteger, func, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -272,7 +272,7 @@ async def _original_units(db: AsyncSession, usage: list[UsageEvent]) -> dict[uui
 
 
 async def credited_total(db: AsyncSession, statement_id: uuid.UUID) -> int:
-    return (await db.execute(select(func.coalesce(func.sum(CreditNote.total_paise), 0))
+    return (await db.execute(select(func.coalesce(func.sum(CreditNote.total_paise), 0).cast(BigInteger))
                              .where(CreditNote.against_statement_id == statement_id))).scalar_one()
 
 

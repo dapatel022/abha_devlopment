@@ -75,3 +75,17 @@ async def sweep(**kw) -> dict:
 
 async def current_india_month(conn) -> date:
     return (await conn.execute(text("SELECT india_month(now())"))).scalar_one()
+
+
+#: The supplier details and fee switch most money tests run with (a registered network in Karnataka).
+NETWORK = {"NETWORK_LEGAL_NAME": "Order Network – TEST", "NETWORK_GSTIN": "29AAACN1234Q1Z6", "NETWORK_STATE": "KA",
+           "NETWORK_ADDRESS": "1 Test Road, Bengaluru 560034", "BILLING_PER_ORDER_FEE_ALLOWED": True}
+
+
+def set_network(monkeypatch):
+    from app.config import get_settings
+    from app.india import IndianState
+    s = get_settings()
+    for name, value in NETWORK.items():
+        monkeypatch.setattr(s, name, IndianState(value) if name == "NETWORK_STATE" else value)
+    return s

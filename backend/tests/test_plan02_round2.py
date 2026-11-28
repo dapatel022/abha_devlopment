@@ -167,10 +167,13 @@ async def test_non_payment_suspension_is_only_for_labs(client, operator_key, mak
 
 
 async def test_labs_can_be_suspended_for_non_payment(client, operator_key, make_member_key):
+    """SUPERSEDED by plan 07 ruling P7-19 (OD7-5): suspension for non-payment is OFF by default (the setting
+    BILLING_NON_PAYMENT_SUSPENSION_ALLOWED); when switched on, only for a lab past its grace period with money owed
+    (tests/test_billing_dues.py). The name is kept so the history shows the ruling."""
     lab = await make_member_key("LAB", "Lab – TEST ONLY")
     r = await client.post(f"/api/v1/admin/members/{lab.member_id}/suspend", json={"reason": "NON_PAYMENT"},
                           headers=OP(operator_key))
-    assert r.status_code == 200
+    assert (r.status_code, r.json()["detail"]["code"]) == (422, "NON_PAYMENT_SUSPENSION_OFF")
 
 
 # =========================================================================== R2-I3 doctor links

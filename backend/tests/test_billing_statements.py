@@ -11,23 +11,22 @@ import pytest
 from sqlalchemy import text
 
 from app.errors import ApiError
-from tests.billing_helpers import approved_lab, completed_order, current_india_month, price_list, sweep
+from tests.billing_helpers import (
+    approved_lab,
+    completed_order,
+    current_india_month,
+    price_list,
+    set_network,
+    sweep,
+)
 from tests.catalogue_helpers import OP
 from tests.orders_helpers import body, key_headers, place
 from tests.results_helpers import H, add_report, at_sample
 
-NETWORK = {"NETWORK_LEGAL_NAME": "Order Network – TEST", "NETWORK_GSTIN": "29AAACN1234Q1Z6", "NETWORK_STATE": "KA",
-           "NETWORK_ADDRESS": "1 Test Road, Bengaluru 560034", "BILLING_PER_ORDER_FEE_ALLOWED": True}
-
 
 @pytest.fixture
 def network(monkeypatch):
-    from app.config import get_settings
-    from app.india import IndianState
-    s = get_settings()
-    for name, value in NETWORK.items():
-        monkeypatch.setattr(s, name, IndianState(value) if name == "NETWORK_STATE" else value)
-    return s
+    return set_network(monkeypatch)
 
 
 async def _prices(owner_conn, effective_from: date | None = None):

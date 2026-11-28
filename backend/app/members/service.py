@@ -632,6 +632,19 @@ async def doctor_for_caller(db: AsyncSession, caller: Any) -> Doctor | None:
         Doctor.is_active.is_(True)))).scalar_one_or_none()
 
 
+async def _non_payment_gate(db: AsyncSession, member: Member) -> None:
+    """Plan 07 (P7-19, OD7-5): suspension for non-payment narrows the patient's choice for a money reason, so it is OFF
+    unless the deployment switches it on — and then only for a lab past its grace period with money owed (R-01: its
+    existing work continues)."""
+    from app.billing import dues
+    if not get_settings().BILLING_NON_PAYMENT_SUSPENSION_ALLOWED:
+        raise ApiError(422, "NON_PAYMENT_SUSPENSION_OFF",
+                       "Suspending a lab for non-payment is switched off for this deployment", "reason")
+    owed = await dues.dues_for(db, member.id)
+    if owed.stage != dues.DuesStage.PAST_GRACE or owed.balance_paise <= 0:
+        raise ApiError(409, "NOT_PAST_GRACE", "This lab is not past its grace period with money owed", "reason")
+
+
 async def suspend(db: AsyncSession, caller: Caller, member_id: uuid.UUID, reason: str) -> Member:
     """R-01: stops NEW business only. Idempotent: suspending a suspended member changes nothing."""
     from app.members.models import SuspensionReason
@@ -640,6 +653,8 @@ async def suspend(db: AsyncSession, caller: Caller, member_id: uuid.UUID, reason
         # Doctors, clinics and their software never pay the network (design §9.1, medical council rules).
         raise ApiError(422, "REASON_NOT_FOR_KIND", "Only labs pay the network; NON_PAYMENT applies to labs only",
                        "reason")
+    if reason == "NON_PAYMENT":
+        await _non_payment_gate(db, member)
     if member.suspended_at is None:
         member.suspended_at = datetime.now(timezone.utc)
         member.suspension_reason = SuspensionReason(reason)

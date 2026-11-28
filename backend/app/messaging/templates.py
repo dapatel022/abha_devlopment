@@ -395,3 +395,23 @@ def critical_no_doctor_lab_reminder(app: str) -> str:
     return (f"REMINDER: the critical result you reported on an order with no doctor (ordered through {app}) is not "
             "yet marked \"patient contacted\". Please phone the patient now and mark it on your dashboard or in your "
             "lab software.")
+
+
+# ---- plan 07 (P7-17): to a LAB's contact about its own invoice. Amounts and dates come formatted (format_inr, D Mon
+# YYYY). "Not affected" is a promise the code keeps: unpaid dues change no order, result or listing (P7-18).
+NETWORK_FALLBACK = "The order network"
+
+
+def billing_statement_issued(network: str | None, month: str, amount: str, due: str) -> str:
+    return (f"{network or NETWORK_FALLBACK}: your statement for {month} is ready. Amount due {amount} by {due}. "
+            "Details are in your lab dashboard.")
+
+
+def billing_overdue(network: str | None, amount: str, month: str, due: str) -> str:
+    return (f"{network or NETWORK_FALLBACK}: {amount} for {month} was due on {due}. Your orders, results and listing "
+            "are not affected.")
+
+
+def billing_past_grace(network: str | None, amount: str, month: str, days: int) -> str:
+    return (f"{network or NETWORK_FALLBACK}: {amount} for {month} is now more than {days} days overdue. Your orders, "
+            "results and listing are not affected. Please contact the network.")

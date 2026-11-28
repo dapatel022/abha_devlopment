@@ -6,16 +6,23 @@ from __future__ import annotations
 import uuid
 
 from fastapi import APIRouter, Query
+from fastapi.responses import JSONResponse
 
 from app.auth.deps import OperatorCaller
-from app.billing import plans, prices, statements
-from app.billing.models import Statement
+from app.billing import dues, payments, plans, prices, statements, views
+from app.billing.models import PaymentMethod, Statement
 from app.billing.money import parse_month
 from app.billing.schemas import (
+    BillingSummaryOut,
     CreditNoteOut,
+    DuesItemOut,
+    DuesOut,
     IssueIn,
     IssueResultOut,
     IssueResultsOut,
+    PaymentIn,
+    PaymentOut,
+    PaymentReverseIn,
     PlanAssignIn,
     PlanAssignmentOut,
     PriceListOut,
@@ -95,3 +102,48 @@ async def waive(statement_id: uuid.UUID, body: WaiveIn, caller: OperatorCaller, 
         return replay
     note = await statements.waive(db, statement_id, amount_paise=body.amount_paise, reason=body.reason, caller=caller)
     return await idem.finish(201, statements.credit_note_out(note))
+
+
+# ---- payments, dues and a lab's summary (Task 6). Literal routes first.
+
+
+@router.get("/dues", response_model=DuesOut)
+async def list_dues(caller: OperatorCaller, db: DbSession, stage: dues.DuesStage | None = None):
+    found = await dues.labs_in_stage(db, stage)
+    return DuesOut(items=[DuesItemOut(lab_id=lab_id, balance_paise=d.balance_paise, billing_stage=d.stage.value,
+                                      oldest_unpaid_statement_id=d.oldest_unpaid_statement_id,
+                                      oldest_unpaid_due_on=d.oldest_unpaid_due_on) for lab_id, d in found])
+
+
+@router.post("/payments/{payment_id}/reverse", status_code=201, response_model=PaymentOut)
+async def reverse_payment(payment_id: uuid.UUID, body: PaymentReverseIn, caller: OperatorCaller, db: DbSession,
+                          idem: IdempotencyDep):
+    if idem.key is None:
+        raise ApiError(422, "IDEMPOTENCY_KEY_REQUIRED", "A payment reversal needs an Idempotency-Key", "Idempotency-Key")
+    if (replay := await idem.begin(caller, body)) is not None:
+        return replay
+    row = await payments.reverse_payment(db, payment_id, reason=body.reason, caller=caller)
+    return await idem.finish(201, views.payment_out(row))
+
+
+@router.post("/labs/{lab_id}/payments", status_code=201, response_model=PaymentOut,
+             responses={200: {"model": PaymentOut, "description": "the same payment, already recorded"}})
+async def record_payment(lab_id: uuid.UUID, body: PaymentIn, caller: OperatorCaller, db: DbSession):
+    from app.audit.service import actor_handle
+    if body.method == PaymentMethod.PROVIDER:
+        raise ApiError(422, "METHOD_NOT_MANUAL", "The operator records bank transfers, UPI payments and cheques",
+                       "method")
+    if body.received_on > await plans.india_today(db):
+        raise ApiError(422, "RECEIVED_ON_IN_THE_FUTURE", "A payment cannot be received in the future", "received_on")
+    notice = payments.PaymentNotice(provider=payments.ManualProvider.name, provider_ref=body.reference, lab_id=lab_id,
+                                    amount_paise=body.amount_paise, received_on=body.received_on, method=body.method)
+    row, created = await payments.record_payment(db, notice, actor_type=caller.actor_type,
+                                                 actor=actor_handle(caller), caller=caller)
+    out = views.payment_out(row)
+    return out if created else JSONResponse(status_code=200, content=out.model_dump(mode="json"))
+
+
+@router.get("/labs/{lab_id}/summary", response_model=BillingSummaryOut)
+async def lab_summary(lab_id: uuid.UUID, caller: OperatorCaller, db: DbSession):
+    await plans.ensure_account(db, lab_id)
+    return await views.billing_summary(db, lab_id)

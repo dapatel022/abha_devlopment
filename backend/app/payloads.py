@@ -677,3 +677,25 @@ register_audit("billing.statement_issued", StatementIssuedDetail)
 register_audit("billing.credit_note_issued", CreditNoteIssuedDetail)
 register_audit("billing.waiver_issued", WaiverIssuedDetail)
 register_audit("billing.reconciliation_failed", ReconciliationFailedDetail)
+
+
+PaymentMethodCode = Literal[tuple(m.value for m in _billing.PaymentMethod)]  # type: ignore[valid-type]
+ReversalReasonCode = Literal[tuple(r.value for r in _billing.PaymentReversalReason)]  # type: ignore[valid-type]
+
+
+class PaymentRecordedDetail(Payload):
+    """Never the payment reference."""
+    payment_id: uuid.UUID
+    amount_paise: Paise
+    method: PaymentMethodCode
+
+
+class PaymentReversedDetail(Payload):
+    payment_id: uuid.UUID
+    reverses_payment_id: uuid.UUID
+    amount_paise: Paise
+    reason: ReversalReasonCode
+
+
+register_audit("billing.payment_recorded", PaymentRecordedDetail)
+register_audit("billing.payment_reversed", PaymentReversedDetail)

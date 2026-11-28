@@ -164,3 +164,54 @@ class CreditNoteOut(BaseModel):
     igst_paise: int
     total_paise: int
     issued_on: date
+
+
+# ---- payments, dues and the summary (Task 6)
+from app.billing.models import PaymentKind, PaymentMethod, PaymentReversalReason  # noqa: E402
+
+Reference = Annotated[str, Field(pattern=r"^[A-Za-z0-9/_.-]{1,64}$")]
+ManualMethod = Annotated[PaymentMethod, Field(description="BANK_TRANSFER, UPI or CHEQUE")]
+
+
+class PaymentIn(_In):
+    amount_paise: Annotated[int, Field(gt=0, le=10**13)]
+    method: ManualMethod
+    reference: Reference
+    received_on: date
+
+
+class PaymentReverseIn(_In):
+    reason: PaymentReversalReason
+
+
+class PaymentOut(BaseModel):
+    payment_id: uuid.UUID
+    lab_id: uuid.UUID
+    payment_kind: PaymentKind
+    amount_paise: int
+    method: PaymentMethod
+    reference: str
+    received_on: date
+
+
+class BillingSummaryOut(BaseModel):
+    billing_plan: LabPlan
+    trial_until: Month | None
+    price_list_version: int | None
+    balance_paise: int
+    billing_stage: str
+    oldest_unpaid_due_on: date | None
+    gstin: str | None
+    place_of_supply_state: str | None
+
+
+class DuesItemOut(BaseModel):
+    lab_id: uuid.UUID
+    balance_paise: int
+    billing_stage: str
+    oldest_unpaid_statement_id: uuid.UUID | None
+    oldest_unpaid_due_on: date | None
+
+
+class DuesOut(BaseModel):
+    items: list[DuesItemOut]
