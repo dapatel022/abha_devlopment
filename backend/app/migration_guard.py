@@ -77,6 +77,11 @@ DOWNGRADE_REFUSALS: dict[str, tuple[tuple[str, str], ...]] = {
          "WHERE channel::text = 'CLINIC')",
          "transfer items, callbacks, requests, verifications or ABHA answers use the round-1 values"),
     ),
+    # Plan 06 review round 1 (data M-9, DONT-DO #56/#72): below 0061 a delivered ABDM link code could never be redacted.
+    "0061_abdm_link_otp_secret": (
+        ("SELECT count(*) FROM outgoing_messages WHERE template::text = 'ABDM_LINK_OTP'",
+         "ABDM link codes were texted (live one-time codes)"),
+    ),
     # Plan 06 security review C-7: below 0060 the ABHA-code budgets cannot tell patients' codes from senders'.
     "0060_abha_attempt_initiator": (
         ("SELECT count(*) FROM abha_verification_attempts", "ABHA verification attempts are recorded"),

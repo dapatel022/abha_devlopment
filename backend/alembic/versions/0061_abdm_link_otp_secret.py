@@ -35,4 +35,9 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    # Review round 1 (data M-9): refused BEFORE the first step while link codes exist (app.migration_guard
+    # DOWNGRADE_REFUSALS["0061_abdm_link_otp_secret"]); this backstop refuses inside the step too.
+    if op.get_bind().exec_driver_sql("SELECT count(*) FROM outgoing_messages WHERE template::text = "
+                                     "'ABDM_LINK_OTP'").scalar():
+        raise RuntimeError("ABDM link codes were texted; below 0061 they could never be redacted")
     op.execute(V51.OUTGOING_LEGAL)

@@ -63,9 +63,9 @@ async def artefact_state(db: AsyncSession, consent_id: str) -> ArtefactState:
 
 
 async def _ack(db: AsyncSession, row: AbdmCallback, facility_id: str, consent_id: str) -> None:
+    from app.abdm import shapes
     from app.abdm.ledger import queue_call
-    await queue_call(db, Op.CONSENT_ON_NOTIFY, {"acknowledgement": {"status": "OK", "consentId": consent_id},
-                                                "response": {"requestId": str(row.request_id)}},
+    await queue_call(db, Op.CONSENT_ON_NOTIFY, shapes.consent_on_notify(row.request_id, consent_id=consent_id),
                      facility_id=facility_id)
 
 

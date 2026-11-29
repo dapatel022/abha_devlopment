@@ -39,7 +39,7 @@ def main() -> None:
     args = parser.parse_args()
     if not args.our_base_url.startswith(("http://127.0.0.1", "http://localhost")):
         raise SystemExit("the fake gateway only calls back to 127.0.0.1 / localhost")
-    state = FakeState()
+    state = FakeState(hiu_push_url=f"http://127.0.0.1:{args.port}/_hiu/push")     # review round 1 (P-8)
     if args.key_file:
         _persist_key(state, args.key_file)
     app = make_fake(state, our_base_url=args.our_base_url)

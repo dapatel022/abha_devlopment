@@ -132,9 +132,9 @@ async def on_publish_requested(db: AsyncSession, order_id: uuid.UUID, report_id:
     if verification is None:
         if sms and not (await db.execute(select(AbdmRequest.id).where(
                 AbdmRequest.op == Op.SMS_NOTIFY, AbdmRequest.order_id == order_id).limit(1))).first():
-            phone = crypto.decrypt(order.phone_encrypted)
-            await queue_call(db, Op.SMS_NOTIFY, {"notification": {
-                "phoneNo": phone[-10:], "hip": {"id": lab.hfr_id, "name": profile.hip_name}}},
+            from app.abdm import shapes
+            await queue_call(db, Op.SMS_NOTIFY, shapes.sms_notify(
+                phone=crypto.decrypt(order.phone_encrypted), hip_id=lab.hfr_id, hip_name=profile.hip_name),
                 facility_id=lab.hfr_id, order_id=order_id)
         return                         # WAITING_FOR_ABHA_CHECK
     if not allowed:
@@ -144,14 +144,14 @@ async def on_publish_requested(db: AsyncSession, order_id: uuid.UUID, report_id:
     token = await valid_token(db, lab.id, crypto.lookup_digests(address, purpose="abha_address"))
     if token is None:
         if not await _in_flight(db, Op.GENERATE_LINK_TOKEN, cc.id):
-            body = {"abhaAddress": address, "name": order.patient_name,
-                    "gender": GENDER.get(order.patient_sex.value, "O"),
-                    "yearOfBirth": order.patient_birth_date.year if order.patient_birth_date else None}
-            if verification.abha_encrypted:
-                from app.abdm.abha_ids import format_abha_number
-                body["abhaNumber"] = format_abha_number(crypto.decrypt(verification.abha_encrypted))
-            await queue_call(db, Op.GENERATE_LINK_TOKEN, {k: v for k, v in body.items() if v is not None},
-                             facility_id=lab.hfr_id, order_id=order_id, care_context_id=cc.id)
+            from app.abdm import shapes
+            from app.abdm.abha_ids import format_abha_number
+            await queue_call(db, Op.GENERATE_LINK_TOKEN, shapes.generate_link_token(
+                abha_address=address, name=order.patient_name, gender=GENDER.get(order.patient_sex.value, "O"),
+                year_of_birth=order.patient_birth_date.year if order.patient_birth_date else None,
+                abha_number=format_abha_number(crypto.decrypt(verification.abha_encrypted))
+                if verification.abha_encrypted else None),
+                facility_id=lab.hfr_id, order_id=order_id, care_context_id=cc.id)
         return
     if cc.state != CareContextState.LINKED:
         if not await _in_flight(db, Op.LINK_CARE_CONTEXT, cc.id):
@@ -174,19 +174,19 @@ async def on_publish_requested(db: AsyncSession, order_id: uuid.UUID, report_id:
         return
     if await serving_stopped(db, cc.id):
         return
-    await queue_call(db, Op.CONTEXT_NOTIFY, {"notification": {
-        "patient": {"id": address}, "careContextReference": cc.reference, "hiTypes": ["DiagnosticReport"],
-        "date": report.created_at.isoformat(), "hip": {"id": lab.hfr_id}}},
+    from app.abdm import shapes
+    await queue_call(db, Op.CONTEXT_NOTIFY, shapes.context_notify(
+        abha_address=address, reference=cc.reference, created=report.created_at, hip_id=lab.hfr_id),
         facility_id=lab.hfr_id, order_id=order_id, care_context_id=cc.id, root_report_id=root)
 
 
 async def queue_link(db: AsyncSession, order, cc: AbdmCareContext, lab, token: AbdmLinkToken, address: str) -> None:
     from app.abdm.ledger import queue_call
     ref = await db.get(AbdmPatientRef, cc.patient_ref_id)
-    row = await queue_call(db, Op.LINK_CARE_CONTEXT, {"abhaAddress": address, "patient": [{
-        "referenceNumber": ref.reference, "display": order.patient_name,
-        "careContexts": [{"referenceNumber": cc.reference, "display": cc.display}],
-        "hiType": "DiagnosticReport", "count": 1}]},
+    from app.abdm import shapes
+    row = await queue_call(db, Op.LINK_CARE_CONTEXT, shapes.link_care_context(
+        abha_address=address, patient_reference=ref.reference, patient_display=order.patient_name,
+        reference=cc.reference, display=cc.display),
         facility_id=lab.hfr_id, order_id=order.id, care_context_id=cc.id, link_token_id=token.id)
     for root in await current_roots(db, order.id, lab.id):
         db.add(AbdmCareContextEvent(care_context_id=cc.id, kind=CareContextEventKind.LINK_REQUESTED,

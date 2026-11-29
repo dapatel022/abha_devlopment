@@ -86,10 +86,12 @@ def create_app() -> FastAPI:
     # Every route answers 404 ABDM_OFF while ABDM_ENABLED is false.
     from app.abdm.callbacks import make_router as abdm_callback_router
     from app.abdm.router_admin import router as abdm_admin_router
+    from app.abdm.router_lab import router as abdm_lab_router
     from app.abdm.router_verify import router as abha_verify_router
     app.include_router(abdm_callback_router())
     app.include_router(abha_verify_router)
     app.include_router(abdm_admin_router)
+    app.include_router(abdm_lab_router)        # review round 1 (spec M-9): the lab's own readiness view
 
     @app.get("/health", include_in_schema=False)
     async def health() -> dict:

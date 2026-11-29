@@ -23,7 +23,7 @@ from typing import Any, Literal
 
 from sqlalchemy import func, select, text, update
 
-from app.abdm import backoff
+from app.abdm import backoff, shapes
 from app.abdm.abha_ids import format_abha_number, normalise_abha_address, protect_abha_address
 from app.abdm.client import send_sync
 from app.abdm.models import AbhaVerification, AbhaVerificationAttempt, VerificationMethod
@@ -175,16 +175,14 @@ async def start(order_id: uuid.UUID, *, method: Literal["ABHA_NUMBER", "ABHA_ADD
     # ---- ABDM, once, no transaction open
     if route == VerificationMethod.M1_ABHA_NUMBER_OTP:
         key = await _cache().get("abha")
-        result = await send_sync(Op.ABHA_LOGIN_OTP, {
-            "scope": ["abha-login", "mobile-verify"], "loginHint": "abha-number",
-            "loginId": encrypt_oaep_sha1(format_abha_number(number), key), "otpSystem": "abdm"}, order_id=order_id)
+        result = await send_sync(Op.ABHA_LOGIN_OTP, shapes.abha_login_otp(
+            encrypted_number=encrypt_oaep_sha1(format_abha_number(number), key)), order_id=order_id)
     else:
-        result = await send_sync(Op.PHR_SEARCH, {"abhaAddress": address}, order_id=order_id)
+        result = await send_sync(Op.PHR_SEARCH, shapes.phr_search(abha_address=address), order_id=order_id)
         if result.error is None:
             key = await _cache().get("phr")
-            result = await send_sync(Op.PHR_LOGIN_OTP, {
-                "scope": ["abha-address-login", "mobile-verify"], "loginHint": "abha-address",
-                "loginId": encrypt_oaep_sha1(address, key), "otpSystem": "abdm"}, order_id=order_id)
+            result = await send_sync(Op.PHR_LOGIN_OTP, shapes.phr_login_otp(
+                encrypted_address=encrypt_oaep_sha1(address, key)), order_id=order_id)
     txn = (result.json or {}).get("txnId") if isinstance(result.json, dict) else None
     if result.error is not None and 400 <= result.status < 500 and result.error.code != "ABDM_PAUSED":
         return started          # not found (or refused): the SAME answer; no code was sent; confirm says "not accepted"
@@ -243,10 +241,8 @@ async def confirm(order_id: uuid.UUID, *, attempt_id: uuid.UUID, otp: str, agree
     # ---- ABDM: verify the code (once), then the profile
     if method == VerificationMethod.M1_ABHA_NUMBER_OTP:
         key = await _cache().get("abha")
-        login = await send_sync(Op.ABHA_LOGIN_VERIFY, {
-            "scope": ["abha-login", "mobile-verify"],
-            "authData": {"authMethods": ["otp"], "otp": {"txnId": txn, "otpValue": encrypt_oaep_sha1(otp, key)}}},
-            order_id=order_id)
+        login = await send_sync(Op.ABHA_LOGIN_VERIFY, shapes.abha_login_verify(
+            txn=txn, encrypted_otp=encrypt_oaep_sha1(otp, key)), order_id=order_id)
         if login.error is not None:
             await _close(attempt_id, "OTP_WRONG" if login.status // 100 == 4 else "FAILED")
             if login.status // 100 == 4 and login.error.code != "ABDM_PAUSED":
@@ -259,7 +255,7 @@ async def confirm(order_id: uuid.UUID, *, attempt_id: uuid.UUID, otp: str, agree
         if account is None or not t_token:
             await _close(attempt_id, "DIFFERS")
             raise _differs()
-        user = await send_sync(Op.ABHA_VERIFY_USER, {"ABHANumber": account["ABHANumber"], "txnId": txn},
+        user = await send_sync(Op.ABHA_VERIFY_USER, shapes.abha_verify_user(abha_number=account["ABHANumber"], txn=txn),
                                t_token=t_token, order_id=order_id)
         x_token = (user.json or {}).get("token") if isinstance(user.json, dict) else None
         if user.error is not None or not x_token:
@@ -272,10 +268,8 @@ async def confirm(order_id: uuid.UUID, *, attempt_id: uuid.UUID, otp: str, agree
             raise _abdm_failed(profile_result)
     else:
         key = await _cache().get("phr")
-        login = await send_sync(Op.PHR_LOGIN_VERIFY, {
-            "scope": ["abha-address-login", "mobile-verify"],
-            "authData": {"authMethods": ["otp"], "otp": {"txnId": txn, "otpValue": encrypt_oaep_sha1(otp, key)}}},
-            order_id=order_id)
+        login = await send_sync(Op.PHR_LOGIN_VERIFY, shapes.phr_login_verify(
+            txn=txn, encrypted_otp=encrypt_oaep_sha1(otp, key)), order_id=order_id)
         if login.error is not None:
             await _close(attempt_id, "OTP_WRONG" if login.status // 100 == 4 else "FAILED")
             if login.status // 100 == 4 and login.error.code != "ABDM_PAUSED":

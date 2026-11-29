@@ -189,7 +189,7 @@ def make_fake(state: FakeState, *, our_app=None, our_base_url: str | None = None
     async def hi_request(body: dict):
         from tests.fake_abdm.hiu import FakeHiu
         if state.hiu is None:
-            state.hiu = FakeHiu()
+            state.hiu = FakeHiu(push_url=state.hiu_push_url)
         data = fixture("hi_request")
         data["transactionId"] = body.get("transaction_id") or str(uuid.uuid4())
         h = data["hiRequest"]

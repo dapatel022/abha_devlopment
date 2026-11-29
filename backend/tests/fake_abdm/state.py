@@ -67,6 +67,8 @@ class FakeState:
     jwks_down: bool = False
     #: The fake HIU (tests/fake_abdm/hiu.py) — what it received and decrypted.
     hiu: Any = None
+    #: Review round 1 (P-8): the fake HIU's dataPushUrl follows the fake's own port (server.py --port).
+    hiu_push_url: str = "http://127.0.0.1:8350/_hiu/push"
 
     def public_key_b64(self, kind: str = "abha") -> str:
         key = self.abha_key if kind == "abha" else self.phr_key

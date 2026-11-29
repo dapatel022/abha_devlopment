@@ -4,8 +4,6 @@ partial → REPORT_READY, all tests → COMPLETED, corrections that supersede wi
 
 from __future__ import annotations
 
-import json
-
 from sqlalchemy import text
 
 from tests.orders_helpers import approved_app, authorise, body, count, key_headers, messages_to, place, world
@@ -251,9 +249,10 @@ async def test_result_webhooks_carry_ids_only_and_never_reach_a_deauthorised_app
     added = rows[-2].payload
     assert (added["report_id"], added["report_version"], added["report_final"], added["report_critical"],
             added["tests_reported"], added["tests_total"]) == (rep["id"], 1, False, True, 1, 3)
-    raw = json.dumps([r.payload for r in rows])
+    # Plan 06 review round 1 (data M-12): values only — never inside a timestamp, an id or a longer number.
+    from tests.leak_scan import leaked
     for secret in ("13.5", "g/dL", "Meena", "9812300441", "CBC", "HB", "CRITICAL_LOW", "NORMAL"):
-        assert secret not in raw, secret
+        assert not leaked([r.payload for r in rows], secret), secret
     # The clinic revokes the app: the next result is not queued to it at all.
     await owner_conn.execute(text("UPDATE app_authorisations SET revoked_at = now() WHERE app_member_id = :a"),
                              {"a": ehr.member_id})

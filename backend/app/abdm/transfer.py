@@ -77,12 +77,10 @@ class LeaseLost(Exception):
 # ------------------------------------------------------------------------------------------------ the request
 async def _on_request(db: AsyncSession, row: AbdmCallback, facility_id: str, txn: str, error: tuple[str, str] | None
                       ) -> None:
+    from app.abdm import shapes
     from app.abdm.ledger import queue_call
-    body: dict = {"hiRequest": {"transactionId": txn, "sessionStatus": "ERRORED" if error else "ACKNOWLEDGED"},
-                  "response": {"requestId": str(row.request_id)}}
-    if error:
-        body["error"] = {"code": error[0], "message": error[1]}
-    await queue_call(db, Op.HI_ON_REQUEST, body, facility_id=facility_id)
+    await queue_call(db, Op.HI_ON_REQUEST, shapes.hi_on_request(row.request_id, transaction_id=txn, error=error),
+                     facility_id=facility_id)
 
 
 def _key_readable(key_b64: object, nonce_b64: object) -> bool:
@@ -361,23 +359,22 @@ async def _prepare(transfer_id: uuid.UUID) -> _Plan:
 
 
 def _key_material(ours: fidelius.KeyMaterial, expiry: datetime | None) -> dict:
+    from app.abdm import shapes
     from app.abdm.headers import format_timestamp
-    return {"cryptoAlg": "ECDH", "curve": "Curve25519",
-            "dhPublicKey": {"expiry": format_timestamp(expiry or datetime.now(timezone.utc)),
-                            "parameters": "Curve25519/32byte random key", "keyValue": ours.public_key_b64},
-            "nonce": ours.nonce_b64}
+    return shapes.key_material(public_key_b64=ours.public_key_b64, nonce_b64=ours.nonce_b64,
+                               expiry=format_timestamp(expiry or datetime.now(timezone.utc)))
 
 
 def _page(plan: _Plan, number: int, total: int, entry: _Entry) -> dict:
     """P-11: a FRESH key pair and nonce for this page (one entry): no key and IV pair is ever used twice."""
+    from app.abdm import shapes
     ours = fidelius.generate_key_material()
     f = plan.facts
-    return {"pageNumber": number, "pageCount": total, "transactionId": f["transaction_id"],
-            "entries": [{"content": fidelius.encrypt(entry.plain, ours=ours, peer_public_key_b64=f["hiu_key"],
-                                                     peer_nonce_b64=f["hiu_nonce"]),
-                         "media": "application/fhir+json", "checksum": fidelius.checksum(entry.plain),
-                         "careContextReference": entry.ref}],
-            "keyMaterial": _key_material(ours, f["expiry"])}
+    content = fidelius.encrypt(entry.plain, ours=ours, peer_public_key_b64=f["hiu_key"], peer_nonce_b64=f["hiu_nonce"])
+    return shapes.push_page(number=number, total=total, transaction_id=f["transaction_id"],
+                            entries=[shapes.push_entry(content=content, checksum=fidelius.checksum(entry.plain),
+                                                       reference=entry.ref)],
+                            keys=_key_material(ours, f["expiry"]))
 
 
 def _outcomes(plan: _Plan, sent: int, stop: HiItemReason | None) -> list[tuple]:
@@ -401,15 +398,11 @@ def _outcomes(plan: _Plan, sent: int, stop: HiItemReason | None) -> list[tuple]:
 
 
 def _notify_body(facts: dict, items: list[tuple], ok: bool) -> dict:
+    from app.abdm import shapes
     from app.abdm.headers import format_timestamp
-    return {"notification": {
-        "consentId": facts["consent_id"], "transactionId": facts["transaction_id"],
-        "doneAt": format_timestamp(datetime.now(timezone.utc)),
-        "notifier": {"type": "HIP", "id": facts["facility_id"]},
-        "statusNotification": {
-            "sessionStatus": "TRANSFERRED" if ok else "FAILED", "hipId": facts["facility_id"],
-            "statusResponses": [{"careContextReference": r, "hiStatus": s.value,
-                                 "description": why.value if why else "OK"} for r, s, why, _x in items]}}}
+    return shapes.hi_notify(consent_id=facts["consent_id"], transaction_id=facts["transaction_id"],
+                            done_at=format_timestamp(datetime.now(timezone.utc)), hip_id=facts["facility_id"], ok=ok,
+                            statuses=[(r, s.value, why.value if why else "OK") for r, s, why, _x in items])
 
 
 async def _finish(transfer_id: uuid.UUID, attempts: int, facts: dict, items: list, ok: bool) -> None:

@@ -41,7 +41,7 @@
 #  22. the EHR key revoked (200, then 401); sessions signed out; the fake, API and worker stopped.
 #
 # Needs: OPERATOR_KEY (not revoked here: revoke it yourself last, DONT-DO #58), a migrated database (alembic upgrade
-# head), MinIO running, ports API_PORT and FAKE_PORT free. LOG_DIR (default: a temp dir) keeps api.log, worker.log and
+# head), MinIO running, ports API_PORT and FAKE_PORT free. LOG_DIR (default: the temp dir, deleted at exit) keeps api.log, worker.log and
 # fake.log. Secrets are never printed.
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -62,7 +62,8 @@ pg() {  # credentials via PG* variables of psql's own process, never argv
 owner_sql() { echo "\$ psql (network_owner) -c \"$1\"" >&2; pg "$OWNER_URL" -tA -v ON_ERROR_STOP=1 -c "$1"; }
 cli() { (cd "$BACKEND" && .venv/bin/python -m app.cli "$@"); }
 
-WORK="$(mktemp -d)"; BODY_FILE="$WORK/body"; HEADERS="$WORK/headers"; SECRETS="$WORK/secrets"; HOOKS="$WORK/hooks.jsonl"
+umask 077    # review round 1 (P-8): every temp file is the user's alone
+WORK="$(mktemp -d)"; BODY_FILE="$WORK/body"; SECRETS="$WORK/secrets"; HOOKS="$WORK/hooks.jsonl"
 LOG_DIR="${LOG_DIR:-$WORK}"; mkdir -p "$LOG_DIR"
 API_LOG="$LOG_DIR/api.log"; WORKER_LOG="$LOG_DIR/worker.log"; FAKE_LOG="$LOG_DIR/fake.log"
 : > "$API_LOG"; : > "$WORKER_LOG"; : > "$FAKE_LOG"; touch "$SECRETS" "$HOOKS"
@@ -70,7 +71,7 @@ RECEIVER_PID=""; FAKE_PID=""; API_PID=""; WORKER_PID=""
 stop_pid() { [[ -n "$1" ]] && kill -TERM "$1" 2>/dev/null && wait "$1" 2>/dev/null; return 0; }
 cleanup() {
   stop_pid "$API_PID"; stop_pid "$WORKER_PID"; stop_pid "$FAKE_PID"; stop_pid "$RECEIVER_PID"
-  [[ "$LOG_DIR" == "$WORK" ]] && rm -rf "$WORK" || rm -rf "$WORK/secrets" "$WORK/fake-secret" "$WORK/fake-key.pem"
+  rm -rf "$WORK"      # review round 1 (P-8): the temp folder always goes (logs stay only in an explicit LOG_DIR)
 }
 trap cleanup EXIT
 remember() { printf '%s\n' "$1" >> "$SECRETS"; }
@@ -81,9 +82,19 @@ P1=$(phone 971); P3=$(phone 973)
 for p in "$LAB_A_PHONE" "$LAB_B_PHONE" "$CLINIC_PHONE" "$APP_PHONE" "$P1" "$P3"; do remember "${p#+91}"; done
 NAME1="Meena Abdmcheck"; NAME2="Bina Abdmcheck"; NAME3="Chitra Abdmcheck"; HOLDER="Ravi Abdmholder"
 for n in "$NAME1" "$NAME2" "$NAME3" "$HOLDER" "Abdmcheck"; do remember "$n"; done
-ABHA_NUMBER="91-2345-6789-0123"; ABHA_ADDRESS="meena.test@sbx"      # the fake's test profile
-ABHA2_NUMBER="91-4455-6677-8812"; PHR2_ADDRESS="bina.phr@sbx"
-for v in "91234567890123" "2345-6789-0123" "$ABHA_ADDRESS" "91445566778812" "$PHR2_ADDRESS" "ravi.phr@sbx" \
+# Review round 1 (P-8): a FRESH test ABHA per run (Luhn-valid 14 digits, random addresses), so the script can be run
+# again on the same database; the fake's profile is set to it every time the fake starts (start_fake).
+abha_number() { python3 -c 'import secrets
+d = "91" + "".join(secrets.choice("0123456789") for _ in range(11))
+t = sum((lambda x: x - 9 if x > 9 else x)(int(c) * 2) if i % 2 == 0 else int(c) for i, c in enumerate(reversed(d)))
+d += str((10 - t % 10) % 10)
+print(f"{d[:2]}-{d[2:6]}-{d[6:10]}-{d[10:]}")'; }
+ABHA_NUMBER=$(abha_number); ABHA2_NUMBER=$(abha_number)
+ABHA_SUFFIX="${ABHA_NUMBER: -4}"; ABHA2_SUFFIX="${ABHA2_NUMBER: -4}"
+TAG=$(python3 -c 'import secrets, string; print("".join(secrets.choice(string.ascii_lowercase) for _ in range(8)))')
+ABHA_ADDRESS="meena.$TAG@sbx"; PHR2_ADDRESS="bina.$TAG@sbx"; HOLDER_ADDRESS="ravi.$TAG@sbx"
+for v in "${ABHA_NUMBER//-/}" "${ABHA_NUMBER#91-}" "$ABHA_ADDRESS" "${ABHA2_NUMBER//-/}" "${ABHA2_NUMBER#91-}" \
+         "$PHR2_ADDRESS" "$HOLDER_ADDRESS" "$TAG" \
          "6.4271" "fake-link-token-" "fake-token-" "_hiu/push" "x-token-" "t-token-"; do remember "$v"; done
 RUN_ID="$(rnd)$(rnd)"
 python3 -c 'import secrets; print(secrets.token_urlsafe(24))' > "$WORK/fake-secret"; chmod 600 "$WORK/fake-secret"
@@ -96,16 +107,17 @@ mask() { sed -E 's/(onk|ons|oni|onp|onps|onf|whsec)_[A-Za-z0-9_-]+/\1_…(hidden
 # call METHOD PATH AUTH [JSON] [EXTRA_HEADER] — AUTH: op | none | bearer:<t> | key:<k> | keyactor:<k> | patient:<t>
 call() {
   local method="$1" path="$2" auth="$3" data="${4:-}" extra="${5:-}"
-  : > "$HEADERS"
+  # Review round 1 (P-8): the headers (keys, session tokens) go to curl through a pipe, never a file on disk.
+  local hdrs=""
   case "$auth" in
-    op) printf 'X-API-Key: %s\nX-Actor-Id: %s\n' "$OPERATOR_KEY" "$ACTOR" >> "$HEADERS" ;;
-    bearer:*) printf 'Authorization: Bearer %s\n' "${auth#bearer:}" >> "$HEADERS" ;;
-    key:*) printf 'X-API-Key: %s\n' "${auth#key:}" >> "$HEADERS" ;;
-    keyactor:*) printf 'X-API-Key: %s\nX-Actor-Id: ehr:desk-7\n' "${auth#keyactor:}" >> "$HEADERS" ;;
-    patient:*) printf 'X-Patient-Token: %s\n' "${auth#patient:}" >> "$HEADERS" ;;
+    op) hdrs=$(printf 'X-API-Key: %s\nX-Actor-Id: %s' "$OPERATOR_KEY" "$ACTOR") ;;
+    bearer:*) hdrs="Authorization: Bearer ${auth#bearer:}" ;;
+    key:*) hdrs="X-API-Key: ${auth#key:}" ;;
+    keyactor:*) hdrs=$(printf 'X-API-Key: %s\nX-Actor-Id: ehr:desk-7' "${auth#keyactor:}") ;;
+    patient:*) hdrs="X-Patient-Token: ${auth#patient:}" ;;
   esac
-  [[ -n "$extra" ]] && printf '%s\n' "$extra" >> "$HEADERS"
-  local args=(-s -o "$BODY_FILE" -w '%{http_code} %{time_total}' -X "$method" "$API_BASE$path" -H @"$HEADERS")
+  [[ -n "$extra" ]] && hdrs="$hdrs"$'\n'"$extra"
+  local args=(-s -o "$BODY_FILE" -w '%{http_code} %{time_total}' -X "$method" "$API_BASE$path" -H @<(printf '%s\n' "$hdrs"))
   [[ -n "$data" ]] && args+=(-H 'Content-Type: application/json' --data-binary @-)
   local out; out=$(printf '%s' "$data" | curl "${args[@]}")
   STATUS="${out%% *}"; ELAPSED="${out##* }"
@@ -168,8 +180,8 @@ open_order() {  # open_order PHONE TEMPLATE → PATIENT (a patient session for t
   PATIENT=$(field .access_token); remember "$PATIENT"
 }
 upload() {  # upload ORDER_ID AUTH FILE → FILE_ID
-  : > "$HEADERS"; printf 'Authorization: Bearer %s\nContent-Type: application/pdf\n' "${2#bearer:}" >> "$HEADERS"
-  STATUS=$(curl -s -o "$BODY_FILE" -w '%{http_code}' -X POST "$API_BASE/api/v1/lab/orders/$1/report-files" -H @"$HEADERS" --data-binary @"$3")
+  STATUS=$(curl -s -o "$BODY_FILE" -w '%{http_code}' -X POST "$API_BASE/api/v1/lab/orders/$1/report-files" \
+    -H @<(printf 'Authorization: Bearer %s\nContent-Type: application/pdf\n' "${2#bearer:}") --data-binary @"$3")
   BODY=$(cat "$BODY_FILE"); echo "\$ curl -X POST /api/v1/lab/orders/$1/report-files [session, application/pdf] → $STATUS"
   expect 201; FILE_ID=$(field .file_id)
 }
@@ -190,6 +202,7 @@ start_fake() {
   FAKE_PID=$!
   wait_until 15 "the fake gateway starts" -- bash -c "curl -s -o /dev/null -w '%{http_code}' $FAKE/health | grep -q 200 && echo yes"
   echo "→ fake gateway on 127.0.0.1:$FAKE_PORT (pid $FAKE_PID)"
+  fake profile "{\"ABHANumber\":\"$ABHA_NUMBER\",\"preferredAbhaAddress\":\"$ABHA_ADDRESS\"}"   # this run's ABHA (P-8)
 }
 abdm_env() {  # the ABDM settings for the API and the worker (the secret from a 0600 file, never printed)
   local key; key=$(curl -s "$FAKE/_test/callback-key")
@@ -307,7 +320,7 @@ call GET /api/v1/admin/abdm/labs op; expect 200
 step "the EHR orders HbA1c at lab A with an ABHA number AND address; digests and masks read back"
 order "$P1" "$NAME1" "1984-05-01" "$ABHA_NUMBER" "$ABHA_ADDRESS" 1; O1="$ORDER"
 ROW=$(owner_sql "SELECT (abha_digest IS NOT NULL) || '|' || abha_mask || '|' || (abha_address_digest IS NOT NULL) || '|' || abha_address_mask FROM orders WHERE id = '$O1'")
-echo "→ $ROW"; [[ "$ROW" == "true|XXXX-XXXX-XX-0123|true|"* && "$ROW" != *meena.test* ]] || fail "stored ABHA"
+echo "→ $ROW"; [[ "$ROW" == "true|XXXX-XXXX-XX-$ABHA_SUFFIX|true|"* && "$ROW" != *"$TAG"* ]] || fail "stored ABHA"
 
 step "lab A reports (interpreter, conclusion, LOINC values); the patient opens the RESULT link and answers AGREED → WAITING_FOR_ABHA_CHECK"
 report "$O1" "6.4271"; R1="$REPORT"
@@ -331,7 +344,7 @@ echo "→ the fake decrypted the RSA-OAEP-SHA1 loginId to the dashed ABHA number
 call POST /api/v1/patient/order/abha/verify/confirm "patient:$PATIENT1" "{\"attempt_id\":\"$ATTEMPT\",\"otp\":\"123456\"}"; expect 200
 [[ "$(field .verified)|$(field .kyc_verified)|$(field .abha.abha_verified)" == "true|true|true" ]] || fail "verify"
 ROW=$(owner_sql "SELECT method || '|' || kyc_verified || '|' || abha_mask || '|' || abha_address_mask FROM abha_verifications WHERE order_id = '$O1'")
-echo "→ $ROW"; [[ "$ROW" == "M1_ABHA_NUMBER_OTP|true|XXXX-XXXX-XX-0123|"* ]] || fail "verification row"
+echo "→ $ROW"; [[ "$ROW" == "M1_ABHA_NUMBER_OTP|true|XXXX-XXXX-XX-$ABHA_SUFFIX|"* ]] || fail "verification row"
 
 step "within 10 s: token → link ANSWERED; the care context LINKED; ONE publication (the root report); the patient sees ADDED"
 wait_until 10 "the care context is LINKED" -- sql_is "SELECT state FROM abdm_care_contexts WHERE order_id = '$O1'" LINKED
@@ -441,7 +454,7 @@ call POST /api/v1/patient/order/abha/verify/start "patient:$PATIENT2" '{"method"
 call POST /api/v1/patient/order/abha/verify/confirm "patient:$PATIENT2" "{\"attempt_id\":\"$ATTEMPT\",\"otp\":\"123456\"}"; expect 200
 fake profile "{\"ABHANumber\":\"$ABHA_NUMBER\",\"preferredAbhaAddress\":\"$ABHA_ADDRESS\"}"
 [[ "$(owner_sql "SELECT count(*) FROM abdm_care_contexts WHERE order_id = '$O2'")" == "0" ]] || fail "linked before the patient answered"
-fake discover "{\"hip_id\":\"$HFR_A\",\"abha_address\":\"ravi.phr@sbx\",\"name\":\"$HOLDER\",\"gender\":\"M\",\"year_of_birth\":1960,\"mobile\":\"${P1: -10}\"}"
+fake discover "{\"hip_id\":\"$HFR_A\",\"abha_address\":\"$HOLDER_ADDRESS\",\"name\":\"$HOLDER\",\"gender\":\"M\",\"year_of_birth\":1960,\"mobile\":\"${P1: -10}\"}"
 wait_until 10 "on-discover" -- bash -c "[[ \$(curl -s $FAKE/_control/state | jq '[.requests[]|select(.op==\"ON_DISCOVER\")]|length') -ge 1 ]] && echo yes"
 [[ "$(fake_last_body ON_DISCOVER | jq -r '.error.code // "none"')" == "ABDM-1010" ]] || fail "the holder's profile matched"
 fake discover "{\"hip_id\":\"$HFR_A\",\"abha_address\":\"$PHR2_ADDRESS\",\"name\":\"$NAME2\",\"gender\":\"F\",\"year_of_birth\":1990,\"mobile\":\"${P1: -10}\"}"
