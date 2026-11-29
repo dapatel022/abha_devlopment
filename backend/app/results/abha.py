@@ -55,7 +55,11 @@ async def why_not(db: AsyncSession, order: Order) -> str | None:
     if lab is None or not lab.hfr_id:      # the APPROVED HFR id only (a held change is not in force)
         return "LAB_HAS_NO_HFR_ID"
     if order.abha_digest is None and order.abha_address_digest is None:
-        return "NO_ABHA_NUMBER"     # the code stays (clients depend on it); an ABHA address alone is enough (P6-16)
+        # Plan 06 review round 1 (C-13): an order sent with no ABHA becomes ABHA-capable once a BINDING verification
+        # names one (ABDM's own login through a verified discovery, or M1) — its ABHA is then known.
+        from app.abdm.policy import m1_binding
+        if await m1_binding(db, order.id) is None:
+            return "NO_ABHA_NUMBER"  # the code stays (clients depend on it); an ABHA address alone is enough (P6-16)
     return None
 
 

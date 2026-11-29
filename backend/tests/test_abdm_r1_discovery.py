@@ -15,7 +15,7 @@ import time
 
 from sqlalchemy import text
 
-from tests.abdm_helpers import ABHA_ADDRESS, HFR_A, drain, insert_callback, ledger
+from tests.abdm_helpers import ABHA_ADDRESS, ABHA_NUMBER, HFR_A, drain, insert_callback, ledger
 from tests.test_abdm_discovery import (
     _cc,
     _confirm,
@@ -29,9 +29,10 @@ from tests.test_abdm_discovery import (
 )
 
 
-async def _link_from_the_abha_app(fake, phone, *, address=ABHA_ADDRESS):
-    """Discovery (ABDM's login of ``address``, the order phone as its verified mobile) → init → the code → confirm."""
-    found = await _discover(fake, mobile=phone[-10:], address=address)
+async def _link_from_the_abha_app(fake, phone, *, address=ABHA_ADDRESS, number=ABHA_NUMBER):
+    """Discovery (ABDM's login of ``address``, the order phone as its verified mobile, ABDM's verified ABHA number —
+    ruling C-13: an order carrying a number needs the same verified number) → init → the code → confirm."""
+    found = await _discover(fake, mobile=phone[-10:], address=address, number=number)
     assert _found(found), found
     init = await _init(fake, found, address=address)
     assert "error" not in init, init
@@ -92,6 +93,72 @@ async def test_a_demographic_mismatch_links_nothing(client, make_member_key, own
     assert await _cc(owner_conn, order_id) is None
 
 
+# ================================================================================================ C-13
+async def test_c13_an_order_with_an_abha_number_is_not_offered_to_a_request_without_one(client, make_member_key,
+                                                                                       owner_conn, fake_gateway):
+    """Coordinator ruling C-13: the order carries ABHA number N; ABDM's login names an address with matching
+    demographics and the order phone but NO verified number → nothing offered, nothing created, nothing linked; a
+    link init naming a care context of that order is refused too."""
+    phone = "+919812323201"
+    _w, order_id, _rep, _p = await _order(client, make_member_key, owner_conn, phone, verify=False)
+    answer = await _discover(fake_gateway, mobile=phone[-10:])
+    assert _found(answer) == [] and answer["error"]["code"] == "ABDM-1010"
+    assert await _cc(owner_conn, order_id) is None
+
+
+async def test_c13_a_different_abha_number_is_not_offered(client, make_member_key, owner_conn, fake_gateway):
+    """C-13: number M ≠ N on the request → nothing."""
+    phone = "+919812323211"
+    _w, order_id, _rep, _p = await _order(client, make_member_key, owner_conn, phone, verify=False)
+    answer = await _discover(fake_gateway, mobile=phone[-10:], number="91-4455-6677-8812")
+    assert _found(answer) == []
+    assert await _cc(owner_conn, order_id) is None
+
+
+async def test_c13_the_same_abha_number_links(client, make_member_key, owner_conn, fake_gateway):
+    """C-13: number N on the request (ABDM-verified) → offered; the phone code → LINKED, ABDM_LOGIN_DISCOVERY."""
+    phone = "+919812323221"
+    _w, order_id, _rep, _p = await _order(client, make_member_key, owner_conn, phone, verify=False)
+    confirmed = await _link_from_the_abha_app(fake_gateway, phone, number=ABHA_NUMBER)
+    assert "error" not in confirmed, confirmed
+    assert (await _rows(owner_conn, order_id))[:2] == (["ABDM_LOGIN_DISCOVERY"], "LINKED")
+
+
+async def test_c13_an_order_with_no_abha_identifier_links_on_demographics_and_the_phone_code(
+        client, make_member_key, owner_conn, fake_gateway, monkeypatch):
+    """C-13: an order carrying no ABHA number and no address — matching demographics, ABDM's verified mobile = the
+    order phone, the phone code → LINKED (no number needed on the request). With no ABHA on the order the patient
+    cannot answer through the link (ABHA_NOT_POSSIBLE), so this runs under STRICT_UNLESS_DECLINED, where the ABHA
+    holder's own link from their ABHA app is their yes (ABDM_PHR_LINK)."""
+    from app.config import get_settings
+    from tests.abdm_helpers import abdm_order
+    monkeypatch.setattr(get_settings(), "ABDM_DISCOVERY_POLICY", "STRICT_UNLESS_DECLINED")
+    phone = "+919812323231"
+    _w, order_id, _rep = await abdm_order(client, make_member_key, owner_conn, phone, number=None, address=None,
+                                          patient_over={"age_years": None, "birth_date": "1984-05-01"})
+    await drain()
+    confirmed = await _link_from_the_abha_app(fake_gateway, phone, number=None)
+    assert "error" not in confirmed, confirmed
+    assert (await _rows(owner_conn, order_id))[:2] == (["ABDM_LOGIN_DISCOVERY"], "LINKED")
+
+
+async def test_c13_the_link_init_checks_the_number_of_the_discovery_it_follows(client, make_member_key, owner_conn,
+                                                                              fake_gateway):
+    """C-13 at init/confirm (offer() is the one check): a discovery WITH N offered the care context; a later
+    discovery of the same address WITHOUT a number is recorded nowhere, and init/confirm still read the offering
+    discovery — the number is never taken from the init itself (ABDM's init carries none)."""
+    phone = "+919812323241"
+    _w, order_id, _rep, _p = await _order(client, make_member_key, owner_conn, phone, verify=False)
+    found = await _discover(fake_gateway, mobile=phone[-10:], number=ABHA_NUMBER)
+    assert _found(found)
+    assert _found(await _discover(fake_gateway, mobile=phone[-10:])) == []
+    init = await _init(fake_gateway, found)
+    assert "error" not in init, init
+    confirmed = await _confirm(fake_gateway, init["link"]["referenceNumber"], (await _link_code(phone))[:6])
+    assert "error" not in confirmed
+    assert (await _rows(owner_conn, order_id))[:2] == (["ABDM_LOGIN_DISCOVERY"], "LINKED")
+
+
 # ================================================================================================ P-4
 async def test_the_quiet_period_also_holds_the_abha_app_link(client, make_member_key, owner_conn, fake_gateway,
                                                              monkeypatch):
@@ -101,7 +168,7 @@ async def test_the_quiet_period_also_holds_the_abha_app_link(client, make_member
     phone = "+919812323041"
     _w, order_id, _rep, _p = await _order(client, make_member_key, owner_conn, phone, verify=False)
     monkeypatch.setattr(get_settings(), "ABDM_LINK_QUIET_MINUTES", 60)
-    assert _found(await _discover(fake_gateway, mobile=phone[-10:])) == []
+    assert _found(await _discover(fake_gateway, mobile=phone[-10:], number=ABHA_NUMBER)) == []
     await owner_conn.execute(text("UPDATE order_reports SET created_at = created_at - interval '61 minutes' WHERE "
                                   "order_id = :o"), {"o": order_id})
     confirmed = await _link_from_the_abha_app(fake_gateway, phone)
@@ -117,7 +184,7 @@ async def test_a_young_report_is_not_linked_at_confirm(client, make_member_key, 
     from tests.results_helpers import H, add_report
     phone = "+919812323051"
     w, order_id, _rep, _p = await _order(client, make_member_key, owner_conn, phone, verify=False, tests=("CBC",))
-    found = await _discover(fake_gateway, mobile=phone[-10:])
+    found = await _discover(fake_gateway, mobile=phone[-10:], number=ABHA_NUMBER)
     init = await _init(fake_gateway, found)
     code = (await _link_code(phone))[:6]
     monkeypatch.setattr(get_settings(), "ABDM_LINK_QUIET_MINUTES", 60)

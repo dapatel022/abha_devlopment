@@ -79,13 +79,13 @@ async def test_match_by_m1_verified_abha_address(client, make_member_key, owner_
 
 
 async def test_demographics_alone_never_match(client, make_member_key, owner_conn, fake_gateway):
-    """Changed deliberately by review round 1 (P-1): ABDM's login of the address + the strict match (the right
-    verified mobile, name, gender and year of birth) now OFFERS the order — but nothing binds or links before the
-    order phone's code (no verification row, the care context unlinked, no address)."""
+    """C-11: the right mobile, name, gender and year of birth — but no M1 verification of the address → no match.
+    Review round 1: P-1 lets ABDM's login + the strict match bind an order, but ruling C-13 keeps this case closed —
+    the order carries an ABHA NUMBER and the request verified none (test_abdm_r1_discovery covers the P-1 paths)."""
     _w, order_id, _rep, _p = await _order(client, make_member_key, owner_conn, "+919812311011", verify=False)
     answer = await _discover(fake_gateway, mobile="9812311011", name="  meena   TEST ")
-    assert len(_found(answer)) == 1
-    assert await _rows(owner_conn, order_id) == ([], "PENDING_LINK", ["ORDER_PHONE_LINK"])
+    assert _found(answer) == [] and answer["error"]["code"] == "ABDM-1010"
+    assert await _cc(owner_conn, order_id) is None                 # nothing created for a non-match
 
 
 async def test_another_abha_on_a_verified_order_gets_no_match(client, make_member_key, owner_conn, fake_gateway):
@@ -287,15 +287,14 @@ async def test_adult_relative_with_only_the_apps_yes_is_never_discoverable(clien
 
 async def test_adult_relative_holders_yes_without_m1_links_nothing(client, make_member_key, owner_conn,
                                                                    fake_gateway, monkeypatch):
-    """C-11: the phone holder's yes is AGREEMENT; it never binds an ABHA — nothing published or linked without M1.
-    Changed deliberately by review round 1 (P-1): discovery may now OFFER the order (ABDM's login + the strict match),
-    but nothing binds or links before the order phone's code."""
+    """C-11: the phone holder's yes is AGREEMENT; it never binds an ABHA — nothing published or linked without M1
+    (review round 1: the order carries an ABHA number the request did not verify, ruling C-13)."""
     from app.config import get_settings
     monkeypatch.setattr(get_settings(), "ABDM_DISCOVERY_POLICY", "STRICT_UNLESS_DECLINED")
     order_id = await _family_order(client, make_member_key, owner_conn, "+919812311211", holder_yes=True,
                                    verify=False)
-    assert len(_found(await _discover(fake_gateway, mobile="9812311211"))) == 1
-    assert await _rows(owner_conn, order_id) == ([], "PENDING_LINK", ["FAMILY_APP", "ORDER_PHONE_LINK"])
+    assert _found(await _discover(fake_gateway, mobile="9812311211")) == []
+    assert await _rows(owner_conn, order_id) == ([], None, ["FAMILY_APP", "ORDER_PHONE_LINK"])
     assert fake_gateway.received("GENERATE_LINK_TOKEN") == [] and fake_gateway.received("LINK_CARE_CONTEXT") == []
 
 
@@ -322,15 +321,15 @@ async def test_adult_relative_holders_yes_with_m1_links_to_that_address_only(cli
 
 async def test_self_family_order_without_m1_links_nothing(client, make_member_key, owner_conn, fake_gateway,
                                                           monkeypatch):
-    """C-11: the account holder's own (SELF) order, their yes through the link, no M1 → nothing linked. Changed
-    deliberately by review round 1 (P-1): discovery may OFFER it, nothing binds before the order phone's code."""
+    """C-11: the account holder's own (SELF) order, their yes through the link, no M1 → nothing linked (review round
+    1: the order's ABHA number was not verified by the request, ruling C-13)."""
     from app.config import get_settings
     monkeypatch.setattr(get_settings(), "ABDM_DISCOVERY_POLICY", "STRICT_UNLESS_DECLINED")
     order_id = await _family_order(client, make_member_key, owner_conn, "+919812311231", relationship="SELF",
                                    basis="SELF", holder_yes=True, verify=False)
-    assert len(_found(await _discover(fake_gateway, mobile="9812311231"))) == 1
+    assert _found(await _discover(fake_gateway, mobile="9812311231")) == []
     methods, cc, _channels = await _rows(owner_conn, order_id)
-    assert (methods, cc) == ([], "PENDING_LINK")
+    assert (methods, cc) == ([], None)
     assert fake_gateway.received("LINK_CARE_CONTEXT") == []
 
 

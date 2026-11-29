@@ -118,10 +118,13 @@ async def _quiet(db: AsyncSession, roots: dict) -> bool:
     return False
 
 
-async def offer(db: AsyncSession, order, address: str, *, strict: bool) -> str | None:
+async def offer(db: AsyncSession, order, address: str, *, strict: bool, number: str | None = None) -> str | None:
     """THE eligibility of one order for one ABHA address (match, link init, link confirm): None, or how it matched —
     ``M1_BINDING`` (bound to exactly this address) or ``ABDM_DEMOGRAPHICS`` (bound to nothing yet and ``strict``: at
-    discovery the strict match itself, at init/confirm "a verified discovery offered it to this address")."""
+    discovery the strict match itself, at init/confirm "a verified discovery offered it to this address").
+    Coordinator ruling C-13: ``number`` is the ABHA number ABDM VERIFIED on the discovery (its verifiedIdentifiers); an
+    order that carries an ABHA number is bound by discovery only when that number is the order's — no number, or
+    another, refuses the demographic path. Orders with no ABHA identifier at all may still bind on the strict match."""
     from app.abdm.publish import current_roots
     mine = crypto.lookup_digests(address, purpose="abha_address")
     if order.abha_address_digest and order.abha_address_digest not in mine:
@@ -135,7 +138,12 @@ async def offer(db: AsyncSession, order, address: str, *, strict: bool) -> str |
     binding = await policy.m1_binding(db, order.id)
     if binding is not None:
         return "M1_BINDING" if binding.abha_address_digest in mine else None      # C-10: never re-bind
-    return "ABDM_DEMOGRAPHICS" if strict else None
+    if not strict:
+        return None
+    if order.abha_digest is not None and (not number or order.abha_digest not in crypto.lookup_digests(
+            _abha_digits(number), purpose="abha")):
+        return None                                    # C-13: the order's ABHA number must be the verified one
+    return "ABDM_DEMOGRAPHICS"
 
 
 async def _candidates(db: AsyncSession, lab: Member, req: DiscoverRequest) -> list:
@@ -176,7 +184,7 @@ async def match(db: AsyncSession, lab: Member, req: DiscoverRequest, *, callback
     for order in await _candidates(db, lab, req):
         if number_digests and order.abha_digest and order.abha_digest not in number_digests:
             continue
-        how = await offer(db, order, req.abha_address, strict=strict_match(order, req))
+        how = await offer(db, order, req.abha_address, strict=strict_match(order, req), number=req.abha_number)
         if how is not None:
             matched.append((order, how))
     out = []
@@ -200,31 +208,36 @@ async def match(db: AsyncSession, lab: Member, req: DiscoverRequest, *, callback
     return out
 
 
-async def _offered(db: AsyncSession, cc: AbdmCareContext, address: str) -> bool:
-    """P-1: a VERIFIED discovery offered this care context to exactly this address within
-    ABDM_DISCOVERY_LINK_WINDOW_MINUTES (the address is read from that DISCOVER's own encrypted body)."""
+async def _offered(db: AsyncSession, cc: AbdmCareContext, address: str) -> tuple[bool, str | None]:
+    """P-1: did a VERIFIED discovery offer this care context to exactly this address within
+    ABDM_DISCOVERY_LINK_WINDOW_MINUTES — and with which ABDM-verified ABHA number (C-13)? Both are read from that
+    DISCOVER's own encrypted body; a link init never supplies them."""
     from app.abdm.abha_ids import normalise_abha_address
     from app.abdm.models import AbdmDiscoveryMatch
     rows = (await db.execute(select(AbdmCallback.body_encrypted).join(
         AbdmDiscoveryMatch, AbdmDiscoveryMatch.callback_id == AbdmCallback.id).where(
         AbdmDiscoveryMatch.care_context_id == cc.id, AbdmCallback.body_encrypted.is_not(None),
         AbdmDiscoveryMatch.created_at > func.now() - text(
-            f"make_interval(mins => {int(get_settings().ABDM_DISCOVERY_LINK_WINDOW_MINUTES)})")))).scalars().all()
+            f"make_interval(mins => {int(get_settings().ABDM_DISCOVERY_LINK_WINDOW_MINUTES)})"))
+        .order_by(AbdmDiscoveryMatch.created_at.desc()))).scalars().all()
     for body in rows:
         try:
-            said = normalise_abha_address(str((json.loads(crypto.decrypt(body)).get("patient") or {}).get("id") or ""))
+            parsed = json.loads(crypto.decrypt(body))
+            said = normalise_abha_address(str((parsed.get("patient") or {}).get("id") or ""))
         except (ValueError, TypeError):
             continue
         if said == address:
-            return True
-    return False
+            return True, DiscoverRequest.parse(parsed).abha_number
+    return False, None
 
 
 async def eligible(db: AsyncSession, order, cc: AbdmCareContext, address: str) -> str | None:
     """Link init and link confirm: the same offer as discovery; an order bound to nothing yet needs a VERIFIED
-    discovery that offered this care context to exactly this address (``_offered``)."""
+    discovery that offered this care context to exactly this address (``_offered``), with that discovery's verified
+    ABHA number (C-13)."""
     unbound = await policy.m1_binding(db, order.id) is None
-    return await offer(db, order, address, strict=unbound and await _offered(db, cc, address))
+    offered, number = await _offered(db, cc, address) if unbound else (False, None)
+    return await offer(db, order, address, strict=offered, number=number)
 
 
 async def patient_ref(db: AsyncSession, lab: Member, address: str) -> AbdmPatientRef:
