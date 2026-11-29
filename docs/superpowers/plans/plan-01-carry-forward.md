@@ -622,8 +622,11 @@ round-1 owner questions Q-1..Q-4 and Q-W1).
   operator's ABDM pages over `/api/v1/admin/abdm/*` (status with host pauses and the clock gap, labs and readiness,
   dropped/failed callbacks, failed/NO_ANSWER requests with retry, linked-then-withdrawn — WRONG_PATIENT first — and
   declined-after-link).
-- **Linking always needs an M1 ABHA check of the exact address** (security review C-11); any later path (the family
-  app's own PHR integration, scan-and-share) must call `app.abdm.policy.order_gate` — never re-implement it (C-9).
+- **Linking always needs a PROVEN ABHA address** (security review C-11, widened in review round 1 by P-1 and C-13: an
+  M1 check of the exact address, or ABDM's login of it through a verified discovery with the strict match, the same
+  ABHA number when the order carries one, and the order phone's code); any later path (the family app's own PHR
+  integration, scan-and-share) must call `app.abdm.policy.order_gate` / `app.abdm.discovery.offer` — never
+  re-implement them (C-9).
 - **Retention (P6-36):** when retention jobs are built (NB-004) they must keep the ABDM ledger, inbox metadata,
   verifications, care contexts and their events, consent artefacts and events, transfers and their items — the HRP's
   audit trail — until the lawyer and NHA name the period.
@@ -631,4 +634,23 @@ round-1 owner questions Q-1..Q-4 and Q-W1).
   `POST /api/v1/admin/abdm/bridge/url` after any change); proxy limits per client address on `/abdm/*` and a 256 KB body
   cap; `ABDM_CALLBACK_TOKEN_VERIFY=JWT` with NHA's keys (the API refuses to start with ABDM on and no working verifier
   outside local/test); the worker's ABDM loop needs outbound HTTPS to the ABDM hosts only.
-- **Open items:** KNOWN-BUGS NB-031 (duplicate HFR ids, unconfirmed shapes, dev leftovers).
+- **Open items:** KNOWN-BUGS NB-031 (unconfirmed shapes, dev leftovers; the duplicate-HFR item closed in round 1).
+
+#### Added by plan 06 review round 1 (2026-11-29)
+- **Structured multi-test bundles (P-7, spec Q-5):** only single-test reports with a LOINC code are structured; a
+  multi-test report goes PDF-only and `REQUIRED` does not demand its pathologist/conclusion. Before `REQUIRED` is ever
+  switched on: one DiagnosticReportLab per test in one bundle (ask NRCeS).
+- **DHIS "KYC-verified only" (spec M-6):** NOT wired. `abha_verifications.kyc_verified` exists for M1 verifications only;
+  ABDM_LOGIN_DISCOVERY bindings carry no KYC flag and its meaning is unconfirmed (B3). Wire it in `app/billing/dhis.py`
+  when Part B confirms the flag (count a publication only when the order's latest binding is KYC-verified), with a money
+  test.
+- **Web plan:** the new statuses WAITING_FOR_YOUR_ANSWER (adult relative, ABHA confirmed, their own answer missing) and
+  WITHDRAWN_BY_LAB; the lab's readiness page over `GET /api/v1/lab/abdm/readiness`; the operator's EXPIRED_THROTTLED
+  and CLOCK_SKEW rows; the "budget hit" view of the per-ABHA code budget (spec Q-7); the patient adding their own ABHA
+  (spec Q-2, not built — needs a ruling).
+- **Hosting:** the per-address limits (failed callbacks; DISCOVER per ABHA address) are per PROCESS — move them to a
+  shared store with more than one API or worker; set `ABDM_TRUSTED_PROXIES` to the proxy's address (C-12) or the limit
+  is keyed on the proxy and fails open.
+- **Part B:** B5 confirms per-page key material, the consent-frequency meaning (then `ABDM_ENFORCE_CONSENT_FREQUENCY`),
+  the page limit; B6 confirms DISCOVER carries a verified mobile and ABHA number (P-1/C-13 depend on them); B8 adds the
+  three P-13 items (artefact signature binding, a token replay defence, no push before both).

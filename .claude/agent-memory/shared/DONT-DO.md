@@ -853,3 +853,28 @@ of the generated SQL, before it shipped)
   the same source did. Let the limit only cut what FAILED requests cost (rows, log lines, work). Take the caller's
   address from a forwarded header only when the connecting hop is a configured trusted proxy; when the address cannot
   be known, fail OPEN for genuine traffic. Test with many bad requests then a valid one from the same source.
+
+## Repeats found in plan 06 review round 1 (each fixed test-first; the lesson above it still stands)
+- **#37 repeated (P-9, CRITICAL, found by two reviewers):** a record transfer checked the consent artefact ONCE, when
+  the request arrived; a revocation (or expiry) after that did not stop the queued or half-sent transfer. A permission
+  that can be withdrawn is re-checked under a lock immediately before EVERY outbound act (each page), on every lease
+  pick-up, and the withdrawal itself cancels queued work in its own transaction. Test: revoke after queueing, between
+  pages, expiry while queued, and a lapsed lease after revocation — 0 pushes each.
+- **#87 sibling (data M-12):** a leak scan did `secret not in json.dumps(payload)` and failed about once in 600 runs when
+  a timestamp contained `13.5`. Scan values, not serialised text: skip timestamps and ids, and match a value only when
+  it is not part of a longer number or word (`tests/leak_scan.py`).
+- **#92 shape (P-5):** a new unique index on live data (one approved lab per HFR id) had to RELEASE the existing
+  duplicates in the same migration, with an audit row each, before the index — the suite's empty database would never
+  have shown it; the dev database held 52 duplicates.
+- **#38 shape (P-14):** discovery loaded every order of the lab and checked each (about 5 statements per order) inside
+  ABDM's 10-second budget. Start from indexed look-ups of the identifiers the request carries; test the statement
+  count with thousands of unrelated rows.
+
+## 103. A weaker identity path that ignores a stronger identifier the record already carries (2026-11-29, plan 06 review round 1, coordinator ruling C-13)
+- **What:** P-1's demographic path (name, gender, birth year, verified mobile + a phone code) bound an order to an ABHA
+  address even when the order already carried an ABHA NUMBER and the request verified none — a person with the same
+  demographics and the phone could take a report meant for a known ABHA.
+- **Instead:** when a record carries a strong identifier, every weaker matching path must ALSO prove that identifier
+  (the request's VERIFIED number equals the order's); the weak path is only for records that carry no identifier. Put
+  the rule in the ONE eligibility function every step calls (match, init, confirm), and read the identifier from the
+  verified message that offered the match, never from a later step that does not carry it.

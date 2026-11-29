@@ -355,7 +355,7 @@ the dev volume before real data (as NB-021 already says).
   reversed, an OPERATOR_REVIEW → COMPLAINT suspension change and its lifting. Harmless test data; the cancel row blocks a
   downgrade below 0056 (by design).
 
-## NB-031 — Plan 06 Part A leftovers (2026-11-29; BUILT against a fake gateway only)
+## NB-031 — Plan 06 Part A leftovers (2026-11-29; BUILT against a fake gateway only) — the duplicate-HFR item CLOSED in review round 1; the rest stays open (each is Part B work or an owner step)
 - **Forged-callback residual until B8 (P6-6):** callback tokens are verified as RS256 JWTs against CONFIGURED keys; ABDM's
   real issuer, audience and keys (or JWKS) are unknown until NHA answers Q3. Consent-artefact signatures are stored,
   NOT verified. No real report may be served before B8.
@@ -364,12 +364,19 @@ the dev volume before real data (as NB-021 already says).
   our own refusal codes on `hip/on-request` are guesses; the checksum encoding (MD5 hex), the page limit (4 MB),
   `dataEraseAt` as the expiry, the `T-token` header name, the production ABHA host — all B1–B7.
 - **Fidelius byte-for-byte and the HL7 FHIR validator: NOT run** (need the owner's permission to download the tools).
-- **Duplicate HFR ids across labs:** `members.hfr_id` is not unique; `readiness.served_facility` takes the first
-  approved lab with the header's id (`LIMIT 1`). Two approved labs with one HFR id would share callbacks. Today the
-  operator approves HFR ids by hand; a partial unique index (approved labs) belongs with plan 06 review or Part B.
+- ~~**Duplicate HFR ids across labs**~~ **CLOSED 2026-11-29 (review round 1, P-5):** `uq_members_lab_hfr_id` (0065) —
+  one approved LAB per HFR id; approval answers 409 `HFR_ID_IN_USE`; the dev duplicates (30 + 22 live-check labs) were
+  released by the migration, the earliest-approved lab keeping each id, one audit row per release; `served_facility`
+  is unique (`scalar_one_or_none`, no LIMIT 1).
 - **Dev leftovers:** every `abdm-check.sh` run leaves its test labs, clinic, app, orders, ABDM ledger rows, care
   contexts, consent artefacts and transfers in the dev database (like the other live checks); the 0057 downgrade is
   refused while they exist (reset the dev volume to go below 0057).
 - **Restart of a transfer** re-pushes from page 1 with a fresh key: an HIU may receive a page twice (B5).
 - **AUTO_UNLESS_DECLINED** links never-asked orders without a publication row (plan 07's rule needs an AGREED answer):
   usage/DHIS undercount under that setting (ledger A9-3).
+- **Review round 1 additions (2026-11-29):** (a) the per-address limits (failed callbacks, DISCOVER per ABHA address)
+  live in each worker/API PROCESS — two processes double them (a shared store belongs with hosting); (b) the strict
+  discovery match and C-13 rely on ABDM sending a verified mobile and, for orders carrying a number, a verified ABHA
+  number in DISCOVER — UNCONFIRMED until the sandbox (B6); (c) consent frequency is recorded but enforced only behind
+  `ABDM_ENFORCE_CONSENT_FREQUENCY` (default off, B5); (d) one report per page with a fresh key: B5 must confirm HIUs
+  accept per-page key material; (e) the DHIS report does not filter KYC-verified ABHAs (spec M-6, carried forward).

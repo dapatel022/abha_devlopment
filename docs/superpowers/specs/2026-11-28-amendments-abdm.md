@@ -4,7 +4,9 @@
 `docs/superpowers/plans/2026-11-28-plan-06-abdm.md`, BEFORE anything was built. Nothing in this note is built or tested
 yet. The approved design (`2026-11-23-lab-order-network-design.md`, §8) is NOT edited. This note records where the
 ABDM research (`docs/research/06-abdm-hiecm-v3.md`, read 2026-11-28) corrects or adds to it. §7 will be filled in
-"as built" when plan 06 Part A is done. **Updated 2026-11-29: Part A is BUILT against a fake gateway (§6, §7).**
+"as built" when plan 06 Part A is done. **Updated 2026-11-29: Part A is BUILT against a fake gateway (§6, §7).
+Review round 1 (3 reviewers) is FIXED — every change, its cost and the answers to the reviewers' questions are in §8;
+§2, §3 and §7 below are corrected to match the code. Awaiting review round 2.**
 
 > **THE SHORT VERSION (read this; the detail is below)**
 >
@@ -28,22 +30,30 @@ ABDM research (`docs/research/06-abdm-hiecm-v3.md`, read 2026-11-28) corrects or
 >
 > **Eight decisions for you (the plan builds the recommended answer in brackets):**
 > 1. **OD6-1 Link automatically, or only after the patient agrees for that order?** [Only after the patient agrees.
->    The patient can already agree before the report exists, and the link then happens automatically when the report
->    is saved. Ask NHA whether that passes their test. Setting `ABDM_LINK_POLICY`.]
+>    When the yes comes before the report exists, the link happens automatically when the report is saved. Ask NHA
+>    whether that passes their test. Setting `ABDM_LINK_POLICY`.] **Corrected (review round 1, spec M-5):** a patient can
+>    only answer before the report exists if they already hold the order's link (family orders; clinic orders where the
+>    patient chose the lab through the link). On most clinic orders the first link arrives WITH the results, so the yes
+>    comes after the report — unless the clinic records it earlier together with the ABHA code (§8, P-3).
+>    `AUTO_UNLESS_DECLINED` is refused outside local/test until you and a lawyer decide (§8, P-20).
 > 2. **OD6-2 ABDM's text message to the patient's phone (mandatory in their tests).** On a shared family phone it
 >    reveals that someone had a test at that lab. [Send it only after the patient agreed, so the phone that agreed is
 >    the phone that gets it. A lawyer must agree before sending it without agreement. Setting
 >    `ABDM_SMS_NOTIFY_POLICY`.]
 > 3. **OD6-3 Answering "find my records" searches from ABHA apps (mandatory).** [Answer only for orders whose patient
 >    agreed. Match strictly. "Not found" and "found but declined" look the same. Setting `ABDM_DISCOVERY_POLICY`.]
->    **As built (security review C-11, 2026-11-29): a match needs the patient to have confirmed THAT ABHA address
->    with a code sent by ABDM to the ABHA's own mobile (M1) on that order — phone, name, gender and year of birth alone
->    never match, and every link still needs a code sent to the order's phone.**
+>    **As built after review round 1 (P-1, C-13, 2026-11-29):** an order is found from an ABHA app when EITHER the
+>    patient confirmed that exact ABHA address with ABDM's code to the ABHA's own mobile (M1) on that order, OR the
+>    order is confirmed to no ABHA yet and ABDM's own login of the person matches strictly — name, gender and year of
+>    birth equal the order's, ABDM's verified mobile is the order's phone, and, when the order carries an ABHA number,
+>    ABDM verified that same number. Every link from an ABHA app still needs the code sent to the order's phone.
 >
-> **OUR PRODUCT RULE for OD6-1 and OD6-3 (as built, C-11): linking ALWAYS needs an ABHA check by an OTP to the ABHA's
-> own mobile, of the exact ABHA address linked, on every order — by both paths (our link and the ABHA app's search).
-> A code to the order's phone shows who may say yes; it never shows whose ABHA it is. This is stricter than ABDM's
-> discovery minimum.** Cost: a patient who never confirms their ABHA is never linked.
+> **OUR PRODUCT RULE for OD6-1 and OD6-3 (as built after round 1): a report is linked only to an ABHA address that has
+> been PROVEN — by an OTP to the ABHA's own mobile (M1), or by ABDM's own login of that address in the person's ABHA app
+> plus the strict match plus the order phone's code. A code to the order's phone alone never proves whose ABHA it is.
+> An order already confirmed to one ABHA is never linked to another.** Cost: a patient whose ABHA name is spelled
+> differently from the order (initials, order of names) is not found from the ABHA app and must confirm their ABHA on
+> the results page.
 > 4. **OD6-4 There is no un-link.** [Wait 60 minutes before linking a new report, so quick mistakes never reach ABHA.
 >    If a linked report is withdrawn, serve nothing for it and list it for the operator. Ask NHA for an un-link
 >    process. Settings `ABDM_LINK_QUIET_MINUTES`, `ABDM_WITHDRAWN_SERVE`.]
@@ -109,13 +119,18 @@ ABDM research (`docs/research/06-abdm-hiecm-v3.md`, read 2026-11-28) corrects or
    - the latest answer allows it under the chosen policy;
    - the report is current;
    - the lab is ready (approved HFR id, linked to our bridge as HIP, agreement signed);
-   - the patient's ABHA has been verified, by a code to the ABHA's own mobile or by the patient linking from their
-     ABHA app.
+   - the patient's ABHA has been PROVEN: by a code to the ABHA's own mobile (M1), or by ABDM's login of that address
+     in the person's own ABHA app with the strict match, the same ABHA number when the order carries one, and the
+     order phone's code (§8, P-1 and C-13);
+   - no current report is still inside the 60-minute quiet period (every path: our link, the ABHA app's link and
+     serving records — §8, P-4).
 
    All of this is checked again at the moment of sending.
-2. On a family order for an adult relative, only the ABHA holder's own act counts as their agreement (a verification
-   with "agree", or a link from their own ABHA app). The account holder's word or the order phone's answer is not
-   enough (plan 05 carry-forward, P5-16 and G-3).
+2. **Corrected in review round 1 (P-3).** On a family order for an adult relative, only the person's OWN act counts as
+   their agreement: their answer through the order's link (on the order's phone), their answer on their own results
+   route, or linking from their own ABHA app (§8, P-1). The family app's "yes" never counts for them — not even when it
+   is sent together with an ABHA code (that code proves whose ABHA it is, not who agreed). A clinic's "yes" sent with
+   the ABHA code counts on the clinic's own order (owner question 1, built as recommended).
 3. A report counts as "published to ABHA" only when ABDM confirms it. That fact is recorded once per report chain, so
    corrections never count again (plan 07's DHIS report and usage counts read it).
 4. When a patient says "no" or a lab withdraws a linked report, we stop serving it at once and say so honestly.
@@ -128,7 +143,11 @@ ABDM research (`docs/research/06-abdm-hiecm-v3.md`, read 2026-11-28) corrects or
   facility id cannot be told apart from a real one. The plan blocks real use until it is fixed (B8). In the sandbox,
   the risk is accepted.
 - **Strict discovery matching** means that a patient whose clinic typed their name differently is not found by
-  searching from an ABHA app. They can still confirm their ABHA on the results page.
+  searching from an ABHA app. They can still confirm their ABHA on the results page. When the order carries an ABHA
+  number, the ABHA app must also send ABDM's verified copy of that number (C-13); if ABDM's real messages do not carry
+  it (unconfirmed until the sandbox), such orders are found only after the results-page confirmation.
+- **One approved lab per HFR id** (§8, P-5): a chain with branches needs one HFR id per branch.
+- **Multi-test reports reach ABHA as PDF only** (§8, P-7) until structured multi-test bundles are built.
 - **The 60-minute quiet period** delays every report's arrival in ABHA by an hour (setting; 0 = no delay).
 - **Lab onboarding to ABDM** needs real people with Aadhaar-based registry roles at each lab. That is slow, and it is
   outside our control.
@@ -204,10 +223,11 @@ ABHA 10 (`ABHA_VERIFY_SENDER_OTP_PER_ABHA_PER_DAY`); patients' per ABHA across a
   sent code; a sender must put the ABHA address on the order first.
 - **Only the sender acts** (C-8): verification from the sender side follows the same rules as cancel (a doctor who may
   see a colleague's order cannot act on it; a family app names the person acting).
-- **One gate, two questions** (C-9, C-10, C-11): whose "yes" counts (on an adult relative's order only the person's
-  own answer through the order's link or an ABHA code to the ABHA's mobile, never the app's) and which ABHA the record
-  may go to (always an M1-verified ABHA address — see the box above). Discovery never re-binds an order already
-  confirmed to another ABHA.
+- **One gate, two questions** (C-9, C-10, C-11; corrected in round 1, P-1/P-3/C-13): whose "yes" counts (on an adult
+  relative's order only the person's own act — their answer through the order's link, their own results route, or
+  their link from their own ABHA app; never the app's, not even with an ABHA code) and which ABHA the record may go to
+  (an address PROVEN by M1, or by ABDM's login with the strict match — see the box above). Discovery never re-binds an
+  order already confirmed to another ABHA. The SMS link asks the same agreement question (P-2).
 - **Under `AUTO_UNLESS_DECLINED`** a never-asked order is linked but not counted as a publication until the patient
   agrees (plan 07's database rule; A9-3).
 - **Withdrawn reports:** a linked report that is withdrawn is never served again and is listed for the operator (wrong
@@ -218,3 +238,127 @@ ABHA 10 (`ABHA_VERIFY_SENDER_OTP_PER_ABHA_PER_DAY`); patients' per ABHA across a
 - **Each ABDM call has one overall deadline** (found by the outage test).
 
 **Questions added for you:** none beyond OD6-1..OD6-8; please confirm C-11's product rule (above) with OD6-1/OD6-3.
+
+## 8. Review round 1 (2026-11-29) — what changed, what it costs, and the answers to the reviewers' questions
+Three independent reviewers (spec, security, data) found 2 Critical problems (the same one, found twice), 30 Important
+ones and 31 Minor ones. The coordinator ruled on each (P-1..P-21, C-12, C-13). **Every ruling below is built and tested
+against the FAKE gateway only**, and each one can be reversed. The ledger
+(`.superpowers/sdd/2026-11-28-plan-06-abdm/progress.md`, rulings R1-1..R1-43) has the builder's detail.
+
+**The Critical one first**
+- **P-9 — a withdrawn or expired consent now stops every transfer at once.** Before, a patient could withdraw their
+  consent in their ABHA app and we would still send the records already queued. Now the consent, the patient's
+  agreement, the proof of their ABHA, the quiet period, the lab and the 20-minute deadline are re-checked under a lock
+  right before EVERY page is sent, and a withdrawal notice cancels queued and half-sent transfers in its own database
+  transaction (owner question Q-4: yes, stop mid-way). *Cost:* one extra database check per page. *If it went wrong:*
+  an HIU would receive half a transfer and be told FAILED — never records after the withdrawal.
+
+**Who may link, and to which ABHA**
+- **P-1 — the ABHA app can find and link a lab report again (OD6-3), without weakening the "proven ABHA" rule.** An
+  order confirmed to no ABHA yet can be linked from the person's ABHA app when ABDM's own login of that person matches
+  strictly (name, gender, year of birth, ABDM's verified mobile = the order's phone) and they enter the code we text to
+  the order's phone. That login becomes the proof (`ABDM_LOGIN_DISCOVERY`). An order already confirmed to another ABHA
+  is never offered. The person linking from their own ABHA app is their own act (`ABDM_PHR_LINK`). *Cost:* names
+  spelled differently are not found. *If it went wrong:* a stranger with the same name, gender, birth year AND access
+  to the order's phone could add the report to their ABHA — which is why C-13 adds the number check. Certification tests
+  this now satisfies on the fake gateway: the SMS deep link followed by discovery and the OTP link
+  (HIP_INIT_NOTIFY_HIECM with USER_INIT_LINK_601–607); NHA's real tests are still to come (Part B).
+- **C-13 (coordinator, mid-round) — an order that carries an ABHA number is linked from the ABHA app only when ABDM
+  verified that same number.** No number, or another one, finds nothing. An order sent with no ABHA at all may still be
+  linked on the strict match and the phone code, and becomes able to carry an ABHA answer once that proof exists.
+  *Cost:* see §3 (unconfirmed whether ABDM sends the number).
+- **P-2 — the ABDM text message asks the same question as linking.** On an adult relative's order, the family app's
+  "yes" alone never sends ABDM's text to the relative's phone; the relative's own "yes" does.
+- **P-3 — a sender's ABHA code check proves the ABHA, not the holder's agreement** (owner question 1, built as
+  recommended). A clinic's "yes" sent with the code is recorded as the CLINIC's answer and counts on its own orders. A
+  family app's "yes" is the app's answer and never counts for an adult relative. Only the patient's own results route
+  records the holder's own answer. *If you say no to the clinic rule:* the gate simply stops counting `CLINIC`.
+- **P-4 — the quiet period has no side doors.** A report younger than 60 minutes is neither linked (our link or the
+  ABHA app's), nor announced, nor served in a transfer (it is skipped and marked "not yet available").
+- **P-5 — one approved lab per HFR id** (owner question Q-2/Q-6: yes). The database refuses a second approved lab on the
+  same HFR id and the operator's approval answers 409 `HFR_ID_IN_USE`. **Existing duplicates** (the dev database had 30
+  test labs on one id and 22 on another, all left by live checks): the earliest-approved lab keeps the id; every later
+  one loses it, with an audit row each. *Cost in a real deployment:* a lab that loses its HFR id stops ABDM linking and
+  serving until the operator gives it its own. Production holds no such duplicates today.
+- **P-6 — the adult relative is told the real next step:** "your answer is needed" (`WAITING_FOR_YOUR_ANSWER`) once
+  their ABHA is confirmed, never "please confirm your ABHA" again.
+- **P-7 — the lab knows what reaches the patient's ABHA:** the upload says the conclusion and pathologist reach the
+  patient's ABHA app; the withdraw route says what a withdrawal can and cannot undo. Under `REQUIRED`, only single-test
+  reports (the only ones built as structured records) must carry them; multi-test reports go as PDF only. *Carried
+  forward:* structured multi-test bundles (ask NRCeS, spec Q-5).
+
+**Records sent to requesters (HIUs)**
+- **P-10 — fail closed on the patient:** a consent whose patient cannot be read, or differs from the ABHA the report was
+  linked to, serves nothing.
+- **P-11 — a fresh encryption key for every page, one report per page** (security question 2, built as recommended;
+  Part B must confirm HIUs accept it). No key and nonce pair is ever used twice.
+- **P-18 — a suspension never cuts a patient off** (data question Q-1: yes, as recommended). A suspended lab's records
+  already in ABHA keep being served; only new linking stops. One missed bridge check never stops serving; only a
+  confirmed removal for 72 hours does (`ABDM_BRIDGE_REMOVAL_GRACE_HOURS`). ABDM is told "declined" only when the patient
+  really declined; otherwise the true reason.
+- **Consent frequency** (security question 3): recorded now; enforced only when `ABDM_ENFORCE_CONSENT_FREQUENCY=true`
+  (default false until Part B confirms what ABDM's "repeats" means). *Cost while off:* a requester may ask again inside
+  the consent's window.
+- A broken HIU key is refused once with a reason; the database ties every transfer to its consent's lab; a repeated
+  request is answered again with the first answer.
+
+**Messages from ABDM**
+- **P-12 — a dropped message never uses up its request id,** so ABDM's genuine retry after a forged or broken post is
+  processed.
+- **C-12 (coordinator) — a message with a valid token is never rate-limited.** The per-address limit only cuts the cost
+  of FAILED posts (no row, no log line, a count). The address is taken from a trusted proxy only
+  (`ABDM_TRUSTED_PROXIES`); unknown → no limiting. Dropped posts are kept as at most 20 rows a minute per reason, the
+  rest counted (`abdm_callback_drop_counts`, kept 30 days).
+- **P-13 — tokens must be short-lived** (issued-at required, at most 10 minutes long, at most 60 s in the future).
+- **P-16 — an answer that arrives while we wait to retry is kept** (the retry is cancelled); an answer of the wrong kind
+  changes nothing.
+- **P-14, P-17, P-19 — nothing stalls the loop:** discovery uses two indexed look-ups (20,000 unrelated orders cost the
+  same as none), at most 10 searches a minute per ABHA address; the worker runs separate lanes (outgoing calls, inbox,
+  discovery, transfers, clean-up) so a withdrawal never waits behind searches or a hung gateway; the 10-second answer
+  budget counts from when the search ARRIVED; throttling (ABDM-1022) never uses up a row's tries but ends after 120
+  minutes (`EXPIRED_THROTTLED`, listed for the operator); a clock-skew refusal (ABDM-1016) gets one replacement, then
+  `CLOCK_SKEW` for the operator; a host that keeps timing out is paused. Discovery bodies of searches are purged after
+  7 days.
+- **P-20 — `AUTO_UNLESS_DECLINED` is refused outside local/test** (data question Q-3, OD6-1): linking unless the patient
+  said no is opt-out, not consent (product rule 8). It stays possible for test labs. **Under that setting (data M-11)**
+  a link that did happen has no "published to ABHA" row until the patient later says yes, so billing and DHIS skip it
+  (correctly); the question "what reached ABHA" must be answered from the care-context history (LINKED events), not
+  from the publication count.
+
+**Smaller fixes (all built):** a later "yes" after a "no" resumes and the text says so (M-2); a withdrawn only report
+shows "withdrawn by the lab" instead of "added" (M-3); every patient error says what to do next (M-4); every outgoing
+ABDM message is written in ONE module, each field marked "named in the research" or "unconfirmed" (M-7,
+`backend/app/abdm/shapes.py`); labs can read their own ABHA readiness (`GET /api/v1/lab/abdm/readiness`, M-9); an
+all-digit ABHA address of 12 or more digits (Aadhaar-shaped) is refused; one code budget per ABHA across the number
+and address routes; a link-init refusal looks exactly like "not found"; ABDM calls ignore proxy settings in the
+environment; a restored report is announced again; a migration downgrade that would lose texted link codes is refused;
+the live check uses a fresh test ABHA per run and keeps no tokens on disk (P-8). **DHIS "KYC-verified only" (spec
+M-6) is NOT wired:** the KYC flag exists only for M1-confirmed ABHAs (ABDM's search messages carry none) and its
+meaning is unconfirmed until the sandbox; the DHIS report keeps counting every publication and says NHA's own count
+decides (carried forward).
+
+**Required before ANY real record is sent (added to Part B, B8 — P-13):**
+1. bind unsolicited messages (consent notices, record requests) to ABDM's SIGNED consent artefact by verifying its
+   signature with NHA's key;
+2. a replay defence for tokens across different message bodies;
+3. NO data push to any requester address until both exist. Until then a replayed real token could forge a record
+   request — which is why ABDM cannot be switched on outside local/test at all (the start-up refusal, tested again).
+
+**Answers to the reviewers' owner questions (built as recommended unless you say otherwise)**
+| Question | Answer built |
+|---|---|
+| Spec Q-1 (C-11 vs certification) | Resolved by P-1 + C-13: the ABHA app path works again with ABDM's login as proof; the SMS link is sent only when the shared gate allows it. Still ask NHA (ticket). |
+| Spec Q-2 (the patient adds their own ABHA) | NOT built (needs a web page and a ruling); an order with no ABHA can now be linked from the patient's ABHA app (C-13). |
+| Spec Q-3 / security Q1 (whose yes) | P-3: the clinic's yes with the code counts on its orders; the app's never counts for an adult relative. |
+| Spec Q-4 (quiet period everywhere) | Yes (P-4). |
+| Spec Q-5 (structured multi-test) | Carried forward; ask NRCeS before `REQUIRED` is switched on. |
+| Spec Q-6 / data Q-2 (duplicate HFR ids) | One approved lab per HFR id (P-5). |
+| Spec Q-7 (5 codes a day per ABHA) | Kept, now shared by the number and address routes; an operator view of "budget hit" is carried forward. |
+| Security Q2 (key per page) | Yes (P-11); Part B confirms HIUs accept it. |
+| Security Q3 (consent frequency) | Recorded; enforced behind a setting, default off until Part B. |
+| Data Q-1 (suspended lab) | Already-linked records stay served (P-18). |
+| Data Q-3 (AUTO_UNLESS_DECLINED) | Test labs only (P-20). |
+| Data Q-4 (stop mid-transfer) | Yes (P-9). |
+
+**Tested / NOT tested for round 1:** see the status line in `CLAUDE.md` and §6 — round-1 numbers are added there when
+the runs are complete.
