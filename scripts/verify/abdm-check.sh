@@ -381,11 +381,12 @@ hi() {  # hi CONSENT_ID FROM_DAYS TO_DAYS → TXN
   echo "→ transfer status: $T"
 }
 step "consent granted at the fake → the artefact row (purpose, HI types, range), event GRANTED, the acknowledgement DONE"
+GRANT_SEQ=$(owner_sql "SELECT coalesce(max(seq), 0) FROM abdm_requests")   # P-8: only THIS run's rows (back-to-back runs)
 grant "consent-$RUN_ID-1" "$CC1_REF" "$CC1_PATIENT"
 ROW=$(owner_sql "SELECT purpose_code || '|' || array_to_string(hi_types, ',') || '|' || (date_from < now()) || '|' || (date_to > now()) || '|' || (data_erase_at > now()) FROM abdm_consent_artefacts WHERE consent_id = 'consent-$RUN_ID-1'")
 echo "→ $ROW"; [[ "$ROW" == "CAREMGT|DiagnosticReport|true|true|true" ]] || fail "artefact"
 [[ "$(owner_sql "SELECT string_agg(status::text, ',') FROM abdm_consent_events WHERE consent_id = 'consent-$RUN_ID-1'")" == "GRANTED" ]] || fail "event"
-wait_until 10 "the acknowledgement" -- sql_is "SELECT string_agg(status::text, ',') FROM abdm_requests WHERE op = 'CONSENT_ON_NOTIFY' AND created_at > now() - interval '1 minute'" DONE
+wait_until 10 "the acknowledgement" -- sql_is "SELECT string_agg(status::text, ',') FROM abdm_requests WHERE op = 'CONSENT_ON_NOTIFY' AND seq > $GRANT_SEQ" DONE
 
 step "a record request inside the range → TRANSFERRED; the fake HIU decrypted version 2 only (structured), checksums OK; HI_NOTIFY DONE"
 hi "consent-$RUN_ID-1" -7 0.04; [[ "$T" == "TRANSFERRED" ]] || fail "transfer"
@@ -488,7 +489,8 @@ hi "consent-$RUN_ID-3" -7 0.04
 step "the first patient says no after linking → STOPPED_AFTER_ADDING with the exact text; a request → ERRORED DECLINED"
 call POST /api/v1/patient/order/abha "patient:$PATIENT1" '{"agree":false}'; expect 200
 [[ "$(field .publish_status)" == "STOPPED_AFTER_ADDING" ]] || fail "status"
-[[ "$(field .message)" == "We will not send the results of this order to anyone through ABHA from now on. Results already added stay in any ABHA app that has already fetched them: ABDM gives us no way to remove them." ]] || fail "text"
+# review round 1 (spec M-2): a later yes resumes, and the ABHA app may keep listing it
+[[ "$(field .message)" == "We will not send the results of this order to anyone through ABHA unless you answer yes again. Results already added stay in any ABHA app that has already fetched them, and your ABHA app may keep listing them: ABDM gives us no way to remove them." ]] || fail "text"
 call GET /api/v1/admin/abdm/declined-after-link op; expect 200
 [[ "$(jq -r --arg o "$O1" '[.items[] | select(.order_id == $o)] | length' <<<"$BODY")" -ge 1 ]] || fail "declined list"
 grant "consent-$RUN_ID-4" "$CC1_REF" "$CC1_PATIENT"
