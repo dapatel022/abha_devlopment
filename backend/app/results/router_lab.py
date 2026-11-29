@@ -143,8 +143,12 @@ async def correct_report(order_id: uuid.UUID, report_id: uuid.UUID, body: Correc
 async def withdraw_report(order_id: uuid.UUID, report_id: uuid.UUID, body: WithdrawIn, caller: MemberCaller,
                           db: DbSession):
     """Ruling D-3: withdraw a CURRENT report entered in error (wrong patient, wrong order, wrong file, duplicate,
-    other). Its tests go back to pending; the patient never sees it again and it is never published to ABHA; the
-    doctor and the sender get ``order.report_withdrawn``."""
+    other). Its tests go back to pending; the patient never sees it again; the doctor and the sender get
+    ``order.report_withdrawn``. ABHA (plan 06): a report not yet linked to the patient's ABHA never will be. A report
+    ALREADY linked is no longer served to anyone through ABHA from this moment (OD6-4 / OD6-7), but it CANNOT be taken
+    back: the patient's ABHA app keeps listing it, and any app that already fetched it keeps its copy — a report linked
+    to the wrong patient stays in that person's ABHA app (the operator is told). A restored earlier version is served
+    and announced again."""
     from app.orders.router_lab import _out
     order = await service.withdraw_report(db, caller, order_id, report_id, body.reason, body.note)
     return await _out(db, order, caller)

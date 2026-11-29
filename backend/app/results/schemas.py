@@ -94,8 +94,8 @@ class ReportIn(_In):
     #: The lab's "critical" tick (design §4.2a).
     critical: bool = False
     comment: ReportComment | None = None
-    interpreter: InterpreterIn | None = None
-    conclusion: Conclusion | None = None
+    interpreter: InterpreterIn | None = Field(default=None, description="The signing pathologist. When this lab is connected to ABHA, the name and registration REACH THE PATIENT'S ABHA APP inside the structured record (a single-test report with a LOINC code); never shown on our own patient pages.")
+    conclusion: Conclusion | None = Field(default=None, description="A short conclusion. When this lab is connected to ABHA it REACHES THE PATIENT'S ABHA APP (an exception to the rule that lab free text never reaches the patient); never shown on our own patient pages. No patient identifiers.")
 
     @model_validator(mode="after")
     def _distinct(self) -> ReportIn:
@@ -114,8 +114,8 @@ class CorrectionIn(_In):
     comment: ReportComment | None = None
     reason: CorrectionReason
     note: Comment | None = None
-    interpreter: InterpreterIn | None = None
-    conclusion: Conclusion | None = None
+    interpreter: InterpreterIn | None = Field(default=None, description="The signing pathologist. When this lab is connected to ABHA, the name and registration REACH THE PATIENT'S ABHA APP inside the structured record (a single-test report with a LOINC code); never shown on our own patient pages.")
+    conclusion: Conclusion | None = Field(default=None, description="A short conclusion. When this lab is connected to ABHA it REACHES THE PATIENT'S ABHA APP (an exception to the rule that lab free text never reaches the patient); never shown on our own patient pages. No patient identifiers.")
 
 
 class WithdrawIn(_In):
@@ -311,7 +311,7 @@ class AbhaOut(BaseModel):
     #: DERIVED from the latest answer (never stored): WAITING_FOR_ABDM while it is AGREED.
     #: Plan 06 (P6-31): with ABDM on, the ABDM path's statuses (each with its own message).
     publish_status: Literal["WAITING_FOR_ABDM", "NOT_REQUESTED", "WAITING_FOR_ABHA_CHECK", "WAITING_FOR_LAB", "ADDING",
-                            "ADDED", "STOPPED_AFTER_ADDING"] | None
+                            "ADDED", "STOPPED_AFTER_ADDING", "WAITING_FOR_YOUR_ANSWER", "WITHDRAWN_BY_LAB"] | None
     #: Round 1 (spec M-11): which ABHA number the clinic gave (masked), so a wrong one is noticed.
     abha_mask: str | None = None
     #: Plan 05 (P5-16): on a family order, the consent basis the app recorded (whose "yes" this would be).

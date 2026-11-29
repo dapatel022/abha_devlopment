@@ -1,7 +1,10 @@
 """ABHA verification through M1 (P6-7, P6-14, P6-15; research §2.3) — tested against the FAKE gateway only.
 
-★ An OTP goes to the mobile REGISTERED WITH THE ABHA (not the order's phone): a successful verification shows that the
-  ABHA holder acted. ``agree`` sent with it is the holder's own answer (channel ABHA_HOLDER_OTP).
+★ An OTP goes to the mobile REGISTERED WITH THE ABHA (not the order's phone): a successful verification is IDENTITY
+  evidence (which ABHA). Review round 1 (P-3): ``agree`` sent with it is recorded as the answer of WHOEVER sent it —
+  the patient's own route (their result link): the ABHA holder (ABHA_HOLDER_OTP); a clinic, or its EHR, on a clinic
+  order: CLINIC (counts there under the per-order rule, owner Q1); a family app: FAMILY_APP (never counts for an adult
+  relative). A sender can never record the holder's own act.
 ★ NEVER RETRIED, NEVER STORED (P6-7): the OTP calls run inline in the person's request, once; a failure goes straight
   back. Their ledger rows carry no body. The OTP and the login tokens live in memory for one request only; only ABDM's
   ``txnId`` is kept (encrypted) between "send me a code" and "here is the code".
@@ -103,20 +106,28 @@ async def start(order_id: uuid.UUID, *, method: Literal["ABHA_NUMBER", "ABHA_ADD
         number = crypto.decrypt(order.abha_encrypted) if order.abha_encrypted else None
         address = crypto.decrypt(order.abha_address_encrypted) if order.abha_address_encrypted else None
         if route == VerificationMethod.M1_ABHA_NUMBER_OTP and number is None:
-            raise ApiError(409, "ABHA_NOT_ON_ORDER", "This order carries no ABHA number", "method")
+            raise ApiError(409, "ABHA_NOT_ON_ORDER", "This order carries no ABHA number; ask the clinic or app that "
+                           "placed the order to add it, or confirm the ABHA address instead if the order has one",
+                           "method")
         if route == VerificationMethod.M1_ABHA_ADDRESS_OTP and address is None:
-            raise ApiError(409, "ABHA_NOT_ON_ORDER", "This order carries no ABHA address", "method")
+            raise ApiError(409, "ABHA_NOT_ON_ORDER", "This order carries no ABHA address; ask the clinic or app that "
+                           "placed the order to add it, or confirm the ABHA number instead if the order has one",
+                           "method")
         if route == VerificationMethod.M1_ABHA_NUMBER_OTP:
-            address, identifier = None, crypto.lookup_digest(_digits(number), purpose="abha")
-            same_abha = ("a.method = 'M1_ABHA_NUMBER_OTP' AND EXISTS (SELECT 1 FROM orders o WHERE o.id = a.order_id "
-                         "AND o.abha_digest = ANY(:d))")
-            digests = crypto.lookup_digests(_digits(number), purpose="abha")
-        else:
-            identifier = crypto.lookup_digest(address, purpose="abha_address")
-            same_abha = "a.method = 'M1_ABHA_ADDRESS_OTP' AND a.abha_address_digest = ANY(:d)"
-            digests = crypto.lookup_digests(address, purpose="abha_address")
-        # Serialised per order AND per ABHA, counted BEFORE anything is sent (DONT-DO #38).
-        for key in sorted((f"abha-verify:{order_id}", f"abha-verify:{identifier}")):
+            address = None
+        # Review round 1 (security minor M-8 / data M-3): the number and the address identify ONE person — one budget.
+        # An earlier attempt is "the same ABHA" when its order carries this number or this address, or it named this
+        # address.
+        nd = crypto.lookup_digests(_digits(number), purpose="abha") if number else []
+        order_address = crypto.decrypt(order.abha_address_encrypted) if order.abha_address_encrypted else None
+        ad = crypto.lookup_digests(order_address, purpose="abha_address") if order_address else []
+        same_abha = ("(EXISTS (SELECT 1 FROM orders o WHERE o.id = a.order_id AND (o.abha_digest = ANY(:nd) OR "
+                     "o.abha_address_digest = ANY(:ad))) OR a.abha_address_digest = ANY(:ad))")
+        digests = {"nd": nd, "ad": ad}
+        identifiers = [crypto.lookup_digest(_digits(number), purpose="abha")] if number else []
+        identifiers += [crypto.lookup_digest(order_address, purpose="abha_address")] if order_address else []
+        # Serialised per order AND per identifier (both, sorted), counted BEFORE anything is sent (DONT-DO #38).
+        for key in sorted({f"abha-verify:{order_id}", *(f"abha-verify:{i}" for i in identifiers)}):
             await db.execute(text("SELECT pg_advisory_xact_lock(hashtext(:k))"), {"k": key})
         today = "(a.created_at AT TIME ZONE 'Asia/Kolkata')::date = (now() AT TIME ZONE 'Asia/Kolkata')::date"
         by = "a.initiated_by = 'SENDER'" if sender is not None else "a.initiated_by = 'PATIENT'"
@@ -126,21 +137,21 @@ async def start(order_id: uuid.UUID, *, method: Literal["ABHA_NUMBER", "ABHA_ADD
         if sender is not None:
             counts.append((await db.execute(text(
                 f"SELECT count(*) FROM abha_verification_attempts a WHERE a.sender_member_id = :m AND {same_abha} "
-                f"AND {today}"), {"m": sender, "d": digests})).scalar_one())
+                f"AND {today}"), {"m": sender, **digests})).scalar_one())
             limits.append(s.ABHA_VERIFY_OTP_PER_ORDER_PER_DAY)
             counts.append((await db.execute(text(
                 f"SELECT count(*) FROM abha_verification_attempts a WHERE a.initiated_by = 'SENDER' AND {same_abha} "
-                f"AND {today}"), {"d": digests})).scalar_one())
+                f"AND {today}"), digests)).scalar_one())
             limits.append(s.ABHA_VERIFY_SENDER_OTP_PER_ABHA_PER_DAY)
         else:
             counts.append((await db.execute(text(
                 f"SELECT count(*) FROM abha_verification_attempts a WHERE a.initiated_by = 'PATIENT' AND {same_abha} "
-                f"AND {today}"), {"d": digests})).scalar_one())
+                f"AND {today}"), digests)).scalar_one())
             limits.append(s.ABHA_VERIFY_PATIENT_OTP_PER_ABHA_PER_DAY)
             counts.append((await db.execute(text(
                 f"SELECT count(*) FROM abha_verification_attempts a JOIN orders po ON po.id = a.order_id WHERE "
                 f"a.initiated_by = 'PATIENT' AND po.phone_digest = :p AND {same_abha} AND {today}"),
-                {"d": digests, "p": order.phone_digest})).scalar_one())
+                {**digests, "p": order.phone_digest})).scalar_one())
             limits.append(s.ABHA_VERIFY_PATIENT_OTP_PER_PHONE_PER_ABHA_PER_DAY)
         if any(n >= limit for n, limit in zip(counts, limits, strict=True)):
             raise ApiError(429, "TOO_MANY_ABHA_CODES", "Too many ABHA codes were requested today; please try again "
@@ -316,7 +327,7 @@ async def confirm(order_id: uuid.UUID, *, attempt_id: uuid.UUID, otp: str, agree
         await db.execute(update(AbhaVerificationAttempt).where(AbhaVerificationAttempt.id == attempt_id).values(
             closed_at=func.now(), close_reason="VERIFIED", txn_encrypted=None))
         if agree is not None:
-            await results_abha.record_by_holder(db, order, agree, verification_id=v.id, audit=audit)
+            await _record_answer(db, order, agree, verification_id=v.id, evidence=evidence, audit=audit)
         from app.abdm.publish import requeue_waiting
         await requeue_waiting(db, order_id=order_id)
         view = await results_abha.view(db, order)
@@ -331,7 +342,29 @@ def _otp_wrong() -> ApiError:
 
 def _differs() -> ApiError:
     return ApiError(409, "ABHA_DIFFERS", "The ABHA you verified is not the one given with this order; nothing was "
-                    "changed", None)
+                    "changed. Check that you used the ABHA on the order, or ask the clinic or app that placed the "
+                    "order to correct it", None)
+
+
+async def _record_answer(db, order, agree: bool, *, verification_id, evidence: VerifyEvidence, audit: dict) -> None:
+    """Review round 1 (P-3): the answer is the SENDER's — never the ABHA holder's unless the patient's own route sent
+    it. The verification stays identity evidence either way."""
+    from app.errors import ApiError as _ApiError
+    from app.orders.service import adult_relative
+    from app.results import abha as results_abha
+    if evidence.patient_session_id is not None:
+        await results_abha.record_by_holder(db, order, agree, verification_id=verification_id, audit=audit)
+    elif order.clinic_member_id is not None:
+        await results_abha.record_by_clinic(db, order, agree, verification_id=verification_id, audit=audit)
+    else:
+        try:
+            async with db.begin_nested():
+                await results_abha.record_for_app(db, order, agree, api_key_id=evidence.api_key_id,
+                                                  declared_actor=evidence.declared_actor, audit=audit,
+                                                  deny_if_holder_decided=adult_relative(order))
+        except _ApiError as refused:
+            if refused.code != "PHONE_HOLDER_DECIDED":
+                raise              # the holder answered through the order's link: the app's answer is not recorded
 
 
 def evidence_for_patient(patient: Any) -> VerifyEvidence:

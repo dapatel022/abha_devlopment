@@ -203,6 +203,9 @@ class Member(Base):
 
     __table_args__ = (
         Index("ix_members_created", "created_at", "id"),
+        #: Plan 06 review round 1 (P-5, migration 0065): one approved LAB per HFR id.
+        Index("uq_members_lab_hfr_id", "hfr_id", unique=True,
+              postgresql_where=text("kind = 'LAB' AND verification_status = 'APPROVED' AND hfr_id IS NOT NULL")),
         CheckConstraint("(suspended_at IS NULL) = (suspension_reason IS NULL)",
                         name="ck_members_suspension_has_reason"),
         CheckConstraint(LAB_ONLY_CHECK, name="ck_members_lab_fields"),

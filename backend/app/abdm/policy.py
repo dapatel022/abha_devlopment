@@ -110,6 +110,17 @@ def sms_allowed(decision) -> bool:
     return decision != AbhaDecision.DECLINED
 
 
+def sms_allowed_for(decision, channel, *, adult_relative: bool) -> bool:
+    """Review round 1 (P-2): the SMS link asks the SHARED gate's agreement question — the SMS policy (OD6-2), and on an
+    adult relative's order an AGREED answer through a holder's channel. The app's "yes" alone never texts the
+    relative's phone."""
+    from app.results.models import AbhaDecision
+    if not sms_allowed(decision):
+        return False
+    return not adult_relative or (decision == AbhaDecision.AGREED and channel is not None
+                                  and getattr(channel, "value", channel) in HOLDER_CHANNELS)
+
+
 def discovery_allows(decision) -> bool:
     """OD6-3 (ABDM_DISCOVERY_POLICY): OFF; STRICT_AGREED_ONLY → AGREED; STRICT_UNLESS_DECLINED → unless DECLINED."""
     from app.results.models import AbhaDecision

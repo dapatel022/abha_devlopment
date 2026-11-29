@@ -258,7 +258,8 @@ async def test_adult_relative_needs_abha_holder_act(client, make_member_key, own
     await patient_verifies(client, patient)                  # verified, but the holder did not answer
     await drain()
     assert fake_gateway.received("LINK_CARE_CONTEXT") == []
-    assert (await _abha(client, patient))["publish_status"] == "WAITING_FOR_ABHA_CHECK"
+    # Review round 1 (P-6, changed deliberately): the ABHA is confirmed — what is missing is the person's OWN answer.
+    assert (await _abha(client, patient))["publish_status"] == "WAITING_FOR_YOUR_ANSWER"
     await patient_verifies(client, patient, agree=True)      # the ABHA holder's own act
     await drain()
     assert (await _cc(owner_conn, order["id"]))["state"] == "LINKED"
@@ -297,9 +298,10 @@ async def test_no_after_link_stops_serving_and_notifying(client, make_member_key
     assert r.status_code == 200
     got = r.json()
     assert got["publish_status"] == "STOPPED_AFTER_ADDING"
-    assert got["message"] == ("We will not send the results of this order to anyone through ABHA from now on. Results "
-                              "already added stay in any ABHA app that has already fetched them: ABDM gives us no way "
-                              "to remove them.")
+    # Review round 1 (spec M-2, changed deliberately): a later "yes" resumes, and the ABHA app may keep listing it.
+    assert got["message"] == ("We will not send the results of this order to anyone through ABHA unless you answer yes "
+                              "again. Results already added stay in any ABHA app that has already fetched them, and "
+                              "your ABHA app may keep listing them: ABDM gives us no way to remove them.")
     cc = await _cc(owner_conn, order_id)
     kinds = (await owner_conn.execute(text("SELECT kind FROM abdm_care_context_events WHERE care_context_id = :c "
                                            "ORDER BY seq"), {"c": cc["id"]})).scalars().all()

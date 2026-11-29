@@ -528,14 +528,20 @@ def _check_structured_inputs(data: ReportIn | CorrectionIn) -> None:
         orders.refuse_identifiers_in_text(data.interpreter.registration_number, "interpreter.registration_number")
 
 
-def _require_structured(lab: Any, data: ReportIn | CorrectionIn) -> None:
+async def _require_structured(db: AsyncSession, lab: Any, data: ReportIn | CorrectionIn, tests: list[str]) -> None:
     """OD6-8: with ``ABDM_STRUCTURED_REPORTS=REQUIRED`` a lab with an approved HFR id sends the pathologist and the
-    conclusion with every report and correction."""
+    conclusion with every report and correction that becomes a STRUCTURED record — review round 1 (P-7): only a report
+    covering exactly ONE test with a LOINC code is (ledger Ruling A6-2); a multi-test report goes PDF-only, so nothing
+    more is demanded for it."""
     from app.config import get_settings
-    if (get_settings().ABDM_STRUCTURED_REPORTS == "REQUIRED" and lab.hfr_id
-            and (data.interpreter is None or not data.conclusion)):
-        raise ApiError(422, "INTERPRETER_REQUIRED", "Send the signing pathologist (interpreter) and a short conclusion "
-                       "with this report: this lab's reports reach ABHA as structured records", "interpreter")
+    if get_settings().ABDM_STRUCTURED_REPORTS != "REQUIRED" or not lab.hfr_id or (
+            data.interpreter is not None and data.conclusion):
+        return
+    if len(tests) != 1 or (await db.execute(select(CatalogueTest.loinc_code).where(
+            CatalogueTest.code == tests[0]))).scalar_one_or_none() is None:
+        return
+    raise ApiError(422, "INTERPRETER_REQUIRED", "Send the signing pathologist (interpreter) and a short conclusion "
+                   "with this report: a single-test report reaches ABHA as a structured record", "interpreter")
 
 
 async def add_report(db: AsyncSession, caller: Any, order_id: uuid.UUID, data: ReportIn
@@ -547,7 +553,7 @@ async def add_report(db: AsyncSession, caller: Any, order_id: uuid.UUID, data: R
     orders.refuse_identifiers_in_text(data.comment, "comment")
     _check_structured_inputs(data)
     order, lab = await _locked_at_lab(db, caller, order_id)
-    _require_structured(lab, data)
+    await _require_structured(db, lab, data, list(data.tests))
     if order.status == OrderStatus.CLOSED_NOT_PERFORMED:
         raise _closed(order)
     if order.status not in REPORTABLE | {OrderStatus.COMPLETED}:
@@ -692,10 +698,13 @@ async def correct_report(db: AsyncSession, caller: Any, order_id: uuid.UUID, rep
     orders.refuse_identifiers_in_text(data.note, "note")
     _check_structured_inputs(data)
     order, lab = await _locked_at_lab(db, caller, order_id)
-    _require_structured(lab, data)
     if order.status not in (OrderStatus.REPORT_READY, OrderStatus.COMPLETED):
         raise ApiError(409, "ORDER_STATE_CONFLICT", "Only a reported order can have a corrected report", None)
     old = await _report_for_change(db, caller, order, report_id)
+    from app.results.models import OrderReportTest
+    await _require_structured(db, lab, data, list(data.tests) if data.tests else list((await db.execute(
+        select(CatalogueTest.code).join(OrderReportTest, OrderReportTest.test_id == CatalogueTest.id)
+        .where(OrderReportTest.report_id == old.id))).scalars()))
     await _changes_today(db, order, lab.id)
     items = await _items(db, order.id)
     code_of = dict(items)

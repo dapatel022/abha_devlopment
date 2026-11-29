@@ -13,9 +13,10 @@ async def served_facility(db: AsyncSession, hfr_id: str | None) -> Member | None
     lab is still served for its existing records (R-01 stops new business only; ledger Ruling A4-1)."""
     if not hfr_id:
         return None
+    # Review round 1 (P-5): unique by the database (uq_members_lab_hfr_id) — never "the first of several".
     return (await db.execute(select(Member).where(
         Member.kind == MemberKind.LAB, Member.verification_status == VerificationStatus.APPROVED,
-        Member.hfr_id == hfr_id).limit(1))).scalar_one_or_none()
+        Member.hfr_id == hfr_id))).scalar_one_or_none()
 
 
 # ------------------------------------------------------------------------------------------------- Task A8: readiness

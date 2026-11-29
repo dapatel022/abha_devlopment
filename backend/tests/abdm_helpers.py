@@ -24,6 +24,9 @@ def protected(value: str, purpose: str) -> dict:
 
 
 async def lab_with_hfr(owner_conn, member_id, hfr: str = HFR_A) -> None:
+    """Review round 1 (P-5): one approved lab per HFR id — an earlier test world's lab gives the id up first."""
+    await owner_conn.execute(text("UPDATE members SET hfr_id = NULL WHERE hfr_id = :h AND id <> :m"),
+                             {"h": hfr, "m": member_id})
     await owner_conn.execute(text("UPDATE members SET hfr_id = :h WHERE id = :m"), {"h": hfr, "m": member_id})
 
 

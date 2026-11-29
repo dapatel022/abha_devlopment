@@ -109,6 +109,10 @@ class PublishStatus(enum.StrEnum):
     ADDING = "ADDING"                       # a link is in flight
     ADDED = "ADDED"                         # ABDM confirmed the link
     STOPPED_AFTER_ADDING = "STOPPED_AFTER_ADDING"   # "no" after linking: serving stopped (OD6-7)
+    #: Plan 06 review round 1: an adult relative's confirmed ABHA, only the app said yes (P-6); the only linked report
+    #: was withdrawn by the lab (spec M-3).
+    WAITING_FOR_YOUR_ANSWER = "WAITING_FOR_YOUR_ANSWER"
+    WITHDRAWN_BY_LAB = "WITHDRAWN_BY_LAB"
 
 
 class WithdrawalReason(enum.StrEnum):
@@ -420,6 +424,8 @@ ABHA_EVIDENCE_SQL = (
     "AND num_nonnulls(patient_link_id, patient_session_id, api_key_id, declared_actor, callback_id) = 0 "
     "WHEN 'ABDM_PHR_LINK' THEN callback_id IS NOT NULL "
     "AND num_nonnulls(patient_link_id, patient_session_id, api_key_id, declared_actor, abha_verification_id) = 0 "
+    "WHEN 'CLINIC' THEN abha_verification_id IS NOT NULL "
+    "AND num_nonnulls(patient_link_id, patient_session_id, api_key_id, declared_actor, callback_id) = 0 "
     "ELSE false END")
 
 

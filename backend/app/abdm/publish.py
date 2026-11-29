@@ -82,13 +82,15 @@ async def valid_token(db: AsyncSession, lab_id: uuid.UUID, address_digests: list
 async def _gate_state(db: AsyncSession, order) -> tuple:
     """(decision row, allows_link, sms_allowed, lab ready, lab, profile, verification) for a LOCKED order."""
     from app.members.models import Member
+    from app.orders.service import adult_relative
     from app.results.abha import latest
     row = await latest(db, order.id)
     decision = row.decision if row else None
     g = await policy.order_gate(db, order, gate="link")      # the ONE gate (C-9, C-11): binding = M1 only
     lab = await db.get(Member, order.lab_member_id) if order.lab_member_id else None
     profile = await db.get(LabAbdmProfile, lab.id) if lab is not None else None
-    return row, g.agreed, policy.sms_allowed(decision), g.lab_ready, lab, profile, g.binding
+    sms = policy.sms_allowed_for(decision, row.channel if row else None, adult_relative=adult_relative(order))
+    return row, g.agreed, sms, g.lab_ready, lab, profile, g.binding
 
 
 async def _locked(db: AsyncSession, order_id: uuid.UUID):
@@ -159,11 +161,16 @@ async def on_publish_requested(db: AsyncSession, order_id: uuid.UUID, report_id:
     root = await root_of(db, report_id)
     published = (await db.execute(text("SELECT 1 FROM abha_publications WHERE root_report_id = :r"),
                                   {"r": root})).first() is not None
-    if published and root == report_id:
+    # Data M-4 (Ruling A9-7): a version RESTORED by withdrawing its correction is current again since that withdrawal —
+    # announced again; the dedupe counts from the moment it became current.
+    restored_at = (await db.execute(text("SELECT max(withdrawn_at) FROM order_reports WHERE corrects_report_id = :r"),
+                                    {"r": report_id})).scalar_one()
+    if published and root == report_id and restored_at is None:
         return
+    since = max(report.created_at, restored_at) if restored_at is not None else report.created_at
     if (await db.execute(select(AbdmRequest.id).where(
             AbdmRequest.op == Op.CONTEXT_NOTIFY, AbdmRequest.care_context_id == cc.id,
-            AbdmRequest.root_report_id == root, AbdmRequest.created_at >= report.created_at).limit(1))).first():
+            AbdmRequest.root_report_id == root, AbdmRequest.created_at >= since).limit(1))).first():
         return
     if await serving_stopped(db, cc.id):
         return
@@ -286,8 +293,16 @@ async def _gate(db: AsyncSession, req: AbdmRequest, *, sms: bool = False) -> boo
         return False                   # withdrawn (or superseded by nothing): never linked
     if req.root_report_id is not None and req.root_report_id not in roots:
         return False
-    for rid in roots.values():
-        if await _quiet_left(db, rid) > 0 and req.op == Op.LINK_CARE_CONTEXT:
+    # Review round 1 (data P01, P-4): the quiet period is re-checked AT SENDING — a link waits for every current report,
+    # a notify for its own chain's; the publish is queued again for after the quiet period, so nothing is lost.
+    checked = roots.values() if req.op == Op.LINK_CARE_CONTEXT else (
+        [roots[req.root_report_id]] if req.op == Op.CONTEXT_NOTIFY and req.root_report_id in roots else [])
+    for rid in checked:
+        left = await _quiet_left(db, rid)
+        if left > 0:
+            from app.outbox.service import enqueue
+            await enqueue(db, event_type="abha.publish_requested", payload={"order_id": order.id, "report_id": rid},
+                          member_id=order.lab_member_id, delay_seconds=left + 1)
             return False
     return True
 
@@ -339,15 +354,23 @@ async def requeue_waiting(db: AsyncSession, *, lab_id: uuid.UUID | None = None,
 
 # ------------------------------------------------------------------------------------ what the patient sees (P6-31)
 MESSAGES = {
+    #: Review round 1 (P-6): an adult relative whose ABHA is confirmed, when only the family app said yes.
+    "WAITING_FOR_YOUR_ANSWER": "The family member who ordered this test asked for its results to be added to your ABHA "
+                               "record. Only you can decide: please answer the question above.",
+    #: Review round 1 (spec M-3): the only report that was added was withdrawn by the lab.
+    "WITHDRAWN_BY_LAB": "The lab withdrew the results that were added to your ABHA record; they are no longer sent to "
+                        "anyone through ABHA. Your ABHA app may still list them. A new report from the lab will be "
+                        "added.",
     "WAITING_FOR_ABHA_CHECK": "Thank you. Before the results of this order are added, please confirm your ABHA: ABDM "
                               "will send a code to the mobile number registered with your ABHA.",
     "WAITING_FOR_LAB": "Thank you. This lab is not yet connected to ABHA. The results of this order will be added when "
                        "it is. Nothing has been sent yet.",
     "ADDING": "The results of this order are being added to your ABHA record.",
     "ADDED": "The results of this order were added to your ABHA record. Later corrections will be added too.",
-    "STOPPED_AFTER_ADDING": "We will not send the results of this order to anyone through ABHA from now on. Results "
-                            "already added stay in any ABHA app that has already fetched them: ABDM gives us no way to "
-                            "remove them.",
+    #: Review round 1 (spec M-2, OD6-7 wording — the owner confirms it).
+    "STOPPED_AFTER_ADDING": "We will not send the results of this order to anyone through ABHA unless you answer yes "
+                            "again. Results already added stay in any ABHA app that has already fetched them, and your "
+                            "ABHA app may keep listing them: ABDM gives us no way to remove them.",
 }
 
 
@@ -363,9 +386,14 @@ async def publish_view(db: AsyncSession, order) -> tuple[str, str] | None:
         if linked:
             return "STOPPED_AFTER_ADDING", MESSAGES["STOPPED_AFTER_ADDING"]
         if decision == AbhaDecision.AGREED:
-            return "WAITING_FOR_ABHA_CHECK", MESSAGES["WAITING_FOR_ABHA_CHECK"]   # adult relative: the holder's act
+            # adult relative, the app's yes only: their OWN answer is what is missing once the ABHA is confirmed (P-6)
+            if verification is not None:
+                return "WAITING_FOR_YOUR_ANSWER", MESSAGES["WAITING_FOR_YOUR_ANSWER"]
+            return "WAITING_FOR_ABHA_CHECK", MESSAGES["WAITING_FOR_ABHA_CHECK"]
         return None
     if linked:
+        if not await current_roots(db, order.id, lab.id):
+            return "WITHDRAWN_BY_LAB", MESSAGES["WITHDRAWN_BY_LAB"]
         return "ADDED", MESSAGES["ADDED"]
     if not ready:
         return "WAITING_FOR_LAB", MESSAGES["WAITING_FOR_LAB"]

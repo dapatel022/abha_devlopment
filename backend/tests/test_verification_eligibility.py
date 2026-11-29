@@ -15,9 +15,14 @@ CE_EVIDENCE = {"kind": "CE_REGISTRATION", "document_name": "ce.pdf", "content_ty
                "size_bytes": 100}
 
 
+_hfr_ids = iter(range(10_000_000, 99_999_999))
+
+
 async def complete_lab(client, make_member_key, owner_conn, name="Lab – TEST ONLY"):
     lab = await make_member_key("LAB", name)
-    assert (await client.patch("/api/v1/members/me", json=LAB_PROFILE, headers=H(lab))).status_code == 200
+    # Plan 06 review round 1 (P-5): one approved lab per HFR id — each test lab gets its own.
+    profile = {**LAB_PROFILE, "hfr_id": f"IN27{next(_hfr_ids):08d}"}
+    assert (await client.patch("/api/v1/members/me", json=profile, headers=H(lab))).status_code == 200
     evidence = (await client.post("/api/v1/members/me/evidence", json=CE_EVIDENCE, headers=H(lab))).json()
     await owner_conn.execute(text("UPDATE members SET channel_confirmed_at = now() WHERE id = :id"),
                              {"id": lab.member_id})

@@ -541,6 +541,10 @@ class Settings(BaseSettings):
         self._callback_token_verifier_is_working(local)
         if self.ABHA_CREATION_ENABLED:
             raise ValueError("ABHA_CREATION_ENABLED=true is refused: ABHA creation is not built (OD6-5)")
+        if self.ABDM_LINK_POLICY == "AUTO_UNLESS_DECLINED" and not local:
+            # Review round 1 (P-20, product rule 8): linking unless the patient declined is opt-out, not consent.
+            raise ValueError("ABDM_LINK_POLICY=AUTO_UNLESS_DECLINED is allowed only in local/test until the owner and a "
+                             "lawyer decide (product rule 8: consent decides what flows into ABHA)")
         if not self.ABDM_REQUIRE_LAB_DPA and not local:
             raise ValueError("ABDM_REQUIRE_LAB_DPA=false is allowed only in local/test (OD6-6)")
         for name in ("ABDM_TOKEN_REFRESH_MARGIN_SECONDS", "ABDM_HTTP_TIMEOUT_SECONDS", "ABDM_MAX_ATTEMPTS",

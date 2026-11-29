@@ -328,6 +328,20 @@ def _hold_reviewed_fields(member: Member, update: ProfileUpdate) -> tuple[Profil
     return ProfileUpdate.model_validate(data), held, released
 
 
+async def _refuse_hfr_in_use(db: AsyncSession, member: Member) -> None:
+    """Plan 06 review round 1 (P-5, owner Q-2): ONE approved lab per HFR id (the database holds it too:
+    uq_members_lab_hfr_id) — ABDM's callbacks for a facility must name exactly one lab."""
+    if member.kind != MemberKind.LAB or not member.hfr_id:
+        return
+    with db.no_autoflush:            # the member's own new value is not written yet (the index would refuse it)
+        taken = (await db.execute(select(Member.id).where(
+            Member.kind == MemberKind.LAB, Member.verification_status == VerificationStatus.APPROVED,
+            Member.hfr_id == member.hfr_id, Member.id != member.id).limit(1))).first()
+    if taken is not None:
+        raise ApiError(409, "HFR_ID_IN_USE", "Another approved lab already holds this HFR id; one approved lab per HFR "
+                       "id (a branch needs its own HFR id)", "hfr_id")
+
+
 def apply_pending_changes(member: Member) -> None:
     """The operator's APPROVE applies held values (round 1, I1)."""
     for field, value in (member.pending_changes or {}).items():
@@ -461,6 +475,7 @@ async def decide_member(db: AsyncSession, caller: Caller, member_id: uuid.UUID, 
         if member.pending_abdm_client_id is not None:
             member.abdm_client_id, member.pending_abdm_client_id = member.pending_abdm_client_id, None
         apply_pending_changes(member)
+        await _refuse_hfr_in_use(db, member)
     else:
         member.verification_status = VerificationStatus.REJECTED
     # Plan 07 review round 3 (N-6, DONT-DO #30): the DATABASE clock — the 0055 rule compares verified_at with it, and a
@@ -471,7 +486,14 @@ async def decide_member(db: AsyncSession, caller: Caller, member_id: uuid.UUID, 
     # ★ A decision changes what the next decision rests on: a second decision made on the same version
     #   (another operator, a retried click) is refused (review round 2, R2-C2).
     member.profile_version += 1
-    await db.flush()
+    try:
+        async with db.begin_nested():
+            await db.flush()
+    except IntegrityError as exc:           # two approvals at once: the database's own one-lab-per-HFR-id rule
+        if "uq_members_lab_hfr_id" not in str(exc.orig):
+            raise
+        raise ApiError(409, "HFR_ID_IN_USE", "Another approved lab already holds this HFR id; one approved lab per HFR "
+                       "id (a branch needs its own HFR id)", "hfr_id") from None
     await record_for(db, caller, action="member.verification_decided", subject_type="member",
                      subject_id=member.id, member_id=member.id,
                      detail={"decision": body.decision, "evidence_count": count})

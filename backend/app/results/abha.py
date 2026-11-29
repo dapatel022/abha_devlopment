@@ -61,9 +61,9 @@ async def why_not(db: AsyncSession, order: Order) -> str | None:
 
 _NOT_POSSIBLE = {
     "LAB_HAS_NO_HFR_ID": "This lab is not yet connected to ABHA, so the results of this order cannot be added to your ABHA record. "
-                         "You can still see and download it here.",
+                         "You can still see and download them here.",
     "NO_ABHA_NUMBER": "No ABHA number or ABHA address was given with this order, so its results cannot be added to "
-                      "your ABHA record. You can still see and download it here.",
+                      "your ABHA record. You can still see and download them here.",
 }
 
 
@@ -148,6 +148,24 @@ async def record_by_holder(db: AsyncSession, order: Order, agree: bool, *, verif
     every other answer; the latest answer wins."""
     return await _record(db, order, agree, channel=AgreementChannel.ABHA_HOLDER_OTP,
                          evidence={"abha_verification_id": verification_id}, audit=audit)
+
+
+async def record_by_clinic(db: AsyncSession, order: Order, agree: bool, *, verification_id: uuid.UUID,
+                           audit: dict) -> AbhaOut:
+    """Plan 06 review round 1 (P-3, owner Q1): a CLINIC sender (dashboard, key, or its EHR) sent "agree" with a
+    successful M1 code — the clinic's answer (channel CLINIC; evidence: the verification, which names who acted). It
+    counts on a clinic order under the per-order rule; it is never the ABHA holder's own act."""
+    return await _record(db, order, agree, channel=AgreementChannel.CLINIC,
+                         evidence={"abha_verification_id": verification_id}, audit=audit)
+
+
+async def record_for_app(db: AsyncSession, order: Order, agree: bool, *, api_key_id, declared_actor, audit: dict,
+                         deny_if_holder_decided: bool) -> AbhaOut:
+    """Plan 06 review round 1 (P-3): a family app's "agree" sent with its M1 code — the APP's answer (FAMILY_APP), with
+    the same holder rule as ``record_by_app``."""
+    return await _record(db, order, agree, channel=AgreementChannel.FAMILY_APP,
+                         deny_if_holder_decided=deny_if_holder_decided,
+                         evidence={"api_key_id": api_key_id, "declared_actor": declared_actor}, audit=audit)
 
 
 async def record_by_phr_link(db: AsyncSession, order: Order, *, callback_id: uuid.UUID) -> AbhaOut:
