@@ -403,7 +403,9 @@ BEFORE=$(fake_state | jq '.hiu.transactions')
 hi "consent-$RUN_ID-1" -31 0.04; [[ "$T" == "REFUSED" ]] || fail "not refused"
 [[ "$(owner_sql "SELECT refuse_code FROM abdm_hi_transfers WHERE transaction_id = '$TXN'")" == "ABDM-1063" ]] || fail "code"
 [[ "$(fake_state | jq --arg t "$TXN" '.hiu.entries[$t] // 0')" == "0" ]] || fail "something was pushed"
-[[ "$(fake_last_body HI_ON_REQUEST | jq -r '.hiRequest.sessionStatus + "|" + .error.code')" == "ERRORED|ABDM-1063" ]] || fail "on-request"
+# the reply leaves through the dispatcher: wait for THIS transaction's answer (a race seen in round 1's live runs)
+wait_until 10 "the on-request answer" -- bash -c "curl -s $FAKE/_control/state | jq -e --arg t '$TXN' '[.requests[] | select(.op == \"HI_ON_REQUEST\" and .body.hiRequest.transactionId == \$t)] | length > 0' >/dev/null && echo yes"
+[[ "$(fake_state | jq -r --arg t "$TXN" '[.requests[] | select(.op == "HI_ON_REQUEST" and .body.hiRequest.transactionId == $t)] | last | .body | .hiRequest.sessionStatus + "|" + .error.code')" == "ERRORED|ABDM-1063" ]] || fail "on-request"
 
 step "the fake revokes the consent → a new request is refused CONSENT_REVOKED"
 fake consent/revoke "{\"consent_id\":\"consent-$RUN_ID-1\",\"hip_id\":\"$HFR_A\"}"
@@ -475,6 +477,7 @@ fake link-confirm "{\"hip_id\":\"$HFR_A\",\"link_ref\":\"$LINK_REF\",\"otp\":\"$
 wait_until 10 "LINKED by discovery" -- sql_is "SELECT state FROM abdm_care_contexts WHERE order_id = '$O2'" LINKED
 [[ "$(owner_sql "SELECT string_agg(method::text, ',' ORDER BY seq) FROM abha_verifications WHERE order_id = '$O2'")" == "M1_ABHA_NUMBER_OTP,DISCOVERY_LINK" ]] || fail "verification"
 [[ "$(owner_sql "SELECT channel FROM abha_agreements WHERE order_id = '$O2' ORDER BY seq DESC LIMIT 1")" == "ABDM_PHR_LINK" ]] || fail "the PHR link's answer"
+wait_until 10 "on-confirm" -- bash -c "[[ \$(curl -s $FAKE/_control/state | jq '[.requests[]|select(.op==\"ON_LINK_CONFIRM\")]|length') -ge 1 ]] && echo yes"
 [[ "$(fake_last_body ON_LINK_CONFIRM | jq -r '.patient[0].careContexts[0].referenceNumber')" == "$CC2_REF" ]] || fail "on-confirm"
 
 # ================================================================================================ 16-17. stopping
