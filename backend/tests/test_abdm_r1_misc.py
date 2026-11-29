@@ -89,3 +89,32 @@ def test_outgoing_bodies_are_written_down_once():
     offenders = {p.name: sorted(set(pattern.findall(p.read_text()))) for p in root.glob("*.py")
                  if p.name != "shapes.py" and pattern.search(p.read_text())}
     assert offenders == {}
+
+
+async def test_a_publication_tolerates_the_host_clock_running_ahead_of_the_database(client, make_member_key,
+                                                                                   owner_conn, fake_gateway):
+    """Found by round 1 (a flaky linking failure, then reproduced): an order's ``created_at`` comes from the HOST clock
+    (plan 04A), a publication's ``published_at`` from the DATABASE clock (DONT-DO #30). The dev database's clock lags
+    the host by about 2 s (NB-020), so a report linked within 2 s of its order was refused by plan 07's trigger
+    ("published_at before the order") and the link callback failed. The trigger now allows the same few minutes of
+    clock difference below as above; a time far before the order is still refused."""
+    from sqlalchemy import func
+
+    from app.db import SessionLocal
+    from app.results.abha import record_publication
+    from tests.abdm_helpers import abdm_order, patient_answers
+    phone = "+919812324041"
+    w, order_id, rep = await abdm_order(client, make_member_key, owner_conn, phone)
+    await patient_answers(client, phone)
+    await owner_conn.execute(text("UPDATE orders SET created_at = now() + interval '2 seconds' WHERE id = :o"),
+                             {"o": order_id})
+    async with SessionLocal() as db, db.begin():
+        assert await record_publication(db, lab_id=w.near.member_id, order_id=order_id, root_report_id=rep["id"],
+                                        published_at=func.now())
+    # (append-only: no delete) a BEFORE INSERT trigger runs before ON CONFLICT, so the bound is still checked
+    import pytest
+    from sqlalchemy.exc import DBAPIError
+    with pytest.raises(DBAPIError):
+        async with SessionLocal() as db, db.begin():
+            await record_publication(db, lab_id=w.near.member_id, order_id=order_id, root_report_id=rep["id"],
+                                     published_at=func.now() - text("interval '10 minutes'"))

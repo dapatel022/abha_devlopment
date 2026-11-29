@@ -878,3 +878,12 @@ of the generated SQL, before it shipped)
   (the request's VERIFIED number equals the order's); the weak path is only for records that carry no identifier. Put
   the rule in the ONE eligibility function every step calls (match, init, confirm), and read the identifier from the
   verified message that offered the match, never from a later step that does not carry it.
+
+## 104. A clock-skew allowance on one side only, between a host-written and a database-written time (2026-11-29, plan 06 review round 1, found by the builder)
+- **What:** plan 07's rule "a publication lies between its order and now (5 minutes of clock difference allowed)"
+  allowed the difference only above. The order's `created_at` is written by the HOST clock, `published_at` by the
+  DATABASE clock; with the database ~2 s behind (NB-020) a report linked within 2 s of its order was refused, which
+  looked like a flaky linking test (7 failures in one run, none in the next).
+- **Instead:** when a rule compares a time from one clock with a time from another, allow the skew on BOTH sides (or
+  write both from the same clock). Test it deterministically by moving one value a few seconds ahead — never rely on
+  the machine's current drift.

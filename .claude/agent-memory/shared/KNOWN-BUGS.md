@@ -379,4 +379,6 @@ the dev volume before real data (as NB-021 already says).
   discovery match and C-13 rely on ABDM sending a verified mobile and, for orders carrying a number, a verified ABHA
   number in DISCOVER — UNCONFIRMED until the sandbox (B6); (c) consent frequency is recorded but enforced only behind
   `ABDM_ENFORCE_CONSENT_FREQUENCY` (default off, B5); (d) one report per page with a fresh key: B5 must confirm HIUs
-  accept per-page key material; (e) the DHIS report does not filter KYC-verified ABHAs (spec M-6, carried forward).
+  accept per-page key material; (e) the DHIS report does not filter KYC-verified ABHAs (spec M-6, carried forward);
+  (f) orders' `created_at` is the HOST clock while ABDM/billing facts use the DATABASE clock: the publication rule now
+  allows 5 minutes of skew both ways (0067, DONT-DO #104); other host-vs-database comparisons were not audited.

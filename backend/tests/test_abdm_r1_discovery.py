@@ -69,6 +69,48 @@ async def test_an_adult_relative_links_from_their_own_abha_app(client, make_memb
     assert channels[:2] == ["FAMILY_APP", "ORDER_PHONE_LINK"]
 
 
+async def test_an_order_carrying_another_address_is_never_offered_even_with_its_number(client, make_member_key,
+                                                                                        owner_conn, fake_gateway):
+    """P-1 / C-10 (security mutant ``confirm_rebind`` survived round 1): the order CARRIES ABHA address A (not yet
+    confirmed) and number N; ABDM logs in address B with matching demographics, the order phone AND number N → every
+    identifier the order carries must equal the verified one: nothing offered, nothing created."""
+    from tests.abdm_helpers import abdm_order
+    phone = "+919812323251"
+    _w, order_id, _rep = await abdm_order(client, make_member_key, owner_conn, phone,
+                                          patient_over={"age_years": None, "birth_date": "1984-05-01"})
+    await drain()
+    answer = await _discover(fake_gateway, mobile=phone[-10:], address="another.person@sbx", number=ABHA_NUMBER)
+    assert _found(answer) == []
+    assert await _cc(owner_conn, order_id) is None
+
+
+async def test_a_care_context_linked_to_one_address_is_never_rebound_from_the_abha_app(client, make_member_key,
+                                                                                     owner_conn, fake_gateway):
+    """C-10 (security mutant ``confirm_cc_rebind`` survived round 1): the report was LINKED to address A (our link);
+    later the patient's ABHA profile names address B and they confirm the ABHA again (the order's binding is now B).
+    Discovery by B may find the order, but the confirm never moves the care context from A to B."""
+    from tests.abdm_helpers import linked_order, patient_verifies
+    phone = "+919812323261"
+    # the order carries the NUMBER only: its address comes from ABDM's verified profile (P6-16)
+    _w, order_id, _rep, patient = await linked_order(client, make_member_key, owner_conn, phone, address=None,
+                                                     patient_over={"age_years": None, "birth_date": "1984-05-01"})
+    before = (await owner_conn.execute(text("SELECT abha_address_digest, state FROM abdm_care_contexts WHERE order_id "
+                                            "= :o"), {"o": order_id})).one()
+    assert before.state == "LINKED"
+    await fake_gateway.control.post("/_control/profile", json={"preferredAbhaAddress": "meena.new@sbx"})
+    await patient_verifies(client, patient)
+    await drain()
+    found = await _discover(fake_gateway, mobile=phone[-10:], address="meena.new@sbx", number=ABHA_NUMBER)
+    assert _found(found), found                    # the order IS bound to B now (its latest M1)
+    init = await _init(fake_gateway, found, address="meena.new@sbx")
+    assert "error" not in init, init
+    confirmed = await _confirm(fake_gateway, init["link"]["referenceNumber"], (await _link_code(phone))[:6])
+    assert confirmed["error"]["code"] == "ABDM-1011", confirmed
+    after = (await owner_conn.execute(text("SELECT abha_address_digest, state FROM abdm_care_contexts WHERE order_id "
+                                           "= :o"), {"o": order_id})).one()
+    assert after == before
+
+
 async def test_an_order_bound_to_another_address_never_links_through_discovery(client, make_member_key, owner_conn,
                                                                               fake_gateway):
     """P-1 keeps C-10: an order M1-verified to address A; ABDM logs in address B with matching demographics and the
