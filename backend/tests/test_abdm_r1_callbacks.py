@@ -129,10 +129,12 @@ async def test_a_valid_revoke_is_processed_after_a_thousand_bad_posts_from_its_a
                                                                                        owner_conn, monkeypatch):
     """Coordinator ruling C-12: the limit never drops a post whose token is valid — genuine ABDM traffic shares its
     source with attackers (a proxy, ABDM's few gateway addresses). Junk past the limit only costs no rows."""
-    from app.abdm import inbox
+    from app.abdm import callbacks, inbox
     from app.config import get_settings
     await _lab(make_member_key, owner_conn)
     monkeypatch.setattr(get_settings(), "ABDM_CALLBACK_FAILED_PER_IP_PER_MINUTE", 3)
+    # one minute for the whole loop: a slow machine crossing a minute boundary would reset the limit (seen once: 6 rows)
+    monkeypatch.setattr(callbacks, "_minute", lambda: 1)
     for _ in range(1000):
         await _post(fake_gateway, CONSENT_PATH, _revoke_body("c"), token="garbage.token.here", client_ip="198.51.100.9")
     assert await _post(fake_gateway, CONSENT_PATH, _revoke_body("consent-c12"), client_ip="198.51.100.9") == 202
