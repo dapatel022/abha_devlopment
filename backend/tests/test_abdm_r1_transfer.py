@@ -490,6 +490,44 @@ async def test_a_repeated_request_is_answered_again(client, make_member_key, own
     assert len(_bundles(fake_gateway, txn)) == 1
 
 
+async def test_a_repeated_refused_request_gets_the_same_refusal(client, make_member_key, owner_conn, fake_gateway):
+    """Data M-7 / mutant A12: a repeat answers with the FIRST outcome — a request refused (wider than the consent) and
+    then repeated with the same transaction id is refused again, never re-judged into a transfer."""
+    _w, _o, _rep, cc = await _linked(client, make_member_key, owner_conn, "+919812320231")
+    await _grant(fake_gateway, [cc])
+    await drain()
+    txn = await _hi(fake_gateway, date_from=_now() - timedelta(days=400))
+    await drain()
+    await _hi(fake_gateway, transaction_id=txn)
+    await drain()
+    answers = _on_request(fake_gateway)
+    assert [a["sessionStatus"] for a in answers] == ["ERRORED", "ERRORED"]
+    assert answers[0]["error"]["code"] == answers[1]["error"]["code"]
+    assert _bundles(fake_gateway, txn) == []
+
+
+async def test_a_care_context_whose_link_failed_is_never_served(client, make_member_key, owner_conn, fake_gateway):
+    """Data A15 (survived: the earlier test's unlinked care context had no address, so it was refused anyway): a
+    care context whose link ABDM REFUSED (LINK_FAILED) — its address, the patient's yes and the ABHA binding all in
+    place — is never served."""
+    from tests.abdm_helpers import abdm_order, patient_answers, patient_verifies
+    phone = "+919812320241"
+    _w, order_id, _rep = await abdm_order(client, make_member_key, owner_conn, phone)
+    patient = await patient_answers(client, phone)
+    await fake_gateway.control.post("/_control/answer-next", json={"op": "LINK_CARE_CONTEXT", "answer": "ABDM-1204"})
+    await patient_verifies(client, patient)
+    await drain()
+    cc = await _cc(owner_conn, order_id)
+    assert cc["state"] == "LINK_FAILED" and cc["abha_address_digest"] is not None
+    await _grant(fake_gateway, [cc])
+    await drain()
+    txn = await _hi(fake_gateway)
+    await drain()
+    assert _bundles(fake_gateway, txn) == []
+    [status] = _notify(fake_gateway)
+    assert [s["description"] for s in status["statusResponses"]] == ["NOT_OURS"]
+
+
 async def test_finish_after_a_lost_lease_writes_nothing(client, make_member_key, owner_conn, fake_gateway):
     """Data M-2: the fenced final update matched no row (another worker took the transfer): nothing is written —
     no items, no second notify."""

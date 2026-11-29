@@ -128,6 +128,28 @@ async def test_a_care_context_linked_to_one_address_is_never_rebound_from_the_ab
     assert after == before
 
 
+async def test_a_correction_is_not_announced_to_an_address_the_order_is_no_longer_bound_to(
+        client, make_member_key, owner_conn, fake_gateway):
+    """C-10 / C-11 (security mutant ``binding_address_ignored``): the report was LINKED to address A; the patient then
+    confirmed their ABHA again and ABDM's profile now names address B (the binding is B). A correction is NOT announced
+    to A (CONTEXT_NOTIFY), exactly as serving to A stops (serving_reason: NOT_OURS). (The mutant is equivalent on this
+    path: the link token is stored under the care context's address A, so the notify for B is never reached — this
+    test pins the outcome, and KNOWN-BUGS records the repeated token requests.)"""
+    from tests.abdm_helpers import linked_order, patient_verifies
+    from tests.results_helpers import H, correct
+    phone = "+919812323281"
+    w, order_id, rep, patient = await linked_order(client, make_member_key, owner_conn, phone, address=None)
+    await fake_gateway.control.post("/_control/profile", json={"preferredAbhaAddress": "meena.other@sbx"})
+    await patient_verifies(client, patient)
+    await drain()
+    before = len(fake_gateway.received("CONTEXT_NOTIFY"))
+    first = await correct(client, H(w.near), order_id, rep["id"], tests=["CBC", "HBA1C", "LIPID"])
+    await drain()                      # a link token for B is fetched first
+    await correct(client, H(w.near), order_id, first["id"], tests=["CBC", "HBA1C", "LIPID"])
+    await drain()                      # B's token exists: only the gate's address rule stops the notify
+    assert len(fake_gateway.received("CONTEXT_NOTIFY")) == before
+
+
 async def test_an_order_bound_to_another_address_never_links_through_discovery(client, make_member_key, owner_conn,
                                                                               fake_gateway):
     """P-1 keeps C-10: an order M1-verified to address A; ABDM logs in address B with matching demographics and the

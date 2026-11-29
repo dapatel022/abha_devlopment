@@ -381,4 +381,8 @@ the dev volume before real data (as NB-021 already says).
   `ABDM_ENFORCE_CONSENT_FREQUENCY` (default off, B5); (d) one report per page with a fresh key: B5 must confirm HIUs
   accept per-page key material; (e) the DHIS report does not filter KYC-verified ABHAs (spec M-6, carried forward);
   (f) orders' `created_at` is the HOST clock while ABDM/billing facts use the DATABASE clock: the publication rule now
-  allows 5 minutes of skew both ways (0067, DONT-DO #104); other host-vs-database comparisons were not audited.
+  allows 5 minutes of skew both ways (0067, DONT-DO #104); other host-vs-database comparisons were not audited;
+  (g) an order re-verified to a DIFFERENT ABHA address after its report was linked (the patient's preferred address
+  changed) asks ABDM for a link token for the new address on every later publish — the token is stored under the care
+  context's original address, so it is never found (no data goes anywhere; wasted calls). Rare; Part B decides whether a
+  re-bound order should re-link or stay put.
