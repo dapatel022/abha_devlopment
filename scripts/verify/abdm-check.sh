@@ -490,6 +490,14 @@ hi "consent-$RUN_ID-3" -7 0.04
 [[ "$(owner_sql "SELECT hi_status || '|' || reason FROM abdm_hi_transfer_items i JOIN abdm_hi_transfers t ON t.id = i.transfer_id WHERE t.transaction_id = '$TXN'")" == "ERRORED|NO_CURRENT_REPORT" ]] || fail "withdrawn served"
 
 step "the first patient says no after linking → STOPPED_AFTER_ADDING with the exact text; a request → ERRORED DECLINED"
+# The first patient's session can be replaced meanwhile (a later result text to the same phone carries a new link —
+# seen once in round 1's live runs): if so, open order 1's newest RESULT link again and check it IS order 1.
+call GET /api/v1/patient/order "patient:$PATIENT1"
+if [[ "$STATUS" != "200" ]]; then
+  open_order "$P1" RESULT_READY; PATIENT1="$PATIENT"
+  call GET /api/v1/patient/order "patient:$PATIENT1"; expect 200
+fi
+[[ "$(field .id)" == "$O1" ]] || fail "the first patient's session is not for order 1"
 call POST /api/v1/patient/order/abha "patient:$PATIENT1" '{"agree":false}'; expect 200
 [[ "$(field .publish_status)" == "STOPPED_AFTER_ADDING" ]] || fail "status"
 # review round 1 (spec M-2): a later yes resumes, and the ABHA app may keep listing it
