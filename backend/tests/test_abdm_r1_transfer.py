@@ -640,3 +640,30 @@ async def test_a_transfer_names_its_artefacts_lab(client, make_member_key, owner
             "INSERT INTO abdm_hi_transfers (transaction_id, consent_id, consent_artefact_id, lab_member_id, status, "
             "refuse_code, deadline_at) VALUES ('txn-other-lab', 'consent-r1', :a, :l, 'REFUSED', 'X', now())"),
             {"a": artefact, "l": other_lab})
+
+
+async def test_a_declined_report_is_never_even_read_for_a_transfer(client, make_member_key, owner_conn, fake_gateway,
+                                                                    monkeypatch):
+    """P-9 / data A14 (survived round 1's first mutation pass: the page check also stops it): a care context the
+    patient said "no" to is refused when the transfer is PLANNED — its report file is never read or rendered (only
+    what may be sent is ever decrypted), and ABDM is told DECLINED."""
+    from app.abdm import bundles
+    w, order_id, _rep, patient = await linked_order(client, make_member_key, owner_conn, "+919812320991")
+    cc = await _cc(owner_conn, order_id)
+    r = await client.post("/api/v1/patient/order/abha", json={"agree": False}, headers=patient)
+    assert r.status_code == 200, r.text
+    await _grant(fake_gateway, [cc])
+    await drain()
+    rendered = []
+    real = bundles.render
+
+    async def spy(items):
+        rendered.append(len(items))
+        return await real(items)
+    monkeypatch.setattr(bundles, "render", spy)
+    txn = await _hi(fake_gateway)
+    await drain()
+    assert rendered == [] and _bundles(fake_gateway, txn) == []
+    [status] = _notify(fake_gateway)
+    assert [s["description"] for s in status["statusResponses"]] == ["DECLINED"]
+    del w, order_id
