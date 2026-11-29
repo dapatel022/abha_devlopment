@@ -528,6 +528,95 @@ async def test_a_care_context_whose_link_failed_is_never_served(client, make_mem
     assert [s["description"] for s in status["statusResponses"]] == ["NOT_OURS"]
 
 
+async def test_a_no_between_pages_stops_the_next_page(client, make_member_key, owner_conn, fake_gateway,
+                                                     monkeypatch):
+    """P-9 (mutant R-T04: the per-page CARE-CONTEXT check): the patient says "no" after page 1 was pushed — page 2 (the
+    second chain of the same order) is never pushed and ABDM is told DECLINED."""
+    from app.abdm import transfer
+    w, order_id, _rep, patient = await linked_order(client, make_member_key, owner_conn, "+919812320251",
+                                                    tests=("CBC",))
+    await add_report(client, H(w.near), order_id, ["HBA1C", "LIPID"])
+    await drain()
+    from tests.test_patient_links import open_order
+    patient = await open_order(client, "+919812320251")      # a fresh session (the new report's link)
+    cc = await _cc(owner_conn, order_id)
+    await _grant(fake_gateway, [cc])
+    await drain()
+    real = transfer.push_page
+    pushed, answered = [], []
+
+    async def push_then_decline(url, body):
+        result = await real(url, body)
+        pushed.append(body["pageNumber"])
+        if len(pushed) == 1:
+            r = await client.post("/api/v1/patient/order/abha", json={"agree": False}, headers=patient)
+            answered.append((r.status_code, r.text[:300]))
+        return result
+    monkeypatch.setattr(transfer, "push_page", push_then_decline)
+    await _hi(fake_gateway)
+    await drain()
+    assert [a[0] for a in answered] == [200], answered
+    assert pushed == [1]
+    [status] = _notify(fake_gateway)
+    assert status["sessionStatus"] == "FAILED" and status["statusResponses"][0]["description"] == "DECLINED"
+
+
+async def test_records_linked_to_an_address_the_order_is_no_longer_bound_to_are_not_served(
+        client, make_member_key, owner_conn, fake_gateway):
+    """C-10 / C-11 (mutant R-P02): linked to address A; the patient's ABHA profile then names address B and they confirm
+    again (the binding is B). A consent for A serves nothing (NOT_OURS)."""
+    from tests.abdm_helpers import patient_verifies
+    _w, order_id, _rep, patient = await linked_order(client, make_member_key, owner_conn, "+919812320261",
+                                                     address=None)
+    cc = await _cc(owner_conn, order_id)
+    await fake_gateway.control.post("/_control/profile", json={"preferredAbhaAddress": "meena.other@sbx"})
+    await patient_verifies(client, patient)
+    await drain()
+    await _grant(fake_gateway, [cc])
+    await drain()
+    txn = await _hi(fake_gateway)
+    await drain()
+    assert _bundles(fake_gateway, txn) == []
+    assert [s["description"] for s in _notify(fake_gateway)[-1]["statusResponses"]] == ["NOT_OURS"]
+
+
+async def test_records_whose_agreement_no_longer_counts_are_not_served(client, make_member_key, owner_conn,
+                                                                       fake_gateway, monkeypatch):
+    """P-18 honest reasons (mutant R-P03): linked under AUTO_UNLESS_DECLINED with no answer (test labs only, P-20);
+    the operator then returns to PER_ORDER_AGREEMENT — a consent serves nothing and ABDM is told NOT_AGREED (never
+    DECLINED: the patient said nothing)."""
+    from app.config import get_settings
+    from tests.abdm_helpers import abdm_order, patient_verifies
+    from tests.test_patient_links import open_order
+    monkeypatch.setattr(get_settings(), "ABDM_LINK_POLICY", "AUTO_UNLESS_DECLINED")
+    phone = "+919812320271"
+    _w, order_id, _rep = await abdm_order(client, make_member_key, owner_conn, phone)
+    await patient_verifies(client, await open_order(client, phone))
+    await drain()
+    cc = await _cc(owner_conn, order_id)
+    assert cc["state"] == "LINKED"
+    monkeypatch.setattr(get_settings(), "ABDM_LINK_POLICY", "PER_ORDER_AGREEMENT")
+    await _grant(fake_gateway, [cc])
+    await drain()
+    txn = await _hi(fake_gateway)
+    await drain()
+    assert _bundles(fake_gateway, txn) == []
+    assert [s["description"] for s in _notify(fake_gateway)[-1]["statusResponses"]] == ["NOT_AGREED"]
+
+
+async def test_a_lab_no_longer_approved_for_its_hfr_id_is_not_served(client, make_member_key, owner_conn,
+                                                                    fake_gateway, db_session):
+    """P-18 (mutant R-R01): only the approved lab holding the HFR id is served — a lab whose approval was withdrawn
+    (another approved lab may later hold the id) serves nothing; a suspension alone still does."""
+    from app.abdm.readiness import lab_served
+    w, _o, _rep, _cc_row = await _linked(client, make_member_key, owner_conn, "+919812320281")
+    assert await lab_served(db_session, w.near.member_id)
+    await owner_conn.execute(text("UPDATE members SET verification_status = 'REJECTED' WHERE id = :m"),
+                             {"m": w.near.member_id})
+    db_session.expire_all()
+    assert not await lab_served(db_session, w.near.member_id)
+
+
 async def test_finish_after_a_lost_lease_writes_nothing(client, make_member_key, owner_conn, fake_gateway):
     """Data M-2: the fenced final update matched no row (another worker took the transfer): nothing is written —
     no items, no second notify."""

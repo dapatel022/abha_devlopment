@@ -260,9 +260,10 @@ async def test_a_callback_of_another_kind_changes_nothing(client, make_member_ke
     await fake_gateway.control.post("/_control/callback", json={
         "kind": "ON_CARECONTEXT", "hip": HFR_A, "body": {"status": "SUCCESS", "response": {"requestId": str(tok["id"])}}})
     await drain()
-    dropped = (await owner_conn.execute(text("SELECT drop_reason::text FROM abdm_callbacks WHERE kind = "
-                                             "'ON_CARECONTEXT'"))).scalar_one()
-    assert dropped == "KIND_MISMATCH"
+    dropped = (await owner_conn.execute(text("SELECT drop_reason::text, body_encrypted IS NULL, attempts FROM "
+                                             "abdm_callbacks WHERE kind = 'ON_CARECONTEXT'"))).one()
+    # dropped AT RECEIPT (mutant R-K01): never stored with a body, never processed
+    assert tuple(dropped) == ("KIND_MISMATCH", True, 0)
     state = (await owner_conn.execute(text("SELECT state::text FROM abdm_care_contexts WHERE order_id = :o"),
                                       {"o": order_id})).scalar_one()
     assert state != "LINKED"
