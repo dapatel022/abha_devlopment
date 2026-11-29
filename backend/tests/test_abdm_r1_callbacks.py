@@ -388,6 +388,37 @@ async def test_timeouts_pause_the_host_and_a_pass_takes_at_most_n_rows(owner_con
     assert sent == 2                                   # paused after the second timeout: the third row waits
 
 
+async def test_one_dispatcher_pass_sends_at_most_n_rows(owner_conn, monkeypatch, no_publish_gates, fake_gateway):
+    """P-19 (mutant R-K06): with a healthy gateway one pass sends exactly ABDM_DISPATCH_ROWS_PER_PASS rows; the rest
+    wait for the next pass (the other lanes are never starved by a long queue)."""
+    from app.abdm import dispatcher
+    from app.config import get_settings
+    monkeypatch.setattr(get_settings(), "ABDM_DISPATCH_ROWS_PER_PASS", 3)
+    for _ in range(6):
+        await insert_request(owner_conn, op="CONSENT_ON_NOTIFY")
+    assert await dispatcher.run_once() == 3
+    sent = (await owner_conn.execute(text("SELECT count(*) FROM abdm_requests WHERE attempts > 0"))).scalar_one()
+    assert sent == 3
+
+
+async def test_genuine_callbacks_never_count_towards_the_failed_post_limit(client, owner_conn, fake_gateway,
+                                                                          monkeypatch, no_publish_gates):
+    """C-12 (mutant R-C02): only FAILED posts count towards a source's limit — after many genuine callbacks from one
+    address, a broken post from it is still recorded (not silenced)."""
+    from app.config import get_settings
+    monkeypatch.setattr(get_settings(), "ABDM_CALLBACK_FAILED_PER_IP_PER_MINUTE", 2)
+    for n in range(4):
+        r = await fake_gateway.control.post("/_control/consent/revoke", json={"consent_id": f"c13-{n}",
+                                                                             "hip_id": HFR_A})
+        assert r.status_code == 200 and r.json()["status"] == 202
+    r = await client.post("/abdm/api/v3/consent/request/hip/notify", content=b"{}",
+                          headers={"REQUEST-ID": "11111111-1111-4111-8111-111111111111", "X-HIP-ID": HFR_A})
+    assert r.status_code == 202
+    reasons = (await owner_conn.execute(text("SELECT drop_reason::text FROM abdm_callbacks WHERE request_id = "
+                                             "'11111111-1111-4111-8111-111111111111'"))).scalars().all()
+    assert reasons == ["NO_BEARER"]
+
+
 async def test_sustained_throttling_never_uses_up_attempts(fake_gateway, owner_conn, no_publish_gates, monkeypatch):
     """P-19 / data D13: ABDM-1022 again and again: the row waits (never FAILED ATTEMPTS_EXHAUSTED); past the overall
     cap it ends EXPIRED_THROTTLED for the operator."""

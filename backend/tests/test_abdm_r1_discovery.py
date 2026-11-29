@@ -169,9 +169,12 @@ async def test_a_demographic_mismatch_links_nothing(client, make_member_key, own
     for kwargs in ({"year": 1985}, {"name": "Meena Other"}, {"gender": "M"}, {"mobile": "9812399999"},
                    {"mobile": None}):
         mobile = kwargs.pop("mobile", phone[-10:])
-        answer = await _discover(fake_gateway, mobile=mobile, **kwargs)
+        answer = await _discover(fake_gateway, mobile=mobile, number=ABHA_NUMBER, **kwargs)   # C-13: with the number
         assert _found(answer) == [], kwargs
     assert await _cc(owner_conn, order_id) is None
+    # not vacuous (mutants R-D01/R-D02 survived when C-13 alone refused these): the exact demographics ARE offered,
+    # and a name differing only in case and spacing matches too
+    assert _found(await _discover(fake_gateway, mobile=phone[-10:], number=ABHA_NUMBER, name="  meena   TEST "))
 
 
 # ================================================================================================ C-13
