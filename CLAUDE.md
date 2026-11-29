@@ -289,6 +289,23 @@ doctor and the patient, and — if the patient agrees — into the patient's ABH
   through the HL7 validator (both need the owner's permission to download the tools); callback tokens against ABDM's
   REAL keys (B8 — required before any real report is served); ABHA creation and M4 (not built); the web pages.
   **Before review round 1 / Part B read** the plan-06 section of `plan-01-carry-forward.md` and KNOWN-BUGS NB-031.
+- **2026-11-29: Plan 06 Part A BUILT, round-1 fixes done, awaiting round 2.** Review round 1 (3 reviewers: 2 Critical —
+  the same one found twice — 30 Important, 31 Minor) fixed test-first under the coordinator's rulings P-1..P-21, C-12
+  and C-13 (fix list `.superpowers/sdd/2026-11-28-plan-06-abdm/fix-r1.md`; builder rulings R1-1..R1-45 in the ledger;
+  every behaviour change, its cost and the answers to the reviewers' questions in the owner note §8). The Critical: a
+  withdrawn or expired consent now stops every transfer at once (re-checked under a lock before every page; a
+  withdrawal cancels queued work in its own transaction). The ABHA app can link a report again (P-1: ABDM's own login +
+  a strict match + the order phone's code; C-13: an order carrying an ABHA number needs the same ABDM-verified number);
+  one approved lab per HFR id (the dev database's 52 duplicates released with audit rows); a found bug: the
+  publication rule allowed clock skew only one way (0067). Migrations 0062–0067. **Tested:** 2060 automated tests (+1 skipped), two full runs both passed (09:06–09:26 and 09:26–09:46 UTC 2026-11-29; host, database and MinIO clocks equal at each start and end); ruff clean;
+  RED log `round1-red.log`; mutations: 135 (the security reviewer's 23 and the data reviewer's 51 adapted, plus 61 of
+  the builder's) — all killed except 9 proven equivalent; live `abdm-check.sh` (22 steps) passed three times back to back, then money 35 + family 29 + results 28 + orders 25 + catalogue 16 + members-join 26 + foundation 14 on a fresh API + worker (dev DB migrated 0061 → 0067; older rows kept, 52 duplicate-HFR labs released with audit rows), 0 ERROR lines. The 1 skipped test is the HL7 FHIR validator run
+  (needs the owner's permission to download the tool). **NOT tested:** any call to real ABDM; whether real DISCOVER
+  messages carry a verified mobile and ABHA number (P-1 and C-13 depend on it — Part B, B6); per-page key material at a
+  real HIU (B5); callback tokens against ABDM's real keys and the B8 must-haves (artefact signatures, token replay
+  defence); Fidelius against `fidelius-cli`; the web pages; per-process limits with more than one worker. **Before
+  round 2 read** the owner note §8, the "Added by plan 06 review round 1" section of `plan-01-carry-forward.md` and
+  KNOWN-BUGS NB-031.
 - **No ABDM sandbox access yet** — the owner's company applies for it. Part B (B1–B11) waits for it.
 - Copying from `../online-clinic/abha-identity-service` and `pharmacy-network-service` is now allowed **as the
   approved design lists** (read only there; copy, never link).

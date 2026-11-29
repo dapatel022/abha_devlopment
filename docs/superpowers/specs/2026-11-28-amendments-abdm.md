@@ -360,5 +360,10 @@ decides (carried forward).
 | Data Q-3 (AUTO_UNLESS_DECLINED) | Test labs only (P-20). |
 | Data Q-4 (stop mid-transfer) | Yes (P-9). |
 
-**Tested / NOT tested for round 1:** see the status line in `CLAUDE.md` and §6 — round-1 numbers are added there when
-the runs are complete.
+**Tested for round 1 (fake gateway only):** 2060 automated tests (+1 skipped: the HL7 validator, not downloaded), two
+full runs both passed with equal host, database and MinIO clocks; every fix written test-first (RED log kept); 135
+mutations (both reviewers' sets adapted plus the builder's) all killed except 9 proven equivalent; `abdm-check.sh` passed
+three times back to back, and the seven other live checks passed, 0 ERROR lines.
+**NOT tested:** any call to real ABDM; whether ABDM's real search messages carry a verified mobile and ABHA number
+(P-1 and C-13 depend on it); per-page key material at a real HIU; callback tokens against ABDM's real keys and the
+three B8 must-haves; Fidelius against `fidelius-cli`; the web pages; the per-address limits with more than one worker.

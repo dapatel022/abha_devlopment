@@ -452,7 +452,7 @@ is off.
   replayed deliveries, ABHA publications, re-presented payments, round-off notes, TDS holds, shared references, TDS
   cancel rows or certificates with a quarter exist.
 
-## What exists (plan 06 Part A, ABDM connector — BUILT against a FAKE gateway, awaiting review round 1)
+## What exists (plan 06 Part A, ABDM connector — BUILT against a FAKE gateway, round-1 fixes done, awaiting round 2)
 Plan `docs/superpowers/plans/2026-11-28-plan-06-abdm.md`; ledger `.superpowers/sdd/2026-11-28-plan-06-abdm/progress.md`;
 owner note `docs/superpowers/specs/2026-11-28-amendments-abdm.md` (§6 tested / NOT tested, §7 as built). All code in
 `app/abdm/` (FHIR builders in `app/fhir/`, which never import `app/abdm`); migrations 0057–0060. **Part B needs ABDM
@@ -465,8 +465,15 @@ sandbox access — nothing here has ever talked to real ABDM.**
   `ABDM_LINK_POLICY`, `ABDM_SMS_NOTIFY_POLICY`, `ABDM_DISCOVERY_POLICY`, `ABDM_LINK_QUIET_MINUTES`,
   `ABDM_WITHDRAWN_SERVE`, `ABDM_REQUIRE_LAB_DPA`, `ABDM_STRUCTURED_REPORTS`, `ABHA_CREATION_ENABLED` (true refused),
   and the ABHA-code budgets `ABHA_VERIFY_*`.
-- **Linking always needs an M1 ABHA check** (an OTP sent by ABDM to the ABHA's own mobile) of the exact ABHA address,
-  on every order (security review C-11). A phone code never binds an order to an ABHA.
+- **Linking needs a PROVEN ABHA address** (security review C-11, widened in review round 1): an M1 check (an OTP sent by
+  ABDM to the ABHA's own mobile) of the exact address, or ABDM's own login of the address in the person's ABHA app
+  with a strict match (name, gender, year of birth, ABDM's verified mobile = the order phone, and — when the order
+  carries one — the same ABDM-verified ABHA number, C-13) plus the order phone's code. A phone code alone never binds.
+- **Review round 1 (migrations 0062–0067):** every page of a transfer re-checks the consent, agreement, binding, quiet
+  period, lab and deadline under a lock, and a withdrawal cancels queued transfers; one approved lab per HFR id (409
+  `HFR_ID_IN_USE`); `GET /api/v1/lab/abdm/readiness` (the lab's own view); every outgoing body in
+  `app/abdm/shapes.py`; the ABDM worker runs lanes (outgoing, inbox, discovery, transfers, retention); the new
+  settings are in `.env.example` ("plan 06 review round 1"). Owner note §8 lists every change and its cost.
 - **Operator API** (`X-Actor-Id` required, not in the public schema): `GET /api/v1/admin/abdm/status|labs|callbacks|
   requests|linked-then-withdrawn|declined-after-link`, `PUT /api/v1/admin/abdm/labs/{id}` (hip name, DPA — audited),
   `POST /api/v1/admin/abdm/bridge/check|bridge/url`, `POST /api/v1/admin/abdm/requests/{id}/retry` (Idempotency-Key).
