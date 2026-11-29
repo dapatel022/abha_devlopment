@@ -85,6 +85,8 @@ for p in "$LAB_A_PHONE" "$LAB_B_PHONE" "$APP_PHONE" "$APP_B_PHONE" "$CLINIC_PHON
 NAMES=("Gita Familycheck" "Hari Familycheck" "Indu Familycheck" "Jaya Familycheck" "Kiran Familycheck")
 for n in "${NAMES[@]}"; do remember "$n"; done
 RUN_ID="$(rnd)$(rnd)"
+# Plan 06 review round 1 (P-5): one approved lab per HFR id — a fresh test HFR id per run.
+LAB_A_HFR="IN29$(printf '%08d' $(( (RANDOM * 32768 + RANDOM) % 100000000 )))"
 ACCOUNT="fc-acct-$RUN_ID"; OTHER_ACCOUNT="fc-other-$RUN_ID"; remember "$ACCOUNT"; remember "$OTHER_ACCOUNT"
 CONSENT_VERSION="fc-consent-v1"; remember "$CONSENT_VERSION"
 for v in "13.4682" "1942.37" "6.3579"; do remember "$v"; done
@@ -231,7 +233,7 @@ join_lab() {  # join_lab NAME PHONE LAT LON [HFR_ID] → LAB_ID LAB_TOKEN
 }
 
 step "lab A (HFR id, SMS contact) and lab B join, are approved and priced"
-join_lab "Family Check Lab A – TEST ONLY" "$LAB_A_PHONE" 12.9352 77.6245 IN2900000025
+join_lab "Family Check Lab A – TEST ONLY" "$LAB_A_PHONE" 12.9352 77.6245 $LAB_A_HFR
 LAB_A="$LAB_ID"; LAB_A_TOKEN="$LAB_TOKEN"
 join_lab "Family Check Lab B – TEST ONLY" "$LAB_B_PHONE" 12.9121 77.6446
 LAB_B="$LAB_ID"; LAB_B_TOKEN="$LAB_TOKEN"

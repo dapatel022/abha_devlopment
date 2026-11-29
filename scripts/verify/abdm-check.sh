@@ -117,9 +117,10 @@ call() {
     patient:*) hdrs="X-Patient-Token: ${auth#patient:}" ;;
   esac
   [[ -n "$extra" ]] && hdrs="$hdrs"$'\n'"$extra"
-  local args=(-s -o "$BODY_FILE" -w '%{http_code} %{time_total}' -X "$method" "$API_BASE$path" -H @<(printf '%s\n' "$hdrs"))
+  local args=(-s -o "$BODY_FILE" -w '%{http_code} %{time_total}' -X "$method" "$API_BASE$path")
   [[ -n "$data" ]] && args+=(-H 'Content-Type: application/json' --data-binary @-)
-  local out; out=$(printf '%s' "$data" | curl "${args[@]}")
+  # the process substitution sits on curl's OWN command line (an fd made in an assignment is closed before curl runs)
+  local out; out=$(printf '%s' "$data" | curl "${args[@]}" -H @<(printf '%s\n' "${hdrs:-X-Check: abdm}"))
   STATUS="${out%% *}"; ELAPSED="${out##* }"
   BODY=$(cat "$BODY_FILE")
   local who="${auth%%:*}"; [[ "$who" == "bearer" ]] && who="session"

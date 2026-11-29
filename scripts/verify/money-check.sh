@@ -183,7 +183,8 @@ wait_for() {  # wait_for SECONDS SQL EXPECTED — poll the owner query until it 
 }
 lab_order() {  # lab_order → the ids of lab A and lab B in the full list near 560034 for the 3 tests (in list order)
   local all='[]' off=0 total=1
-  while (( off < total )); do
+  # the list serves at most its first 200 labs (plan 04A); the dev database holds more test labs than that by now
+  while (( off < total && off < 200 )); do
     call GET "/api/v1/lab-list?limit=50&tests=CBC,HBA1C,LIPID&pincode=560034&offset=$off" "bearer:$CLINIC_TOKEN" >/dev/null
     expect 200; all=$(jq -c --argjson a "$all" '$a + .items' <<<"$BODY"); total=$(field .total); off=$((off + 50))
   done

@@ -74,14 +74,31 @@ async def test_an_order_carrying_another_address_is_never_offered_even_with_its_
     """P-1 / C-10 (security mutant ``confirm_rebind`` survived round 1): the order CARRIES ABHA address A (not yet
     confirmed) and number N; ABDM logs in address B with matching demographics, the order phone AND number N → every
     identifier the order carries must equal the verified one: nothing offered, nothing created."""
-    from tests.abdm_helpers import abdm_order
+    from tests.abdm_helpers import abdm_order, patient_answers
     phone = "+919812323251"
     _w, order_id, _rep = await abdm_order(client, make_member_key, owner_conn, phone,
                                           patient_over={"age_years": None, "birth_date": "1984-05-01"})
+    await patient_answers(client, phone)                 # agreed: only the identity question is left
     await drain()
     answer = await _discover(fake_gateway, mobile=phone[-10:], address="another.person@sbx", number=ABHA_NUMBER)
     assert _found(answer) == []
     assert await _cc(owner_conn, order_id) is None
+    # the same request for the address the order carries IS offered (the test is not vacuous)
+    assert _found(await _discover(fake_gateway, mobile=phone[-10:], number=ABHA_NUMBER))
+
+
+async def test_a_link_from_the_abha_app_adds_no_answer_when_the_patient_already_said_yes(client, make_member_key,
+                                                                                        owner_conn, fake_gateway,
+                                                                                        monkeypatch):
+    """P-1 (security mutant ``confirm_adult_phr_answer``): under STRICT_UNLESS_DECLINED the ABHA-app link is recorded as
+    the person's yes (ABDM_PHR_LINK) only when there is no yes yet — an earlier yes stays the evidence, unduplicated."""
+    from app.config import get_settings
+    monkeypatch.setattr(get_settings(), "ABDM_DISCOVERY_POLICY", "STRICT_UNLESS_DECLINED")
+    phone = "+919812323271"
+    _w, order_id, _rep, _p = await _order(client, make_member_key, owner_conn, phone, verify=False)
+    confirmed = await _link_from_the_abha_app(fake_gateway, phone)
+    assert "error" not in confirmed, confirmed
+    assert await _rows(owner_conn, order_id) == (["ABDM_LOGIN_DISCOVERY"], "LINKED", ["ORDER_PHONE_LINK"])
 
 
 async def test_a_care_context_linked_to_one_address_is_never_rebound_from_the_abha_app(client, make_member_key,

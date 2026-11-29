@@ -70,6 +70,8 @@ for n in "${PATIENT_NAMES[@]}"; do remember "$n"; done
 for v in "13.5791" "1873.46" "Reactive-RC" "6.2468" "187.346" "12.3579" "176.543" "143.219"; do remember "$v"; done
 ABHA_NUMBER="91-4455-6677-8812"; remember "91445566778812"
 RUN_ID="$(rnd)$(rnd)"
+# Plan 06 review round 1 (P-5): one approved lab per HFR id — a fresh test HFR id per run.
+LAB_A_HFR="IN29$(printf '%08d' $(( (RANDOM * 32768 + RANDOM) % 100000000 )))"
 
 STEP=0
 fail() { echo "FAILED at step $STEP: $*" >&2; exit 1; }
@@ -198,12 +200,12 @@ join_lab() {  # join_lab NAME PHONE LAT LON [WEBHOOK_PATH] [HFR_ID] → LAB_ID L
 }
 
 step "lab A joins (dashboard; HFR id given while pending, so its reports can go to ABHA) and prices the tests; lab B joins"
-join_lab "Results Check Lab A – TEST ONLY" "$LAB_A_PHONE" 12.9352 77.6245 "" IN2900000017
+join_lab "Results Check Lab A – TEST ONLY" "$LAB_A_PHONE" 12.9352 77.6245 "" $LAB_A_HFR
 LAB_A="$LAB_ID"; LAB_A_TOKEN="$LAB_TOKEN"
 for t in CBC:30000 HBA1C:50000 LIPID:60000; do
   call PUT "/api/v1/members/me/tests/${t%%:*}" "bearer:$LAB_A_TOKEN" "{\"price_paise\":${t#*:}}"; expect 200 >/dev/null
 done
-call GET /api/v1/members/me "bearer:$LAB_A_TOKEN"; expect 200; [[ "$(field .hfr_id)" == "IN2900000017" ]] || fail "lab A HFR id"
+call GET /api/v1/members/me "bearer:$LAB_A_TOKEN"; expect 200; [[ "$(field .hfr_id)" == "$LAB_A_HFR" ]] || fail "lab A HFR id"
 join_lab "Results Check Lab B – TEST ONLY" "$LAB_B_PHONE" 12.9121 77.6446
 LAB_B="$LAB_ID"; LAB_B_TOKEN="$LAB_TOKEN"
 for t in CBC:31000 HBA1C:51000 LIPID:61000; do   # lab B can take an order a patient moves to it (verification B-1)
