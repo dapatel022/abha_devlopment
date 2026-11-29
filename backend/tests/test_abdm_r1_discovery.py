@@ -150,6 +150,39 @@ async def test_a_correction_is_not_announced_to_an_address_the_order_is_no_longe
     assert len(fake_gateway.received("CONTEXT_NOTIFY")) == before
 
 
+async def test_a_link_code_is_used_once(client, make_member_key, owner_conn, fake_gateway):
+    """Data M-5 (mutant R-D09): the code is consumed in the confirm's own transaction — the same code confirmed again
+    is refused (never a second link, never a code that lives on)."""
+    phone = "+919812323291"
+    _w, _order_id, _rep, _p = await _order(client, make_member_key, owner_conn, phone, verify=False)
+    found = await _discover(fake_gateway, mobile=phone[-10:], number=ABHA_NUMBER)
+    init = await _init(fake_gateway, found)
+    code = (await _link_code(phone))[:6]
+    first = await _confirm(fake_gateway, init["link"]["referenceNumber"], code)
+    assert "error" not in first, first
+    again = await _confirm(fake_gateway, init["link"]["referenceNumber"], code)
+    assert again["error"]["code"] == "ABDM-1011", again
+    consumed = (await owner_conn.execute(text("SELECT consumed_at IS NOT NULL FROM otp_challenges WHERE id = :i"),
+                                         {"i": init["link"]["referenceNumber"]})).scalar_one()
+    assert consumed
+
+
+async def test_a_discovery_for_one_address_never_lets_another_address_link(client, make_member_key, owner_conn,
+                                                                          fake_gateway):
+    """P-1 (mutant R-D13): ABDM's login of address A offered the order (strict match, its number); a link init for
+    address B naming the same care context is refused — the offer was for A only."""
+    from tests.abdm_helpers import abdm_order, patient_answers
+    phone = "+919812323301"
+    _w, _order_id, _rep = await abdm_order(client, make_member_key, owner_conn, phone, address=None,
+                                          patient_over={"age_years": None, "birth_date": "1984-05-01"})
+    await patient_answers(client, phone)
+    await drain()
+    found = await _discover(fake_gateway, mobile=phone[-10:], number=ABHA_NUMBER)
+    assert _found(found)
+    init = await _init(fake_gateway, found, address="someone.else@sbx")
+    assert init["error"]["code"] == "ABDM-1010", init
+
+
 async def test_an_order_bound_to_another_address_never_links_through_discovery(client, make_member_key, owner_conn,
                                                                               fake_gateway):
     """P-1 keeps C-10: an order M1-verified to address A; ABDM logs in address B with matching demographics and the
