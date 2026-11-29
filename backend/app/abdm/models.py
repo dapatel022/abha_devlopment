@@ -472,7 +472,8 @@ class AbhaVerification(Base):
     verified_at: Mapped[datetime] = _ts(False, "clock_timestamp()")
 
     __table_args__ = (UniqueConstraint("seq", name="uq_abha_verifications_seq"),
-                      Index("ix_abha_verifications_order", "order_id", "seq"))
+                      Index("ix_abha_verifications_order", "order_id", "seq"),
+                      Index("ix_abha_verifications_address", "abha_address_digest"))
 
 
 class AbhaVerificationAttempt(Base):
@@ -501,6 +502,20 @@ class AbhaVerificationAttempt(Base):
 
     __table_args__ = (Index("ix_abha_verification_attempts_order", "order_id", "created_at"),
                       Index("ix_abha_verification_attempts_sender", "sender_member_id", "created_at"))
+
+
+class AbdmDiscoveryMatch(Base):
+    """Review round 1 (P-1, migration 0066): what a VERIFIED discovery offered — the care context, how it matched and
+    the DISCOVER callback (whose encrypted body names the ABHA address: nothing protected is stored here). Insert-only."""
+    __tablename__ = "abdm_discovery_matches"
+
+    id: Mapped[uuid.UUID] = _id()
+    callback_id: Mapped[uuid.UUID] = _fk("abdm_callbacks", nullable=False)
+    care_context_id: Mapped[uuid.UUID] = _fk("abdm_care_contexts", nullable=False)
+    matched_by: Mapped[str] = mapped_column(String(20), nullable=False)
+    created_at: Mapped[datetime] = _ts(False, "now()")
+
+    __table_args__ = (Index("ix_abdm_discovery_matches_cc", "care_context_id", "created_at"),)
 
 
 class LabAbdmProfile(Base):
@@ -576,7 +591,9 @@ def _declare_checks() -> None:
     (AbhaVerificationAttempt, "ck_abha_verification_attempts_method",
      "((method)::text <> 'DISCOVERY_LINK'::text)"),
     (AbhaVerification, "ck_abha_verifications_evidence",
-     " CASE (method)::text WHEN 'DISCOVERY_LINK'::text THEN ((callback_id IS NOT NULL) AND (num_nonnulls(patient_session_id, member_session_id, api_key_id, declared_actor) = 0)) ELSE ((callback_id IS NULL) AND (num_nonnulls(patient_session_id, member_session_id, api_key_id) = 1)) END"),
+     " CASE WHEN ((method)::text = ANY (ARRAY['DISCOVERY_LINK'::text, 'ABDM_LOGIN_DISCOVERY'::text])) THEN ((callback_id IS NOT NULL) AND (num_nonnulls(patient_session_id, member_session_id, api_key_id, declared_actor) = 0)) ELSE ((callback_id IS NULL) AND (num_nonnulls(patient_session_id, member_session_id, api_key_id) = 1)) END"),
+    (AbdmDiscoveryMatch, "ck_abdm_discovery_matches_matched_by",
+     "((matched_by)::text = ANY ((ARRAY['M1_BINDING'::character varying, 'ABDM_DEMOGRAPHICS'::character varying])::text[]))"),
     (AbhaVerification, "ck_abha_verifications_number",
      '(((abha_digest IS NULL) = (abha_encrypted IS NULL)) AND ((abha_digest IS NULL) = (abha_mask IS NULL)))'),
     (LabAbdmProfile, "ck_lab_abdm_profiles_dpa",

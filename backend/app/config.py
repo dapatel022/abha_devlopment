@@ -160,6 +160,10 @@ class Settings(BaseSettings):
     ABDM_DROP_COUNTS_RETENTION_DAYS: int = 30
     #: Review round 1 (security minor M-4): processed DISCOVER / LINK_INIT bodies are purged after this many days.
     ABDM_DISCOVERY_RETENTION_DAYS: int = 7
+    #: Review round 1 (P-1, P-14): a link init / confirm for an order not yet bound must name a care context a verified
+    #: discovery offered to that address within this many minutes; at most this many DISCOVERs per ABHA address a minute.
+    ABDM_DISCOVERY_LINK_WINDOW_MINUTES: int = 30
+    ABDM_DISCOVER_PER_ADDRESS_PER_MINUTE: int = 10
     #: Review round 1 (P-19): one dispatcher pass sends at most this many rows; after this many timeouts in a row a host
     #: pauses ABDM_TIMEOUT_PAUSE_SECONDS, doubling to ABDM_BACKOFF_MAX_SECONDS; ABDM throttling (1022) never uses up a
     #: row's attempts but ends it EXPIRED_THROTTLED after ABDM_THROTTLE_CAP_MINUTES; a 1016 gets ONE replacement row,
@@ -555,6 +559,7 @@ class Settings(BaseSettings):
                      "ABDM_CALLBACK_TOKEN_MAX_LIFETIME_SECONDS", "ABDM_CALLBACK_FAILED_PER_IP_PER_MINUTE",
                      "ABDM_DROPPED_ROWS_PER_MINUTE", "ABDM_DROP_COUNTS_RETENTION_DAYS",
                      "ABDM_DISCOVERY_RETENTION_DAYS", "ABDM_DISPATCH_ROWS_PER_PASS",
+                     "ABDM_DISCOVERY_LINK_WINDOW_MINUTES", "ABDM_DISCOVER_PER_ADDRESS_PER_MINUTE",
                      "ABDM_TIMEOUT_PAUSE_AFTER", "ABDM_TIMEOUT_PAUSE_SECONDS", "ABDM_THROTTLE_CAP_MINUTES",
                      "ABDM_1016_RETRY_DELAY_SECONDS", "ABDM_BRIDGE_REMOVAL_GRACE_HOURS",
                      "ABHA_VERIFY_ATTEMPT_MINUTES", "ABHA_VERIFY_SENDER_OTP_PER_ABHA_PER_DAY",

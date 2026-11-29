@@ -39,7 +39,7 @@ def read_body(row_body_encrypted: str | None) -> dict | None:
 async def queue_call(db: AsyncSession, op: Op, body: dict, *, facility_id: str | None, order_id=None,
                      care_context_id=None, root_report_id=None, consent_artefact_id=None, transfer_id=None,
                      link_token_id=None, retry_of_request_id=None, delay_seconds: float = 0,
-                     request_id: uuid.UUID | None = None) -> AbdmRequest:
+                     request_id: uuid.UUID | None = None, answers_callback_id=None) -> AbdmRequest:
     """Add a call to the caller's transaction (never commits). Refuses a NO_RETRY op (ledger Ruling A3-1: a SAFE sync op
     — a reply such as on-discover — may be queued; the dispatcher marks it DONE on 2xx)."""
     if op in NO_RETRY:
@@ -47,7 +47,8 @@ async def queue_call(db: AsyncSession, op: Op, body: dict, *, facility_id: str |
     row = AbdmRequest(id=request_id or uuid.uuid4(), op=op, facility_id=facility_id, order_id=order_id,
                       care_context_id=care_context_id, root_report_id=root_report_id,
                       consent_artefact_id=consent_artefact_id, transfer_id=transfer_id, link_token_id=link_token_id,
-                      retry_of_request_id=retry_of_request_id, status=AbdmRequestStatus.QUEUED, **body_columns(body))
+                      retry_of_request_id=retry_of_request_id, answers_callback_id=answers_callback_id,
+                      status=AbdmRequestStatus.QUEUED, **body_columns(body))
     if delay_seconds > 0:
         row.available_at = func.now() + text(f"make_interval(secs => {float(delay_seconds)})")
     db.add(row)

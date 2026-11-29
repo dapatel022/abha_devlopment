@@ -292,6 +292,8 @@ APP_ROLE_ALLOWLIST = {
     # Plan 06 review round 1 (0064): every dropped callback counted per minute — metadata only; the retention sweep
     # deletes rows older than a day (its trigger refuses younger ones); UPDATE only on count.
     "abdm_callback_drop_counts": {"SELECT", "INSERT", "DELETE"},
+    # Plan 06 review round 1 (0066): what a verified discovery offered — insert-only.
+    "abdm_discovery_matches": {"SELECT", "INSERT"},
 }
 
 

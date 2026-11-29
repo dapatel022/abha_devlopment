@@ -30,7 +30,14 @@ def may_queue(decision) -> bool:
 #: P6-15 + plan 05 G-3/H-3 (security review C-9): on an adult relative's family order only the person's OWN act
 #: counts — their answer through the order's link (the phone holder) or with an M1 code sent to the ABHA's own mobile.
 #: Never the app's answer, and never a discovery code (a phone OTP is not the ABHA holder's act, C-10).
-HOLDER_CHANNELS = frozenset({"ORDER_PHONE_LINK", "ABHA_HOLDER_OTP"})
+HOLDER_CHANNELS = frozenset({"ORDER_PHONE_LINK", "ABHA_HOLDER_OTP", "ABDM_PHR_LINK"})
+#: Review round 1 (P-1): ABDM_PHR_LINK joins — the person logged in to their OWN ABHA app (ABDM's login, verified
+#: callbacks) and linked with the order phone's code: their own act. Discovery still offers an adult relative's order
+#: only once their agreement already counts (C-9: the app's yes alone never does).
+
+#: The verifications that BIND an order to an ABHA address (C-11 + review round 1 P-1): an M1 OTP to the ABHA's own
+#: mobile, or ABDM's own login of the address through a verified discovery. NEVER a phone OTP (DISCOVERY_LINK).
+BINDING_METHODS = ("M1_ABHA_NUMBER_OTP", "M1_ABHA_ADDRESS_OTP", "ABDM_LOGIN_DISCOVERY")
 
 
 def order_allows(decision, channel, *, adult_relative: bool, gate: str) -> bool:
@@ -66,13 +73,13 @@ class OrderGate:
 
 
 async def m1_binding(db, order_id):
-    """The latest M1 verification of the order (never a DISCOVERY_LINK row: a phone OTP proves no ABHA)."""
+    """The latest BINDING verification of the order (BINDING_METHODS: M1, or ABDM's login through discovery — never
+    a DISCOVERY_LINK row: a phone OTP proves no ABHA)."""
     from sqlalchemy import select
 
-    from app.abdm.models import AbhaVerification, VerificationMethod
+    from app.abdm.models import AbhaVerification
     return (await db.execute(select(AbhaVerification).where(
-        AbhaVerification.order_id == order_id,
-        AbhaVerification.method.in_((VerificationMethod.M1_ABHA_NUMBER_OTP, VerificationMethod.M1_ABHA_ADDRESS_OTP)))
+        AbhaVerification.order_id == order_id, AbhaVerification.method.in_(BINDING_METHODS))
         .order_by(AbhaVerification.seq.desc()).limit(1))).scalar_one_or_none()
 
 

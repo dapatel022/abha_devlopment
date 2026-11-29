@@ -267,7 +267,8 @@ def _reset_abdm_process_state():
     """Plan 06 review round 1: the receiver's per-address failure counts and the retention timer live in the process;
     each test starts from zero (only when the modules were loaded)."""
     import sys
-    for name, fn in (("app.abdm.callbacks", "reset_limits_for_tests"), ("app.abdm.retention", "reset_for_tests")):
+    for name, fn in (("app.abdm.callbacks", "reset_limits_for_tests"), ("app.abdm.retention", "reset_for_tests"),
+                     ("app.abdm.discovery", "reset_limits_for_tests")):
         module = sys.modules.get(name)
         if module is not None:
             getattr(module, fn)()

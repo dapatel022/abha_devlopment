@@ -322,6 +322,8 @@ class Order(Base):
         Index("ix_orders_patient", "patient_id"),
         #: Plan 05 review round 1 (G-8): the per-(app, phone) order ceiling and the per-(sender, phone) resend count.
         Index("ix_orders_sender_phone_created", "sender_member_id", "phone_digest", "created_at"),
+        #: Plan 06 review round 1 (P-14, migration 0066): discovery's lookup by the phone ABDM verified.
+        Index("ix_orders_lab_phone", "lab_member_id", "phone_digest"),
     )
 
 

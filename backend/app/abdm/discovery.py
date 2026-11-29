@@ -1,17 +1,25 @@
-"""User-initiated discovery and OTP linking (P6-24, OD6-3; Task A11).
+"""User-initiated discovery and OTP linking (P6-24, OD6-3; Task A11; review round 1 P-1, P-4, P-14, P-17).
 
-★ STRICT matcher over this lab's orders that have a current report and pass THE shared gate (policy.order_gate,
-  review C-9/C-11): the discovery policy, the answer's channel, the adult-relative rule, the lab's readiness, and an M1
-  verification (OTP to the ABHA's own mobile) of EXACTLY the requested ABHA address. Demographics alone never match
-  (C-11 replaces P6-24's demographic branch: our product rule, stricter than ABDM's minimum). An ABHA number on both
-  sides must be equal.
-★ NO ORACLE: "no such patient" and "matched but declined / not allowed" give the SAME no-match answer.
-★ LATE IS WORSE THAN NONE: a DISCOVER processed (or an ON_DISCOVER about to be sent) after
-  ABDM_DISCOVERY_BUDGET_SECONDS is dropped (LATE / DROPPED_BY_GATE).
-★ Link init texts an OTP to the ORDER's phone (``OtpPurpose.ABDM_LINK``, the ``ABDM_LINK_OTP`` text, ORDER_ACCESS's
-  limits as its own group); link confirm with the right code stores a ``DISCOVERY_LINK`` verification with the request's
-  ABHA address, under STRICT_UNLESS_DECLINED an AGREED answer through ``ABDM_PHR_LINK``, and the care context LINKED —
-  the PHR-initiated link IS the link (no LINK_CARE_CONTEXT call) — then a publication per current chain.
+★ CANDIDATES FROM INDEXED LOOKUPS ONLY (P-14): this lab's orders with an M1 (or ABDM-login) verification of the
+  requested ABHA address, and this lab's orders on the phone ABDM verified — never a scan of the lab's orders.
+★ THE SHARED GATE (policy.order_gate; review C-9/C-11) for every candidate, at match, link init and link confirm: the
+  discovery policy, the answer's channel and the adult-relative rule, the lab's readiness, a current report and no
+  current report inside the quiet period (P-4).
+★ IDENTITY (review round 1, P-1 — without weakening C-11): an order is offered for an ABHA address when (a) its latest
+  binding (an M1 OTP to the ABHA's own mobile, or an earlier ABDM login) is EXACTLY that address; or (b) it is bound to
+  NO address yet and the STRICT match holds — ABDM's name, gender and year of birth for the address equal the order's
+  patient, and ABDM's verified mobile is the order phone. Case (b) binds only at link confirm, after the order phone's
+  code, as ``ABDM_LOGIN_DISCOVERY`` (ABDM's own login of the address, carried by verified callbacks). A phone code
+  alone never binds; an order bound to ANOTHER address is never offered (C-10). An ABHA number or address on the order
+  must equal the request's.
+★ NO ORACLE: "no such patient", "matched but not allowed" and "refused at link init" give the SAME no-match answer
+  (security minor M-10; the reply leaves through the dispatcher, so its timing is the dispatcher's).
+★ LATE IS WORSE THAN NONE: a DISCOVER processed after ABDM_DISCOVERY_BUDGET_SECONDS is dropped LATE, and its reply is
+  never sent after the budget counted from the DISCOVER's RECEIPT (P-17, ``answers_callback_id``). At most
+  ABDM_DISCOVER_PER_ADDRESS_PER_MINUTE discoveries per ABHA address (P-14; the rest dropped RATE_LIMITED).
+★ Link init texts an OTP to the ORDER's phone (``OtpPurpose.ABDM_LINK``); link confirm with the right code links — the
+  PHR-initiated link IS the link (no LINK_CARE_CONTEXT call) — then a publication per current chain. The code is
+  consumed IN the confirm's own transaction (data M-5): a confirm that fails afterwards can be retried.
 """
 
 from __future__ import annotations
@@ -23,7 +31,7 @@ from dataclasses import dataclass
 from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.abdm import policy
+from app.abdm import policy, shapes
 from app.abdm.inbox import Drop, register_callback
 from app.abdm.models import (
     AbdmCallback,
@@ -77,35 +85,103 @@ def _abha_digits(value: str) -> str:
     return "".join(ch for ch in value if ch.isdigit())
 
 
-async def _allowed(db: AsyncSession, order, address: str) -> bool:
-    """Review C-9: the SAME gate as publishing (policy.order_allowed): the decision, its channel and the adult-relative
-    rule — for match, link init and link confirm alike."""
-    return await policy.order_allowed(db, order, gate="discovery", address=address)
+SEX = {"FEMALE": "F", "MALE": "M", "OTHER": "O"}
+#: P-14: at most this many candidate orders per lookup (a person rarely has more at one lab).
+MAX_CANDIDATES = 50
 
 
-async def match(db: AsyncSession, lab: Member, req: DiscoverRequest) -> list[AbdmCareContext]:
-    """P6-24. Creates a care context (unlinked, no address yet) for each matched order that has none."""
-    from app.abdm.models import LabAbdmProfile
-    from app.abdm.policy import care_context_display
-    from app.abdm.publish import current_roots, opaque_reference
+def _normal_name(value: str | None) -> str:
+    return " ".join((value or "").casefold().split())
+
+
+def strict_match(order, req: DiscoverRequest) -> bool:
+    """P-1: ABDM's demographics for the logged-in address equal the order's patient — name (case and spacing
+    ignored), gender, year of birth — and ABDM's VERIFIED mobile is the order phone. An age-only order never matches."""
+    if not req.verified_mobile or not req.name or not req.gender or req.year_of_birth is None:
+        return False
+    if order.patient_birth_date is None or order.patient_birth_date.year != req.year_of_birth:
+        return False
+    if _normal_name(order.patient_name) != _normal_name(req.name):
+        return False
+    if SEX.get(order.patient_sex.value) != req.gender[:1]:
+        return False
+    phone = "".join(ch for ch in crypto.decrypt(order.phone_encrypted) if ch.isdigit())
+    return phone[-10:] == "".join(ch for ch in req.verified_mobile if ch.isdigit())[-10:]
+
+
+async def _quiet(db: AsyncSession, roots: dict) -> bool:
+    """P-4: any current report still inside ABDM_LINK_QUIET_MINUTES."""
+    from app.abdm.publish import _quiet_left
+    for rid in roots.values():
+        if await _quiet_left(db, rid) > 0:
+            return True
+    return False
+
+
+async def offer(db: AsyncSession, order, address: str, *, strict: bool) -> str | None:
+    """THE eligibility of one order for one ABHA address (match, link init, link confirm): None, or how it matched —
+    ``M1_BINDING`` (bound to exactly this address) or ``ABDM_DEMOGRAPHICS`` (bound to nothing yet and ``strict``: at
+    discovery the strict match itself, at init/confirm "a verified discovery offered it to this address")."""
+    from app.abdm.publish import current_roots
+    mine = crypto.lookup_digests(address, purpose="abha_address")
+    if order.abha_address_digest and order.abha_address_digest not in mine:
+        return None                                    # every identifier the order carries must equal the verified one
+    roots = await current_roots(db, order.id, order.lab_member_id) if order.lab_member_id else {}
+    if not roots or await _quiet(db, roots):
+        return None
+    g = await policy.order_gate(db, order, gate="discovery")
+    if not g.agreed or not g.lab_ready:
+        return None
+    binding = await policy.m1_binding(db, order.id)
+    if binding is not None:
+        return "M1_BINDING" if binding.abha_address_digest in mine else None      # C-10: never re-bind
+    return "ABDM_DEMOGRAPHICS" if strict else None
+
+
+async def _candidates(db: AsyncSession, lab: Member, req: DiscoverRequest) -> list:
+    """P-14: two indexed lookups — orders verified (M1 / ABDM login) to the requested address, and orders on the phone
+    ABDM verified — never every order of the lab."""
     from app.orders.models import Order
+    found: dict = {}
+    digests = crypto.lookup_digests(req.abha_address, purpose="abha_address")
+    for order in (await db.execute(select(Order).join(AbhaVerification, AbhaVerification.order_id == Order.id).where(
+            Order.lab_member_id == lab.id, AbhaVerification.abha_address_digest.in_(digests),
+            AbhaVerification.method.in_(policy.BINDING_METHODS)).order_by(Order.created_at)
+            .limit(MAX_CANDIDATES))).scalars():
+        found[order.id] = order
+    if req.verified_mobile:
+        try:
+            phone = contacts.normalise_phone(req.verified_mobile)
+        except ValueError:
+            phone = None
+        if phone is not None:
+            for order in (await db.execute(select(Order).where(
+                    Order.lab_member_id == lab.id, Order.phone_digest.in_(contacts.phone_digests(phone)))
+                    .order_by(Order.created_at).limit(MAX_CANDIDATES))).scalars():
+                found.setdefault(order.id, order)
+    return sorted(found.values(), key=lambda o: o.created_at)
+
+
+async def match(db: AsyncSession, lab: Member, req: DiscoverRequest, *, callback_id=None) -> list[AbdmCareContext]:
+    """P6-24 / P-1. Creates a care context (unlinked, no address yet) for each matched order that has none, and records
+    what this discovery offered (``abdm_discovery_matches``)."""
+    from app.abdm.models import AbdmDiscoveryMatch, LabAbdmProfile
+    from app.abdm.policy import care_context_display
+    from app.abdm.publish import opaque_reference
     if get_settings().ABDM_DISCOVERY_POLICY == "OFF" or not req.abha_address:
         return []
     number_digests = set(crypto.lookup_digests(_abha_digits(req.abha_number), purpose="abha")) \
         if req.abha_number else set()
-    orders = (await db.execute(select(Order).where(Order.lab_member_id == lab.id).order_by(Order.created_at))
-              ).scalars().all()
     matched = []
-    for order in orders:
+    for order in await _candidates(db, lab, req):
         if number_digests and order.abha_digest and order.abha_digest not in number_digests:
             continue
-        # Review C-11: the ONE gate with the requested address — a match needs an M1 verification of EXACTLY this
-        # ABHA address on the order (demographics alone never bind an order to an ABHA).
-        if await current_roots(db, order.id, lab.id) and await _allowed(db, order, req.abha_address):
-            matched.append(order)
+        how = await offer(db, order, req.abha_address, strict=strict_match(order, req))
+        if how is not None:
+            matched.append((order, how))
     out = []
     profile = await db.get(LabAbdmProfile, lab.id)
-    for order in matched:
+    for order, how in matched:
         cc = (await db.execute(select(AbdmCareContext).where(
             AbdmCareContext.order_id == order.id, AbdmCareContext.lab_member_id == lab.id))).scalar_one_or_none()
         if cc is None:
@@ -117,8 +193,38 @@ async def match(db: AsyncSession, lab: Member, req: DiscoverRequest) -> list[Abd
                                  state=CareContextState.PENDING_LINK)    # no address yet (the database's rule)
             db.add(cc)
             await db.flush()
+        if callback_id is not None:
+            db.add(AbdmDiscoveryMatch(callback_id=callback_id, care_context_id=cc.id, matched_by=how))
+            await db.flush()
         out.append(cc)
     return out
+
+
+async def _offered(db: AsyncSession, cc: AbdmCareContext, address: str) -> bool:
+    """P-1: a VERIFIED discovery offered this care context to exactly this address within
+    ABDM_DISCOVERY_LINK_WINDOW_MINUTES (the address is read from that DISCOVER's own encrypted body)."""
+    from app.abdm.abha_ids import normalise_abha_address
+    from app.abdm.models import AbdmDiscoveryMatch
+    rows = (await db.execute(select(AbdmCallback.body_encrypted).join(
+        AbdmDiscoveryMatch, AbdmDiscoveryMatch.callback_id == AbdmCallback.id).where(
+        AbdmDiscoveryMatch.care_context_id == cc.id, AbdmCallback.body_encrypted.is_not(None),
+        AbdmDiscoveryMatch.created_at > func.now() - text(
+            f"make_interval(mins => {int(get_settings().ABDM_DISCOVERY_LINK_WINDOW_MINUTES)})")))).scalars().all()
+    for body in rows:
+        try:
+            said = normalise_abha_address(str((json.loads(crypto.decrypt(body)).get("patient") or {}).get("id") or ""))
+        except (ValueError, TypeError):
+            continue
+        if said == address:
+            return True
+    return False
+
+
+async def eligible(db: AsyncSession, order, cc: AbdmCareContext, address: str) -> str | None:
+    """Link init and link confirm: the same offer as discovery; an order bound to nothing yet needs a VERIFIED
+    discovery that offered this care context to exactly this address (``_offered``)."""
+    unbound = await policy.m1_binding(db, order.id) is None
+    return await offer(db, order, address, strict=unbound and await _offered(db, cc, address))
 
 
 async def patient_ref(db: AsyncSession, lab: Member, address: str) -> AbdmPatientRef:
@@ -152,11 +258,28 @@ async def _late(db: AsyncSession, moment) -> bool:
     return float(waited) > get_settings().ABDM_DISCOVERY_BUDGET_SECONDS
 
 
-def _reply(row: AbdmCallback) -> dict:
-    return {"response": {"requestId": str(row.request_id)}}
-
-
 # ------------------------------------------------------------------------------------------------ discover
+#: P-14: discoveries per ABHA address digest in the current minute (this process): {digest: (minute, count)}.
+_discoveries: dict[str, tuple[int, int]] = {}
+
+
+def _over_discovery_limit(address: str) -> bool:
+    import time
+    minute = int(time.time() // 60)
+    key = crypto.lookup_digest(address, purpose="abha_address")
+    seen_minute, count = _discoveries.get(key, (0, 0))
+    count = count + 1 if seen_minute == minute else 1
+    if len(_discoveries) > 10_000:
+        for k in [k for k, (m, _c) in _discoveries.items() if m != minute]:
+            _discoveries.pop(k, None)
+    _discoveries[key] = (minute, count)
+    return count > get_settings().ABDM_DISCOVER_PER_ADDRESS_PER_MINUTE
+
+
+def reset_limits_for_tests() -> None:
+    _discoveries.clear()
+
+
 @register_callback(CallbackKind.DISCOVER)
 async def on_discover(db: AsyncSession, row: AbdmCallback, body: dict) -> None:
     from app.abdm.ledger import queue_call
@@ -165,22 +288,28 @@ async def on_discover(db: AsyncSession, row: AbdmCallback, body: dict) -> None:
         raise Drop(AbdmDropReason.LATE)                # a late answer is worse than none
     lab = await _lab(db, row)
     req = DiscoverRequest.parse(body)
+    if req.abha_address and _over_discovery_limit(req.abha_address):
+        raise Drop(AbdmDropReason.RATE_LIMITED)         # P-14: no answer at all past the per-address limit
     txn = str(body.get("transactionId") or "")[:64]
-    found = await match(db, lab, req)
-    answer: dict = {"transactionId": txn, **_reply(row)}
+    found = await match(db, lab, req, callback_id=row.id)
+    patient = None
     if found:
         ref = await patient_ref(db, lab, req.abha_address)
         first = await db.get(Order, found[0].order_id)
-        answer["patient"] = [{"referenceNumber": ref.reference, "display": first.patient_name,
-                              "careContexts": [{"referenceNumber": c.reference, "display": c.display} for c in found],
-                              "hiType": "DiagnosticReport", "count": len(found)}]
-        answer["matchedBy"] = ["ABHA_ADDRESS" if req.abha_address else "MOBILE"]
-    else:
-        answer["error"] = dict(NO_MATCH)
-    await queue_call(db, Op.ON_DISCOVER, answer, facility_id=lab.hfr_id)
+        patient = shapes.care_context_list(patient_reference=ref.reference, patient_display=first.patient_name,
+                                           care_contexts=[(c.reference, c.display) for c in found])
+    answer = shapes.on_discover(row.request_id, transaction_id=txn, patient=patient, error=NO_MATCH)
+    # P-17: the reply names the DISCOVER it answers — its budget counts from THAT callback's receipt.
+    await queue_call(db, Op.ON_DISCOVER, answer, facility_id=lab.hfr_id, answers_callback_id=row.id)
 
 
 async def gate_on_discover(db: AsyncSession, req: AbdmRequest) -> bool:
+    """P-17: never sent after ABDM_DISCOVERY_BUDGET_SECONDS from the DISCOVER's database receipt."""
+    if req.answers_callback_id is not None:
+        received = (await db.execute(select(AbdmCallback.received_at).where(
+            AbdmCallback.id == req.answers_callback_id))).scalar_one_or_none()
+        if received is not None:
+            return not await _late(db, received)
     return not await _late(db, req.created_at)
 
 
@@ -214,11 +343,11 @@ async def on_link_init(db: AsyncSession, row: AbdmCallback, body: dict) -> None:
         address = normalise_abha_address(str(body.get("abhaAddress") or ""))
     except ValueError:
         address = ""
-    allowed = bool(address) and ccs and len(phones) == 1 and all([await _allowed(db, o, address) for o in orders])
-    answer: dict = {"transactionId": txn, **_reply(row)}
+    allowed = bool(address) and bool(ccs) and len(phones) == 1 and all(
+        [await eligible(db, o, c, address) is not None for o, c in zip(orders, ccs, strict=True)])
     if not allowed:
-        answer["error"] = dict(NO_MATCH)
-        await queue_call(db, Op.ON_LINK_INIT, answer, facility_id=lab.hfr_id)
+        await queue_call(db, Op.ON_LINK_INIT, shapes.on_link_init(row.request_id, transaction_id=txn, error=NO_MATCH),
+                         facility_id=lab.hfr_id)
         return
     from app.messaging.models import Channel
     phone = crypto.decrypt(orders[0].phone_encrypted)
@@ -229,16 +358,15 @@ async def on_link_init(db: AsyncSession, row: AbdmCallback, body: dict) -> None:
         from app.errors import ApiError
         if not isinstance(exc, ApiError):
             raise
-        answer["error"] = dict(LINK_REFUSED)
-        await queue_call(db, Op.ON_LINK_INIT, answer, facility_id=lab.hfr_id)
+        # security minor M-10: a refusal looks exactly like "no match"
+        await queue_call(db, Op.ON_LINK_INIT, shapes.on_link_init(row.request_id, transaction_id=txn, error=NO_MATCH),
+                         facility_id=lab.hfr_id)
         return
     from datetime import datetime, timedelta, timezone
 
     from app.abdm.headers import format_timestamp
-    answer["link"] = {"referenceNumber": str(challenge_id), "authenticationType": "DIRECT",
-                      "meta": {"communicationMedium": "MOBILE", "communicationHint": "OTP",
-                               "communicationExpiry": format_timestamp(datetime.now(timezone.utc)
-                                                                       + timedelta(seconds=ttl))}}
+    answer = shapes.on_link_init(row.request_id, transaction_id=txn, link_reference=str(challenge_id),
+                                 expiry=format_timestamp(datetime.now(timezone.utc) + timedelta(seconds=ttl)))
     await queue_call(db, Op.ON_LINK_INIT, answer, facility_id=lab.hfr_id, order_id=orders[0].id)
 
 
@@ -279,7 +407,9 @@ async def _init_body(db: AsyncSession, challenge_id: uuid.UUID, order_id: uuid.U
 
 
 async def _check_code(challenge_id: uuid.UUID, code: str) -> bool:
-    """In its OWN session: a wrong attempt is committed (people.service._use_code), whatever happens to the callback."""
+    """A WRONG attempt is counted in its OWN committed session (people.service._use_code), whatever happens to the
+    callback. A RIGHT code is not consumed here (that session is rolled back): ``_consume`` uses it up in the confirm's
+    own transaction, so a confirm that fails afterwards can be retried (data M-5)."""
     from app.db import SessionLocal
     from app.errors import ApiError
     from app.people.models import OtpPurpose
@@ -289,15 +419,26 @@ async def _check_code(challenge_id: uuid.UUID, code: str) -> bool:
             await _use_code(s, challenge_id, code, OtpPurpose.ABDM_LINK)
         except ApiError:
             return False
-        await s.commit()
+        await s.rollback()
         return True
+
+
+async def _consume(db: AsyncSession, challenge_id: uuid.UUID) -> bool:
+    """In the confirm's transaction: the code is used up exactly once (a concurrent confirm finds it consumed)."""
+    from sqlalchemy import update
+
+    from app.people.models import OtpChallenge
+    done = await db.execute(update(OtpChallenge).where(
+        OtpChallenge.id == challenge_id, OtpChallenge.consumed_at.is_(None), OtpChallenge.expires_at > func.now())
+        .values(consumed_at=func.now(), attempts=OtpChallenge.attempts + 1))
+    return done.rowcount == 1
 
 
 @register_callback(CallbackKind.LINK_CONFIRM)
 async def on_link_confirm(db: AsyncSession, row: AbdmCallback, body: dict) -> None:
+    from app.abdm import linking
     from app.abdm.abha_ids import protect_abha_address
     from app.abdm.ledger import queue_call
-    from app.abdm.linking import publish_chain
     from app.abdm.publish import current_roots
     from app.orders import service as orders_service
     from app.orders.models import Order
@@ -305,16 +446,16 @@ async def on_link_confirm(db: AsyncSession, row: AbdmCallback, body: dict) -> No
     from app.results import abha
     lab = await _lab(db, row)
     confirmation = body.get("confirmation") or {}
-    answer: dict = _reply(row)
     try:
         challenge_id = uuid.UUID(str(confirmation.get("linkRefNumber")))
     except ValueError:
         challenge_id = None
     challenge = await db.get(OtpChallenge, challenge_id) if challenge_id else None
     init = await _init_body(db, challenge_id, challenge.order_id) if challenge and challenge.order_id else None
-    if init is None or not await _check_code(challenge_id, str(confirmation.get("token") or "")):
-        answer["error"] = dict(LINK_REFUSED)
-        await queue_call(db, Op.ON_LINK_CONFIRM, answer, facility_id=lab.hfr_id)
+    if (init is None or not await _check_code(challenge_id, str(confirmation.get("token") or ""))
+            or not await _consume(db, challenge_id)):
+        await queue_call(db, Op.ON_LINK_CONFIRM, shapes.on_link_confirm(row.request_id, patient=None,
+                                                                         error=LINK_REFUSED), facility_id=lab.hfr_id)
         return
     from app.abdm.abha_ids import normalise_abha_address
     address = normalise_abha_address(str(init.get("abhaAddress") or ""))
@@ -325,28 +466,25 @@ async def on_link_confirm(db: AsyncSession, row: AbdmCallback, body: dict) -> No
         await orders_service.lock_parties(db, order)
         order = await orders_service.lock_order(db, order.id)
         await db.refresh(cc)
-        if not await _allowed(db, order, address) or not await current_roots(db, order.id, lab.id):
+        how = await eligible(db, order, cc, address)       # THE gate, the quiet period, identity (P-1, C-10, P-4)
+        if how is None:
             continue
         mine = crypto.lookup_digests(address, purpose="abha_address")
-        if order.abha_address_digest and order.abha_address_digest not in mine:
-            continue                     # P6-14: every identifier the order carries must equal the verified one
-        # Review C-10: never re-bind — an order verified to another ABHA address, or a care context already bound to
-        # another address, is skipped (no verification, no answer).
-        from app.abdm.verification import latest_verification
-        earlier = await latest_verification(db, order.id)
-        if earlier is not None and earlier.abha_address_digest not in mine:
-            continue
         if cc.abha_address_digest is not None and cc.abha_address_digest not in mine:
-            continue
+            continue                                       # C-10: a care context bound elsewhere is never re-bound
         p = protect_abha_address(address)
         hf, ef = contacts.current_fingerprints()
-        db.add(AbhaVerification(order_id=order.id, method=VerificationMethod.DISCOVERY_LINK,
+        # P-1: an order bound to nothing yet is bound by ABDM's own login of this address (verified callbacks) + the
+        # order phone's code; an M1-bound order records the link only (DISCOVERY_LINK never binds, C-11).
+        method = (VerificationMethod.ABDM_LOGIN_DISCOVERY if how == "ABDM_DEMOGRAPHICS"
+                  else VerificationMethod.DISCOVERY_LINK)
+        db.add(AbhaVerification(order_id=order.id, method=method,
                                 abha_address_digest=p.digest, abha_address_encrypted=p.encrypted,
                                 abha_address_mask=p.mask, callback_id=row.id, hmac_key_fp=hf, enc_key_fp=ef))
         await db.flush()
-        # Review C-10: a phone OTP through discovery is never the ABHA holder's act on an adult relative's order — no
-        # answer is recorded there (the gate above already required the person's own yes).
-        if get_settings().ABDM_DISCOVERY_POLICY == "STRICT_UNLESS_DECLINED" and not orders_service.adult_relative(order):
+        # P-1: the ABHA holder logged in to their OWN ABHA app — under STRICT_UNLESS_DECLINED their link is their yes
+        # (ABDM_PHR_LINK, a holder channel); the gate above already required any agreement the policy needs.
+        if get_settings().ABDM_DISCOVERY_POLICY == "STRICT_UNLESS_DECLINED":
             latest = await abha.latest(db, order.id)
             if latest is None or latest.decision != abha.AbhaDecision.AGREED:
                 await abha.record_by_phr_link(db, order, callback_id=row.id)
@@ -362,16 +500,15 @@ async def on_link_confirm(db: AsyncSession, row: AbdmCallback, body: dict) -> No
         db.add(AbdmCareContextEvent(care_context_id=cc.id, kind=CareContextEventKind.LINKED, callback_id=row.id))
         await db.flush()
         for root in await current_roots(db, order.id, lab.id):
-            await publish_chain(db, order, lab.id, root)
+            await linking.publish_chain(db, order, lab.id, root)
         linked.append(cc)
-    if not linked:
-        answer["error"] = dict(LINK_REFUSED)
-    else:
+    patient = None
+    if linked:
         first = await db.get(Order, linked[0].order_id)
-        answer["patient"] = [{"referenceNumber": ref.reference, "display": first.patient_name,
-                              "careContexts": [{"referenceNumber": c.reference, "display": c.display} for c in linked],
-                              "hiType": "DiagnosticReport", "count": len(linked)}]
-    await queue_call(db, Op.ON_LINK_CONFIRM, answer, facility_id=lab.hfr_id)
+        patient = shapes.care_context_list(patient_reference=ref.reference, patient_display=first.patient_name,
+                                           care_contexts=[(c.reference, c.display) for c in linked])
+    await queue_call(db, Op.ON_LINK_CONFIRM, shapes.on_link_confirm(row.request_id, patient=patient,
+                                                                     error=LINK_REFUSED), facility_id=lab.hfr_id)
 
 
 def register() -> None:
