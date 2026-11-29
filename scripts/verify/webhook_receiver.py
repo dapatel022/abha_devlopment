@@ -3,7 +3,7 @@
     python3 webhook_receiver.py PORT OUT_FILE      # one JSON line per request: {"path", "headers", "body"}
         → answers 200; while a file OUT_FILE.refuse exists it answers 400 instead (plan 07's replay check)
     WEBHOOK_SECRET=… python3 webhook_receiver.py --verify OUT_FILE PATH
-        → checks every request to PATH: HMAC-SHA256(secret, "<t>." + body) matches, t within 300 s;
+        → checks every request to PATH: HMAC-SHA256(secret, "<t>." + body) matches, t within 300 s of its receipt;
           prints "<count> verified" and one line per event: "<order_id> <seq> <status>"; exits 1 on any mismatch.
 """
 
@@ -23,7 +23,7 @@ def serve(port: int, out: str) -> None:
             body = self.rfile.read(int(self.headers.get("Content-Length", "0")))
             with open(out, "a") as f:
                 f.write(json.dumps({"path": self.path, "headers": {k.lower(): v for k, v in self.headers.items()},
-                                    "body": body.decode()}) + "\n")
+                                    "body": body.decode(), "received": time.time()}) + "\n")
             import os
             self.send_response(400 if os.path.exists(out + ".refuse") else 200)
             self.send_header("Content-Length", "0")
@@ -45,7 +45,9 @@ def verify(out: str, path: str, secret: str) -> int:  # the secret comes from th
         parts = dict(p.split("=", 1) for p in request["headers"]["x-network-signature"].split(","))
         expected = hmac.new(secret.encode(), f"{parts['t']}.".encode() + request["body"].encode(),
                             hashlib.sha256).hexdigest()
-        fresh = abs(time.time() - int(parts["t"])) < 300
+        # fresh AT RECEIPT, as a real receiver checks it (plan 06 round 1: a long run made early deliveries "old" when
+        # the script verified them minutes later)
+        fresh = abs(request.get("received", time.time()) - int(parts["t"])) < 300
         if not (hmac.compare_digest(expected, parts["v1"]) and fresh):
             bad += 1
         event = json.loads(request["body"])
