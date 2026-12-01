@@ -93,6 +93,8 @@ class AgreementChannel(enum.StrEnum):
     #: Plan 06 (P6-24): the patient linked the order from their own ABHA app (discovery + OTP), under
     #: ABDM_DISCOVERY_POLICY=STRICT_UNLESS_DECLINED.
     ABDM_PHR_LINK = "ABDM_PHR_LINK"
+    #: Review round 2 (Q-1): NO LONGER WRITTEN — a clinic's "agree" is its statement (an audit row); the database
+    #: refuses new CLINIC rows (0068) and the gate never counts older ones.
     #: Review round 1 (P-3, migration 0062): a CLINIC sender (dashboard or key, an EHR acting for it) sent "agree"
     #: together with a successful M1 code — the sender's answer (evidence: the verification, which names who acted),
     #: never the ABHA holder's. It counts on a clinic order under the per-order rule; never on a family order.
@@ -414,6 +416,9 @@ class CriticalAlert(Base):
 
 #: Plan 05: each channel carries its own evidence; plan 06 (migration 0057): ONLY its own (the carry-forward tightening:
 #: an ORDER_PHONE_LINK row can no longer carry an api key), plus the two ABDM channels.
+#: Plan 06 review round 2 (Q-1, migration 0068): the question versions; a PHR-app link answers ABDM's own screen.
+ABHA_QUESTION_SQL = ("question_version IN ('ABHA_Q1', 'ABDM_PHR_LINK_1') "
+                     "AND (channel = 'ABDM_PHR_LINK') = (question_version = 'ABDM_PHR_LINK_1')")
 ABHA_EVIDENCE_SQL = (
     "CASE channel::text "
     "WHEN 'ORDER_PHONE_LINK' THEN num_nonnulls(patient_link_id, patient_session_id) = 2 "
@@ -453,10 +458,13 @@ class AbhaAgreement(Base):
     recorded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False,
                                                   server_default=text("clock_timestamp()"))
     seq: Mapped[int] = mapped_column(BigInteger, Identity(always=True), nullable=False)
+    #: Plan 06 review round 2 (Q-1): the question this row answers (``results.abha.QUESTIONS``) — the wording shown.
+    question_version: Mapped[str] = mapped_column(String(32), nullable=False, server_default=text("'ABHA_Q1'"))
 
     __table_args__ = (Index("ix_abha_agreements_order", "order_id", "recorded_at"),
                       Index("ix_abha_agreements_order_seq", "order_id", "seq"),
-                      CheckConstraint(ABHA_EVIDENCE_SQL, name="ck_abha_agreements_evidence"))
+                      CheckConstraint(ABHA_EVIDENCE_SQL, name="ck_abha_agreements_evidence"),
+                      CheckConstraint(ABHA_QUESTION_SQL, name="ck_abha_agreements_question"))
 
 
 class AbhaPublication(Base):

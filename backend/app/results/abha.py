@@ -33,6 +33,18 @@ from app.results.schemas import AbhaOut
 
 #: Round 3 (spec m-N11): one answer covers every report of this order, later ones and corrections too.
 QUESTION = "Add the results of this order to your ABHA record?"
+#: Plan 06 review round 2 (Q-1): every agreement row names the question it answered (``question_version``). A new
+#: wording gets a NEW key here and in the database CHECK (migration 0068); a key is never re-used for other words.
+QUESTION_VERSION = "ABHA_Q1"
+PHR_LINK_VERSION = "ABDM_PHR_LINK_1"
+QUESTIONS = {
+    QUESTION_VERSION: QUESTION,
+    #: No question of ours is shown: the person linked the report in their own ABHA app, after ABDM's login, with the
+    #: code texted to the order's phone (``discovery.otp_wording``: "<code> is your code to add a lab report from <lab>
+    #: to your ABHA app").
+    PHR_LINK_VERSION: "Linked in the person's own ABHA app with the code texted to the order's phone: \"<code> is your "
+                      "code to add a lab report from <lab> to your ABHA app.\"",
+}
 
 
 async def latest(db: AsyncSession, order_id: uuid.UUID) -> AbhaAgreement | None:
@@ -66,8 +78,11 @@ async def why_not(db: AsyncSession, order: Order) -> str | None:
 _NOT_POSSIBLE = {
     "LAB_HAS_NO_HFR_ID": "This lab is not yet connected to ABHA, so the results of this order cannot be added to your ABHA record. "
                          "You can still see and download them here.",
+    #: Review round 2 (Q-5): the step that exists — the patient confirms their own ABHA here, or the sender adds it.
     "NO_ABHA_NUMBER": "No ABHA number or ABHA address was given with this order, so its results cannot be added to "
-                      "your ABHA record. You can still see and download them here.",
+                      "your ABHA record yet. You can still see and download them here. To add them, confirm your own "
+                      "ABHA on this page (ABDM sends a code to the mobile number registered with your ABHA), or ask "
+                      "the clinic or app that placed the order to add it.",
 }
 
 
@@ -100,10 +115,16 @@ async def publishable(db: AsyncSession, order_id: uuid.UUID) -> bool:
     return row is not None and row.decision == AbhaDecision.AGREED
 
 
-async def view(db: AsyncSession, order: Order) -> AbhaOut:
+async def view(db: AsyncSession, order: Order, *, for_patient: bool = True) -> AbhaOut:
+    """Review round 2 (spec M-1, Q-1): the PATIENT's view shows a decision only when it is theirs (it came through one
+    of the order's counting channels) — never the family app's answer on an adult relative's order, never an older
+    clinic row. The sender's view (``for_patient=False``) shows the latest answer whatever its channel."""
+    from app.abdm.policy import counting_for, counts
     from app.orders.service import abha_verified
     reason = await why_not(db, order)
     row = await latest(db, order.id)
+    if for_patient and row is not None and not counts(row.channel, counting_for(order)):
+        row = None
     basis = order.consent_basis.value if order.consent_basis is not None else None
     verified = await abha_verified(db, order.id)
     if reason is not None:
@@ -139,7 +160,7 @@ async def record_by_app(db: AsyncSession, caller: Any, order: Order, agree: bool
     # longer answers — the holder may still change their mind, through the link. Checked in _record UNDER the order
     # lock (DONT-DO #61). Whether the holder IS the patient is plan 06's question (an OTP to the ABHA's own mobile).
     return await _record(db, order, agree, channel=AgreementChannel.FAMILY_APP,
-                         deny_if_holder_decided=adult_relative(order),
+                         deny_if_holder_decided=adult_relative(order), for_patient=False,
                          evidence={"api_key_id": caller.key_id, "declared_actor": caller.actor_user_id},
                          audit={"actor_key_id": caller.key_id, "actor_type": caller.actor_type,
                                 "actor_user_id": caller.actor_user_id, "member_id": caller.member_id})
@@ -154,13 +175,16 @@ async def record_by_holder(db: AsyncSession, order: Order, agree: bool, *, verif
                          evidence={"abha_verification_id": verification_id}, audit=audit)
 
 
-async def record_by_clinic(db: AsyncSession, order: Order, agree: bool, *, verification_id: uuid.UUID,
-                           audit: dict) -> AbhaOut:
-    """Plan 06 review round 1 (P-3, owner Q1): a CLINIC sender (dashboard, key, or its EHR) sent "agree" with a
-    successful M1 code — the clinic's answer (channel CLINIC; evidence: the verification, which names who acted). It
-    counts on a clinic order under the per-order rule; it is never the ABHA holder's own act."""
-    return await _record(db, order, agree, channel=AgreementChannel.CLINIC,
-                         evidence={"abha_verification_id": verification_id}, audit=audit)
+async def record_sender_statement(db: AsyncSession, order: Order, agree: bool, *, verification_id: uuid.UUID,
+                                  audit: dict) -> None:
+    """Plan 06 review round 2 (Q-1 — reverses round 1's P-3; design §8.2 [LAW]): a CLINIC sender (dashboard, key, or
+    its EHR) sent "agree" with a successful M1 code. That is the SENDER's statement — recorded as an audit row naming the
+    verification — and NEVER an agreement row: only the patient's own act is the patient's agreement. The M1
+    verification itself stays identity evidence (C-11)."""
+    await AuditService(db).record(**audit, action="abha.sender_statement_recorded", subject_type="order",
+                                  subject_id=str(order.id),
+                                  detail={"order_id": order.id, "agree": agree, "abha_verification_id": verification_id,
+                                          "counts_as_agreement": False})
 
 
 async def record_for_app(db: AsyncSession, order: Order, agree: bool, *, api_key_id, declared_actor, audit: dict,
@@ -168,7 +192,7 @@ async def record_for_app(db: AsyncSession, order: Order, agree: bool, *, api_key
     """Plan 06 review round 1 (P-3): a family app's "agree" sent with its M1 code — the APP's answer (FAMILY_APP), with
     the same holder rule as ``record_by_app``."""
     return await _record(db, order, agree, channel=AgreementChannel.FAMILY_APP,
-                         deny_if_holder_decided=deny_if_holder_decided,
+                         deny_if_holder_decided=deny_if_holder_decided, for_patient=False,
                          evidence={"api_key_id": api_key_id, "declared_actor": declared_actor}, audit=audit)
 
 
@@ -177,32 +201,40 @@ async def record_by_phr_link(db: AsyncSession, order: Order, *, callback_id: uui
     the code texted to the order's phone — an AGREED answer through ``ABDM_PHR_LINK`` (evidence: the LINK_CONFIRM
     callback). Same rules and lock as every other answer."""
     return await _record(db, order, True, channel=AgreementChannel.ABDM_PHR_LINK,
-                         evidence={"callback_id": callback_id},
+                         evidence={"callback_id": callback_id}, question_version=PHR_LINK_VERSION,
                          audit={"actor_key_id": None, "actor_type": "SYSTEM", "actor_user_id": "abdm:phr-link",
                                 "member_id": None})
 
 
 async def _record(db: AsyncSession, order: Order, agree: bool, *, channel: AgreementChannel, evidence: dict,
-                  audit: dict, deny_if_holder_decided: bool = False) -> AbhaOut:
+                  audit: dict, deny_if_holder_decided: bool = False, question_version: str = QUESTION_VERSION,
+                  for_patient: bool = True) -> AbhaOut:
+    from app.abdm.policy import OWN_ACT_CHANNELS
     from app.orders import service as orders
     await orders.lock_parties(db, order)
     order = await orders.lock_order(db, order.id)   # a report arriving at the same moment waits for us (or we for it)
+    # Review round 2 (Q-2, spec I-1 — a repeat of plan 05's final-review Important 2): ANY earlier answer that was the
+    # person's OWN act (the ONE shared set, policy.OWN_ACT_CHANNELS — the gate reads the same set), not only the latest
+    # and not only the order's link: once the person answered themselves, the app never answers. Under the order lock
+    # (DONT-DO #61).
     if deny_if_holder_decided and (await db.execute(select(AbhaAgreement.id).where(
-            AbhaAgreement.order_id == order.id, AbhaAgreement.channel == AgreementChannel.ORDER_PHONE_LINK).limit(1))
+            AbhaAgreement.order_id == order.id,
+            AbhaAgreement.channel.in_([AgreementChannel(c) for c in sorted(OWN_ACT_CHANNELS)])).limit(1))
             ).first() is not None:
-        # ANY answer through the order's link (not only the latest): once the holder answered, the app never does.
-        raise ApiError(409, "PHONE_HOLDER_DECIDED", "The person holding this order's phone answered this question "
-                       "through the order's link; only they can change it, through that link", None)
+        raise ApiError(409, "PHONE_HOLDER_DECIDED", "The person this order is for has answered this question "
+                       "themselves; only they can change it, through their own link", None)
     reason = await why_not(db, order)
     if reason is not None:
         raise ApiError(409, "ABHA_NOT_POSSIBLE", _NOT_POSSIBLE[reason], None)
     decision = AbhaDecision.AGREED if agree else AbhaDecision.DECLINED
-    row = AbhaAgreement(order_id=order.id, decision=decision, channel=channel, **evidence)
+    row = AbhaAgreement(order_id=order.id, decision=decision, channel=channel, question_version=question_version,
+                        **evidence)
     db.add(row)
     await db.flush()
     await AuditService(db).record(**audit, action="abha.agreement_recorded", subject_type="order",
                                   subject_id=str(order.id),
-                                  detail={"order_id": order.id, "decision": decision.value, "channel": channel.value})
+                                  detail={"order_id": order.id, "decision": decision.value, "channel": channel.value,
+                                          "question_version": question_version})
     # Plan 06 (OD6-7): a "no" after linking stops serving and notifying at once (both re-check the latest answer);
     # the operator's list gets an event. Lazy import: only when a care context can exist.
     if not agree and (await db.execute(text("SELECT EXISTS (SELECT 1 FROM abdm_care_contexts WHERE order_id = :o AND "
@@ -215,7 +247,7 @@ async def _record(db: AsyncSession, order: Order, agree: bool, *, channel: Agree
             OrderReport.withdrawn_at.is_(None)).order_by(OrderReport.version))   # round 3 (security M-1)
         ).scalars())
         await _queue(db, order, current)
-    return await view(db, order)
+    return await view(db, order, for_patient=for_patient)
 
 
 async def _queue(db: AsyncSession, order: Order, report_ids: list[uuid.UUID]) -> None:

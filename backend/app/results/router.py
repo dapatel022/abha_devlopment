@@ -62,7 +62,7 @@ async def family_abha_question(order_id: uuid.UUID, caller: MemberCaller, db: Db
     from app.results import abha
     order = await orders.visible_order(db, caller, order_id)
     _family_order_only(order)
-    return await abha.view(db, order)
+    return await abha.view(db, order, for_patient=False)
 
 
 @router.post("/orders/{order_id}/abha", response_model=AbhaOut)

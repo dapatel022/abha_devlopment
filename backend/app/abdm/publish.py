@@ -89,7 +89,8 @@ async def _gate_state(db: AsyncSession, order) -> tuple:
     g = await policy.order_gate(db, order, gate="link")      # the ONE gate (C-9, C-11): binding = M1 only
     lab = await db.get(Member, order.lab_member_id) if order.lab_member_id else None
     profile = await db.get(LabAbdmProfile, lab.id) if lab is not None else None
-    sms = policy.sms_allowed_for(decision, row.channel if row else None, adult_relative=adult_relative(order))
+    sms = policy.sms_allowed_for(decision, row.channel if row else None, counting=policy.counting_for(order),
+                                 adult_relative=adult_relative(order))
     return row, g.agreed, sms, g.lab_ready, lab, profile, g.binding
 
 
@@ -130,7 +131,9 @@ async def on_publish_requested(db: AsyncSession, order_id: uuid.UUID, report_id:
                       member_id=order.lab_member_id, delay_seconds=left + 1)
         return
     if verification is None:
-        if sms and not (await db.execute(select(AbdmRequest.id).where(
+        # Review round 2 (Q-3, Q-15): ABDM texts the patient only when their ABHA app could then FIND the order.
+        from app.abdm.discovery import could_be_discovered
+        if sms and could_be_discovered(order) and not (await db.execute(select(AbdmRequest.id).where(
                 AbdmRequest.op == Op.SMS_NOTIFY, AbdmRequest.order_id == order_id).limit(1))).first():
             from app.abdm import shapes
             await queue_call(db, Op.SMS_NOTIFY, shapes.sms_notify(
@@ -263,8 +266,8 @@ async def serving_reason(db: AsyncSession, cc: AbdmCareContext):
     decision = row.decision if row else None
     if decision == AbhaDecision.DECLINED:
         return HiItemReason.DECLINED
-    if not policy.order_allows(decision, row.channel if row else None, adult_relative=adult_relative(order),
-                               gate="link"):
+    if not policy.order_allows(decision, row.channel if row else None, counting=policy.counting_for(order),
+                               adult_relative=adult_relative(order), gate="link"):
         return HiItemReason.NOT_AGREED
     address = crypto.decrypt(cc.abha_address_encrypted) if cc.abha_address_encrypted else None
     binding = await policy.m1_binding(db, order.id)
@@ -285,7 +288,8 @@ async def _gate(db: AsyncSession, req: AbdmRequest, *, sms: bool = False) -> boo
     if not ready or lab is None or lab.hfr_id != req.facility_id:
         return False
     if sms:
-        return sms_ok and verification is None
+        from app.abdm.discovery import could_be_discovered
+        return sms_ok and verification is None and could_be_discovered(order)
     if not allowed or verification is None:
         return False
     roots = await current_roots(db, order.id, lab.id)
@@ -358,9 +362,11 @@ MESSAGES = {
     "WAITING_FOR_YOUR_ANSWER": "The family member who ordered this test asked for its results to be added to your ABHA "
                                "record. Only you can decide: please answer the question above.",
     #: Review round 1 (spec M-3): the only report that was added was withdrawn by the lab.
+    #: Review round 2 (spec M-2): never a promise the network cannot keep (a wrong-patient withdrawal usually has no
+    #: replacement).
     "WITHDRAWN_BY_LAB": "The lab withdrew the results that were added to your ABHA record; they are no longer sent to "
-                        "anyone through ABHA. Your ABHA app may still list them. A new report from the lab will be "
-                        "added.",
+                        "anyone through ABHA. Your ABHA app may still list them. If the lab sends a new report, it will "
+                        "be added after the usual waiting time, as long as your answer is still yes.",
     "WAITING_FOR_ABHA_CHECK": "Thank you. Before the results of this order are added, please confirm your ABHA: ABDM "
                               "will send a code to the mobile number registered with your ABHA.",
     "WAITING_FOR_LAB": "Thank you. This lab is not yet connected to ABHA. The results of this order will be added when "
@@ -385,11 +391,10 @@ async def publish_view(db: AsyncSession, order) -> tuple[str, str] | None:
     if not allowed:
         if linked:
             return "STOPPED_AFTER_ADDING", MESSAGES["STOPPED_AFTER_ADDING"]
-        if decision == AbhaDecision.AGREED:
-            # adult relative, the app's yes only: their OWN answer is what is missing once the ABHA is confirmed (P-6)
-            if verification is not None:
-                return "WAITING_FOR_YOUR_ANSWER", MESSAGES["WAITING_FOR_YOUR_ANSWER"]
-            return "WAITING_FOR_ABHA_CHECK", MESSAGES["WAITING_FOR_ABHA_CHECK"]
+        if decision == AbhaDecision.AGREED and row.channel == "FAMILY_APP":
+            # Adult relative, the app's yes only (P-6; review round 2, spec M-1): from the start — before and after the
+            # ABHA check — the person is told the family member asked and that only they decide; never "Thank you".
+            return "WAITING_FOR_YOUR_ANSWER", MESSAGES["WAITING_FOR_YOUR_ANSWER"]
         return None
     if linked:
         if not await current_roots(db, order.id, lab.id):

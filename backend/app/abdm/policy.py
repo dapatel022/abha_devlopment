@@ -27,33 +27,59 @@ def may_queue(decision) -> bool:
     return decision != AbhaDecision.DECLINED
 
 
-#: P6-15 + plan 05 G-3/H-3 (security review C-9): on an adult relative's family order only the person's OWN act
-#: counts — their answer through the order's link (the phone holder) or with an M1 code sent to the ABHA's own mobile.
-#: Never the app's answer, and never a discovery code (a phone OTP is not the ABHA holder's act, C-10).
-HOLDER_CHANNELS = frozenset({"ORDER_PHONE_LINK", "ABHA_HOLDER_OTP", "ABDM_PHR_LINK"})
-#: Review round 1 (P-1): ABDM_PHR_LINK joins — the person logged in to their OWN ABHA app (ABDM's login, verified
-#: callbacks) and linked with the order phone's code: their own act. Discovery still offers an adult relative's order
-#: only once their agreement already counts (C-9: the app's yes alone never does).
+#: Review round 2 (Q-1, Q-2): THE ONE SET of the patient's OWN acts — the only answers that are the patient's agreement
+#: on any order, and the only answers that block the family app on an adult relative's order (``results.abha._record``
+#: reads this same set, DONT-DO #105): their answer through the order's link (the phone holder, ORDER_PHONE_LINK), their
+#: own verify route with an M1 code to the ABHA's own mobile (ABHA_HOLDER_OTP, only ever written from the patient's
+#: route), and a link from their own ABHA app (ABDM_PHR_LINK). Never a sender's answer: a clinic's or EHR's "agree" is
+#: its statement only (an audit row, no agreement row — Q-1 reverses round 1's P-3), and the family app's answer counts
+#: only on a SELF or child order (plan 05, design §8.2).
+OWN_ACT_CHANNELS = frozenset({"ORDER_PHONE_LINK", "ABHA_HOLDER_OTP", "ABDM_PHR_LINK"})
+HOLDER_CHANNELS = OWN_ACT_CHANNELS          # the round-1 name, kept for readers of older notes
+
+
+def is_own_act(channel) -> bool:
+    return channel is not None and getattr(channel, "value", channel) in OWN_ACT_CHANNELS
+
+
+def counting_channels(*, family: bool, adult_relative: bool) -> frozenset:
+    """Q-1: whose answer is the patient's agreement on this kind of order. A clinic order: the patient's own acts only.
+    A family order for the account holder or a child: the app's answer too (plan 05). An adult relative's: own acts."""
+    if family and not adult_relative:
+        return OWN_ACT_CHANNELS | {"FAMILY_APP"}
+    return OWN_ACT_CHANNELS
+
+
+def counting_for(order) -> frozenset:
+    from app.orders.service import adult_relative
+    return counting_channels(family=order.family_account_ref is not None, adult_relative=adult_relative(order))
+
+
+def counts(channel, counting: frozenset) -> bool:
+    return channel is not None and getattr(channel, "value", channel) in counting
+
 
 #: The verifications that BIND an order to an ABHA address (C-11 + review round 1 P-1): an M1 OTP to the ABHA's own
 #: mobile, or ABDM's own login of the address through a verified discovery. NEVER a phone OTP (DISCOVERY_LINK).
 BINDING_METHODS = ("M1_ABHA_NUMBER_OTP", "M1_ABHA_ADDRESS_OTP", "ABDM_LOGIN_DISCOVERY")
 
 
-def order_allows(decision, channel, *, adult_relative: bool, gate: str) -> bool:
+def order_allows(decision, channel, *, counting: frozenset, adult_relative: bool, gate: str) -> bool:
     """THE gate shared by every path that sends or serves an order's report through ABDM (review C-9): publishing and
     serving (``gate="link"``: the link policy, OD6-1) and discovery, link init and link confirm (``gate="discovery"``:
-    OD6-3) — plus, on an adult relative's order, an AGREED answer through a holder's channel."""
+    OD6-3). Review round 2 (Q-1): an answer counts only when it came through one of the order's COUNTING channels
+    (``counting_for``) — an answer from any other channel (the family app's on an adult relative's order, an older
+    CLINIC row) is not the patient's, so nothing is linked or served on it; with NO answer only the opt-out policies may
+    allow it, never on an adult relative's order, where only the person's own AGREED counts (plan 05 G-3)."""
     from app.results.models import AbhaDecision
     base = may_queue(decision) if gate == "link" else discovery_allows(decision)
     if not base:
         return False
-    return not adult_relative or (decision == AbhaDecision.AGREED and channel is not None
-                                  and getattr(channel, "value", channel) in HOLDER_CHANNELS)
-
-
-def allows_link(decision, channel, *, adult_relative: bool) -> bool:
-    return order_allows(decision, channel, adult_relative=adult_relative, gate="link")
+    if decision is None:
+        return not adult_relative
+    if not counts(channel, counting):
+        return False
+    return not adult_relative or decision == AbhaDecision.AGREED
 
 
 class OrderGate:
@@ -91,7 +117,7 @@ async def order_gate(db, order, *, gate: str, address: str | None = None) -> Ord
     from app.results.abha import latest
     from app.security import crypto
     row = await latest(db, order.id)
-    agreed = order_allows(row.decision if row else None, row.channel if row else None,
+    agreed = order_allows(row.decision if row else None, row.channel if row else None, counting=counting_for(order),
                           adult_relative=adult_relative(order), gate=gate)
     binding = await m1_binding(db, order.id)
     if binding is not None and address is not None and binding.abha_address_digest not in crypto.lookup_digests(
@@ -117,15 +143,18 @@ def sms_allowed(decision) -> bool:
     return decision != AbhaDecision.DECLINED
 
 
-def sms_allowed_for(decision, channel, *, adult_relative: bool) -> bool:
-    """Review round 1 (P-2): the SMS link asks the SHARED gate's agreement question — the SMS policy (OD6-2), and on an
-    adult relative's order an AGREED answer through a holder's channel. The app's "yes" alone never texts the
-    relative's phone."""
+def sms_allowed_for(decision, channel, *, counting: frozenset, adult_relative: bool) -> bool:
+    """Review round 1 (P-2) + round 2 (Q-1): the SMS link asks the SHARED gate's agreement question — the SMS policy
+    (OD6-2) instead of the link policy, the answer's channel must count, and on an adult relative's order only their own
+    AGREED. (Whether discovery could then FIND the order is ``publish``'s question, Q-3.)"""
     from app.results.models import AbhaDecision
     if not sms_allowed(decision):
         return False
-    return not adult_relative or (decision == AbhaDecision.AGREED and channel is not None
-                                  and getattr(channel, "value", channel) in HOLDER_CHANNELS)
+    if decision is None:
+        return not adult_relative
+    if not counts(channel, counting):
+        return False
+    return not adult_relative or decision == AbhaDecision.AGREED
 
 
 def discovery_allows(decision) -> bool:

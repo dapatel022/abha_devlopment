@@ -94,10 +94,10 @@ async def test_a_family_apps_agree_with_the_code_never_counts_for_an_adult_relat
     assert fake_gateway.received("LINK_CARE_CONTEXT") == []
 
 
-async def test_a_clinic_senders_agree_with_the_code_is_the_clinics_answer_and_counts(client, make_member_key,
-                                                                                     owner_conn, fake_gateway):
-    """P-3 (owner Q1, as recommended): on a CLINIC order the clinic's "agree" sent with the M1 code counts as the yes
-    (the per-order rule, OD6-1) — recorded on the CLINIC channel, never as the ABHA holder's own act."""
+async def test_a_clinic_senders_agree_with_the_code_is_the_clinics_statement_only(client, make_member_key,
+                                                                                   owner_conn, fake_gateway):
+    """P-3 as REVERSED by review round 2 (Q-1 — this test changed deliberately; it asserted that the clinic's "agree"
+    counted): a clinic's "agree" sent with the M1 code is its statement only — no agreement row, nothing linked."""
     from tests.orders_helpers import key_headers
     w, order_id, _rep = await abdm_order(client, make_member_key, owner_conn, "+919812322021")
     r = await client.post(f"/api/v1/orders/{order_id}/abha/verify/start", json={"method": "ABHA_NUMBER"},
@@ -107,10 +107,8 @@ async def test_a_clinic_senders_agree_with_the_code_is_the_clinics_answer_and_co
         "attempt_id": r.json()["attempt_id"], "otp": "123456", "agree": True}, headers=key_headers(w.clinic))
     assert r.status_code == 200, r.text
     await drain()
-    assert await _channels(owner_conn, order_id) == ["CLINIC"]
-    state = (await owner_conn.execute(text("SELECT state::text FROM abdm_care_contexts WHERE order_id = :o"),
-                                      {"o": order_id})).scalar_one()
-    assert state == "LINKED"
+    assert await _channels(owner_conn, order_id) == []
+    assert fake_gateway.received("LINK_CARE_CONTEXT") == []
 
 
 # ================================================================================================ P-5

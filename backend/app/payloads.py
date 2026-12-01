@@ -566,6 +566,17 @@ class AbhaAgreementDetail(Payload):
     decision: Literal["AGREED", "DECLINED"]
     #: Plan 05: which door the answer came through (DERIVED from the enum, DONT-DO #56).
     channel: Literal[tuple(c.value for c in _AgreementChannel)] | None = None  # type: ignore[valid-type]
+    #: Plan 06 review round 2 (Q-1): which question the answer was to (``results.abha.QUESTIONS``).
+    question_version: Literal["ABHA_Q1", "ABDM_PHR_LINK_1"] | None = None
+
+
+class AbhaSenderStatementDetail(Payload):
+    """Plan 06 review round 2 (Q-1): a clinic (or its EHR) sent "agree" with its M1 verification — its STATEMENT only,
+    never the patient's agreement: the order, the answer, the verification (an id)."""
+    order_id: uuid.UUID
+    agree: bool
+    abha_verification_id: uuid.UUID
+    counts_as_agreement: Literal[False] = False
 
 
 register_audit("report_file.uploaded", ReportFileUploadedDetail)
@@ -586,6 +597,18 @@ register_audit("report.downloaded", ReportLinkDetail)
 register_audit("critical.acknowledged", CriticalAcknowledgedDetail)
 register_audit("critical.seen_in_app", CriticalSeenInAppDetail)
 register_audit("abha.agreement_recorded", AbhaAgreementDetail)
+register_audit("abha.sender_statement_recorded", AbhaSenderStatementDetail)
+
+
+class AbhaCorrectedDetail(Payload):
+    """Plan 06 review round 2 (Q-5): the sender corrected the ABHA on its order — WHICH identifier changed, never the
+    value."""
+    order_id: uuid.UUID
+    number_changed: bool
+    address_changed: bool
+
+
+register_audit("order.abha_corrected", AbhaCorrectedDetail)
 
 
 class TestNotPerformedDetail(Payload):
