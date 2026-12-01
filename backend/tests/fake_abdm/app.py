@@ -179,6 +179,8 @@ def make_fake(state: FakeState, *, our_app=None, our_base_url: str | None = None
             d["permission"]["dataEraseAt"] = body.get("erase_at", format_timestamp(now + timedelta(days=30)))
             if "frequency" in body:
                 d["permission"]["frequency"] = body["frequency"]
+            if "detail_status" in body:                     # Q-18 probe: a status INSIDE the signed detail
+                d["status"] = body["detail_status"]
             n["signature"] = state.sign_consent(d)
             # Review round 2 (Q-18) probes: an envelope that disagrees with the SIGNED detail it carries.
             if "outer_consent_id" in body:

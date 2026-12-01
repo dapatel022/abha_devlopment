@@ -162,7 +162,7 @@ async def test_q18_an_outer_consent_id_that_differs_from_the_signed_one_serves_n
     rows = [tuple(r) for r in (await owner_conn.execute(text(
         "SELECT consent_id, signature_verified FROM abdm_consent_artefacts WHERE consent_id IN ('q18-signed', "
         "'q18-outer')"))).all()]
-    assert all(verified is False for _c, verified in rows), rows
+    assert rows == [("q18-signed", False)], rows          # stored under the SIGNED id, unverified
     for consent in ("q18-outer", "q18-signed"):
         txn = await _hi(fake_gateway, consent)
         await drain()
