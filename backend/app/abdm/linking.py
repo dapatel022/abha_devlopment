@@ -82,7 +82,12 @@ async def on_generate_token(db: AsyncSession, row: AbdmCallback, body: dict) -> 
         db.add(AbdmCareContextEvent(care_context_id=cc.id, kind=CareContextEventKind.LINK_FAILED, request_id=req.id,
                                     callback_id=row.id))
         return
-    address = crypto.decrypt(cc.abha_address_encrypted)
+    # Review round 2 (data M-2, NB-031 g): the token belongs to the ABHA address it was ASKED for (the request's body) —
+    # an order re-verified to another address after its care context was linked asks for that address's token, and the
+    # next publish must find it there (else every publish asked again).
+    from app.abdm.ledger import read_body
+    asked = (read_body(req.body_encrypted) or {}).get("abhaAddress")
+    address = asked if isinstance(asked, str) and asked else crypto.decrypt(cc.abha_address_encrypted)
     hf, ef = contacts.current_fingerprints()
     db.add(AbdmLinkToken(lab_member_id=cc.lab_member_id,
                          abha_address_digest=crypto.lookup_digest(address, purpose="abha_address"),

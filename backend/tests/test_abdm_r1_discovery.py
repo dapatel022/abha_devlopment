@@ -241,12 +241,11 @@ async def test_c13_the_same_abha_number_links(client, make_member_key, owner_con
     assert (await _rows(owner_conn, order_id))[:2] == (["ABDM_LOGIN_DISCOVERY"], "LINKED")
 
 
-async def test_c13_an_order_with_no_abha_identifier_links_on_demographics_and_the_phone_code(
+async def test_c13_an_order_with_no_abha_identifier_is_no_longer_linked_by_discovery(
         client, make_member_key, owner_conn, fake_gateway, monkeypatch):
-    """C-13: an order carrying no ABHA number and no address — matching demographics, ABDM's verified mobile = the
-    order phone, the phone code → LINKED (no number needed on the request). With no ABHA on the order the patient
-    cannot answer through the link (ABHA_NOT_POSSIBLE), so this runs under STRICT_UNLESS_DECLINED, where the ABHA
-    holder's own link from their ABHA app is their yes (ABDM_PHR_LINK)."""
+    """C-13's no-identifier case, REVERSED by review round 2 (Q-15 — changed deliberately; it asserted LINKED): an order
+    carrying no ABHA number and no address is never bound from the ABHA app on demographics and the phone code — the
+    patient's own M1 check on their results page binds it (test_abdm_r2_correction)."""
     from app.config import get_settings
     from tests.abdm_helpers import abdm_order
     monkeypatch.setattr(get_settings(), "ABDM_DISCOVERY_POLICY", "STRICT_UNLESS_DECLINED")
@@ -254,9 +253,8 @@ async def test_c13_an_order_with_no_abha_identifier_links_on_demographics_and_th
     _w, order_id, _rep = await abdm_order(client, make_member_key, owner_conn, phone, number=None, address=None,
                                           patient_over={"age_years": None, "birth_date": "1984-05-01"})
     await drain()
-    confirmed = await _link_from_the_abha_app(fake_gateway, phone, number=None)
-    assert "error" not in confirmed, confirmed
-    assert (await _rows(owner_conn, order_id))[:2] == (["ABDM_LOGIN_DISCOVERY"], "LINKED")
+    assert _found(await _discover(fake_gateway, mobile=phone[-10:], number=None)) == []
+    assert (await _rows(owner_conn, order_id))[:2] == ([], None)
 
 
 async def test_c13_the_link_init_checks_the_number_of_the_discovery_it_follows(client, make_member_key, owner_conn,

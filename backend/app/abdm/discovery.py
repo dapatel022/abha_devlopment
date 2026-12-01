@@ -5,13 +5,16 @@
 ★ THE SHARED GATE (policy.order_gate; review C-9/C-11) for every candidate, at match, link init and link confirm: the
   discovery policy, the answer's channel and the adult-relative rule, the lab's readiness, a current report and no
   current report inside the quiet period (P-4).
-★ IDENTITY (review round 1, P-1 — without weakening C-11): an order is offered for an ABHA address when (a) its latest
-  binding (an M1 OTP to the ABHA's own mobile, or an earlier ABDM login) is EXACTLY that address; or (b) it is bound to
-  NO address yet and the STRICT match holds — ABDM's name, gender and year of birth for the address equal the order's
-  patient, and ABDM's verified mobile is the order phone. Case (b) binds only at link confirm, after the order phone's
-  code, as ``ABDM_LOGIN_DISCOVERY`` (ABDM's own login of the address, carried by verified callbacks). A phone code
-  alone never binds; an order bound to ANOTHER address is never offered (C-10). An ABHA number or address on the order
-  must equal the request's.
+★ IDENTITY (review round 1, P-1; TIGHTENED by review round 2, Q-15): an order is offered for an ABHA address when (a)
+  its latest binding (an M1 OTP to the ABHA's own mobile, or an earlier ABDM login) is EXACTLY that address; or (b) it
+  is bound to NO address yet, it CARRIES an ABHA identifier, ABDM's request carries a VERIFIED ABHA number (KYC-created
+  — the number must be the order's when the order has one, C-13; an address on the order must be the logged-in one)
+  and the strict match holds — ABDM's name (Q-3's fair rule), gender and year of birth for the address equal the
+  order's patient, and ABDM's verified mobile is the order phone. Case (b) binds only at link confirm, after the order
+  phone's code, as ``ABDM_LOGIN_DISCOVERY`` recording ABDM's verified number. Demographics plus the order phone's code
+  NEVER bind on their own, under any policy (a phone holder can make an ABHA address with typed-in details); an order
+  sent with no ABHA identifier is linked by the patient's own M1 check on their results page (Q-5), never by discovery.
+  An order bound to ANOTHER address is never offered (C-10).
 ★ NO ORACLE: "no such patient", "matched but not allowed" and "refused at link init" give the SAME no-match answer
   (security minor M-10; the reply leaves through the dispatcher, so its timing is the dispatcher's).
 ★ LATE IS WORSE THAN NONE: a DISCOVER processed after ABDM_DISCOVERY_BUDGET_SECONDS is dropped LATE, and its reply is
@@ -90,18 +93,57 @@ SEX = {"FEMALE": "F", "MALE": "M", "OTHER": "O"}
 MAX_CANDIDATES = 50
 
 
-def _normal_name(value: str | None) -> str:
-    return " ".join((value or "").casefold().split())
+def name_tokens(value: str | None) -> list[str]:
+    """Review round 2 (Q-3): a name's words — case, spacing, punctuation and dots ignored ("Meena Test." = "meena
+    test")."""
+    import re
+    return [t for t in re.split(r"[^\w]+", (value or "").casefold()) if t and t != "_"]
+
+
+def _same_word(a: str, b: str) -> bool:
+    """A word equals another, or is its initial ("t" for "test")."""
+    return a == b or (len(a) == 1 and b.startswith(a)) or (len(b) == 1 and a.startswith(b))
+
+
+def names_match(order_name: str | None, abdm_name: str | None, *, number_matches: bool) -> bool:
+    """Review round 2 (Q-3, spec Q-2). Without a matching ABHA number: the same words in the same order, an initial
+    matching its full word, and at least one full word in common ("Meena T" = "Meena Test"; "Test Meena" ≠). When ABDM
+    verified the order's OWN ABHA number: the first given name agrees (fully), and every other word of one name appears
+    in the other ("Meena Kumari Test" = "Meena Test", the middle name an Aadhaar name often carries)."""
+    a, b = name_tokens(order_name), name_tokens(abdm_name)
+    if not a or not b:
+        return False
+    if not number_matches:
+        return (len(a) == len(b) and all(_same_word(x, y) for x, y in zip(a, b, strict=True))
+                and any(x == y and len(x) > 1 for x, y in zip(a, b, strict=True)))
+    if a[0] != b[0] or len(a[0]) < 2:
+        return False
+    shorter, longer = (a, b) if len(a) <= len(b) else (b, a)
+    return all(any(_same_word(word, other) for other in longer[1:]) for word in shorter[1:])
+
+
+def number_matches(order, req: DiscoverRequest) -> bool:
+    """ABDM VERIFIED the order's own ABHA number in this request (C-13)."""
+    return bool(order.abha_digest is not None and req.abha_number and order.abha_digest in crypto.lookup_digests(
+        _abha_digits(req.abha_number), purpose="abha"))
+
+
+def could_be_discovered(order) -> bool:
+    """Review round 2 (Q-3 + Q-15): could the patient's ABHA app ever FIND this order (it is bound to no ABHA yet)? Only
+    on the strict match — a year of birth to compare (a birth date, not an age) — and only when the order carries an
+    ABHA identifier (Q-15). ABDM's SMS is sent only then (``publish``)."""
+    return order.patient_birth_date is not None and (order.abha_digest is not None
+                                                     or order.abha_address_digest is not None)
 
 
 def strict_match(order, req: DiscoverRequest) -> bool:
-    """P-1: ABDM's demographics for the logged-in address equal the order's patient — name (case and spacing
-    ignored), gender, year of birth — and ABDM's VERIFIED mobile is the order phone. An age-only order never matches."""
+    """P-1 (+ Q-3): ABDM's demographics for the logged-in address equal the order's patient — the name by Q-3's rule,
+    gender, year of birth — and ABDM's VERIFIED mobile is the order phone. An age-only order never matches."""
     if not req.verified_mobile or not req.name or not req.gender or req.year_of_birth is None:
         return False
     if order.patient_birth_date is None or order.patient_birth_date.year != req.year_of_birth:
         return False
-    if _normal_name(order.patient_name) != _normal_name(req.name):
+    if not names_match(order.patient_name, req.name, number_matches=number_matches(order, req)):
         return False
     if SEX.get(order.patient_sex.value) != req.gender[:1]:
         return False
@@ -140,22 +182,38 @@ async def offer(db: AsyncSession, order, address: str, *, strict: bool, number: 
         return "M1_BINDING" if binding.abha_address_digest in mine else None      # C-10: never re-bind
     if not strict:
         return None
-    if order.abha_digest is not None and (not number or order.abha_digest not in crypto.lookup_digests(
-            _abha_digits(number), purpose="abha")):
+    if not number or not _abha_digits(number):
+        return None                     # Q-15: demographics + the phone code never bind without ABDM's verified number
+    if order.abha_digest is None and order.abha_address_digest is None:
+        return None                     # Q-15: an order sent with no ABHA is linked by the patient's own M1 check
+    if order.abha_digest is not None and order.abha_digest not in crypto.lookup_digests(
+            _abha_digits(number), purpose="abha"):
         return None                                    # C-13: the order's ABHA number must be the verified one
     return "ABDM_DEMOGRAPHICS"
 
 
 async def _candidates(db: AsyncSession, lab: Member, req: DiscoverRequest) -> list:
     """P-14: two indexed lookups — orders verified (M1 / ABDM login) to the requested address, and orders on the phone
-    ABDM verified — never every order of the lab."""
+    ABDM verified — never every order of the lab. Review round 2 (Q-9, data I-3): only orders with a CURRENT report at
+    this lab, at most MAX_CANDIDATES each, those NOT yet linked to the requesting address first and then the NEWEST —
+    a patient tested weekly finds this week's report, never only the oldest 50 orders (ledger Ruling R2-9: an order
+    already linked to the address is ranked last rather than left out, so a re-discovery still lists it)."""
+    from sqlalchemy import case, exists
+
     from app.orders.models import Order
+    from app.results.models import OrderReport
     found: dict = {}
     digests = crypto.lookup_digests(req.abha_address, purpose="abha_address")
-    for order in (await db.execute(select(Order).join(AbhaVerification, AbhaVerification.order_id == Order.id).where(
-            Order.lab_member_id == lab.id, AbhaVerification.abha_address_digest.in_(digests),
-            AbhaVerification.method.in_(policy.BINDING_METHODS)).order_by(Order.created_at)
-            .limit(MAX_CANDIDATES))).scalars():
+    current = exists().where(OrderReport.order_id == Order.id, OrderReport.lab_member_id == lab.id,
+                             OrderReport.superseded_at.is_(None), OrderReport.withdrawn_at.is_(None))
+    linked_here = case((exists().where(AbdmCareContext.order_id == Order.id, AbdmCareContext.lab_member_id == lab.id,
+                                       AbdmCareContext.state == CareContextState.LINKED,
+                                       AbdmCareContext.abha_address_digest.in_(digests)), 1), else_=0)
+    rank = (linked_here, Order.created_at.desc())
+    verified = select(AbhaVerification.order_id).where(AbhaVerification.abha_address_digest.in_(digests),
+                                                        AbhaVerification.method.in_(policy.BINDING_METHODS))
+    for order in (await db.execute(select(Order).where(Order.lab_member_id == lab.id, Order.id.in_(verified), current)
+                                   .order_by(*rank).limit(MAX_CANDIDATES))).scalars():
         found[order.id] = order
     if req.verified_mobile:
         try:
@@ -164,10 +222,10 @@ async def _candidates(db: AsyncSession, lab: Member, req: DiscoverRequest) -> li
             phone = None
         if phone is not None:
             for order in (await db.execute(select(Order).where(
-                    Order.lab_member_id == lab.id, Order.phone_digest.in_(contacts.phone_digests(phone)))
-                    .order_by(Order.created_at).limit(MAX_CANDIDATES))).scalars():
+                    Order.lab_member_id == lab.id, Order.phone_digest.in_(contacts.phone_digests(phone)), current)
+                    .order_by(*rank).limit(MAX_CANDIDATES))).scalars():
                 found.setdefault(order.id, order)
-    return sorted(found.values(), key=lambda o: o.created_at)
+    return sorted(found.values(), key=lambda o: o.created_at, reverse=True)
 
 
 async def match(db: AsyncSession, lab: Member, req: DiscoverRequest, *, callback_id=None) -> list[AbdmCareContext]:
@@ -317,13 +375,13 @@ async def on_discover(db: AsyncSession, row: AbdmCallback, body: dict) -> None:
 
 
 async def gate_on_discover(db: AsyncSession, req: AbdmRequest) -> bool:
-    """P-17: never sent after ABDM_DISCOVERY_BUDGET_SECONDS from the DISCOVER's database receipt."""
-    if req.answers_callback_id is not None:
-        received = (await db.execute(select(AbdmCallback.received_at).where(
-            AbdmCallback.id == req.answers_callback_id))).scalar_one_or_none()
-        if received is not None:
-            return not await _late(db, received)
-    return not await _late(db, req.created_at)
+    """P-17: never sent after ABDM_DISCOVERY_BUDGET_SECONDS from the DISCOVER's database receipt. Review round 2 (Q-10,
+    D2-19): a reply that names no DISCOVER (or one we no longer hold) has no budget to measure — it is never sent."""
+    if req.answers_callback_id is None:
+        return False
+    received = (await db.execute(select(AbdmCallback.received_at).where(
+        AbdmCallback.id == req.answers_callback_id))).scalar_one_or_none()
+    return received is not None and not await _late(db, received)
 
 
 # ------------------------------------------------------------------------------------------------ link init
@@ -491,9 +549,16 @@ async def on_link_confirm(db: AsyncSession, row: AbdmCallback, body: dict) -> No
         # order phone's code; an M1-bound order records the link only (DISCOVERY_LINK never binds, C-11).
         method = (VerificationMethod.ABDM_LOGIN_DISCOVERY if how == "ABDM_DEMOGRAPHICS"
                   else VerificationMethod.DISCOVERY_LINK)
-        db.add(AbhaVerification(order_id=order.id, method=method,
-                                abha_address_digest=p.digest, abha_address_encrypted=p.encrypted,
-                                abha_address_mask=p.mask, callback_id=row.id, hmac_key_fp=hf, enc_key_fp=ef))
+        v = AbhaVerification(order_id=order.id, method=method, abha_address_digest=p.digest,
+                             abha_address_encrypted=p.encrypted, abha_address_mask=p.mask, callback_id=row.id,
+                             hmac_key_fp=hf, enc_key_fp=ef)
+        if how == "ABDM_DEMOGRAPHICS":
+            # Q-15 (security I-3 fix): the binding records the ABHA number ABDM VERIFIED in the offering discovery.
+            _offered_too, number = await _offered(db, cc, address)
+            digits = _abha_digits(number or "")
+            v.abha_digest = crypto.lookup_digest(digits, purpose="abha")
+            v.abha_encrypted, v.abha_mask = crypto.encrypt(digits), crypto.mask_abha(digits)
+        db.add(v)
         await db.flush()
         # P-1: the ABHA holder logged in to their OWN ABHA app — under STRICT_UNLESS_DECLINED their link is their yes
         # (ABDM_PHR_LINK, a holder channel); the gate above already required any agreement the policy needs.

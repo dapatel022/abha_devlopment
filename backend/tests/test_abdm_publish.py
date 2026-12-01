@@ -149,7 +149,8 @@ async def test_withdrawn_before_send_never_linked(client, make_member_key, owner
 
 async def test_unverified_abha_waits_and_sms_after_agreement(client, make_member_key, owner_conn, fake_gateway):
     phone = "+919812309061"
-    w, order_id, _rep = await abdm_order(client, make_member_key, owner_conn, phone)
+    w, order_id, _rep = await abdm_order(client, make_member_key, owner_conn, phone,
+                                         patient_over={"birth_date": "1984-05-01", "age_years": None})
     patient = await patient_answers(client, phone)
     await drain()
     view = await _abha(client, patient)
@@ -173,15 +174,18 @@ async def test_sms_policies(client, make_member_key, owner_conn, fake_gateway, m
     settings = get_settings()
     monkeypatch.setattr(settings, "ABDM_SMS_NOTIFY_POLICY", "OFF")
     phone = "+919812309071"
-    await abdm_order(client, make_member_key, owner_conn, phone)
+    await abdm_order(client, make_member_key, owner_conn, phone,
+                                         patient_over={"birth_date": "1984-05-01", "age_years": None})
     await patient_answers(client, phone)
     await drain()
     assert fake_gateway.received("SMS_NOTIFY") == []
     monkeypatch.setattr(settings, "ABDM_SMS_NOTIFY_POLICY", "ALWAYS")
-    await abdm_order(client, make_member_key, owner_conn, "+919812309072", hip="LabB NET")   # no answer at all
+    await abdm_order(client, make_member_key, owner_conn, "+919812309072", hip="LabB NET",
+                     patient_over={"birth_date": "1984-05-01", "age_years": None})   # no answer at all
     await drain()
     assert len(fake_gateway.received("SMS_NOTIFY")) == 1
-    await abdm_order(client, make_member_key, owner_conn, "+919812309073", hip="LabC NET")
+    await abdm_order(client, make_member_key, owner_conn, "+919812309073", hip="LabC NET",
+                     patient_over={"birth_date": "1984-05-01", "age_years": None})
     await patient_answers(client, "+919812309073", agree=False)
     await drain()
     assert len(fake_gateway.received("SMS_NOTIFY")) == 1

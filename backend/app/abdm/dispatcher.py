@@ -154,6 +154,9 @@ async def record(c: Claimed, ex: Exchange) -> bool:
             result = await db.execute(_fenced(c).values(**base, status=AbdmRequestStatus.QUEUED, available_at=(
                 func.now() + text(f"make_interval(secs => {retry_delay(c.attempts)})"))))
             return result.rowcount == 1
+        # Review round 2 (data M-3): a persistent 1016 pauses the whole host (CLOCK_SKEW) after a few in a row.
+        if action == AbdmAction.NEW_REQUEST_ID and await backoff.record_1016(db, spec.host):
+            logger.warning("abdm host %s paused: CLOCK_SKEW (ABDM-1016 again and again)", spec.host)
         replaced = action == AbdmAction.NEW_REQUEST_ID and await _may_replace(db, c.id)
         last_error = ("CLOCK_SKEW" if action == AbdmAction.NEW_REQUEST_ID and not replaced
                       else None if ex.error else "NO_ANSWER")
@@ -174,6 +177,11 @@ async def _may_replace(db: AsyncSession, request_id: uuid.UUID) -> bool:
     old = await db.get(AbdmRequest, request_id)
     if old is None or old.retry_of_request_id is not None:
         return False
+    if old.op == Op.ON_DISCOVER:
+        # Review round 2 (Q-10, data I-4): a discovery reply is never replaced once its DISCOVER's budget is spent.
+        from app.abdm.discovery import gate_on_discover
+        if not await gate_on_discover(db, old):
+            return False
     return (await db.execute(select(AbdmRequest.id).where(AbdmRequest.retry_of_request_id == request_id)
                              .limit(1))).first() is None
 
@@ -185,11 +193,14 @@ async def retry_as_new_row(db: AsyncSession, request_id: uuid.UUID, *, delay_sec
     from app.abdm.ledger import queue_call
     from app.abdm.models import AbdmCareContextEvent, CareContextEventKind
     old = await db.get(AbdmRequest, request_id)
+    # Review round 2 (Q-10, data I-4): a replaced ON_DISCOVER still names the DISCOVER it answers, so its send gate
+    # measures the budget from that DISCOVER's receipt — never from the replacement's own creation.
     new = await queue_call(db, old.op, read_body(old.body_encrypted) or {}, facility_id=old.facility_id,
                            order_id=old.order_id, care_context_id=old.care_context_id,
                            root_report_id=old.root_report_id, consent_artefact_id=old.consent_artefact_id,
                            transfer_id=old.transfer_id, link_token_id=old.link_token_id,
-                           retry_of_request_id=old.id, delay_seconds=delay_seconds)
+                           retry_of_request_id=old.id, delay_seconds=delay_seconds,
+                           answers_callback_id=old.answers_callback_id)
     if old.op == Op.LINK_CARE_CONTEXT and old.care_context_id is not None:
         for root in (await db.execute(select(AbdmCareContextEvent.root_report_id).where(
                 AbdmCareContextEvent.request_id == old.id,

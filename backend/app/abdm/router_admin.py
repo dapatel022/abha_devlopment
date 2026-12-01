@@ -216,6 +216,11 @@ async def retry(request_id: uuid.UUID, caller: OperatorCaller, db: DbSession, id
            ).scalar_one_or_none()
     if old is None:
         raise ApiError(404, "REQUEST_NOT_FOUND", "No such ABDM request", None)
+    from app.abdm.operations import Op
+    if old.op == Op.ON_DISCOVER:
+        # Review round 2 (Q-10, data I-4): a discovery reply is answered within ABDM's budget or not at all — a late
+        # one is worse than none (the person's ABHA app has moved on); the operator never re-sends it.
+        raise ApiError(409, "NEVER_RESENT", "A discovery reply is never re-sent: ABDM's time for it has passed", None)
     if old.status not in (AbdmRequestStatus.FAILED, AbdmRequestStatus.NO_ANSWER,
                           AbdmRequestStatus.EXPIRED_THROTTLED) or old.op in NO_RETRY:
         raise ApiError(409, "NOT_RETRYABLE", "Only a FAILED, NO_ANSWER or EXPIRED_THROTTLED request can be re-sent "

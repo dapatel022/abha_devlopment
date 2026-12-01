@@ -97,8 +97,10 @@ async def test_gateway_down_never_blocks_orders_or_results(client, make_member_k
         timings[name] = time.monotonic() - started
         return result
     phone = "+919812312001"
+    # Review round 2 (Q-3 — changed deliberately): a birth date, so ABDM's text is queued (and waits) as before.
     w, order_id, rep = await timed("order+lab choice+accept+report", abdm_order(
-        client, make_member_key, owner_conn, phone, tests=("CBC",)))
+        client, make_member_key, owner_conn, phone, tests=("CBC",), patient_over={"birth_date": "1984-05-01",
+                                                                                 "age_years": None}))
     await timed("abha answer", patient_answers(client, phone))
     await timed("correction", correct(client, H(w.near), order_id, rep["id"], tests=["CBC"]))
     await timed("critical", add_report(client, H(w.near), order_id, ["HBA1C", "LIPID"], critical=True))
