@@ -136,8 +136,13 @@ async def _process(c: _Claimed) -> None:
                                            .with_for_update())).scalar_one_or_none()
             if ledger_row is not None and SPECS[ledger_row.op].answer_kind != row.kind:
                 raise Drop(AbdmDropReason.KIND_MISMATCH)      # P-16: an answer of another kind changes nothing
-            if ledger_row is not None and ledger_row.status == AbdmRequestStatus.SENDING:
-                raise RetryLater(1)          # our "accepted" bookkeeping has not committed yet (Ruling A3-3)
+            if ledger_row is not None and ledger_row.status == AbdmRequestStatus.SENDING and not (
+                    await db.execute(select(AbdmRequest.leased_until < func.now()).where(
+                        AbdmRequest.id == ledger_row.id))).scalar_one():
+                # Our "accepted" bookkeeping has not committed yet (Ruling A3-3). Review round 2 (data M-4): once the
+                # sender's lease has EXPIRED (its worker died after sending), the answer is processed — never retried
+                # every second while the host is paused.
+                raise RetryLater(1)
             if ledger_row is None or not answerable(ledger_row):
                 raise Drop(AbdmDropReason.ALREADY_ANSWERED if ledger_row is not None
                            and ledger_row.status == AbdmRequestStatus.ANSWERED else AbdmDropReason.UNKNOWN_REQUEST)

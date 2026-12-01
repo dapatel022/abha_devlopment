@@ -59,9 +59,12 @@ async def queue_call(db: AsyncSession, op: Op, body: dict, *, facility_id: str |
 #: Review round 1 (P-16): the states in which a row may still receive its answer — SENDING (ABDM answered before our
 #: "accepted" bookkeeping committed, Ruling A3-3), ACCEPTED, and QUEUED after an attempt (the RETRY WAIT: our read timed
 #: out although ABDM took the request; the answer cancels the retry).
+#: Review round 2 (data M-1): and FAILED after its LAST attempt timed out (``NO_ANSWER``: ABDM may well have taken it —
+#: its answer still arrives and is processed, never dropped with the care context stuck).
 def answerable(row: AbdmRequest) -> bool:
     return row.status in (AbdmRequestStatus.SENDING, AbdmRequestStatus.ACCEPTED) or (
-        row.status == AbdmRequestStatus.QUEUED and row.attempts > 0)
+        row.status == AbdmRequestStatus.QUEUED and row.attempts > 0) or (
+        row.status == AbdmRequestStatus.FAILED and row.attempts > 0 and row.last_error == "NO_ANSWER")
 
 
 async def match_callback(db: AsyncSession, kind, response_request_id: uuid.UUID,
