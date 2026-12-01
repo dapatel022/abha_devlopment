@@ -382,7 +382,32 @@ the dev volume before real data (as NB-021 already says).
   accept per-page key material; (e) the DHIS report does not filter KYC-verified ABHAs (spec M-6, carried forward);
   (f) orders' `created_at` is the HOST clock while ABDM/billing facts use the DATABASE clock: the publication rule now
   allows 5 minutes of skew both ways (0067, DONT-DO #104); other host-vs-database comparisons were not audited;
-  (g) an order re-verified to a DIFFERENT ABHA address after its report was linked (the patient's preferred address
-  changed) asks ABDM for a link token for the new address on every later publish — the token is stored under the care
-  context's original address, so it is never found (no data goes anywhere; wasted calls). Rare; Part B decides whether a
-  re-bound order should re-link or stay put.
+  (g) ~~an order re-verified to a DIFFERENT ABHA address asks ABDM for a link token on every later publish~~ **CLOSED
+  2026-12-01 (review round 2, data M-2):** the token is stored under the address it was requested for; whether a
+  re-bound order should re-link or stay put is still Part B's question.
+- **Review round 2 additions (2026-12-01):** (h) **ABDM cannot start outside local/test at all** until Part B sets
+  `app.config.ABDM_B8_FORMATS_CONFIRMED` after confirming ABDM's token claims, the consent-artefact signature format
+  (ours: RS256 over the canonical `consentDetail` JSON — a guess) and whether a token is issued PER CALLBACK (the replay
+  store assumes so; a token shared by several callbacks would drop genuine ones as TOKEN_REPLAYED); (i) a transfer page
+  whose report was withdrawn mid-transfer is skipped — the HIU holds pages announced with a higher pageCount (B5: how
+  HIUs treat a missing page); (j) discovery binds an unbound order only with ABDM's VERIFIED ABHA number in the DISCOVER
+  (Q-15) — if ABDM's real DISCOVER carries none, no unbound order is ever found from an ABHA app (patients use the
+  results page); (k) the per-process limits (failed callback posts per address, DISCOVER per ABHA address) multiply
+  with API / worker processes — the proxy's limit is the real line (hosting checklist); (l) `orders.created_at` is the
+  HOST clock (0067's ±5-minute band stays; carry-forward: write it from the database clock and audit the other
+  host-vs-database comparisons); (m) the name rule for ABHA-app discovery (R2-7) never matches a surname-first spelling;
+  (n) the patient's own ABHA on an order sent without one binds only when ABDM's verified name, gender and year of birth
+  are the order's (R2-11) — a strongly different ABHA name needs the sender's PATCH. (o) (Q-18 residual) a forged GRANTED with a valid ABDM token, sent BEFORE
+  ABDM's genuine GRANTED for the same consent id, is stored unverified and the genuine one then does nothing (the insert
+  keeps the first) — nothing is served either way; B8 decides whether an unverified artefact should be replaced by a
+  verified one; (p) (Q-19) if ABDM's real profile masks the mobile, every self-named ABHA on an age-only order is
+  refused (409 ABHA_SELF_LINK_NEEDS_DOB; the sender adds the ABHA).
+
+## NB-032 — `members-join-check.sh` leaves its EHR test key active (found 2026-12-02, plan 06 review round 2 cleanup)
+- **What:** the members-join live check claims an EHR app key ("ehr production", `Live Check EHR – TEST ONLY`) through
+  a one-time link and never revokes it. On the dev database 13 of 37 such keys were still active (one per earlier run).
+  The raw keys were only ever held in the script's memory, so nobody holds them — but an active credential is still a
+  credential (DONT-DO #58).
+- **Done:** round 2's own run key was revoked through the operator API (200; checked revoked in the table).
+- **Open:** the script should revoke its EHR key as its last step (as `abdm-check.sh` does: 200, then 401), and the 12
+  older dev keys should be revoked by the owner through the operator API. Not changed in this round (outside plan 06).

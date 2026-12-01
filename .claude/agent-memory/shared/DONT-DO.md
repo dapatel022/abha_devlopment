@@ -887,3 +887,96 @@ of the generated SQL, before it shipped)
 - **Instead:** when a rule compares a time from one clock with a time from another, allow the skew on BOTH sides (or
   write both from the same clock). Test it deterministically by moving one value a few seconds ahead — never rely on
   the machine's current drift.
+
+## Repeats found in plan 06 review round 2 (each fixed test-first; the lesson above it still stands)
+- **#72 repeated (data I-2):** round 1 added migrations 0065 (CLINIC answers) and 0066 (discovery matches, ABDM-login
+  bindings) without downgrade-guard entries; `downgrade -2` left the database half-downgraded or silently dropped the
+  matches. Every migration that adds rows a lower schema cannot hold gets its `DOWNGRADE_REFUSALS` entry IN THE SAME
+  TASK, with a test that downgrades with such rows and finds the version unchanged (tests/test_zz_migrations_abdm_r2.py).
+- **#87 repeated (data I-6, security M-11):** 12 real survivors on round-1 code, and two "kills" that were false — the
+  builder's mutation plugin recompiled each function into a COPY of its module's globals, so a test that monkeypatched
+  a module function no longer reached the mutant and failed for that reason (lesson #110).
+- **#37 repeated (security I-1):** the per-page check re-read the consent and the agreement but not the REPORT the page
+  carried; a report withdrawn as WRONG_PATIENT mid-transfer was pushed (lesson #109).
+- **#67 repeated (security I-2):** the owner note said ABDM "cannot be switched on outside local/test" before B8; a
+  JWT-configured production start was accepted. A safety claim in a note is a test of the code: write the test of the
+  claim, then the sentence (B8 is now a startup refusal in code, `ABDM_B8_FORMATS_CONFIRMED`).
+- **#30 repeated (data M-7):** 0067 widened a host-vs-database band instead of writing `orders.created_at` from the
+  database clock; kept for now, carried forward (move the column to the database clock; audit the other comparisons).
+
+## 105. A set of "own act" channels widened in one place and not in the other (2026-12-01, plan 06 review round 2, spec I-1; a repeat of plan 05's final Important 2)
+- **What:** plan 06 made two more agreement channels "the person's own act" in the gate (`HOLDER_CHANNELS`), but the
+  block that stops the family app overturning an adult relative's answer still tested only `ORDER_PHONE_LINK`. A
+  relative who said yes with ABDM's code was silently overruled by the app — even by a redundant "yes".
+- **Instead:** a rule that two places apply ("whose answer is the person's own") lives in ONE named set
+  (`policy.OWN_ACT_CHANNELS`) that both import; a test asserts both read it, and a test per member of the set proves the
+  behaviour (three channels, three tests).
+
+## 106. A state change without its audit row, "because it is only housekeeping" (2026-12-01, plan 06 review round 2, spec M-6)
+- **What:** round 1 switched 344 dev labs off as the owner role (ledger R1-46) without audit rows; each lab's last audit
+  row still said `{"accepting": true}`, so "reversible" depended on a mismatch nobody could see.
+- **Instead:** housekeeping goes through the audited route, or the owner-role script writes the audit rows in the same
+  transaction and refuses to touch anything outside its intended set (scripts/dev/r1-46-audit-rows.sql).
+
+## 107. "Proof of identity" that the person you are protecting against can manufacture (2026-12-01, plan 06 review round 2, security I-3)
+- **What:** P-1 bound an order with no ABHA to an ABHA address on "ABDM's login + the strict demographic match + the
+  order phone's code". Whoever holds the order's phone can create an ABHA address with the patient's name, gender and
+  year of birth typed in: the demographics added nothing the phone holder could not supply, so the phone code bound.
+- **Instead:** list what each piece of evidence proves and who can produce it; a binding needs at least one piece the
+  adversary cannot make (here ABDM's VERIFIED, KYC-created ABHA number, checked against the identifier the order
+  carries). A record with no strong identifier is bound only by the strongest channel (an OTP to the ABHA's own mobile,
+  with the verified details matching the order).
+
+## 108. An exponential back-off computed in a 32-bit integer (2026-12-01, plan 06 review round 2, data I-1)
+- **What:** `power(2, n)::int` overflowed after ~26 throttles or ~30 timeouts (5.7 hours of an outage): no pause was
+  recorded, ABDM was hammered, every row ended FAILED, and an inline ABHA-code request returned 500.
+- **Instead:** cap the exponent (or `least()` BEFORE any cast), keep the arithmetic in floating point, and test the
+  counters far past the cap (30, 40, 100, 1022).
+
+## 109. A send-time check of the permission but not of the thing being sent (2026-12-01, plan 06 review round 2, security I-1)
+- **What:** the transfer re-checked the consent, the agreement and the lab before each page — and pushed a report the lab
+  had just withdrawn as WRONG_PATIENT, because the page was built from rows read once.
+- **Instead:** each outbound unit carries the identity of its CONTENT (the report id) and the check right before the push
+  confirms that content is still current; build the unit first, then check, then send (data M-5).
+
+## 110. A mutation harness that recompiles into a copy of the module's globals (2026-12-01, plan 06 review round 2, security M-11)
+- **What:** `exec(..., dict(module.__dict__))` gave the mutant its own globals; a test that monkeypatched a module
+  function (`transfer.push_page`, `_prepare`) no longer reached the mutant, so the test failed for the wrong reason and
+  the mutant counted as "killed" (R-T03, R-T12 were real survivors).
+- **Instead:** rebind the recompiled function to the MODULE's own globals (`types.FunctionType(code, module.__dict__,
+  …)`), re-register decorated handlers, and prove the harness with a mutant known to survive.
+
+## 111. A replay defence keyed on less than what the token authorises (2026-12-01, plan 06 review round 2, Q-16)
+- **What:** the replay store compared only the BODY: the same token with the same body was accepted again on another
+  callback kind, another facility header or another request id — a different action under one authorisation.
+- **Instead:** bind a one-time credential to EVERYTHING that selects the action (route/kind, tenant headers, request id,
+  canonical body), and record a reuse even when another dedupe would have answered first.
+
+## 112. Verifying a signature, then reading the fields from outside what was signed (2026-12-01, plan 06 review round 2, Q-18)
+- **What:** the artefact's signature covered `consentDetail`, but its consent id came from the envelope — a genuine signed
+  detail could be re-labelled under another consent id and served as verified.
+- **Instead:** read EVERY stored or acted-on field from the signed part, and make "verified" require the envelope to
+  agree with it.
+
+## 113. A "neutral" status that answers a question about another tenant (2026-12-01, plan 06 review round 2, Q-17)
+- **What:** a lab's readiness said `hfr_id_in_use` when another approved lab held the id it sent — any lab could probe
+  which HFR ids the network's other labs hold.
+- **Instead:** a member's view says only what concerns its own rows (its own audit rows); cross-member conflicts go on
+  the operator's view. Test: two members in different cross-tenant situations get byte-identical answers.
+
+## 114. A relaxed rule used outside the condition that justified it (2026-12-01, plan 06 review round 2, Q-19)
+- **What:** the self-named ABHA check called the name rule with `number_matches=True` (the relaxation ABDM's verified
+  number earns) where no number existed, and an order with no birth date passed on the name alone.
+- **Instead:** pass the condition's real value, never a constant; and when the strongest fact (birth date) is missing,
+  require another fact the adversary cannot make (ABDM's verified mobile = the order's phone) or refuse with a next step.
+
+## 115. A "kill" or a "survivor" that is about the harness, not the code (2026-12-02, plan 06 review round 2, mutation run)
+- **What:** three harness effects in one run: (1) a mutant of a FastAPI ROUTE function patched the module attribute,
+  but the router holds the function registered at import — a no-op "survivor"; (2) a pin test did
+  `from app.abdm.discovery import strict_match` at module level and so kept calling the ORIGINAL under the mutant;
+  (3) a pin with a 61-second future `iat` against a 60-second limit was flaky (the sub-second rounding of "now") and
+  "killed" an unrelated mutant.
+- **Instead:** mutate a helper or a constant the route reads at call time; in tests that guard against mutants, reach
+  module functions through the module (`discovery.strict_match`); keep every boundary test clear of clock rounding
+  (exact differences of values from ONE clock, or a margin far from the limit); and read WHICH test killed each
+  mutant — an unrelated test is a flaky test, not a kill.
