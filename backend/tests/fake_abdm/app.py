@@ -180,6 +180,12 @@ def make_fake(state: FakeState, *, our_app=None, our_base_url: str | None = None
             if "frequency" in body:
                 d["permission"]["frequency"] = body["frequency"]
             n["signature"] = state.sign_consent(d)
+            # Review round 2 (Q-18) probes: an envelope that disagrees with the SIGNED detail it carries.
+            if "outer_consent_id" in body:
+                n["consentId"] = body["outer_consent_id"]
+            if "outer_care_contexts" in body:
+                n["careContexts"] = [{"patientReference": c.get("patient_reference", "RHXPATIENTREF"),
+                                      "careContextReference": c["reference"]} for c in body["outer_care_contexts"]]
         else:
             n.pop("consentDetail", None)
             n.pop("signature", None)

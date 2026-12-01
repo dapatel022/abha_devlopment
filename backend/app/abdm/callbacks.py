@@ -166,10 +166,11 @@ async def receive(kind: CallbackKind, request: Request) -> Response:
                 reason = AbdmDropReason.BAD_BODY
     if reason is None and get_settings().ABDM_CALLBACK_TOKEN_VERIFY == "JWT" and \
             get_settings().ABDM_TOKEN_REPLAY_STORE == "DATABASE":
-        reason = await _replayed(token, raw)
+        reason = await _replayed(token, _binding(kind, request, header_id, body))
     response_id = _response_request_id(body)
     async with SessionLocal() as db, db.begin():
-        if header_id and (await db.execute(select(AbdmCallback.id).where(
+        # Q-16: a replayed token is recorded as a drop even when it reuses an accepted callback's request id.
+        if reason is not AbdmDropReason.TOKEN_REPLAYED and header_id and (await db.execute(select(AbdmCallback.id).where(
                 AbdmCallback.request_id == header_id, AbdmCallback.status != AbdmCallbackStatus.DROPPED).limit(1))
                 ).first() is not None:
             return Response(status_code=202)               # a repeat of an accepted callback writes nothing (P6-4)
@@ -206,28 +207,38 @@ async def _holds_artefacts_of(db, facility: str | None) -> bool:
                              .limit(1))).first() is not None
 
 
-async def _replayed(token: str, raw: bytes) -> AbdmDropReason | None:
-    """Review round 2 (Q-14 — B8's replay defence): a VERIFIED token is remembered with its body's digest until it
-    expires; the same token with ANOTHER body is a replay (TOKEN_REPLAYED). The same token and the same body again is
-    ABDM's re-delivery (the request-id dedupe answers it). UNCONFIRMED: whether ABDM issues one token per callback —
-    if a real token covers several callbacks, Part B (B8) must key this store differently."""
+def _binding(kind: CallbackKind, request: Request, header_id: str, body: dict) -> str:
+    """Review round 2 (Q-16): WHAT a token was used for — the callback kind (its path), the facility headers
+    (X-HIP-ID, X-HIU-ID, X-CM-ID, each as sent), the REQUEST-ID and the digest of the body's CANONICAL JSON (a
+    re-delivery re-serialised with other spacing or key order is the same callback) — as one digest."""
+    canonical = json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
+    parts = [kind.value, *((request.headers.get(h) or "").strip() for h in ("x-hip-id", "x-hiu-id", "x-cm-id")),
+             header_id, hashlib.sha256(canonical).hexdigest()]
+    return hashlib.sha256(json.dumps(parts, separators=(",", ":")).encode()).hexdigest()
+
+
+async def _replayed(token: str, binding: str) -> AbdmDropReason | None:
+    """Review round 2 (Q-14 — B8's replay defence; Q-16): a VERIFIED token is remembered with the digest of what it was
+    used for (``_binding``: kind, facility headers, request id, body) until it expires; the same token used for
+    ANYTHING else is a replay (TOKEN_REPLAYED). The very same callback again is ABDM's re-delivery (the request-id
+    dedupe answers it). UNCONFIRMED: whether ABDM issues one token per callback — if a real token covers several
+    callbacks, Part B (B8) must key this store differently."""
     from app.abdm.models import AbdmCallbackTokenSeen
     from app.abdm.tokens import expiry_of
     from app.db import SessionLocal
     token_sha = hashlib.sha256(token.encode()).hexdigest()
-    body_sha = hashlib.sha256(raw).hexdigest()
     async with SessionLocal() as db, db.begin():
         stored = (await db.execute(insert(AbdmCallbackTokenSeen).values(
-            token_sha256=token_sha, body_sha256=body_sha,
+            token_sha256=token_sha, binding_sha256=binding,
             expires_at=func.to_timestamp(expiry_of(token)) + text(
                 f"make_interval(secs => {int(get_settings().ABDM_CALLBACK_TOKEN_LEEWAY_SECONDS)})"))
             .on_conflict_do_nothing(index_elements=["token_sha256"]).returning(AbdmCallbackTokenSeen.token_sha256))
         ).scalar_one_or_none()
         if stored is not None:
             return None
-        seen = (await db.execute(select(AbdmCallbackTokenSeen.body_sha256).where(
+        seen = (await db.execute(select(AbdmCallbackTokenSeen.binding_sha256).where(
             AbdmCallbackTokenSeen.token_sha256 == token_sha))).scalar_one()
-    return None if seen == body_sha else AbdmDropReason.TOKEN_REPLAYED
+    return None if seen == binding else AbdmDropReason.TOKEN_REPLAYED
 
 
 async def count_drop(db, kind: CallbackKind, reason: str) -> int:

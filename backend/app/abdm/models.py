@@ -382,6 +382,8 @@ class AbdmConsentArtefact(Base):
     #: Review round 2 (Q-14, migration 0071): the signature VERIFIED at receipt (``artefact_signature``) — an artefact
     #: whose signature did not verify is stored and NEVER served.
     signature_verified: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("false"))
+    #: Review round 2 (Q-18): the digest of the canonical SIGNED consent detail; one verified artefact per signed detail.
+    signed_detail_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
     raw_encrypted: Mapped[str] = mapped_column(Text, nullable=False)
     hmac_key_fp, enc_key_fp = _fps(False)
     created_at_abdm: Mapped[datetime | None] = _ts()
@@ -389,7 +391,9 @@ class AbdmConsentArtefact(Base):
     callback_id: Mapped[uuid.UUID | None] = _fk("abdm_callbacks")
     ack_request_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
 
-    __table_args__ = (UniqueConstraint("consent_id", name="uq_abdm_consent_artefacts_consent"),)
+    __table_args__ = (UniqueConstraint("consent_id", name="uq_abdm_consent_artefacts_consent"),
+                      Index("uq_abdm_consent_artefacts_signed_detail", "signed_detail_sha256", unique=True,
+                            postgresql_where=text("signature_verified")))
 
 
 class AbdmConsentEvent(Base):
@@ -523,7 +527,8 @@ class AbdmCallbackTokenSeen(Base):
     __tablename__ = "abdm_callback_tokens_seen"
 
     token_sha256: Mapped[str] = mapped_column(String(64), primary_key=True)
-    body_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    #: Review round 2 (Q-16): the digest of (kind, facility headers, request id, body) the token was first used for.
+    binding_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
     expires_at: Mapped[datetime] = _ts(False)
     first_seen_at: Mapped[datetime] = _ts(False, "now()")
 

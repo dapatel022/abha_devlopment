@@ -270,7 +270,7 @@ async def confirm(order_id: uuid.UUID, *, attempt_id: uuid.UUID, otp: str, agree
         # Review round 2 (Q-5): the patient named their OWN ABHA on an order sent without one — its verified details
         # must then be the order's patient's.
         self_named = order_number is None and order_address is None
-        patient_facts = (order.patient_name, order.patient_sex.value, order.patient_birth_date)
+        patient_facts = (order.patient_name, order.patient_sex.value, order.patient_birth_date, order.phone_digest)
     if expired:
         await _close(attempt_id, "EXPIRED")
         raise ApiError(410, "ABHA_ATTEMPT_EXPIRED", "This code has expired; ask for a new one", "attempt_id")
@@ -326,13 +326,20 @@ async def confirm(order_id: uuid.UUID, *, attempt_id: uuid.UUID, otp: str, agree
     except ValueError:
         await _close(attempt_id, "DIFFERS")
         raise _differs(sender=evidence.sender_member_id is not None) from None
+    self_problem = _self_named_problem(profile, *patient_facts) if self_named else None
     if (order_number is not None and order_number != profile_number) or (
             order_address is not None and order_address != profile_address) or (
             attempt_address is not None and attempt_address != profile_address) or (
             attempt_number_digest is not None and not _wanted(profile_number, None, attempt_number_digest)) or (
-            self_named and not _same_person(profile, *patient_facts)):
+            self_problem == "DIFFERS"):
         await _close(attempt_id, "DIFFERS")
         raise _differs(sender=evidence.sender_member_id is not None)
+    if self_problem == "NEEDS_DOB":
+        await _close(attempt_id, "DIFFERS")
+        raise ApiError(409, "ABHA_SELF_LINK_NEEDS_DOB",
+                       "This order has no date of birth, so the network cannot check that this ABHA is the patient's "
+                       "own. Ask the clinic or app that placed the order to add the patient's date of birth, or to add "
+                       "the ABHA to the order; then confirm it here.", None)
     kyc = profile.get("kycVerified") if isinstance(profile.get("kycVerified"), bool) else None
     # ---- record, under the order lock (lock_parties first — the global lock order)
     async with SessionLocal() as db, db.begin():
@@ -394,23 +401,29 @@ def _wanted(number: str | None, order_number: str | None, attempt_digest: str | 
     return number == order_number
 
 
-def _same_person(profile: dict, name, sex: str, birth_date) -> bool:
-    """Review round 2 (Q-5; DONT-DO #31 — whoever names the ABHA must not pick whose it is): ABDM's verified details
-    are the order's patient's — the name by Q-3's rule (as when ABDM verified the order's own number), the gender, and
-    the year of birth when the order has a birth date."""
+def _self_named_problem(profile: dict, name, sex: str, birth_date, phone_digest) -> str | None:
+    """Review round 2 (Q-5, tightened by Q-19; DONT-DO #31 — whoever names the ABHA must not pick whose it is): ABDM's
+    verified details must be the order's patient's — the name by the STRICT rule (no order number backs the relaxed
+    one), the gender, and the year of birth equal to the order's birth date (missing or unreadable → refused). On an
+    order with NO birth date, ABDM's verified mobile must be the order's phone (digests compared), else NEEDS_DOB.
+    ``None`` = the same person; "DIFFERS"; "NEEDS_DOB"."""
     from app.abdm.discovery import names_match
     full = " ".join(str(profile.get(k) or "") for k in ("firstName", "middleName", "lastName")).strip() or str(
         profile.get("name") or "")
-    if not names_match(name, full, number_matches=True):
-        return False
+    if not names_match(name, full, number_matches=False):
+        return "DIFFERS"
     if str(profile.get("gender") or "").upper()[:1] != {"FEMALE": "F", "MALE": "M", "OTHER": "O"}.get(sex):
-        return False
+        return "DIFFERS"
     if birth_date is not None:
         try:
-            return int(str(profile.get("yearOfBirth") or "")) == birth_date.year
+            return None if int(str(profile.get("yearOfBirth") or "").strip()) == birth_date.year else "DIFFERS"
         except ValueError:
-            return False
-    return True
+            return "DIFFERS"
+    try:
+        mobile = contacts.normalise_phone(str(profile.get("mobile") or ""))
+    except ValueError:
+        return "NEEDS_DOB"
+    return None if phone_digest in contacts.phone_digests(mobile) else "NEEDS_DOB"
 
 
 async def _record_answer(db, order, agree: bool, *, verification_id, evidence: VerifyEvidence, audit: dict) -> None:

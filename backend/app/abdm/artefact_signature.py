@@ -26,13 +26,25 @@ def canonical_detail(detail: dict) -> bytes:
     return json.dumps(detail, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
 
 
+def names_its_consent(notification: dict, detail: dict) -> bool:
+    """Review round 2 (Q-18): the SIGNED detail names the very consent the envelope announces (and, when the detail
+    carries a status, the same status) — an envelope cannot re-label a genuine signed detail."""
+    signed_id = detail.get("consentId")
+    if not isinstance(signed_id, str) or not signed_id or signed_id != notification.get("consentId"):
+        return False
+    return "status" not in detail or detail.get("status") == notification.get("status")
+
+
 def verify(notification: dict) -> bool:
-    """True when the artefact's signature verifies against a configured key; False for anything else."""
+    """True when the artefact's signature verifies against a configured key AND its signed detail names the
+    notification's consent (Q-18); False for anything else."""
     s = get_settings()
     if s.ABDM_CONSENT_SIGNATURE_VERIFY != "RS256":
         return False
     detail, signature = notification.get("consentDetail"), notification.get("signature")
     if not isinstance(detail, dict) or not isinstance(signature, str) or not signature:
+        return False
+    if not names_its_consent(notification, detail):
         return False
     try:
         raw = base64.b64decode(signature, validate=True)

@@ -81,7 +81,6 @@ def _refuse_duplicates() -> bool:
     """Review round 2 (Q-6): refuse outside local/test (ENVIRONMENT, read as alembic/env.py reads it), or when asked:
     ``alembic -x hfr_duplicates=refuse upgrade head``."""
     from alembic import context
-
     from app.migration_guard import migration_environment
     asked = context.get_x_argument(as_dictionary=True).get("hfr_duplicates")
     return asked == "refuse" or migration_environment() not in ("local", "test")

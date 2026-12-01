@@ -19,6 +19,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -109,7 +110,18 @@ async def on_hip_notify(db: AsyncSession, row: AbdmCallback, body: dict) -> None
         await _ack(db, row, held, consent_id)
         return
     if status == "GRANTED":
-        detail = notification.get("consentDetail") or {}
+        # Review round 2 (Q-18): every field stored or acted on comes from the SIGNED detail — the consent id too; the
+        # envelope's id is only echoed in the acknowledgement. verify() fails unless the two agree, and a signed detail
+        # already verified under another consent id is refused (stored unverified: nothing served).
+        outer_id = consent_id
+        detail = notification.get("consentDetail") if isinstance(notification.get("consentDetail"), dict) else {}
+        signed_id = detail.get("consentId")
+        consent_id = signed_id[:64] if isinstance(signed_id, str) and signed_id else consent_id
+        digest = hashlib.sha256(artefact_signature.canonical_detail(detail)).hexdigest()
+        verified = artefact_signature.verify(notification) and not (await db.execute(
+            select(AbdmConsentArtefact.id).where(AbdmConsentArtefact.signed_detail_sha256 == digest,
+                                                 AbdmConsentArtefact.signature_verified,
+                                                 AbdmConsentArtefact.consent_id != consent_id).limit(1))).first()
         permission = detail.get("permission") or {}
         date_range = permission.get("dateRange") or {}
         hip_id = str((detail.get("hip") or {}).get("id") or "")[:64]
@@ -137,13 +149,15 @@ async def on_hip_notify(db: AsyncSession, row: AbdmCallback, body: dict) -> None
             signature=str(notification.get("signature") or "")[:4000] or None,
             raw_encrypted=crypto.encrypt(json.dumps(body, sort_keys=True)), hmac_key_fp=hf, enc_key_fp=ef,
             created_at_abdm=parse_time(detail.get("createdAt")), callback_id=row.id,
-            signature_verified=artefact_signature.verify(notification))
+            signature_verified=bool(verified), signed_detail_sha256=digest)
         inserted = (await db.execute(insert(AbdmConsentArtefact).values(**values).on_conflict_do_nothing(
             index_elements=["consent_id"]).returning(AbdmConsentArtefact.id))).scalar_one_or_none()
         if inserted is not None:
             db.add(AbdmConsentEvent(consent_id=consent_id, status=ConsentStatus.GRANTED, callback_id=row.id))
-    else:
-        await _terminal(db, row, consent_id, status)
+        await db.flush()
+        await _ack(db, row, lab.hfr_id, outer_id)
+        return
+    await _terminal(db, row, consent_id, status)
     await db.flush()
     await _ack(db, row, lab.hfr_id, consent_id)
 

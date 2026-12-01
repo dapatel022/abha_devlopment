@@ -117,10 +117,10 @@ async def test_the_lab_is_told_who_links_the_bridge(client, make_member_key, own
     assert "facility manager" in EXPLAIN["BRIDGE_NOT_LINKED"] and "HFR" in EXPLAIN["BRIDGE_NOT_LINKED"]
 
 
-async def test_a_lab_whose_hfr_id_is_in_use_is_told_to_contact_the_operator(client, make_member_key, owner_conn,
-                                                                          fake_gateway):
-    """Spec M-3: a lab whose held HFR id is another approved lab's (or was released by 0065) is told to contact the
-    operator — never "send it in your profile" again (a loop)."""
+async def test_a_lab_whose_hfr_id_is_held_is_never_told_to_send_it_again(client, make_member_key, owner_conn,
+                                                                         fake_gateway):
+    """Spec M-3 (as corrected by Q-17): a lab whose held HFR id is another approved lab's is told the id is pending
+    the operator's review — never "send it in your profile" again (a loop), and never that another lab holds it."""
     from tests.abdm_helpers import lab_with_hfr
     from tests.catalogue_helpers import receivable_lab
     from tests.results_helpers import H
@@ -132,7 +132,7 @@ async def test_a_lab_whose_hfr_id_is_in_use_is_told_to_contact_the_operator(clie
     r = await client.get("/api/v1/lab/abdm/readiness", headers=H(lab))
     assert r.status_code == 200, r.text
     body = r.json()
-    assert "NO_HFR_ID" in body["missing"] and body["hfr_id_in_use"] is True
+    assert "NO_HFR_ID" in body["missing"] and body["hfr_id_held_for_review"] is True and "hfr_id_in_use" not in body
     joined = " ".join(body["explanations"])
     assert "operator" in joined and "Send it in your profile" not in joined
 

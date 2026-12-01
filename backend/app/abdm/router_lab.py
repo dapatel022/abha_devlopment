@@ -27,10 +27,13 @@ EXPLAIN = {
                          "(HFR); the network then checks again.",
     "NO_DPA": "The data-processing agreement between this lab and the network is not recorded yet.",
 }
-#: Review round 2 (spec M-3): the HFR id this lab sent is held by another approved lab (or was released from this lab
-#: because another lab held it first) — sending it again would loop; the operator resolves it.
-IN_USE = ("The HFR id this lab sent is already held by another lab on the network. Do not send it again: contact the "
-          "network operator, who will check which lab the facility belongs to.")
+#: Review round 2 (spec M-3, corrected by Q-17): a held HFR id reads the SAME whether or not another lab holds it — a
+#: lab must never learn another tenant's HFR id (the conflict is on the operator's view only).
+PENDING = ("The HFR id this lab sent is pending the network operator's review. You do not need to send it again; "
+           "the operator contacts you if anything is needed.")
+#: Q-17: the lab's OWN id was released (its own audit row, e.g. migration 0065) — it may know why.
+RELEASED = ("This lab's HFR id was released because the network had it on record for another lab first. Do not send "
+            "it again: contact the network operator, who will check which lab the facility belongs to.")
 
 
 @router.get("/readiness")
@@ -43,24 +46,21 @@ async def readiness(caller: MemberCaller, db: DbSession) -> dict:
     lab = await db.get(Member, caller.member_id)
     result = await lab_readiness(db, lab)
     profile = await db.get(LabAbdmProfile, lab.id)
-    in_use = "NO_HFR_ID" in result.missing and await _hfr_id_in_use(db, lab)
+    held = "hfr_id" in (lab.pending_changes or {})
+    released = await _own_id_released(db, lab)
+    no_id = RELEASED if released else PENDING if held else EXPLAIN["NO_HFR_ID"]
     return {"abdm_enabled": get_settings().ABDM_ENABLED, "ready": result.ready, "missing": result.missing,
-            "explanations": [IN_USE if m == "NO_HFR_ID" and in_use else EXPLAIN[m] for m in result.missing],
-            "hfr_id_in_use": in_use,
-            "hfr_id_held_for_review": "hfr_id" in (lab.pending_changes or {}),
+            "explanations": [no_id if m == "NO_HFR_ID" else EXPLAIN[m] for m in result.missing],
+            "hfr_id_released": released,
+            "hfr_id_held_for_review": held,
             "hip_name": profile.hip_name if profile else None,
             "bridge_missing_since": profile.bridge_missing_since if profile else None,
             "linked_records_served": await lab_served(db, lab.id)}
 
 
-async def _hfr_id_in_use(db, lab) -> bool:
-    """The lab's held HFR id belongs to another approved lab, or 0065 released this lab's id."""
+async def _own_id_released(db, lab) -> bool:
+    """Q-17: this lab's OWN HFR id was released (an audit row about this lab) — never a look at another lab."""
     from sqlalchemy import text
-    held = (lab.pending_changes or {}).get("hfr_id")
-    if held and (await db.execute(text(
-            "SELECT EXISTS (SELECT 1 FROM members WHERE kind = 'LAB' AND verification_status = 'APPROVED' AND "
-            "hfr_id = :h AND id <> :m)"), {"h": held, "m": lab.id})).scalar_one():
-        return True
     return bool((await db.execute(text(
         "SELECT EXISTS (SELECT 1 FROM audit_events WHERE action = 'member.hfr_id_released' AND subject_type = 'member' "
         "AND subject_id = :s)"), {"s": str(lab.id)})).scalar_one())

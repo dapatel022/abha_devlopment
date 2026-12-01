@@ -27,7 +27,7 @@ from app.config import get_settings
 from app.db import DbSession
 from app.errors import ApiError
 from app.idempotency import IdempotencyDep
-from app.members.models import Member, MemberKind
+from app.members.models import Member, MemberKind, VerificationStatus
 
 router = APIRouter(prefix="/api/v1/admin/abdm", include_in_schema=False)
 
@@ -80,8 +80,21 @@ async def labs(caller: OperatorCaller, db: DbSession):
         items.append({"member_id": lab.id, "facility_id": lab.hfr_id, "ready": r.ready, "missing": r.missing,
                       "hip_name_set": bool(p and p.hip_name), "bridge_is_hip": bool(p and p.bridge_is_hip),
                       "bridge_checked_at": p.bridge_checked_at if p else None,
-                      "dpa_recorded": bool(p and p.dpa_signed_on and p.dpa_reference)})
+                      "dpa_recorded": bool(p and p.dpa_signed_on and p.dpa_reference),
+                      "hfr_id_conflict": await _hfr_id_conflict(db, lab)})
     return {"items": items, "total": len(items)}
+
+
+async def _hfr_id_conflict(db, lab) -> dict | None:
+    """Review round 2 (Q-17): the HFR id a lab sent (held for review) is another approved lab's — shown to the operator
+    only (a lab's own view never says so: no cross-tenant oracle)."""
+    held = (lab.pending_changes or {}).get("hfr_id")
+    if not held:
+        return None
+    holder = (await db.execute(select(Member.id).where(
+        Member.kind == MemberKind.LAB, Member.verification_status == VerificationStatus.APPROVED, Member.hfr_id == held,
+        Member.id != lab.id).limit(1))).scalar_one_or_none()
+    return {"hfr_id": held, "held_by": str(holder)} if holder is not None else None
 
 
 @router.put("/labs/{member_id}")
