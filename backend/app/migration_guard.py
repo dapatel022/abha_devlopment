@@ -51,6 +51,30 @@ CLINIC_CLASH_SQL = ("SELECT count(*) FROM (SELECT 1 FROM phone_text_holds GROUP 
 #: whose downgrade would lose the data. The whole path is checked BEFORE its first step (alembic/env.py), so nothing is
 #: undone and committed before a refusal. The steps keep their own checks as backstops.
 DOWNGRADE_REFUSALS: dict[str, tuple[tuple[str, str], ...]] = {
+    # Plan 06 review round 2 (Q-8; DONT-DO #72 repeated): this round's rows, and the round-1 steps 0065/0066 the round-1
+    # guard forgot.
+    "0071_abdm_r2_consent": (
+        ("SELECT count(*) FROM abdm_callback_tokens_seen", "seen callback tokens are stored (the replay defence)"),
+        ("SELECT count(*) FROM abdm_consent_artefacts WHERE signature_verified",
+         "consent artefacts carry a verified signature"),
+        ("SELECT count(*) FROM abdm_callbacks WHERE drop_reason::text = 'TOKEN_REPLAYED'",
+         "callbacks were dropped as replayed tokens"),
+        ("SELECT count(*) FROM abdm_hi_transfer_items WHERE reason::text = 'REPORT_NOT_CURRENT'",
+         "transfer items name a report that stopped being current"),
+    ),
+    "0070_abdm_r2_correction": (
+        ("SELECT count(*) FROM abha_verification_attempts WHERE abha_digest IS NOT NULL",
+         "ABHA code requests name the patient's own ABHA number"),
+    ),
+    "0066_abdm_r1_discovery": (
+        ("SELECT count(*) FROM abdm_discovery_matches", "discovery matches (what a verified discovery offered) exist"),
+        ("SELECT count(*) FROM abha_verifications WHERE method::text = 'ABDM_LOGIN_DISCOVERY'",
+         "orders are bound by ABDM's login through discovery (ABDM_LOGIN_DISCOVERY)"),
+    ),
+    "0065_abdm_r1_publish": (
+        ("SELECT count(*) FROM abha_agreements WHERE channel::text = 'CLINIC'",
+         "CLINIC answers (round 1's sender statements) are stored"),
+    ),
     # Plan 06 review round 1 (P-12, P-16, P-19): below 0064 dropped callbacks share request ids with accepted ones, an
     # answer during a retry wait or an EXPIRED_THROTTLED row cannot be stored, and the drop counts are lost.
     "0064_abdm_r1_callbacks": (

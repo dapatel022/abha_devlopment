@@ -6,7 +6,8 @@
   database holds dozens of live-check labs on two HFR ids) are RESOLVED, not refused (ledger Ruling R1-27): per HFR id
   the earliest-approved lab keeps it (verified_at, then created_at, then id); every later one gives it up (hfr_id NULL)
   with an audit row ``member.hfr_id_released`` (actor SYSTEM, ``migration:0065``) — the operator sees it and the lab
-  shows NO_HFR_ID in its readiness. A held change (pending_changes) is untouched; its approval is refused while the
+  shows NO_HFR_ID in its readiness. Review round 2 (Q-6): that release happens in local/test ONLY; anywhere else (or
+  with ``-x hfr_duplicates=refuse``) the migration REFUSES and lists the labs for the operator. A held change (pending_changes) is untouched; its approval is refused while the
   id is in use (409 HFR_ID_IN_USE).
 
 Revision ID: 0065_abdm_r1_publish
@@ -53,6 +54,14 @@ def upgrade() -> None:
     op.create_check_constraint("ck_abha_agreements_evidence", "abha_agreements", NEW_EVIDENCE)
     bind = op.get_bind()
     released = bind.execute(sa.text(DUPLICATES_SQL)).all()
+    if released and _refuse_duplicates():
+        # Review round 2 (Q-6; spec Q-5, data Q-1): outside local/test a real lab's HFR id is NEVER released silently
+        # — the migration refuses and lists the labs; the operator gives each lab its own id (or removes the wrong
+        # one), then runs it again.
+        listed = "; ".join(f"HFR id {hfr}: lab {member} (kept by the earlier lab {keeper})"
+                           for member, hfr, keeper in released)
+        raise RuntimeError(f"0065: {len(released)} approved labs share an HFR id with an earlier lab — resolve them "
+                           f"before upgrading: {listed}")
     for member_id, _hfr, keeper in released:
         bind.execute(sa.text("UPDATE members SET hfr_id = NULL WHERE id = :m"), {"m": member_id})
         bind.execute(sa.text(
@@ -66,6 +75,16 @@ def upgrade() -> None:
               "(audited as member.hfr_id_released)")
     op.create_index("uq_members_lab_hfr_id", "members", ["hfr_id"], unique=True,
                     postgresql_where=sa.text("kind = 'LAB' AND verification_status = 'APPROVED' AND hfr_id IS NOT NULL"))
+
+
+def _refuse_duplicates() -> bool:
+    """Review round 2 (Q-6): refuse outside local/test (ENVIRONMENT, read as alembic/env.py reads it), or when asked:
+    ``alembic -x hfr_duplicates=refuse upgrade head``."""
+    from alembic import context
+
+    from app.migration_guard import migration_environment
+    asked = context.get_x_argument(as_dictionary=True).get("hfr_duplicates")
+    return asked == "refuse" or migration_environment() not in ("local", "test")
 
 
 def downgrade() -> None:

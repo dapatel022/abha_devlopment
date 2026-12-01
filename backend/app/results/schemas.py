@@ -95,7 +95,7 @@ class ReportIn(_In):
     critical: bool = False
     comment: ReportComment | None = None
     interpreter: InterpreterIn | None = Field(default=None, description="The signing pathologist. When this lab is connected to ABHA, the name and registration REACH THE PATIENT'S ABHA APP inside the structured record (a single-test report with a LOINC code); never shown on our own patient pages.")
-    conclusion: Conclusion | None = Field(default=None, description="A short conclusion. When this lab is connected to ABHA it REACHES THE PATIENT'S ABHA APP (an exception to the rule that lab free text never reaches the patient); never shown on our own patient pages. No patient identifiers.")
+    conclusion: Conclusion | None = Field(default=None, description="A short conclusion. When this lab is connected to ABHA it MAY REACH THE PATIENT'S ABHA APP — today only in a report covering exactly one test, sent as a structured record (multi-test reports go as the PDF alone) — an exception to the rule that lab free text never reaches the patient; never shown on our own patient pages. No patient identifiers.")
 
     @model_validator(mode="after")
     def _distinct(self) -> ReportIn:
@@ -115,7 +115,7 @@ class CorrectionIn(_In):
     reason: CorrectionReason
     note: Comment | None = None
     interpreter: InterpreterIn | None = Field(default=None, description="The signing pathologist. When this lab is connected to ABHA, the name and registration REACH THE PATIENT'S ABHA APP inside the structured record (a single-test report with a LOINC code); never shown on our own patient pages.")
-    conclusion: Conclusion | None = Field(default=None, description="A short conclusion. When this lab is connected to ABHA it REACHES THE PATIENT'S ABHA APP (an exception to the rule that lab free text never reaches the patient); never shown on our own patient pages. No patient identifiers.")
+    conclusion: Conclusion | None = Field(default=None, description="A short conclusion. When this lab is connected to ABHA it MAY REACH THE PATIENT'S ABHA APP — today only in a report covering exactly one test, sent as a structured record (multi-test reports go as the PDF alone) — an exception to the rule that lab free text never reaches the patient; never shown on our own patient pages. No patient identifiers.")
 
 
 class WithdrawIn(_In):

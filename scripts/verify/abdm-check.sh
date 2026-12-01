@@ -213,6 +213,8 @@ abdm_env() {  # the ABDM settings for the API and the worker (the secret from a 
             ABDM_CALLBACK_TOKEN_VERIFY=JWT ABDM_CALLBACK_TOKEN_ISSUER="$(jq -r .issuer <<<"$key")"
             ABDM_CALLBACK_TOKEN_AUDIENCE="$(jq -r .audience <<<"$key")"
             ABDM_CALLBACK_TOKEN_PUBLIC_KEYS="$(jq -r .public_key <<<"$key")" ABDM_BACKOFF_1022_SECONDS=5
+            ABDM_CONSENT_SIGNATURE_VERIFY=RS256 ABDM_TOKEN_REPLAY_STORE=DATABASE
+            ABDM_CONSENT_SIGNATURE_PUBLIC_KEYS="$(jq -r .consent_public_key <<<"$key")"
             ABDM_DISCOVERY_POLICY=STRICT_UNLESS_DECLINED)
 }
 start_api() {  # start_api [true|false]
