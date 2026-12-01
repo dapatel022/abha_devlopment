@@ -14,12 +14,14 @@ import uuid
 from fastapi import APIRouter
 
 from app.abdm import verification
-from app.abdm.schemas import VerifyConfirmIn, VerifyOut, VerifyStartIn, VerifyStartOut
+from app.abdm.schemas import AbhaCorrectionIn, VerifyConfirmIn, VerifyOut, VerifyStartIn, VerifyStartOut
 from app.auth.deps import MemberCaller, open_to_every_role, write_roles
 from app.config import get_settings
 from app.db import DbSession
 from app.errors import ApiError
+from app.idempotency import IdempotencyDep
 from app.orders.router_patient import PatientDep
+from app.results.schemas import AbhaOut
 
 router = APIRouter(prefix="/api/v1", tags=["abha"])
 
@@ -40,9 +42,20 @@ async def patient_verify_start(body: VerifyStartIn, patient: PatientDep, db: DbS
     """An OTP is sent by ABDM to the mobile number REGISTERED WITH THE ABHA (which may not be this phone)."""
     _on()
     _result_session(patient)
+    supplied = _supplied(body)
     await db.commit()
     return await verification.start(patient.order_id, method=body.method,
-                                    evidence=verification.evidence_for_patient(patient))
+                                    evidence=verification.evidence_for_patient(patient), supplied=supplied)
+
+
+def _supplied(body: VerifyStartIn) -> str | None:
+    """Review round 2 (Q-5): the patient's own ABHA, of the kind the method names."""
+    own, other = ((body.abha_number, body.abha_address) if body.method == "ABHA_NUMBER"
+                  else (body.abha_address, body.abha_number))
+    if other is not None:
+        raise ApiError(422, "ABHA_METHOD_MISMATCH", "Send the ABHA number with method ABHA_NUMBER, or the ABHA address "
+                       "with method ABHA_ADDRESS", "method")
+    return own
 
 
 @router.post("/patient/order/abha/verify/confirm", response_model=VerifyOut)
@@ -69,6 +82,10 @@ async def _sender_order(db, caller, order_id: uuid.UUID) -> uuid.UUID:
 @router.post("/orders/{order_id}/abha/verify/start", response_model=VerifyStartOut)
 @write_roles("DOCTOR", "CLINIC_STAFF")
 async def sender_verify_start(order_id: uuid.UUID, body: VerifyStartIn, caller: MemberCaller, db: DbSession):
+    if body.abha_number is not None or body.abha_address is not None:
+        # Review C-7 stays for senders: a code goes only to an ABHA the ORDER carries.
+        raise ApiError(422, "ABHA_FROM_ORDER_ONLY", f"A sender never names an ABHA here: correct the order first with "
+                       f"PATCH /api/v1/orders/{order_id}/abha, then ask for the code", "abha_number")
     oid = await _sender_order(db, caller, order_id)
     return await verification.start(oid, method=body.method, evidence=verification.evidence_for_member(caller))
 
@@ -79,3 +96,24 @@ async def sender_verify_confirm(order_id: uuid.UUID, body: VerifyConfirmIn, call
     oid = await _sender_order(db, caller, order_id)
     return await verification.confirm(oid, attempt_id=body.attempt_id, otp=body.otp, agree=body.agree,
                                       evidence=verification.evidence_for_member(caller))
+
+
+@router.patch("/orders/{order_id}/abha", response_model=AbhaOut)
+@write_roles("DOCTOR", "CLINIC_STAFF")
+async def correct_abha(order_id: uuid.UUID, body: AbhaCorrectionIn, caller: MemberCaller, db: DbSession,
+                       idem: IdempotencyDep):
+    """Review round 2 (Q-5): the order's SENDER sets or corrects its ABHA number and/or address — refused 409
+    ``ABHA_LOCKED`` once the order's results are linked (or being linked) to an ABHA record, or once ABDM's code bound
+    the order to a different ABHA. ``Idempotency-Key`` required; a family app names the person (``X-Actor-Id``);
+    audited. Works with ABDM off. The patient then confirms the ABHA with ABDM's code as usual."""
+    from app.abdm import correction
+    from app.orders import service as orders
+    order = await orders.visible_order(db, caller, order_id, own_only=True)
+    orders.require_family_actor(caller, order, "corrected the ABHA")
+    if idem.key is None:
+        raise ApiError(422, "IDEMPOTENCY_KEY_REQUIRED", "Send an Idempotency-Key header with every ABHA correction",
+                       "Idempotency-Key")
+    if (replay := await idem.begin(caller, body)) is not None:
+        return replay
+    out = await correction.correct(db, caller, order_id, body.abha_number, body.abha_address)
+    return await idem.finish(200, out)

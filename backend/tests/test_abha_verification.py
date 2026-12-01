@@ -291,13 +291,15 @@ async def test_two_concurrent_submissions_reach_abdm_once(client, make_member_ke
 
 
 async def test_a_supplied_address_is_refused_and_sends_no_otp(client, make_member_key, owner_conn, fake_gateway):
-    """C-7 (revised): a code goes ONLY to an identifier the ORDER carries — an address in the request is refused (422)."""
+    """C-7 (revised): a code goes ONLY to an identifier the ORDER carries — an address in the request is refused.
+    Review round 2 (Q-5 — changed deliberately): the patient may name their OWN ABHA only on an order sent with none;
+    on this order (it carries one) that is 409 ABHA_ON_ORDER; the other method's field is still 422."""
     phone = "+919812307211"
     await _order(client, make_member_key, owner_conn, phone)
     patient = await open_order(client, phone)
-    for method in ("ABHA_ADDRESS", "ABHA_NUMBER"):
+    for method, status in (("ABHA_ADDRESS", 409), ("ABHA_NUMBER", 422)):
         r = await _start(client, patient, method, abha_address="stranger.person@sbx")
-        assert r.status_code == 422
+        assert r.status_code == status, r.text
     phone = "+919812307212"
     await _order(client, make_member_key, owner_conn, phone, address=None)
     patient = await open_order(client, phone)

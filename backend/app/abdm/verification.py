@@ -1,10 +1,10 @@
 """ABHA verification through M1 (P6-7, P6-14, P6-15; research §2.3) — tested against the FAKE gateway only.
 
 ★ An OTP goes to the mobile REGISTERED WITH THE ABHA (not the order's phone): a successful verification is IDENTITY
-  evidence (which ABHA). Review round 1 (P-3): ``agree`` sent with it is recorded as the answer of WHOEVER sent it —
-  the patient's own route (their result link): the ABHA holder (ABHA_HOLDER_OTP); a clinic, or its EHR, on a clinic
-  order: CLINIC (counts there under the per-order rule, owner Q1); a family app: FAMILY_APP (never counts for an adult
-  relative). A sender can never record the holder's own act.
+  evidence (which ABHA). ``agree`` sent with it is recorded as the answer of WHOEVER sent it — the patient's own route
+  (their result link): the ABHA holder (ABHA_HOLDER_OTP); a family app: FAMILY_APP (counts only on a SELF or child
+  order). Review round 2 (Q-1, reverses round 1's P-3): a clinic's or EHR's "agree" is the clinic's STATEMENT only —
+  an audit row, never an agreement row; only the patient's own act is the patient's agreement (design §8.2 [LAW]).
 ★ NEVER RETRIED, NEVER STORED (P6-7): the OTP calls run inline in the person's request, once; a failure goes straight
   back. Their ledger rows carry no body. The OTP and the login tokens live in memory for one request only; only ABDM's
   ``txnId`` is kept (encrypted) between "send me a code" and "here is the code".
@@ -89,8 +89,25 @@ async def latest_verification(db, order_id: uuid.UUID) -> AbhaVerification | Non
                              .order_by(AbhaVerification.seq.desc()).limit(1))).scalar_one_or_none()
 
 
+def _not_on_order(order, route, *, sender: bool) -> ApiError:
+    """Review round 2 (spec I-5 / M-4): every text names a step that exists — the sender is told the route; the patient
+    to confirm their own ABHA on the page (an order sent with no ABHA) or to ask the clinic or app."""
+    kind, other = (("number", "address") if route == VerificationMethod.M1_ABHA_NUMBER_OTP else ("address", "number"))
+    has_other = (order.abha_address_encrypted if kind == "number" else order.abha_encrypted) is not None
+    if sender:
+        message = (f"This order carries no ABHA {kind}; add it with PATCH /api/v1/orders/{order.id}/abha"
+                   + (f", or confirm the ABHA {other} the order carries instead" if has_other else ""))
+    elif has_other:
+        message = (f"This order carries no ABHA {kind}; confirm the ABHA {other} it carries instead, or ask the clinic "
+                   f"or app that placed the order to add the {kind}")
+    else:
+        message = ("No ABHA was given with this order: confirm your own ABHA on this page (send your ABHA number or "
+                   "address with this request), or ask the clinic or app that placed the order to add it")
+    return ApiError(409, "ABHA_NOT_ON_ORDER", message, "method")
+
+
 async def start(order_id: uuid.UUID, *, method: Literal["ABHA_NUMBER", "ABHA_ADDRESS"],
-                evidence: VerifyEvidence) -> VerifyStartOut:
+                evidence: VerifyEvidence, supplied: str | None = None) -> VerifyStartOut:
     """Review C-7 (revised): a code goes ONLY to the ABHA number or address the ORDER carries (never one from the
     request). Budgets a day (India date): per order and initiator (the patient's link / the senders); per (sender, ABHA);
     and, for SENDERS only, ABHA_VERIFY_SENDER_OTP_PER_ABHA_PER_DAY per ABHA across all senders. The patient's own route
@@ -105,24 +122,38 @@ async def start(order_id: uuid.UUID, *, method: Literal["ABHA_NUMBER", "ABHA_ADD
         order = await db.get(Order, order_id)
         number = crypto.decrypt(order.abha_encrypted) if order.abha_encrypted else None
         address = crypto.decrypt(order.abha_address_encrypted) if order.abha_address_encrypted else None
+        supplied_digest = None
+        if supplied is not None:
+            # Review round 2 (Q-5): the patient's OWN ABHA, only on an order sent with no ABHA and not yet bound — never
+            # to replace an ABHA the sender put on the order (the sender corrects that; DONT-DO #31, #103).
+            from app.abdm.policy import m1_binding
+            if number is not None or address is not None or await m1_binding(db, order_id) is not None:
+                raise ApiError(409, "ABHA_ON_ORDER", "This order already carries an ABHA: confirm that one, or ask the "
+                               "clinic or app that placed the order to correct it", "abha_number")
+            from app.orders.service import _protect_abha, _protect_abha_address
+            if route == VerificationMethod.M1_ABHA_NUMBER_OTP:
+                number = crypto.decrypt(_protect_abha(supplied)[1])
+                supplied_digest = crypto.lookup_digest(number, purpose="abha")
+            else:
+                address = crypto.decrypt(_protect_abha_address(supplied)[1])
         if route == VerificationMethod.M1_ABHA_NUMBER_OTP and number is None:
-            raise ApiError(409, "ABHA_NOT_ON_ORDER", "This order carries no ABHA number; ask the clinic or app that "
-                           "placed the order to add it, or confirm the ABHA address instead if the order has one",
-                           "method")
+            raise _not_on_order(order, route, sender=sender is not None)
         if route == VerificationMethod.M1_ABHA_ADDRESS_OTP and address is None:
-            raise ApiError(409, "ABHA_NOT_ON_ORDER", "This order carries no ABHA address; ask the clinic or app that "
-                           "placed the order to add it, or confirm the ABHA number instead if the order has one",
-                           "method")
+            raise _not_on_order(order, route, sender=sender is not None)
         if route == VerificationMethod.M1_ABHA_NUMBER_OTP:
             address = None
         # Review round 1 (security minor M-8 / data M-3): the number and the address identify ONE person — one budget.
         # An earlier attempt is "the same ABHA" when its order carries this number or this address, or it named this
         # address.
         nd = crypto.lookup_digests(_digits(number), purpose="abha") if number else []
-        order_address = crypto.decrypt(order.abha_address_encrypted) if order.abha_address_encrypted else None
+        order_address = crypto.decrypt(order.abha_address_encrypted) if order.abha_address_encrypted else (
+            address if supplied is not None else None)
         ad = crypto.lookup_digests(order_address, purpose="abha_address") if order_address else []
+        # Review round 2 (Q-5): an attempt that NAMED this ABHA (the patient's own, on an order sent without one)
+        # counts for it too — by its number or its address.
         same_abha = ("(EXISTS (SELECT 1 FROM orders o WHERE o.id = a.order_id AND (o.abha_digest = ANY(:nd) OR "
-                     "o.abha_address_digest = ANY(:ad))) OR a.abha_address_digest = ANY(:ad))")
+                     "o.abha_address_digest = ANY(:ad))) OR a.abha_address_digest = ANY(:ad) OR "
+                     "a.abha_digest = ANY(:nd))")
         digests = {"nd": nd, "ad": ad}
         identifiers = [crypto.lookup_digest(_digits(number), purpose="abha")] if number else []
         identifiers += [crypto.lookup_digest(order_address, purpose="abha_address")] if order_address else []
@@ -166,6 +197,9 @@ async def start(order_id: uuid.UUID, *, method: Literal["ABHA_NUMBER", "ABHA_ADD
         if address is not None:
             p = protect_abha_address(address)
             attempt.abha_address_digest, attempt.abha_address_encrypted = p.digest, p.encrypted
+            attempt.hmac_key_fp, attempt.enc_key_fp = hf, ef
+        if supplied_digest is not None:
+            attempt.abha_digest = supplied_digest
             attempt.hmac_key_fp, attempt.enc_key_fp = hf, ef
         db.add(attempt)
         await db.flush()
@@ -218,7 +252,8 @@ async def confirm(order_id: uuid.UUID, *, attempt_id: uuid.UUID, otp: str, agree
             .values(otp_submitted_at=func.now())
             .returning(AbhaVerificationAttempt.method, AbhaVerificationAttempt.txn_encrypted,
                        AbhaVerificationAttempt.abha_address_encrypted,
-                       (AbhaVerificationAttempt.expires_at <= func.now()).label("expired")))).first()
+                       (AbhaVerificationAttempt.expires_at <= func.now()).label("expired"),
+                       AbhaVerificationAttempt.abha_digest))).first()
         if claimed is None:
             exists = (await db.execute(select(AbhaVerificationAttempt.id).where(
                 AbhaVerificationAttempt.id == attempt_id, AbhaVerificationAttempt.order_id == order_id))).first()
@@ -226,12 +261,16 @@ async def confirm(order_id: uuid.UUID, *, attempt_id: uuid.UUID, otp: str, agree
                 raise ApiError(404, "ATTEMPT_NOT_FOUND", "No such verification attempt for this order", "attempt_id")
             raise ApiError(410, "ABHA_ATTEMPT_USED", "This code was already used or failed; ask for a new code",
                            "attempt_id")
-        method, txn_encrypted, address_encrypted, expired = claimed
+        method, txn_encrypted, address_encrypted, expired, attempt_number_digest = claimed
         txn = crypto.decrypt(txn_encrypted) if txn_encrypted else None
         attempt_address = crypto.decrypt(address_encrypted) if address_encrypted else None
         order = await db.get(Order, order_id)
         order_number = _digits(crypto.decrypt(order.abha_encrypted)) if order.abha_encrypted else None
         order_address = crypto.decrypt(order.abha_address_encrypted) if order.abha_address_encrypted else None
+        # Review round 2 (Q-5): the patient named their OWN ABHA on an order sent without one — its verified details
+        # must then be the order's patient's.
+        self_named = order_number is None and order_address is None
+        patient_facts = (order.patient_name, order.patient_sex.value, order.patient_birth_date)
     if expired:
         await _close(attempt_id, "EXPIRED")
         raise ApiError(410, "ABHA_ATTEMPT_EXPIRED", "This code has expired; ask for a new one", "attempt_id")
@@ -250,11 +289,11 @@ async def confirm(order_id: uuid.UUID, *, attempt_id: uuid.UUID, otp: str, agree
             raise _abdm_failed(login)
         data = login.json if isinstance(login.json, dict) else {}
         t_token = data.get("token")
-        account = next((a for a in data.get("accounts") or [] if isinstance(a, dict)
-                        and _digits(str(a.get("ABHANumber", ""))) == order_number), None)
+        account = next((a for a in data.get("accounts") or [] if isinstance(a, dict) and _wanted(
+            _digits(str(a.get("ABHANumber", ""))), order_number, attempt_number_digest)), None)
         if account is None or not t_token:
             await _close(attempt_id, "DIFFERS")
-            raise _differs()
+            raise _differs(sender=evidence.sender_member_id is not None)
         user = await send_sync(Op.ABHA_VERIFY_USER, shapes.abha_verify_user(abha_number=account["ABHANumber"], txn=txn),
                                t_token=t_token, order_id=order_id)
         x_token = (user.json or {}).get("token") if isinstance(user.json, dict) else None
@@ -286,12 +325,14 @@ async def confirm(order_id: uuid.UUID, *, attempt_id: uuid.UUID, otp: str, agree
                                                      or profile.get("abhaAddress") or ""))
     except ValueError:
         await _close(attempt_id, "DIFFERS")
-        raise _differs() from None
+        raise _differs(sender=evidence.sender_member_id is not None) from None
     if (order_number is not None and order_number != profile_number) or (
             order_address is not None and order_address != profile_address) or (
-            attempt_address is not None and attempt_address != profile_address):
+            attempt_address is not None and attempt_address != profile_address) or (
+            attempt_number_digest is not None and not _wanted(profile_number, None, attempt_number_digest)) or (
+            self_named and not _same_person(profile, *patient_facts)):
         await _close(attempt_id, "DIFFERS")
-        raise _differs()
+        raise _differs(sender=evidence.sender_member_id is not None)
     kyc = profile.get("kycVerified") if isinstance(profile.get("kycVerified"), bool) else None
     # ---- record, under the order lock (lock_parties first — the global lock order)
     async with SessionLocal() as db, db.begin():
@@ -324,7 +365,7 @@ async def confirm(order_id: uuid.UUID, *, attempt_id: uuid.UUID, otp: str, agree
             await _record_answer(db, order, agree, verification_id=v.id, evidence=evidence, audit=audit)
         from app.abdm.publish import requeue_waiting
         await requeue_waiting(db, order_id=order_id)
-        view = await results_abha.view(db, order)
+        view = await results_abha.view(db, order, for_patient=evidence.patient_session_id is not None)
         return VerifyOut(verified=True, abha_mask=v.abha_mask, abha_address_mask=v.abha_address_mask,
                          kyc_verified=kyc, abha=view)
 
@@ -334,22 +375,55 @@ def _otp_wrong() -> ApiError:
     return ApiError(422, "ABHA_OTP_WRONG", "The code was not accepted; ask for a new code", "otp")
 
 
-def _differs() -> ApiError:
-    return ApiError(409, "ABHA_DIFFERS", "The ABHA you verified is not the one given with this order; nothing was "
-                    "changed. Check that you used the ABHA on the order, or ask the clinic or app that placed the "
-                    "order to correct it", None)
+def _differs(*, sender: bool = False) -> ApiError:
+    """Review round 2 (spec I-5 / M-4): the sender is told the route that corrects the order; the patient whom to ask."""
+    if sender:
+        return ApiError(409, "ABHA_DIFFERS", "The ABHA verified is not the one on this order; nothing was changed. "
+                        "If the order's ABHA is wrong, correct it with PATCH /api/v1/orders/{order_id}/abha", None)
+    return ApiError(409, "ABHA_DIFFERS", "The ABHA you verified is not the one for this order, or does not belong to "
+                    "the person this order is for; nothing was changed. Check that you used the right ABHA, or ask the "
+                    "clinic or app that placed the order to correct it and then confirm it here", None)
+
+
+def _wanted(number: str | None, order_number: str | None, attempt_digest: str | None) -> bool:
+    """The ABHA number this attempt is for: the order's, or (Q-5) the one the patient named (kept as a digest)."""
+    if not number:
+        return False
+    if attempt_digest is not None:
+        return attempt_digest in crypto.lookup_digests(number, purpose="abha")
+    return number == order_number
+
+
+def _same_person(profile: dict, name, sex: str, birth_date) -> bool:
+    """Review round 2 (Q-5; DONT-DO #31 — whoever names the ABHA must not pick whose it is): ABDM's verified details
+    are the order's patient's — the name by Q-3's rule (as when ABDM verified the order's own number), the gender, and
+    the year of birth when the order has a birth date."""
+    from app.abdm.discovery import names_match
+    full = " ".join(str(profile.get(k) or "") for k in ("firstName", "middleName", "lastName")).strip() or str(
+        profile.get("name") or "")
+    if not names_match(name, full, number_matches=True):
+        return False
+    if str(profile.get("gender") or "").upper()[:1] != {"FEMALE": "F", "MALE": "M", "OTHER": "O"}.get(sex):
+        return False
+    if birth_date is not None:
+        try:
+            return int(str(profile.get("yearOfBirth") or "")) == birth_date.year
+        except ValueError:
+            return False
+    return True
 
 
 async def _record_answer(db, order, agree: bool, *, verification_id, evidence: VerifyEvidence, audit: dict) -> None:
-    """Review round 1 (P-3): the answer is the SENDER's — never the ABHA holder's unless the patient's own route sent
-    it. The verification stays identity evidence either way."""
+    """Review round 1 (P-3) and round 2 (Q-1): an answer sent with a SENDER's verification is the sender's — never the
+    ABHA holder's — and a clinic's (or its EHR's) is only its statement (an audit row, no agreement): only the patient's
+    own act is the patient's agreement (design §8.2 [LAW]). The verification stays identity evidence either way."""
     from app.errors import ApiError as _ApiError
     from app.orders.service import adult_relative
     from app.results import abha as results_abha
     if evidence.patient_session_id is not None:
         await results_abha.record_by_holder(db, order, agree, verification_id=verification_id, audit=audit)
     elif order.clinic_member_id is not None:
-        await results_abha.record_by_clinic(db, order, agree, verification_id=verification_id, audit=audit)
+        await results_abha.record_sender_statement(db, order, agree, verification_id=verification_id, audit=audit)
     else:
         try:
             async with db.begin_nested():

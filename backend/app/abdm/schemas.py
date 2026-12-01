@@ -15,9 +15,20 @@ class _In(BaseModel):
 
 
 class VerifyStartIn(_In):
-    #: ABHA_NUMBER / ABHA_ADDRESS: the ABHA number or address the ORDER carries. Review C-7: an identifier is never
-    #: taken from this request (a code would go to whoever owns it) — put it on the order first.
+    #: ABHA_NUMBER / ABHA_ADDRESS: the ABHA number or address the ORDER carries. Review C-7: a SENDER never names an
+    #: identifier here (a code would go to whoever owns it) — it corrects the order (PATCH /orders/{order_id}/abha).
     method: Literal["ABHA_NUMBER", "ABHA_ADDRESS"]
+    #: Review round 2 (Q-5): ONLY the patient's own route, and ONLY on an order sent with NO ABHA: their own ABHA number
+    #: (method ABHA_NUMBER) or address (ABHA_ADDRESS). The code goes to the mobile registered with THAT ABHA, and its
+    #: verified details must be the order's patient's before it binds the order.
+    abha_number: Annotated[str, StringConstraints(max_length=20)] | None = None
+    abha_address: Annotated[str, StringConstraints(max_length=64)] | None = None
+
+
+class AbhaCorrectionIn(_In):
+    """Review round 2 (Q-5): the sender sets or corrects the ABHA number and/or address on its own order."""
+    abha_number: Annotated[str, StringConstraints(max_length=20)] | None = None
+    abha_address: Annotated[str, StringConstraints(max_length=64)] | None = None
 
 
 class VerifyStartOut(BaseModel):
