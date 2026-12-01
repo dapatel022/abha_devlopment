@@ -28,6 +28,9 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    from app.migration_guard import refuse_destructive_downgrade
+
+    refuse_destructive_downgrade()
     op.drop_index("uq_abdm_consent_artefacts_signed_detail", table_name="abdm_consent_artefacts")
     op.drop_column("abdm_consent_artefacts", "signed_detail_sha256")
     op.alter_column("abdm_callback_tokens_seen", "binding_sha256", new_column_name="body_sha256")

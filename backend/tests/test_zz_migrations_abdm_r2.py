@@ -86,18 +86,19 @@ async def _refused_with_version_unchanged(owner_conn, target, words):
 async def test_downgrades_that_would_lose_discovery_rows_are_refused_before_any_step(client, make_member_key,
                                                                                      owner_conn, fake_gateway):
     """Q-8 (data I-2, the reviewer's M1/M2 probes): with an ABHA-app link (discovery matches + an ABDM-login binding)
-    every downgrade target through 0066 — -1, -2, -3, 0065, 0064 — is refused, and the version is unchanged."""
+    every downgrade target through 0066 is refused, and the version is unchanged."""
     from tests.test_abdm_discovery import _order
     from tests.test_abdm_r1_discovery import _link_from_the_abha_app
     phone = "+919812338001"
     await _order(client, make_member_key, owner_conn, phone, verify=False)
     assert "error" not in await _link_from_the_abha_app(fake_gateway, phone, number=ABHA_NUMBER)
     try:
-        # This round's own steps first (head is 0072; -1 undoes only 0072, which loses nothing): from -2 the path
-        # crosses 0071, whose seen tokens would be lost; from -7 it crosses 0066 (the reviewer's -1..-3 at 0067).
-        for target in ("-2", "-3", "-4", "-5", "-6"):
+        # Named targets (a relative "-N" shifts with every new head): every target below 0071 crosses 0071, whose seen
+        # tokens would be lost; every target below 0066 crosses 0066 too (the reviewer's -1..-3 at 0067).
+        for target in ("0070_abdm_r2_correction", "0069_abdm_r2_discovery", "0068_abdm_r2_agreements",
+                       "0067_abdm_r1_publication_clock", "0066_abdm_r1_discovery"):
             await _refused_with_version_unchanged(owner_conn, target, "callback tokens")
-        for target in ("-7", "0065_abdm_r1_publish", "0064_abdm_r1_callbacks"):
+        for target in ("0065_abdm_r1_publish", "0064_abdm_r1_callbacks"):
             await _refused_with_version_unchanged(owner_conn, target, "discovery")
     finally:
         await _back_to_head()
