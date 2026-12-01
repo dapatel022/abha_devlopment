@@ -654,3 +654,21 @@ round-1 owner questions Q-1..Q-4 and Q-W1).
 - **Part B:** B5 confirms per-page key material, the consent-frequency meaning (then `ABDM_ENFORCE_CONSENT_FREQUENCY`),
   the page limit; B6 confirms DISCOVER carries a verified mobile and ABHA number (P-1/C-13 depend on them); B8 adds the
   three P-13 items (artefact signature binding, a token replay defence, no push before both).
+
+## Added by plan 06 review round 2 (2026-12-01)
+- **B8 is a code switch now:** `app.config.ABDM_B8_FORMATS_CONFIRMED` (False) — Part B sets it only after confirming,
+  against the sandbox, ABDM's callback-token claims and keys, the consent-artefact signature format
+  (`app/abdm/artefact_signature.py`, RS256 over the canonical `consentDetail` — our reading) and that a callback token
+  is issued per callback (the replay store, `abdm_callback_tokens_seen`). Until then ABDM refuses to start outside
+  local/test, and an artefact whose signature did not verify is never served.
+- **Hosting checklist (data M-6, security M-5):** the per-process limits (failed callback posts per source address, and
+  DISCOVER per ABHA address) multiply with the number of API / worker processes; the proxy must rate-limit `/abdm/*` per
+  address (the real line) and pass the client address (`ABDM_TRUSTED_PROXIES`: exact addresses only).
+- **One clock (data M-7):** `orders.created_at` is written by the API host; move it to the database clock (`now()`)
+  and audit every other host-vs-database comparison before relaxing 0067's ±5-minute band.
+- **Q-5 web pages:** the patient's "confirm your own ABHA" step on the results page (the API exists:
+  `POST /patient/order/abha/verify/start` with `abha_number` / `abha_address` on an order sent without one) and the
+  sender's "correct the ABHA" form (`PATCH /orders/{id}/abha`).
+- **Discovery after Q-15:** only orders that carry an ABHA identifier are found from an ABHA app, and only with
+  ABDM's verified number; NHA ticket: confirm DISCOVER carries `verifiedIdentifiers` ABHA_NUMBER.
+- **Q-13:** a transfer page whose report stopped being current is skipped; B5 — how an HIU treats a missing page.

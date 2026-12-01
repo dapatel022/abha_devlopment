@@ -280,8 +280,9 @@ doctor and the patient, and — if the patient agrees — into the patient's ABH
   `.superpowers/sdd/2026-11-28-plan-06-abdm/progress.md` (every builder ruling, incl. the security review's C-1..C-11);
   owner note `docs/superpowers/specs/2026-11-28-amendments-abdm.md` (PROPOSED: OD6-1..OD6-8 built with the recommended
   answers, each a setting; §6 tested / NOT tested; §7 as built). Code in `backend/app/abdm/` (+ `app/fhir/`), off by
-  default (`ABDM_ENABLED=false`), migrations 0057–0061. **Product rule (C-11): linking always needs an ABHA check by an
-  OTP to the ABHA's own mobile, of the exact ABHA address linked, on every order.** **Tested:** 1946 automated tests,
+  default (`ABDM_ENABLED=false`), migrations 0057–0061. ~~Product rule (C-11): linking always needs an ABHA check by an
+  OTP to the ABHA's own mobile, of the exact ABHA address linked, on every order.~~ (superseded by round 1's P-1 and
+  round 2's Q-15: an M1 check, or ABDM's login with ABDM's VERIFIED ABHA number — see the round-2 entry.) **Tested:** 1946 automated tests,
   two full runs both passed (host, database and MinIO clocks equal), ruff clean; live `abdm-check.sh` (22 steps,
   against the fake gateway as a process) + money 35 + family 29 + results 28 + orders 25 + catalogue 16 + members-join
   26 + foundation 14 PASSED on fresh API + worker processes (dev DB migrated 0056 → 0061), 0 ERROR lines. **NOT
@@ -291,7 +292,7 @@ doctor and the patient, and — if the patient agrees — into the patient's ABH
   **Before review round 1 / Part B read** the plan-06 section of `plan-01-carry-forward.md` and KNOWN-BUGS NB-031.
 - **2026-11-29: Plan 06 Part A BUILT, round-1 fixes done, awaiting round 2.** Review round 1 (3 reviewers: 2 Critical —
   the same one found twice — 30 Important, 31 Minor) fixed test-first under the coordinator's rulings P-1..P-21, C-12
-  and C-13 (fix list `.superpowers/sdd/2026-11-28-plan-06-abdm/fix-r1.md`; builder rulings R1-1..R1-45 in the ledger;
+  and C-13 (fix list `.superpowers/sdd/2026-11-28-plan-06-abdm/fix-r1.md`; builder rulings R1-1..R1-46 in the ledger;
   every behaviour change, its cost and the answers to the reviewers' questions in the owner note §8). The Critical: a
   withdrawn or expired consent now stops every transfer at once (re-checked under a lock before every page; a
   withdrawal cancels queued work in its own transaction). The ABHA app can link a report again (P-1: ABDM's own login +
@@ -306,6 +307,33 @@ doctor and the patient, and — if the patient agrees — into the patient's ABH
   defence); Fidelius against `fidelius-cli`; the web pages; per-process limits with more than one worker. **Before
   round 2 read** the owner note §8, the "Added by plan 06 review round 1" section of `plan-01-carry-forward.md` and
   KNOWN-BUGS NB-031.
+- **2026-12-01: Plan 06 Part A BUILT, round-2 fixes done, awaiting round 3.** Review round 2 (3 reviewers: 0 Critical,
+  14 Important, 24 Minor) plus four findings of an automated security review of the round-2 commits — all fixed
+  test-first under the coordinator's rulings Q-1..Q-19 (fix list `.superpowers/sdd/2026-11-28-plan-06-abdm/fix-r2.md`;
+  builder rulings R2-1..R2-32 in the ledger; owner note §9). **Only the patient's own act is their agreement** (Q-1
+  reverses round 1's P-3: a clinic's or EHR's "yes" is its statement only); the family app never overturns an adult
+  relative's own answer (Q-2); **linking from the ABHA app needs ABDM's VERIFIED ABHA number** and an ABHA on the order
+  (Q-15; ABDM's text only for orders the search could find, Q-3); the sender corrects an order's ABHA
+  (`PATCH /orders/{id}/abha`) and the patient may confirm their OWN ABHA on an order sent without one — strict name,
+  gender, year of birth, or ABDM's verified mobile = the order's phone (Q-5, Q-19); **B8 is a hard startup gate**: ABDM
+  cannot start outside local/test until Part B confirms ABDM's formats (`ABDM_B8_FORMATS_CONFIRMED`), consent
+  artefacts are signature-checked and only their SIGNED fields used (Q-14, Q-18), a callback token is bound to the one
+  callback it came with (Q-16); a withdrawn report is never pushed mid-transfer (Q-13); a lab never learns another
+  lab's HFR id (Q-17); the back-off never overflows (Q-7); 0065 refuses duplicate HFR ids outside local/test (Q-6);
+  downgrades that would lose rows are refused first (Q-8). Migrations 0068–0073. **Tested:** 2202 automated tests (+1 skipped: the HL7 validator, not downloaded), two full runs at 1f70713 both
+  passed (19:12:50–19:37:59 and 19:38:00–20:02:59 UTC 2026-12-01; host, database and MinIO clocks equal at each start and
+  end), ruff clean; RED first for every batch (`round2-red.log`, batches A–G); mutations: 93 (the security reviewer's
+  survivors incl. R-T03 and R-T12, the data reviewer's E1–E3 and D2-01..D2-27 re-expressed, and the builder's own) —
+  first pass 76 killed, every survivor then pinned (`tests/test_abdm_r2_pins.py`): 91 killed, 2 proven equivalent; live
+  `abdm-check.sh` (22 steps, consent artefacts signature-verified with the fake's TEST key, the replay store on) passed
+  three times back to back, then money 35 + family 29 + results 28 + orders 25 + catalogue 16 + members-join 26 +
+  foundation 14 on a fresh API + worker (dev DB migrated 0067 → 0073 with its older rows; the 344 R1-46 labs given their
+  audit rows), 0 ERROR / 0 WARNING / 0 Traceback lines; every key revoked (200, then 401; NB-032). **NOT tested:**
+  any call to real ABDM (ABDM's artefact signature format, callback-token issuance per callback and DISCOVER's
+  verified ABHA number are OUR readings until the sandbox); a real PHR app or HIU (how an HIU treats a skipped page);
+  Fidelius against `fidelius-cli`, FHIR through the HL7 validator (the owner's permission is needed to download them);
+  the web pages for Q-5; more than one worker process. **Before round 3 read** the owner note §9, the "Added by plan 06
+  review round 2" section of `plan-01-carry-forward.md` and KNOWN-BUGS NB-031 (h)–(p).
 - **No ABDM sandbox access yet** — the owner's company applies for it. Part B (B1–B11) waits for it.
 - Copying from `../online-clinic/abha-identity-service` and `pharmacy-network-service` is now allowed **as the
   approved design lists** (read only there; copy, never link).
