@@ -35,6 +35,10 @@ from app.india import IndianState
 
 BACKEND_ROOT = Path(__file__).resolve().parents[1]
 _DOCUMENT_PREFIX = re.compile(r"[A-Z]{1,4}")  # fullmatch (P7-14)
+#: Plan 06 review round 2 (Q-14): Part B (task B8) sets this to True ONLY after confirming against ABDM's sandbox that
+#: the callback-token verifier, the consent-artefact signature verifier and the replay store follow ABDM's real formats
+#: and keys. Until then ABDM_ENABLED=true is refused outside local/test — a code change, never a setting.
+ABDM_B8_FORMATS_CONFIRMED = False
 _SUPPORT_PHONE = re.compile(r"\+?[0-9][0-9 -]{5,18}[0-9]")  # fullmatch (review round 2, spec M-7)
 _SUPPORT_EMAIL = re.compile(r"[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}")
 _HEX_KEY = re.compile(r"[0-9a-f]{64,}")  # used with fullmatch: "$" would accept a trailing newline
@@ -150,6 +154,15 @@ class Settings(BaseSettings):
     ABDM_BRIDGE_REMOVAL_GRACE_HOURS: int = 72
     #: Review round 1 (P-13): a callback token needs ``iat``; exp − iat at most this, iat at most 60 s in the future.
     ABDM_CALLBACK_TOKEN_MAX_LIFETIME_SECONDS: int = 600
+    #: Review round 2 (Q-14 — B8 as a hard gate): the consent artefact's signature is VERIFIED (RS256 over the canonical
+    #: consent detail, against these keys — our reading of ABDM's format, UNCONFIRMED until Part B, B5/B8); an
+    #: artefact whose signature does not verify is stored but NEVER served. NONE (local/test only): nothing verifies,
+    #: so nothing is served.
+    ABDM_CONSENT_SIGNATURE_VERIFY: Literal["NONE", "RS256"] = "NONE"
+    ABDM_CONSENT_SIGNATURE_PUBLIC_KEYS: Annotated[list[str], NoDecode] = []
+    #: Review round 2 (Q-14): a verified callback token is remembered with its body's digest for its lifetime; the same
+    #: token with ANOTHER body is dropped TOKEN_REPLAYED. OFF only in local/test.
+    ABDM_TOKEN_REPLAY_STORE: Literal["OFF", "DATABASE"] = "DATABASE"
     #: Review round 1 (security minors / data M-10): failed callback posts allowed per source address a minute (then
     #: dropped RATE_LIMITED without a token check), and metadata rows kept per (minute, reason) — every drop is counted.
     ABDM_CALLBACK_FAILED_PER_IP_PER_MINUTE: int = 60
@@ -173,6 +186,10 @@ class Settings(BaseSettings):
     ABDM_TIMEOUT_PAUSE_SECONDS: int = 5
     ABDM_THROTTLE_CAP_MINUTES: int = 120
     ABDM_1016_RETRY_DELAY_SECONDS: int = 5
+    #: Review round 2 (data M-3): after this many ABDM-1016 answers in a row the whole host pauses this long, reason
+    #: CLOCK_SKEW (the operator's alert) — fix the clock, then the pause runs out or a success clears it.
+    ABDM_CLOCK_SKEW_AFTER: int = 3
+    ABDM_CLOCK_SKEW_PAUSE_SECONDS: int = 900
     #: Review round 1 (security minor M-6): the ABDM client NEVER reads HTTP(S)_PROXY from the environment; a proxy is
     #: used only when set here.
     ABDM_HTTP_PROXY: str | None = None
@@ -418,7 +435,20 @@ class Settings(BaseSettings):
             return [v.strip() for v in value.split(",") if v.strip()]
         return value
 
-    @field_validator("ABDM_CALLBACK_TOKEN_PUBLIC_KEYS", mode="before")
+    @field_validator("ABDM_TRUSTED_PROXIES")
+    @classmethod
+    def _proxies_are_addresses(cls, value: list[str]) -> list[str]:
+        """Review round 2 (security M-10): exact addresses only — a range or a name never matches the connecting
+        address, so it would be silently ignored; it is refused at start instead."""
+        import ipaddress
+        for v in value:
+            try:
+                ipaddress.ip_address(v)
+            except ValueError:
+                raise ValueError("ABDM_TRUSTED_PROXIES holds exact IP addresses only (no ranges, no names)") from None
+        return value
+
+    @field_validator("ABDM_CALLBACK_TOKEN_PUBLIC_KEYS", "ABDM_CONSENT_SIGNATURE_PUBLIC_KEYS", mode="before")
     @classmethod
     def _split_token_keys(cls, v: object) -> object:
         if isinstance(v, str):
@@ -543,6 +573,7 @@ class Settings(BaseSettings):
         if not self.ABDM_CALLBACK_MOUNT.startswith("/") or self.ABDM_CALLBACK_MOUNT.endswith("/"):
             raise ValueError("ABDM_CALLBACK_MOUNT starts with / and does not end with /")
         self._callback_token_verifier_is_working(local)
+        self._b8_is_in_force(local)
         if self.ABHA_CREATION_ENABLED:
             raise ValueError("ABHA_CREATION_ENABLED=true is refused: ABHA creation is not built (OD6-5)")
         if self.ABDM_LINK_POLICY == "AUTO_UNLESS_DECLINED" and not local:
@@ -561,13 +592,42 @@ class Settings(BaseSettings):
                      "ABDM_DISCOVERY_RETENTION_DAYS", "ABDM_DISPATCH_ROWS_PER_PASS",
                      "ABDM_DISCOVERY_LINK_WINDOW_MINUTES", "ABDM_DISCOVER_PER_ADDRESS_PER_MINUTE",
                      "ABDM_TIMEOUT_PAUSE_AFTER", "ABDM_TIMEOUT_PAUSE_SECONDS", "ABDM_THROTTLE_CAP_MINUTES",
-                     "ABDM_1016_RETRY_DELAY_SECONDS", "ABDM_BRIDGE_REMOVAL_GRACE_HOURS",
+                     "ABDM_1016_RETRY_DELAY_SECONDS", "ABDM_BRIDGE_REMOVAL_GRACE_HOURS", "ABDM_CLOCK_SKEW_AFTER",
+                     "ABDM_CLOCK_SKEW_PAUSE_SECONDS",
                      "ABHA_VERIFY_ATTEMPT_MINUTES", "ABHA_VERIFY_SENDER_OTP_PER_ABHA_PER_DAY",
                      "ABHA_VERIFY_PATIENT_OTP_PER_ABHA_PER_DAY", "ABHA_VERIFY_PATIENT_OTP_PER_PHONE_PER_ABHA_PER_DAY"):
             if getattr(self, name) <= 0:
                 raise ValueError(f"{name} must be positive")
         if self.ABDM_LINK_QUIET_MINUTES < 0:
             raise ValueError("ABDM_LINK_QUIET_MINUTES must not be negative (0 = link at once)")
+
+    def _b8_is_in_force(self, local: bool) -> None:
+        """Review round 2 (Q-14, security I-2 — B8 is a hard gate in code, not a promise in a note): outside local/test
+        ABDM_ENABLED=true needs ALL of: the callback-token verifier (JWT, checked above), the consent-artefact signature
+        verifier with keys, the token replay store — AND Part B's confirmation (``ABDM_B8_FORMATS_CONFIRMED``) that these
+        follow ABDM's real formats and keys. Until Part B sets it, ABDM cannot start in staging or production at all."""
+        if self.ABDM_CONSENT_SIGNATURE_VERIFY == "RS256":
+            if not self.ABDM_CONSENT_SIGNATURE_PUBLIC_KEYS:
+                raise ValueError("ABDM_CONSENT_SIGNATURE_VERIFY=RS256 needs ABDM_CONSENT_SIGNATURE_PUBLIC_KEYS")
+            from app.security.rsa_keys import load_public_key
+            for key in self.ABDM_CONSENT_SIGNATURE_PUBLIC_KEYS:
+                try:
+                    load_public_key(key)
+                except ValueError:
+                    raise ValueError("ABDM_CONSENT_SIGNATURE_PUBLIC_KEYS holds a value that is not an RSA public key "
+                                     "(base64 DER SubjectPublicKeyInfo)") from None
+        if not self.ABDM_ENABLED or local:
+            return
+        if self.ABDM_CONSENT_SIGNATURE_VERIFY != "RS256":
+            raise ValueError("ABDM_ENABLED=true outside local/test needs ABDM_CONSENT_SIGNATURE_VERIFY=RS256 (B8: an "
+                             "unverified consent artefact must never be served)")
+        if self.ABDM_TOKEN_REPLAY_STORE != "DATABASE":
+            raise ValueError("ABDM_ENABLED=true outside local/test needs ABDM_TOKEN_REPLAY_STORE=DATABASE (B8: a "
+                             "replayed token must never carry a forged body)")
+        if not ABDM_B8_FORMATS_CONFIRMED:
+            raise ValueError("ABDM_ENABLED=true is refused outside local/test until Part B (B8) confirms ABDM's token, "
+                             "consent-signature and replay formats against the sandbox and sets "
+                             "ABDM_B8_FORMATS_CONFIRMED in app/config.py")
 
     def _callback_token_verifier_is_working(self, local: bool) -> None:
         """Security review C-1: outside local/test, ABDM on means callbacks are VERIFIED (never presence only)."""

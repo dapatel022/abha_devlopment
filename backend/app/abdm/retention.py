@@ -5,6 +5,7 @@
   body is removed (``body_purged_at`` set; the row keeps its metadata). A LINK_INIT that a link confirmation still
   needs is long past its code's lifetime by then.
 ★ DROP COUNTS (abdm_callback_drop_counts): rows older than ABDM_DROP_COUNTS_RETENTION_DAYS are deleted.
+★ SEEN TOKENS (review round 2, Q-14): replay-store rows whose token has expired are deleted.
 At most once a minute per process; returns how many rows it changed (0 keeps the lane idle).
 """
 
@@ -37,7 +38,10 @@ async def purge() -> int:
         counts = (await db.execute(text(
             "DELETE FROM abdm_callback_drop_counts WHERE minute < now() - make_interval(days => :d)"),
             {"d": int(s.ABDM_DROP_COUNTS_RETENTION_DAYS)})).rowcount or 0
-    return bodies + counts
+        # Review round 2 (Q-14): the replay store keeps a token only while it can still be presented.
+        tokens = (await db.execute(text("DELETE FROM abdm_callback_tokens_seen WHERE expires_at < now()"))
+                  ).rowcount or 0
+    return bodies + counts + tokens
 
 
 async def run_once() -> int:

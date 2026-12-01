@@ -558,7 +558,8 @@ async def test_a_no_between_pages_stops_the_next_page(client, make_member_key, o
     assert [a[0] for a in answered] == [200], answered
     assert pushed == [1]
     [status] = _notify(fake_gateway)
-    assert status["sessionStatus"] == "FAILED" and status["statusResponses"][0]["description"] == "DECLINED"
+    # review round 2 (security M-6 — changed deliberately): the HIU is never told the patient's own "no"
+    assert status["sessionStatus"] == "FAILED" and status["statusResponses"][0]["description"] == "NOT_AVAILABLE"
 
 
 async def test_records_linked_to_an_address_the_order_is_no_longer_bound_to_are_not_served(
@@ -601,7 +602,8 @@ async def test_records_whose_agreement_no_longer_counts_are_not_served(client, m
     txn = await _hi(fake_gateway)
     await drain()
     assert _bundles(fake_gateway, txn) == []
-    assert [s["description"] for s in _notify(fake_gateway)[-1]["statusResponses"]] == ["NOT_AGREED"]
+    # review round 2 (security M-6 — changed deliberately): neutral to the HIU; our own item keeps NOT_AGREED
+    assert [s["description"] for s in _notify(fake_gateway)[-1]["statusResponses"]] == ["NOT_AVAILABLE"]
 
 
 async def test_a_lab_no_longer_approved_for_its_hfr_id_is_not_served(client, make_member_key, owner_conn,
@@ -792,5 +794,5 @@ async def test_a_declined_report_is_never_even_read_for_a_transfer(client, make_
     await drain()
     assert rendered == [] and _bundles(fake_gateway, txn) == []
     [status] = _notify(fake_gateway)
-    assert [s["description"] for s in status["statusResponses"]] == ["DECLINED"]
+    assert [s["description"] for s in status["statusResponses"]] == ["NOT_AVAILABLE"]   # review round 2, security M-6
     del w, order_id

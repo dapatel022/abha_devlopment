@@ -15,16 +15,16 @@ from tests.fake_abdm.app import make_fake
 from tests.fake_abdm.state import FakeState
 
 
-def _persist_key(state: FakeState, path: str) -> None:
+def _persist_key(state: FakeState, path: str, attr: str = "callback_key") -> None:
     import os
 
     from cryptography.hazmat.primitives import serialization
     if os.path.exists(path):
         with open(path, "rb") as fh:
-            state.callback_key = serialization.load_pem_private_key(fh.read(), password=None)
+            setattr(state, attr, serialization.load_pem_private_key(fh.read(), password=None))
         return
-    pem = state.callback_key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
-                                           serialization.NoEncryption())
+    pem = getattr(state, attr).private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                             serialization.NoEncryption())
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(fd, "wb") as fh:
         fh.write(pem)
@@ -42,6 +42,7 @@ def main() -> None:
     state = FakeState(hiu_push_url=f"http://127.0.0.1:{args.port}/_hiu/push")     # review round 1 (P-8)
     if args.key_file:
         _persist_key(state, args.key_file)
+        _persist_key(state, args.key_file + ".consent", "consent_key")      # review round 2 (Q-14)
     app = make_fake(state, our_base_url=args.our_base_url)
     uvicorn.run(app, host="127.0.0.1", port=args.port, log_level="warning", access_log=False)
 

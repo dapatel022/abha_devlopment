@@ -73,7 +73,8 @@ async def test_grant_stored_and_acknowledged(client, make_member_key, owner_conn
     assert a["care_contexts"] == [{"patient_reference": cc["patient_reference"],
                                    "care_context_reference": cc["reference"]}]
     assert ABHA_ADDRESS not in a["raw_encrypted"] and a["patient_abha_address_digest"]
-    assert a["signature"] == "fake-unverified-signature"
+    # Review round 2 (Q-14 — changed deliberately): the fake now SIGNS the artefact, and we verify it.
+    assert a["signature"] and a["signature_verified"] is True
     events = (await owner_conn.execute(text("SELECT status FROM abdm_consent_events"))).scalars().all()
     assert events == ["GRANTED"]
     [ack] = await ledger(owner_conn, "CONSENT_ON_NOTIFY")
@@ -257,7 +258,8 @@ async def test_declined_after_link_not_served(client, make_member_key, owner_con
     txn = await _hi(fake_gateway)
     await drain()
     [status] = _notify(fake_gateway)
-    assert status["statusResponses"][0]["description"] == "DECLINED"
+    # Review round 2 (security M-6 — changed deliberately): the HIU is told "not available", never the patient's "no".
+    assert status["statusResponses"][0]["description"] == "NOT_AVAILABLE"
     assert txn not in fake_gateway.state.hiu.bundles
     del w, rep
 

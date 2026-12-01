@@ -142,7 +142,10 @@ async def receive(kind: CallbackKind, request: Request) -> Response:
         reason = AbdmDropReason.BAD_BODY
     if reason is None:
         async with SessionLocal() as db, db.begin():   # short: closed before the body is read (DONT-DO #46)
-            if await served_facility(db, facility) is None:
+            if await served_facility(db, facility) is None and not (
+                    kind == CallbackKind.CONSENT_HIP_NOTIFY and await _holds_artefacts_of(db, facility)):
+                # Review round 2 (security M-1): a consent notice for a facility whose artefacts we hold is received
+                # even while its lab's HFR id is not in force — a revocation is always recorded (consent.py).
                 reason = AbdmDropReason.FOREIGN_FACILITY
     raw = b""
     declared = request.headers.get("content-length", "")
@@ -161,6 +164,9 @@ async def receive(kind: CallbackKind, request: Request) -> Response:
                 body = None
             if not isinstance(body, dict):
                 reason = AbdmDropReason.BAD_BODY
+    if reason is None and get_settings().ABDM_CALLBACK_TOKEN_VERIFY == "JWT" and \
+            get_settings().ABDM_TOKEN_REPLAY_STORE == "DATABASE":
+        reason = await _replayed(token, raw)
     response_id = _response_request_id(body)
     async with SessionLocal() as db, db.begin():
         if header_id and (await db.execute(select(AbdmCallback.id).where(
@@ -190,6 +196,38 @@ async def receive(kind: CallbackKind, request: Request) -> Response:
     if reason is not None and not quiet:
         logger.info("abdm callback %s dropped: %s", kind.value, reason.value)
     return Response(status_code=202)
+
+
+async def _holds_artefacts_of(db, facility: str | None) -> bool:
+    from app.abdm.models import AbdmConsentArtefact
+    if not facility:
+        return False
+    return (await db.execute(select(AbdmConsentArtefact.id).where(AbdmConsentArtefact.facility_id == facility)
+                             .limit(1))).first() is not None
+
+
+async def _replayed(token: str, raw: bytes) -> AbdmDropReason | None:
+    """Review round 2 (Q-14 — B8's replay defence): a VERIFIED token is remembered with its body's digest until it
+    expires; the same token with ANOTHER body is a replay (TOKEN_REPLAYED). The same token and the same body again is
+    ABDM's re-delivery (the request-id dedupe answers it). UNCONFIRMED: whether ABDM issues one token per callback —
+    if a real token covers several callbacks, Part B (B8) must key this store differently."""
+    from app.abdm.models import AbdmCallbackTokenSeen
+    from app.abdm.tokens import expiry_of
+    from app.db import SessionLocal
+    token_sha = hashlib.sha256(token.encode()).hexdigest()
+    body_sha = hashlib.sha256(raw).hexdigest()
+    async with SessionLocal() as db, db.begin():
+        stored = (await db.execute(insert(AbdmCallbackTokenSeen).values(
+            token_sha256=token_sha, body_sha256=body_sha,
+            expires_at=func.to_timestamp(expiry_of(token)) + text(
+                f"make_interval(secs => {int(get_settings().ABDM_CALLBACK_TOKEN_LEEWAY_SECONDS)})"))
+            .on_conflict_do_nothing(index_elements=["token_sha256"]).returning(AbdmCallbackTokenSeen.token_sha256))
+        ).scalar_one_or_none()
+        if stored is not None:
+            return None
+        seen = (await db.execute(select(AbdmCallbackTokenSeen.body_sha256).where(
+            AbdmCallbackTokenSeen.token_sha256 == token_sha))).scalar_one()
+    return None if seen == body_sha else AbdmDropReason.TOKEN_REPLAYED
 
 
 async def count_drop(db, kind: CallbackKind, reason: str) -> int:

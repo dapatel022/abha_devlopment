@@ -104,7 +104,9 @@ def make_fake(state: FakeState, *, our_app=None, our_base_url: str | None = None
     async def callback_key():
         """For the live check: the TEST public key our API is configured with (no secret)."""
         return {"public_key": state.callback_public_key_b64(), "issuer": state.token_issuer,
-                "audience": state.token_audience}
+                "audience": state.token_audience,
+                # review round 2 (Q-14): the TEST key the fake signs consent artefacts with
+                "consent_public_key": state.consent_public_key_b64()}
 
     @app.get("/health")
     async def health():
@@ -177,7 +179,7 @@ def make_fake(state: FakeState, *, our_app=None, our_base_url: str | None = None
             d["permission"]["dataEraseAt"] = body.get("erase_at", format_timestamp(now + timedelta(days=30)))
             if "frequency" in body:
                 d["permission"]["frequency"] = body["frequency"]
-            n["signature"] = "fake-unverified-signature"
+            n["signature"] = state.sign_consent(d)
         else:
             n.pop("consentDetail", None)
             n.pop("signature", None)

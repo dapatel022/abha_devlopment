@@ -193,14 +193,16 @@ async def test_agreement_evidence_per_channel(client, make_member_key, owner_con
                                               {"o": order_id})).one()
     key_id = (await owner_conn.execute(text("SELECT id FROM api_keys LIMIT 1"))).scalar_one()
     callback = await insert_callback(owner_conn, kind="LINK_CONFIRM", status="DONE")
+    # Plan 06 review round 2 (Q-1): a PHR-app link names its own question version (ck_abha_agreements_question).
     insert = ("INSERT INTO abha_agreements (order_id, decision, channel, patient_link_id, patient_session_id, "
-              "api_key_id, declared_actor, abha_verification_id, callback_id) VALUES (:o, 'AGREED', :c, :l, :s, :k, :a, "
-              ":v, :cb)")
+              "api_key_id, declared_actor, abha_verification_id, callback_id, question_version) VALUES (:o, 'AGREED', "
+              ":c, :l, :s, :k, :a, :v, :cb, :q)")
     none = {"l": None, "s": None, "k": None, "a": None, "v": None, "cb": None}
     good = [("ORDER_PHONE_LINK", {"l": link, "s": session}), ("FAMILY_APP", {"k": key_id, "a": "acct-holder-7"}),
             ("ABHA_HOLDER_OTP", {"v": ids["abha_verifications"]}), ("ABDM_PHR_LINK", {"cb": callback})]
     for channel, ev in good:
-        await owner_conn.execute(text(insert), {**none, **ev, "o": order_id, "c": channel})
+        await owner_conn.execute(text(insert), {**none, **ev, "o": order_id, "c": channel,
+                                                "q": "ABDM_PHR_LINK_1" if channel == "ABDM_PHR_LINK" else "ABHA_Q1"})
     bad = [("ORDER_PHONE_LINK", {"k": key_id}),                                   # the carry-forward tightening
            ("ORDER_PHONE_LINK", {"l": link, "s": session, "k": key_id}),
            ("ORDER_PHONE_LINK", {"l": link, "s": session, "v": ids["abha_verifications"]}),
@@ -209,7 +211,8 @@ async def test_agreement_evidence_per_channel(client, make_member_key, owner_con
            ("ABHA_HOLDER_OTP", {"v": ids["abha_verifications"], "k": key_id, "a": "x"}),
            ("ABDM_PHR_LINK", {}), ("ABDM_PHR_LINK", {"cb": callback, "v": ids["abha_verifications"]})]
     for channel, ev in bad:
-        await _raises(owner_conn, insert, {**none, **ev, "o": order_id, "c": channel},
+        await _raises(owner_conn, insert, {**none, **ev, "o": order_id, "c": channel,
+                                           "q": "ABDM_PHR_LINK_1" if channel == "ABDM_PHR_LINK" else "ABHA_Q1"},
                       name="ck_abha_agreements_evidence")
 
 
@@ -277,10 +280,12 @@ async def test_rotation_covers_new_protected_columns(client, make_member_key, ow
         "VALUES (:o, 'M1_ABHA_NUMBER_OTP', 'PATIENT', :t, :hf, :ef, now() + interval '10 minutes')"),
         {"o": order_id, "t": protected("txn-1", "abha")["encrypted"], "hf": a["hf"], "ef": a["ef"]})
     await owner_conn.execute(text(
+        # Review round 2 (security M-10 — changed deliberately): a transfer that is not REFUSED names its artefact; this
+        # row only carries protected values for the rotation check, so it is a REFUSED one.
         "INSERT INTO abdm_hi_transfers (transaction_id, consent_id, lab_member_id, date_from, date_to, status, "
-        "deadline_at, push_host, push_url_encrypted, hiu_key_encrypted, hmac_key_fp, enc_key_fp) VALUES ('t-rot', "
-        "'c-1', :l, now() - interval '1 day', now(), 'QUEUED', now() + interval '20 minutes', 'hiu.example.in', :u, "
-        ":k, :hf, :ef)"),
+        "refuse_code, deadline_at, push_host, push_url_encrypted, hiu_key_encrypted, hmac_key_fp, enc_key_fp) VALUES "
+        "('t-rot', 'c-1', :l, now() - interval '1 day', now(), 'REFUSED', 'X', now() + interval '20 minutes', "
+        "'hiu.example.in', :u, :k, :hf, :ef)"),
         {"l": w.near.member_id, "u": protected("https://hiu.example.in/push", "abha")["encrypted"],
          "k": protected("key", "abha")["encrypted"], "hf": a["hf"], "ef": a["ef"]})
     keys = _register(_new_keys())

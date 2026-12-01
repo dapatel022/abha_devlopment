@@ -100,7 +100,8 @@ async def fake_gateway(monkeypatch):
     for name, value in (("ABDM_CALLBACK_TOKEN_VERIFY", "JWT"), ("ABDM_CALLBACK_TOKEN_ISSUER", state.token_issuer),
                         ("ABDM_CALLBACK_TOKEN_AUDIENCE", state.token_audience),
                         ("ABDM_CALLBACK_TOKEN_PUBLIC_KEYS", [state.callback_public_key_b64()]),
-                        ("ABDM_CALLBACK_JWKS_URL", None)):
+                        ("ABDM_CALLBACK_JWKS_URL", None), ("ABDM_CONSENT_SIGNATURE_VERIFY", "RS256"),
+                        ("ABDM_CONSENT_SIGNATURE_PUBLIC_KEYS", [state.consent_public_key_b64()])):
         monkeypatch.setattr(settings, name, value)
     from app.abdm import tokens
     tokens.reset_cache()

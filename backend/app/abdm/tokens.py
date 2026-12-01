@@ -35,7 +35,15 @@ IAT_SKEW_SECONDS = 60
 
 
 def _number(value: object) -> bool:
-    return isinstance(value, (int, float)) and not isinstance(value, bool)
+    """Review round 2 (security M-4): a FINITE number — a NaN ``exp`` never expired, a NaN ``iat`` skipped the lifetime
+    check, an infinite one overflowed the arithmetic."""
+    import math
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+
+def expiry_of(token: str) -> float:
+    """The ``exp`` of a token ALREADY VERIFIED by ``JwtVerifier`` (the replay store keeps it that long)."""
+    return float(json.loads(_b64url(token.split(".")[1]))["exp"])
 
 
 class CallbackTokenVerifier(Protocol):
@@ -170,6 +178,8 @@ class JwtVerifier:
             return AbdmDropReason.TOKEN_WRONG_AUDIENCE
         now, leeway = time.time(), s.ABDM_CALLBACK_TOKEN_LEEWAY_SECONDS
         exp, nbf, iat = claims.get("exp"), claims.get("nbf"), claims.get("iat")
+        if any(isinstance(v, float) and not _number(v) for v in (exp, nbf, iat)):
+            return AbdmDropReason.BAD_TOKEN                  # security M-4: NaN / infinity
         if not _number(exp) or now > exp + leeway:
             return AbdmDropReason.TOKEN_EXPIRED
         if nbf is not None and (not _number(nbf) or now + leeway < nbf):

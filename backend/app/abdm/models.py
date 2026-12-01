@@ -79,6 +79,8 @@ class AbdmDropReason(enum.StrEnum):
     TOKEN_LIFETIME = "TOKEN_LIFETIME"
     #: Review round 1 (migration 0064): the source address passed its failed-post limit (the token was not checked).
     RATE_LIMITED = "RATE_LIMITED"
+    #: Review round 2 (Q-14, migration 0071): a verified token seen before with ANOTHER body (a replay).
+    TOKEN_REPLAYED = "TOKEN_REPLAYED"
 
 
 class CareContextState(enum.StrEnum):
@@ -132,6 +134,9 @@ class HiItemReason(enum.StrEnum):
     LAB_NOT_SERVED = "LAB_NOT_SERVED"
     NOT_AGREED = "NOT_AGREED"
     CONTENT_CHANGED = "CONTENT_CHANGED"
+    #: Review round 2 (Q-13, migration 0071): a page's report was withdrawn or corrected while the transfer ran — that
+    #: page was never pushed.
+    REPORT_NOT_CURRENT = "REPORT_NOT_CURRENT"
 
 
 class VerificationMethod(enum.StrEnum):
@@ -261,6 +266,8 @@ class AbdmHostPause(Base):
     consecutive_1022: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default=text("0"))
     #: Review round 1 (P-19, migration 0064): answers that never came, in a row (a hung host is paused with back-off).
     consecutive_timeouts: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default=text("0"))
+    #: Review round 2 (data M-3, migration 0072): ABDM-1016 answers in a row (→ the CLOCK_SKEW pause).
+    consecutive_1016: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default=text("0"))
 
 
 class AbdmCallbackDropCount(Base):
@@ -372,6 +379,9 @@ class AbdmConsentArtefact(Base):
     #: [{patient_reference, care_context_reference}] — references only.
     care_contexts: Mapped[list] = mapped_column(JSONB, nullable=False)
     signature: Mapped[str | None] = mapped_column(Text, nullable=True)
+    #: Review round 2 (Q-14, migration 0071): the signature VERIFIED at receipt (``artefact_signature``) — an artefact
+    #: whose signature did not verify is stored and NEVER served.
+    signature_verified: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("false"))
     raw_encrypted: Mapped[str] = mapped_column(Text, nullable=False)
     hmac_key_fp, enc_key_fp = _fps(False)
     created_at_abdm: Mapped[datetime | None] = _ts()
@@ -499,9 +509,25 @@ class AbhaVerificationAttempt(Base):
     created_at: Mapped[datetime] = _ts(False, "now()")
     closed_at: Mapped[datetime | None] = _ts()
     close_reason: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    #: Review round 2 (Q-5, migration 0070): the ABHA NUMBER the patient named on an order sent with no ABHA — its
+    #: keyed digest only (the number itself lives in the request's memory).
+    abha_digest: Mapped[str | None] = mapped_column(String(64), nullable=True)
 
     __table_args__ = (Index("ix_abha_verification_attempts_order", "order_id", "created_at"),
                       Index("ix_abha_verification_attempts_sender", "sender_member_id", "created_at"))
+
+
+class AbdmCallbackTokenSeen(Base):
+    """Review round 2 (Q-14, migration 0071): the token replay store — each VERIFIED callback token's digest with the
+    digest of the body it came with, kept for the token's lifetime. The same token with another body is a replay."""
+    __tablename__ = "abdm_callback_tokens_seen"
+
+    token_sha256: Mapped[str] = mapped_column(String(64), primary_key=True)
+    body_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    expires_at: Mapped[datetime] = _ts(False)
+    first_seen_at: Mapped[datetime] = _ts(False, "now()")
+
+    __table_args__ = (Index("ix_abdm_callback_tokens_seen_expires", "expires_at"),)
 
 
 class AbdmDiscoveryMatch(Base):
@@ -562,12 +588,16 @@ def _declare_checks() -> None:
      '((pages_sent >= 0) AND (attempts >= 0) AND ((pages_total IS NULL) OR (pages_sent <= pages_total)))'),
     (AbdmHiTransfer, "ck_abdm_hi_transfers_protected",
      '(((push_url_encrypted IS NULL) = (push_host IS NULL)) AND (((push_url_encrypted IS NULL) AND (hiu_key_encrypted IS NULL)) OR ((hmac_key_fp IS NOT NULL) AND (enc_key_fp IS NOT NULL))))'),
+    (AbdmHiTransfer, "ck_abdm_hi_transfers_artefact",
+     "((status = 'REFUSED'::abdm_transfer_status) OR (consent_artefact_id IS NOT NULL))"),
     (AbdmHiTransfer, "ck_abdm_hi_transfers_refused",
      "((status <> 'REFUSED'::abdm_transfer_status) OR (refuse_code IS NOT NULL))"),
     (AbdmHostPause, "ck_abdm_host_pauses_count",
      '(consecutive_1022 >= 0)'),
     (AbdmHostPause, "ck_abdm_host_pauses_timeouts",
      '(consecutive_timeouts >= 0)'),
+    (AbdmHostPause, "ck_abdm_host_pauses_1016",
+     '(consecutive_1016 >= 0)'),
     (AbdmCallbackDropCount, "ck_abdm_callback_drop_counts_count",
      '(count >= 1)'),
     (AbdmRequest, "ck_abdm_requests_throttles",
@@ -588,6 +618,8 @@ def _declare_checks() -> None:
      '(((txn_encrypted IS NULL) AND (abha_address_encrypted IS NULL)) OR ((hmac_key_fp IS NOT NULL) AND (enc_key_fp IS NOT NULL)))'),
     (AbhaVerificationAttempt, "ck_abha_verification_attempts_initiator",
      "(((initiated_by)::text = ANY ((ARRAY['PATIENT'::character varying, 'SENDER'::character varying])::text[])) AND (((initiated_by)::text = 'SENDER'::text) = (sender_member_id IS NOT NULL)))"),
+    (AbhaVerificationAttempt, "ck_abha_verification_attempts_named_by_patient",
+     "((abha_digest IS NULL) OR ((initiated_by)::text = 'PATIENT'::text))"),
     (AbhaVerificationAttempt, "ck_abha_verification_attempts_method",
      "((method)::text <> 'DISCOVERY_LINK'::text)"),
     (AbhaVerification, "ck_abha_verifications_evidence",

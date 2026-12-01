@@ -42,7 +42,8 @@ def _token(state, **claims) -> str:
     from cryptography.hazmat.primitives import hashes
     from cryptography.hazmat.primitives.asymmetric import padding
     now = int(time.time())
-    body = {"iss": state.token_issuer, "aud": state.token_audience, "iat": now, "exp": now + 300}
+    body = {"iss": state.token_issuer, "aud": state.token_audience, "iat": now, "exp": now + 300,
+            "jti": str(uuid.uuid4())}             # review round 2 (Q-14): one token per callback
     body.update(claims)
     body = {k: v for k, v in body.items() if v is not None}
     head = _b64(json.dumps({"alg": "RS256", "typ": "JWT", "kid": "fake-1"}).encode())

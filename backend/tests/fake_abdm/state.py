@@ -61,6 +61,10 @@ class FakeState:
     counter: int = 0
     #: Review C-1: the fake signs every callback's bearer token (RS256) with this TEST key; our receiver verifies it.
     callback_key: rsa.RSAPrivateKey = field(default_factory=_rsa_key)
+    #: Review round 2 (Q-14): the fake signs each consent artefact (RS256 over the canonical consent detail) with this
+    #: TEST key; a test may replace the signature to prove an unverified artefact serves nothing.
+    consent_key: rsa.RSAPrivateKey = field(default_factory=_rsa_key)
+    consent_signature_override: str | None = None
     token_issuer: str = "https://fake-abdm.test/gateway"
     token_audience: str = "rhx-bridge-test"
     jwks_fetches: int = 0
@@ -81,6 +85,21 @@ class FakeState:
                                                           serialization.PublicFormat.SubjectPublicKeyInfo)
         return base64.b64encode(der).decode()
 
+    def consent_public_key_b64(self) -> str:
+        der = self.consent_key.public_key().public_bytes(serialization.Encoding.DER,
+                                                         serialization.PublicFormat.SubjectPublicKeyInfo)
+        return base64.b64encode(der).decode()
+
+    def sign_consent(self, detail: dict) -> str:
+        import json
+
+        from cryptography.hazmat.primitives import hashes
+        from cryptography.hazmat.primitives.asymmetric import padding
+        if self.consent_signature_override is not None:
+            return self.consent_signature_override
+        signed = json.dumps(detail, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
+        return base64.b64encode(self.consent_key.sign(signed, padding.PKCS1v15(), hashes.SHA256())).decode()
+
     def callback_token(self) -> str:
         import json
         import time
@@ -92,8 +111,11 @@ class FakeState:
             return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
         now = int(time.time())
         head = b64(json.dumps({"alg": "RS256", "typ": "JWT", "kid": "fake-1"}).encode())
+        import uuid
+        # Review round 2 (Q-14): one token per callback (a ``jti``) — the replay store refuses a token re-used with
+        # another body.
         body = b64(json.dumps({"iss": self.token_issuer, "aud": self.token_audience, "iat": now,
-                               "exp": now + 300}).encode())
+                               "exp": now + 300, "jti": str(uuid.uuid4())}).encode())
         sig = self.callback_key.sign(f"{head}.{body}".encode(), padding.PKCS1v15(), hashes.SHA256())
         return f"{head}.{body}.{b64(sig)}"
 

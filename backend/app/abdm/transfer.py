@@ -136,6 +136,9 @@ async def _refuse_reason(db: AsyncSession, artefact: AbdmConsentArtefact | None,
     now = (await db.execute(text("SELECT now()"))).scalar_one()
     if key_expiry is None or key_expiry <= now:
         return "KEY_EXPIRED", "The HIU key material has expired"
+    if not artefact.signature_verified:
+        # Review round 2 (Q-14 — B8): an artefact whose signature did not verify is stored, never served.
+        return "CONSENT_UNVERIFIED", "The consent artefact's signature could not be verified"
     return None
 
 
@@ -269,6 +272,9 @@ async def _transfer_stop(db: AsyncSession, t: AbdmHiTransfer | None, attempts: i
         return HiItemReason.CONSENT_REVOKED
     if state.status != "GRANTED" or not state.usable:
         return HiItemReason.CONSENT_EXPIRED
+    artefact = await db.get(AbdmConsentArtefact, t.consent_artefact_id) if t.consent_artefact_id else None
+    if artefact is None or not artefact.signature_verified:
+        return HiItemReason.NOT_OURS                     # Q-14: never served on an unverified artefact
     if await _past_deadline(t.id):
         return HiItemReason.DEADLINE_PASSED
     if not await lab_served(db, t.lab_member_id):
@@ -276,18 +282,34 @@ async def _transfer_stop(db: AsyncSession, t: AbdmHiTransfer | None, attempts: i
     return None
 
 
-async def _check(transfer_id: uuid.UUID, attempts: int, care_context_id: uuid.UUID | None = None
-                 ) -> HiItemReason | str | None:
+_SKIP = "SKIP"
+
+
+async def _report_current(db: AsyncSession, entry: _Entry) -> bool:
+    """Review round 2 (Q-13, security I-1): the page's report is still the CURRENT version — not withdrawn (a wrong
+    patient!), not superseded by a correction. An entered-in-error page (ABDM_WITHDRAWN_SERVE) stays a withdrawal."""
+    from app.results.models import OrderReport
+    row = (await db.execute(select(OrderReport.superseded_at, OrderReport.withdrawn_at).where(
+        OrderReport.id == entry.report_id))).first()
+    if row is None or row.superseded_at is not None:
+        return False
+    return (row.withdrawn_at is not None) if entry.entered_in_error else row.withdrawn_at is None
+
+
+async def _check(transfer_id: uuid.UUID, attempts: int, entry: _Entry | None = None) -> HiItemReason | str | None:
     """P-9: under the transfer's row lock (a revocation's cancel waits for it, or it for the cancel), the transfer- and
-    care-context-level checks; on success the lease is renewed (data M-2: a long push is never taken over)."""
+    care-context-level checks, and (review round 2, Q-13) whether THIS page's report is still current — ``_SKIP`` when
+    it is not: that page is never pushed, the rest go on. On success the lease is renewed (data M-2)."""
     from app.abdm.publish import serving_reason
     async with SessionLocal() as db, db.begin():
         t = (await db.execute(select(AbdmHiTransfer).where(AbdmHiTransfer.id == transfer_id).with_for_update())
              ).scalar_one_or_none()
         stop = await _transfer_stop(db, t, attempts)
-        if stop is None and care_context_id is not None:
-            stop = await serving_reason(db, await db.get(AbdmCareContext, care_context_id))
-        if stop is None:
+        if stop is None and entry is not None:
+            stop = await serving_reason(db, await db.get(AbdmCareContext, entry.care_context_id))
+            if stop is None and not await _report_current(db, entry):
+                stop = _SKIP
+        if stop is None or stop == _SKIP:
             await db.execute(_fenced(transfer_id, attempts).values(
                 leased_until=func.now() + text(f"interval '{LEASE_SECONDS} seconds'")))
         return stop
@@ -299,6 +321,9 @@ class _Entry:
     care_context_id: uuid.UUID
     root_id: uuid.UUID
     plain: bytes = field(repr=False)
+    #: Review round 2 (Q-13): the report this page carries (re-checked before its push).
+    report_id: uuid.UUID | None = None
+    entered_in_error: bool = False
 
 
 @dataclass
@@ -353,8 +378,9 @@ async def _prepare(transfer_id: uuid.UUID) -> _Plan:
                 continue
             planned.append((ref, cc.id, items))
     for ref, cc_id, items in planned:                     # no session: the PDFs are streamed here
-        for root, plain in await render(items):
-            plan.entries.append(_Entry(ref, cc_id, root, plain))
+        for item, (root, plain) in zip(items, await render(items), strict=True):
+            plan.entries.append(_Entry(ref, cc_id, root, plain, report_id=item.bundle_input.report_id,
+                                       entered_in_error=item.bundle_input.entered_in_error))
     return plan
 
 
@@ -377,9 +403,11 @@ def _page(plan: _Plan, number: int, total: int, entry: _Entry) -> dict:
                             keys=_key_material(ours, f["expiry"]))
 
 
-def _outcomes(plan: _Plan, sent: int, stop: HiItemReason | None) -> list[tuple]:
-    """Per care context of the artefact: refused ones keep their reason; one whose pages ALL went is DELIVERED; any
-    other is ERRORED with ``stop`` (the transfer ended early). Order: the artefact's."""
+def _outcomes(plan: _Plan, sent: int, stop: HiItemReason | None, skipped: frozenset = frozenset()) -> list[tuple]:
+    """Per care context of the artefact: refused ones keep their reason; one whose pages ALL went is DELIVERED; one
+    whose pages were all reached but some SKIPPED (review round 2, Q-13: the report was withdrawn or corrected
+    meanwhile) is ERRORED REPORT_NOT_CURRENT naming the roots that did go; any other is ERRORED with ``stop`` (the
+    transfer ended early). Order: the artefact's."""
     by_ref: dict[str, list[_Entry]] = {}
     for e in plan.entries:
         by_ref.setdefault(e.ref, []).append(e)
@@ -391,10 +419,20 @@ def _outcomes(plan: _Plan, sent: int, stop: HiItemReason | None) -> list[tuple]:
             continue
         mine = by_ref.get(ref, [])
         if mine and all(positions[id(e)] <= sent for e in mine):
-            out.append((ref, HiItemStatus.DELIVERED, None, list(dict.fromkeys(e.root_id for e in mine))))
+            went = [e for e in mine if positions[id(e)] not in skipped]
+            if len(went) == len(mine):
+                out.append((ref, HiItemStatus.DELIVERED, None, list(dict.fromkeys(e.root_id for e in mine))))
+            else:
+                out.append((ref, HiItemStatus.ERRORED, HiItemReason.REPORT_NOT_CURRENT,
+                            list(dict.fromkeys(e.root_id for e in went))))
         else:
             out.append((ref, HiItemStatus.ERRORED, stop or HiItemReason.PUSH_FAILED, []))
     return out
+
+
+#: Review round 2 (security M-6): the HIU (a doctor's or an insurer's system) is never told the PATIENT's own decision —
+#: a "no", or an answer that no longer counts, is "not available" to it; our own items keep the true reason.
+NEUTRAL_TO_HIU = {HiItemReason.DECLINED: "NOT_AVAILABLE", HiItemReason.NOT_AGREED: "NOT_AVAILABLE"}
 
 
 def _notify_body(facts: dict, items: list[tuple], ok: bool) -> dict:
@@ -402,7 +440,8 @@ def _notify_body(facts: dict, items: list[tuple], ok: bool) -> dict:
     from app.abdm.headers import format_timestamp
     return shapes.hi_notify(consent_id=facts["consent_id"], transaction_id=facts["transaction_id"],
                             done_at=format_timestamp(datetime.now(timezone.utc)), hip_id=facts["facility_id"], ok=ok,
-                            statuses=[(r, s.value, why.value if why else "OK") for r, s, why, _x in items])
+                            statuses=[(r, s.value, NEUTRAL_TO_HIU.get(why, why.value) if why else "OK")
+                                      for r, s, why, _x in items])
 
 
 async def _finish(transfer_id: uuid.UUID, attempts: int, facts: dict, items: list, ok: bool) -> None:
@@ -458,31 +497,38 @@ async def _process(transfer_id: uuid.UUID, attempts: int) -> None:
             AbdmHiTransfer.pages_total, total)))
         if result.rowcount != 1:
             return
+    skipped: set[int] = set()
     for number, entry in enumerate(plan.entries, start=1):
-        stop = await _check(transfer_id, attempts, entry.care_context_id)   # P-9: immediately before EACH page
+        body = _page(plan, number, total, entry)        # data M-5: build the page FIRST, then check, then push
+        stop = await _check(transfer_id, attempts, entry)                   # P-9: immediately before EACH page
         if stop == _LOST:
             logger.info("abdm transfer %s ended elsewhere before page %d", transfer_id, number)
             return
+        if stop == _SKIP:
+            # Q-13: this page's report was withdrawn or corrected meanwhile — never pushed; the notify says why.
+            logger.info("abdm transfer %s page %d skipped: its report is no longer current", transfer_id, number)
+            skipped.add(number)
+            continue
         if stop is not None:
             logger.info("abdm transfer %s stopped before page %d of %d: %s", transfer_id, number, total, stop.value)
-            await _finish(transfer_id, attempts, plan.facts, _outcomes(plan, number - 1, stop), ok=False)
+            await _finish(transfer_id, attempts, plan.facts, _outcomes(plan, number - 1, stop, frozenset(skipped)),
+                          ok=False)
             return
-        body = _page(plan, number, total, entry)
         if len(json.dumps(body, separators=(",", ":"))) > limit:
             logger.warning("abdm transfer %s page %d is larger than the page limit (sent alone)", transfer_id, number)
         try:
             await push_page(plan.facts["push_url"], body)
         except PushFailed as failed:
             logger.warning("abdm transfer %s page %d refused or failed: %s", transfer_id, number, failed.code)
-            await _finish(transfer_id, attempts, plan.facts, _outcomes(plan, number - 1, HiItemReason.PUSH_FAILED),
-                          ok=False)
+            await _finish(transfer_id, attempts, plan.facts, _outcomes(plan, number - 1, HiItemReason.PUSH_FAILED,
+                                                                       frozenset(skipped)), ok=False)
             return
         async with SessionLocal() as db, db.begin():
             result = await db.execute(_fenced(transfer_id, attempts).values(
                 pages_sent=func.greatest(AbdmHiTransfer.pages_sent, number)))
             if result.rowcount != 1:
                 return
-    await _finish(transfer_id, attempts, plan.facts, _outcomes(plan, total, None), ok=True)
+    await _finish(transfer_id, attempts, plan.facts, _outcomes(plan, total, None, frozenset(skipped)), ok=True)
 
 
 async def run_once(limit: int = 2) -> int:

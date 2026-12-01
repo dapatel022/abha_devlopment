@@ -11,6 +11,10 @@
   care context is bound to the artefact's patient.
 ★ Review round 1 (P-9): a REVOKED / EXPIRED notice cancels the consent's queued and in-flight transfers in the SAME
   transaction (``transfer.cancel_for_consent``); every push re-checks the artefact anyway.
+★ Review round 2 (Q-14): the artefact's signature is VERIFIED at receipt (``artefact_signature``) and the outcome stored
+  (``signature_verified``); an unverified artefact is never served. (security M-1) A REVOKED / EXPIRED notice for an
+  artefact we hold is ALWAYS recorded and acted on — even while its lab's HFR id is not in force (the notice is keyed by
+  consent id; the acknowledgement goes out under the artefact's facility).
 """
 
 from __future__ import annotations
@@ -24,6 +28,7 @@ from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.abdm import artefact_signature
 from app.abdm.inbox import register_callback
 from app.abdm.models import AbdmCallback, AbdmConsentArtefact, AbdmConsentEvent, ConsentStatus
 from app.abdm.operations import CallbackKind, Op
@@ -88,11 +93,21 @@ async def on_hip_notify(db: AsyncSession, row: AbdmCallback, body: dict) -> None
     consent_id = notification.get("consentId")
     status = notification.get("status")
     lab = await served_facility(db, row.facility_header)
-    if lab is None:
-        raise Drop(AbdmDropReason.FOREIGN_FACILITY)
     if not isinstance(consent_id, str) or not consent_id or status not in ConsentStatus.__members__:
-        raise Drop(AbdmDropReason.BAD_BODY)
+        raise Drop(AbdmDropReason.FOREIGN_FACILITY if lab is None else AbdmDropReason.BAD_BODY)
     consent_id = consent_id[:64]
+    if lab is None:
+        # Review round 2 (security M-1): a withdrawal of a consent we HOLD for this facility is recorded whatever the
+        # lab's HFR id is today; anything else from an unserved facility is dropped.
+        held = (await db.execute(select(AbdmConsentArtefact.facility_id).where(
+            AbdmConsentArtefact.consent_id == consent_id,
+            AbdmConsentArtefact.facility_id == row.facility_header))).scalar_one_or_none()
+        if status == "GRANTED" or held is None:
+            raise Drop(AbdmDropReason.FOREIGN_FACILITY)
+        await _terminal(db, row, consent_id, status)
+        await db.flush()
+        await _ack(db, row, held, consent_id)
+        return
     if status == "GRANTED":
         detail = notification.get("consentDetail") or {}
         permission = detail.get("permission") or {}
@@ -121,17 +136,22 @@ async def on_hip_notify(db: AsyncSession, row: AbdmCallback, body: dict) -> None
             care_contexts=_care_contexts(detail) if hip_id == lab.hfr_id and address else [],
             signature=str(notification.get("signature") or "")[:4000] or None,
             raw_encrypted=crypto.encrypt(json.dumps(body, sort_keys=True)), hmac_key_fp=hf, enc_key_fp=ef,
-            created_at_abdm=parse_time(detail.get("createdAt")), callback_id=row.id)
+            created_at_abdm=parse_time(detail.get("createdAt")), callback_id=row.id,
+            signature_verified=artefact_signature.verify(notification))
         inserted = (await db.execute(insert(AbdmConsentArtefact).values(**values).on_conflict_do_nothing(
             index_elements=["consent_id"]).returning(AbdmConsentArtefact.id))).scalar_one_or_none()
         if inserted is not None:
             db.add(AbdmConsentEvent(consent_id=consent_id, status=ConsentStatus.GRANTED, callback_id=row.id))
     else:
-        db.add(AbdmConsentEvent(consent_id=consent_id, status=ConsentStatus(status), callback_id=row.id))
-        await db.flush()
-        from app.abdm.models import HiItemReason
-        from app.abdm.transfer import cancel_for_consent
-        await cancel_for_consent(db, consent_id, HiItemReason.CONSENT_REVOKED if status == "REVOKED"
-                                 else HiItemReason.CONSENT_EXPIRED)
+        await _terminal(db, row, consent_id, status)
     await db.flush()
     await _ack(db, row, lab.hfr_id, consent_id)
+
+
+async def _terminal(db: AsyncSession, row: AbdmCallback, consent_id: str, status: str) -> None:
+    db.add(AbdmConsentEvent(consent_id=consent_id, status=ConsentStatus(status), callback_id=row.id))
+    await db.flush()
+    from app.abdm.models import HiItemReason
+    from app.abdm.transfer import cancel_for_consent
+    await cancel_for_consent(db, consent_id, HiItemReason.CONSENT_REVOKED if status == "REVOKED"
+                             else HiItemReason.CONSENT_EXPIRED)

@@ -41,7 +41,9 @@ def _jwt(key, claims: dict, *, alg="RS256", kid="fake-1") -> str:
 
 def _claims(fake, **over) -> dict:
     now = int(time.time())
-    return {"iss": fake.state.token_issuer, "aud": fake.state.token_audience, "iat": now, "exp": now + 300, **over}
+    # Review round 2 (Q-14): a jti per token (the replay store refuses a token re-used with another body).
+    return {"iss": fake.state.token_issuer, "aud": fake.state.token_audience, "iat": now, "exp": now + 300,
+            "jti": str(uuid.uuid4()), **over}
 
 
 async def _lab(make_member_key, owner_conn):
@@ -148,10 +150,15 @@ def test_startup_refused_outside_local_test_without_a_working_verifier(monkeypat
     with pytest.raises(ValidationError, match="ABDM_CALLBACK_JWKS_URL"):
         _settings(**on, ABDM_CALLBACK_TOKEN_VERIFY="JWT", ABDM_CALLBACK_TOKEN_ISSUER="https://iss",
                   ABDM_CALLBACK_TOKEN_AUDIENCE="aud", ABDM_CALLBACK_JWKS_URL="http://keys.example.in/jwks")
-    ok = _settings(**on, ABDM_CALLBACK_TOKEN_VERIFY="JWT", ABDM_CALLBACK_TOKEN_ISSUER="https://iss",
+    # Review round 2 (Q-14 — changed deliberately): a working verifier is now necessary but not enough — the other B8
+    # pieces and Part B's confirmation are needed too (test_abdm_r2_transfer); with them, the verifier passes.
+    import app.config
+    monkeypatch.setattr(app.config, "ABDM_B8_FORMATS_CONFIRMED", True)
+    b8 = {"ABDM_CONSENT_SIGNATURE_VERIFY": "RS256", "ABDM_CONSENT_SIGNATURE_PUBLIC_KEYS": spki}
+    ok = _settings(**on, **b8, ABDM_CALLBACK_TOKEN_VERIFY="JWT", ABDM_CALLBACK_TOKEN_ISSUER="https://iss",
                    ABDM_CALLBACK_TOKEN_AUDIENCE="aud", ABDM_CALLBACK_TOKEN_PUBLIC_KEYS=spki)
     assert [spki] == ok.ABDM_CALLBACK_TOKEN_PUBLIC_KEYS
-    _settings(**on, ABDM_CALLBACK_TOKEN_VERIFY="JWT", ABDM_CALLBACK_TOKEN_ISSUER="https://iss",
+    _settings(**on, **b8, ABDM_CALLBACK_TOKEN_VERIFY="JWT", ABDM_CALLBACK_TOKEN_ISSUER="https://iss",
               ABDM_CALLBACK_TOKEN_AUDIENCE="aud", ABDM_CALLBACK_JWKS_URL="https://keys.example.in/jwks")
     # Switched off: nothing is checked. In local/test, presence-only stays possible (the fake gateway, dev).
     _settings(ENVIRONMENT="production")
