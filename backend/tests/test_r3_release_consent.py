@@ -136,3 +136,22 @@ async def test_a_yes_still_counts_when_the_bindings_digest_is_under_another_key(
     async with SessionLocal() as db:
         row = await policy.effective_answer(db, await db.get(Order, uuid.UUID(str(order_id))))
     assert row is not None and (row.channel.value, row.decision.value) == ("ABHA_HOLDER_OTP", "AGREED")
+
+
+def test_the_inbox_loads_every_handler_itself_in_a_fresh_process():
+    """Found by the coordinator's full run at fd691aa: the inbox marked an ON_GENERATE_TOKEN answer DONE and dropped its
+    link token when no module had imported ``app.abdm.linking`` (handlers register on import; only the worker imported
+    them). Whatever process runs the inbox, every handler is registered before the first row is processed."""
+    import subprocess
+    import sys
+    code = ("import asyncio\n"
+            "from app.abdm import inbox\n"
+            "from app.abdm.models import CallbackKind\n"
+            "assert CallbackKind.ON_GENERATE_TOKEN not in inbox.HANDLERS, 'precondition: nothing imported linking'\n"
+            "inbox.load_handlers()\n"
+            "missing = [k.value for k in (CallbackKind.ON_GENERATE_TOKEN, CallbackKind.ON_CARECONTEXT) "
+            "if k not in inbox.HANDLERS]\n"
+            "assert not missing, missing\n"
+            "print('OK')\n")
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=120)
+    assert out.returncode == 0 and out.stdout.strip() == "OK", out.stderr[-2000:]

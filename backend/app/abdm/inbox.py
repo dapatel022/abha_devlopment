@@ -167,10 +167,18 @@ async def _after(c: _Claimed, values: dict) -> None:
         await db.execute(_fenced(c).values(**values))
 
 
+def load_handlers() -> None:
+    """Register every callback handler (they register on import). Found by the coordinator's full run, 2026-12-02: a
+    process that ran the inbox without having imported ``app.abdm.linking`` marked an ON_GENERATE_TOKEN answer DONE and
+    dropped its link token silently — only the worker module imported the handlers. Idempotent (modules import once)."""
+    from app.abdm import worker as _worker  # noqa: F401 — imports consent, discovery, linking and publish
+
+
 async def run_once(limit: int = 20, *, kinds: frozenset | None = None, exclude: frozenset | None = None,
                    sweep: bool = True) -> int:
     """One pass; ``kinds`` / ``exclude`` choose the lane (None: every kind — the tests' drain)."""
     from app.errors import describe_exception
+    load_handlers()
     handled = await sweep_no_answer() if sweep else 0
     for _ in range(limit):
         c = await _claim(kinds, exclude)

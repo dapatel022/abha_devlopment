@@ -1045,3 +1045,12 @@ of the generated SQL, before it shipped)
 - **Instead:** a migration that adds a CHECK, trigger or table is not done until the WHOLE suite has run once; grep
   the tests for raw INSERTs into the changed table (`grep -rn "INSERT INTO <table>" tests/`) and fix each seed to the
   shape the real path now writes; add every new table to `APP_ROLE_ALLOWLIST` in the same commit.
+
+## 124. Handlers that exist only if some other module happened to import them (2026-12-02, plan 06 review round 3, found by the coordinator's full run)
+- **What:** ABDM callback handlers register themselves on import, and only `app/abdm/worker.py` imported the handler
+  modules. A process (here: a test run in a different order) that ran `inbox.run_once` without that import found no
+  handler for ON_GENERATE_TOKEN, and because a RESPONSE kind needs none, the answer was marked DONE and the link token
+  silently lost. The suite passed or failed depending on which test imported the worker first.
+- **Instead:** the code that DISPATCHES to a registry loads the registry itself (`inbox.load_handlers()` at the start
+  of every pass); a test that a fresh process has every handler (`test_the_inbox_loads_every_handler_itself_in_a_fresh_process`).
+  Look for the same shape in every import-time registry (gates, texts, outbox handlers).
