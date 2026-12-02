@@ -83,8 +83,7 @@ async def _gate_state(db: AsyncSession, order) -> tuple:
     """(decision row, allows_link, sms_allowed, lab ready, lab, profile, verification) for a LOCKED order."""
     from app.members.models import Member
     from app.orders.service import adult_relative
-    from app.results.abha import latest
-    row = await latest(db, order.id)
+    row = await policy.effective_answer(db, order)          # Q-R3-SR1: the answer that still counts
     decision = row.decision if row else None
     g = await policy.order_gate(db, order, gate="link")      # the ONE gate (C-9, C-11): binding = M1 only
     lab = await db.get(Member, order.lab_member_id) if order.lab_member_id else None
@@ -260,10 +259,9 @@ async def serving_reason(db: AsyncSession, cc: AbdmCareContext):
     from app.abdm.readiness import lab_served
     from app.orders.models import Order
     from app.orders.service import adult_relative
-    from app.results.abha import latest
     from app.results.models import AbhaDecision
     order = await db.get(Order, cc.order_id)
-    row = await latest(db, order.id)
+    row = await policy.effective_answer(db, order)          # Q-R3-SR1: the answer that still counts
     decision = row.decision if row else None
     if decision == AbhaDecision.DECLINED:
         return HiItemReason.DECLINED

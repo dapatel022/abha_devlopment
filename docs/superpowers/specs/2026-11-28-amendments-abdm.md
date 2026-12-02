@@ -539,6 +539,15 @@ each.
   Kumari Test" vs "Meena Test") included. The remedy: the clinic adds the ABHA number with PATCH; then the middle name is
   allowed because ABDM verified the order's own number.
 
+- **A "yes" given for a released ABHA no longer counts (ruling Q-R3-SR1, from the automated security review of the
+  round-3 commits).** A "yes" given with an ABHA code check (the patient's verify route) or by linking from an ABHA app
+  is the answer of whoever holds THAT ABHA. When that ABHA is set aside (the clinic's correction, or the operator's
+  wrong-ABHA mark) and the order is moved to another ABHA, that "yes" is kept on record but no longer counts: nothing
+  is linked or served on it, and the order's answer is the latest one that still counts — so a "no" the patient gave
+  earlier through the results link counts again. The patient's own answer through the results link ("add this report
+  to your ABHA") is not tied to one ABHA and keeps counting. *Cost:* after a correction, a patient whose only answer
+  was given with the old ABHA's code is asked again (one more step) before the report reaches the new ABHA.
+
 **What a clinic or EHR may say and see (S-2, spec M-8)**
 - **A clinic's or EHR's "agree" (or "no") is refused** (spec question 3: refuse): 422 `ABHA_DECISION_PATIENT_ONLY`, before
   the code is used — nothing recorded. The sender may send `ask_patient: true` instead: the patient is texted a new

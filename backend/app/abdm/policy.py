@@ -131,14 +131,60 @@ async def release_bindings(db, order_id, reason_code: str) -> int:
     return len(ids)
 
 
+#: Push-time security review of round 3 (ruling Q-R3-SR1): the channels whose answer is the holder of ONE ABHA address —
+#: an M1 code to that ABHA's mobile (ABHA_HOLDER_OTP, evidence: the verification) or a link from that ABHA's own app
+#: (ABDM_PHR_LINK, evidence: the LINK_CONFIRM callback, whose verification row names the address).
+ADDRESS_BOUND_CHANNELS = frozenset({"ABHA_HOLDER_OTP", "ABDM_PHR_LINK"})
+
+
+async def _answer_address_digest(db, row) -> str | None:
+    from sqlalchemy import select
+
+    from app.abdm.models import AbhaVerification
+    channel = getattr(row.channel, "value", row.channel)
+    if channel == "ABHA_HOLDER_OTP" and row.abha_verification_id is not None:
+        v = await db.get(AbhaVerification, row.abha_verification_id)
+        return v.abha_address_digest if v is not None else None
+    if channel == "ABDM_PHR_LINK" and row.callback_id is not None:
+        return (await db.execute(select(AbhaVerification.abha_address_digest).where(
+            AbhaVerification.order_id == row.order_id, AbhaVerification.callback_id == row.callback_id)
+            .order_by(AbhaVerification.seq.desc()).limit(1))).scalar_one_or_none()
+    return None
+
+
+async def effective_answer(db, order):
+    """THE order's answer for every ABDM gate (Q-R3-SR1): the latest agreement row that still counts. An answer through
+    an ADDRESS_BOUND channel counts only while the order's live binding (``m1_binding``) is of that same ABHA address —
+    once that binding is released (the sender's correction, the operator's wrong-ABHA mark) and the order is bound to
+    another ABHA or to none, it is nobody's answer about the order's ABHA: it is skipped (kept, append-only) and an
+    earlier answer that still counts (e.g. a "no" through the order's link) is the answer again. Every other channel's
+    answer is unaffected (the order-phone holder's ORDER_PHONE_LINK answer is about "your ABHA", not an address).
+    Fails closed: an answer whose address cannot be read (a digest mid key-rotation) does not count."""
+    from sqlalchemy import select
+
+    from app.results.models import AbhaAgreement
+    rows = (await db.execute(select(AbhaAgreement).where(AbhaAgreement.order_id == order.id)
+                             .order_by(AbhaAgreement.seq.desc()))).scalars().all()
+    binding = None
+    looked = False
+    for row in rows:
+        if getattr(row.channel, "value", row.channel) not in ADDRESS_BOUND_CHANNELS:
+            return row
+        if not looked:
+            binding, looked = await m1_binding(db, order.id), True
+        digest = await _answer_address_digest(db, row)
+        if binding is not None and digest is not None and digest == binding.abha_address_digest:
+            return row
+    return None
+
+
 async def order_gate(db, order, *, gate: str, address: str | None = None) -> OrderGate:
     """Used by publishing, the send-time gate, serving, and discovery match / link init / link confirm (C-9, C-11)."""
     from app.abdm.readiness import lab_readiness
     from app.members.models import Member
     from app.orders.service import adult_relative
-    from app.results.abha import latest
     from app.security import crypto
-    row = await latest(db, order.id)
+    row = await effective_answer(db, order)
     agreed = order_allows(row.decision if row else None, row.channel if row else None, counting=counting_for(order),
                           adult_relative=adult_relative(order), gate=gate)
     binding = await m1_binding(db, order.id)

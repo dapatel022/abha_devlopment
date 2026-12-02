@@ -566,7 +566,7 @@ async def on_link_confirm(db: AsyncSession, row: AbdmCallback, body: dict) -> No
         # P-1: the ABHA holder logged in to their OWN ABHA app — under STRICT_UNLESS_DECLINED their link is their yes
         # (ABDM_PHR_LINK, a holder channel); the gate above already required any agreement the policy needs.
         if get_settings().ABDM_DISCOVERY_POLICY == "STRICT_UNLESS_DECLINED":
-            latest = await abha.latest(db, order.id)
+            latest = await policy.effective_answer(db, order)      # Q-R3-SR1: the answer that still counts
             if latest is None or latest.decision != abha.AbhaDecision.AGREED:
                 await abha.record_by_phr_link(db, order, callback_id=row.id)
         if cc.abha_address_digest is None:
