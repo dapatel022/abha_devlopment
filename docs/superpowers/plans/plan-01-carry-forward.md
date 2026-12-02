@@ -462,7 +462,7 @@ Ledger: `.superpowers/sdd/2026-11-27-plan-05-family-orders/progress.md`.
 - Lab-facing ORDER_CLOSED / TOO_MANY_CHANGES messages say "the clinic" on family orders.
 - `ck_abha_agreements_evidence`: a PATIENT_LINK row may still carry `api_key_id` alone — tighten to "only its own".
 
-### Added by plan 05 review round 1 (2026-11-27; rulings G-1..G-12 — built, round-1 fixes done, awaiting round 2)
+### Added by plan 05 review round 1 (2026-11-27; rulings G-1..G-12 — plan 05 DONE 2026-11-28)
 The deferred minors above are all fixed (summary wording + family wording check, one bad hold row skipped, the
 `phone_text_holds` trigger, the ceiling index, the hour-proof birthday test, the lab-facing wording) except
 `ck_abha_agreements_evidence` (an `ORDER_PHONE_LINK` row may still carry `api_key_id` alone — tighten later). "A FAILED
@@ -490,7 +490,7 @@ QUEUED text never delivered (NB-023). Owner note §13/§14.
 - The owner/lawyer question Q-R1 (an adult relative's order on the relative's own phone) before real family orders.
 - A new secret setting must be added to `config.SECRET_SETTINGS` (masked repr; the test checks the named ones).
 
-### Added by plan 05 review round 2 (2026-11-28; rulings H-1..H-9 — round-2 fixes done, awaiting round 3)
+### Added by plan 05 review round 2 (2026-11-28; rulings H-1..H-9 — plan 05 DONE 2026-11-28)
 - **Proxy (go-live):** a per-key rate limit for EVERY key kind — family apps, clinics and EHRs — plus an operator alert on
   many orders or cancellations per (sender, phone). Measured today: one family app's own actions stop at 20 texts a day
   to one phone (H-4); a clinic or EHR key has no per-phone limit (25 orders = 25 texts). NB-022, owner question Q-R9.
@@ -531,7 +531,7 @@ QUEUED text never delivered (NB-023). Owner note §13/§14.
 - **Web plan:** the holder's link to a CANCELLED order answers 410 `ORDER_CANCELLED` (J-1) — the page must show "this
   order was cancelled", not "link not valid"; the adult-relative wording (J-4) also on the web pages.
 
-### Added by plan 07 (2026-11-28, money — built; review rounds 1 and 2 fixes done, awaiting round 3)
+### Added by plan 07 (2026-11-28, money — plan 07 DONE 2026-11-29 after three review rounds)
 Owner note (PROPOSED): `docs/superpowers/specs/2026-11-28-amendments-money.md` (OD7-1..OD7-11, Q-L1..Q-L6, Q-A1..Q-A12,
 round-1 owner questions Q-1..Q-4 and Q-W1).
 
@@ -604,7 +604,7 @@ round-1 owner questions Q-1..Q-4 and Q-W1).
   (collected last); a database sabotage installed at session start is undone by any `alembic upgrade` — deselect that
   module or re-apply the sabotage after each test (as the data reviewer's harness does).
 
-### Added by plan 06 Part A (2026-11-29, ABDM connector — BUILT against a fake gateway, awaiting review round 1)
+### Added by plan 06 Part A (2026-11-29, ABDM connector — BUILT against a fake gateway; review rounds 1–3 fixed by 2026-12-02, awaiting the coordinator's final check)
 - **Part B (NEEDS SANDBOX), in order:** B1 session + bridge URL + one real callback matched; B2 a sandbox test lab as
   HIP (readiness from the real bridge list); B3 M1 on the sandbox (RSA padding, both routes, `kycVerified`, Luhn vs
   Verhoeff on real numbers); B4 HIP-initiated link seen in the PHR app; B5 consent → request → push → notify (the
@@ -672,3 +672,21 @@ round-1 owner questions Q-1..Q-4 and Q-W1).
 - **Discovery after Q-15:** only orders that carry an ABHA identifier are found from an ABHA app, and only with
   ABDM's verified number; NHA ticket: confirm DISCOVER carries `verifiedIdentifiers` ABHA_NUMBER.
 - **Q-13:** a transfer page whose report stopped being current is skipped; B5 — how an HIU treats a missing page.
+
+## Added by plan 06 review round 3 (2026-12-02; rulings S-1..S-4, T-1..T-4, D-1, D-2; builder R3-1..R3-27)
+- **The person on every ABHA binding (S-1):** gender, year of birth (an age: ±1 year), name (relaxed only with ABDM's
+  verified order number). A clinic's typo in the patient's details now blocks the binding and no route corrects them —
+  owner question Q-R3-1 (web plan: a sender PATCH of the patient's details before any result, if the owner wants it).
+- **Wrong ABHA undo:** the sender's PATCH before linking; the operator's `POST /api/v1/admin/abdm/orders/{id}/wrong-abha`
+  after (WRONG_PATIENT, transfers cancelled, bindings released). **Part B, B12:** tell ABDM (un-link / withdrawal) once
+  NHA answers Q5. **Web plan:** the operator's wrong-ABHA page (reason codes) and a clinic/EHR view of
+  `GET /orders/{id}/abha` (`abha_binding`, `patient_answered`).
+- **B8 adds three checks:** the KYC flag name of the ABHA-address login (`kycVerified`, T-1), one token per callback,
+  whether ABDM signs request bodies (security M-5).
+- **Hosting:** the clock alarm (`abdm.clock_skew_detected` audit rows, `clock_skew` on the status) must reach a person
+  (an alert on the audit row or the status); keep host and database on one NTP source.
+- **Key rotation:** the two "decide later" code digests are not re-keyed (NB-033) — retire the previous key only after
+  the longest choice window.
+- **Spec Q-2 (lawyer, with OD6-2):** an ABHA line in the results text; until then `ask_patient` texts the plain results
+  link.
+
