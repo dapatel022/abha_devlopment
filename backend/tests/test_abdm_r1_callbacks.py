@@ -206,7 +206,9 @@ def test_abdm_cannot_be_enabled_outside_local_and_test_before_b8(monkeypatch):
 
 # ================================================================================================ P-16
 class _AnswerThenTimeout(httpx.AsyncBaseTransport):
-    """Forwards to the fake (which posts its callback in-line), then never answers us for one op."""
+    """Forwards to the fake (which posts its callback in-line and it is fully received), then our deadline passes for
+    one op: raised at once, never waited for — a 1-second deadline that also covered the in-line callback cancelled
+    the callback itself whenever the host took over a second to take it (coordinator's full runs, 2026-12-02)."""
 
     def __init__(self, inner, op_path: str):
         self.inner, self.op_path, self.hit = inner, op_path, 0
@@ -215,7 +217,7 @@ class _AnswerThenTimeout(httpx.AsyncBaseTransport):
         response = await self.inner.handle_async_request(request)
         if request.url.path == self.op_path and self.hit == 0:
             self.hit += 1
-            await asyncio.sleep(30)
+            raise TimeoutError                  # what asyncio.timeout raises when ABDM_HTTP_TIMEOUT_SECONDS passes
         return response
 
 
@@ -226,11 +228,9 @@ async def test_an_answer_that_arrives_during_the_retry_wait_is_processed_once(cl
     from app.abdm import client as abdm_client
     from app.abdm import dispatcher, inbox
     from app.abdm.operations import SPECS, Op
-    from app.config import get_settings
     from app.outbox.worker import run_once
     _w, _order_id, _rep = await abdm_order(client, make_member_key, owner_conn, "+919812321001")
     patient = await patient_answers(client, "+919812321001")
-    monkeypatch.setattr(get_settings(), "ABDM_HTTP_TIMEOUT_SECONDS", 1.0)
     abdm_client.set_transport_for_tests(_AnswerThenTimeout(abdm_client.transport(),
                                                            SPECS[Op.GENERATE_LINK_TOKEN].path))
     await patient_verifies(client, patient)
