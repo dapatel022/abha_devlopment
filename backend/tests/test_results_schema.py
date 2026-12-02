@@ -128,8 +128,8 @@ async def test_abha_agreements_are_append_only(owner_conn):
                                          "('OPERATOR', 'k', :p, :h) RETURNING id"), {"p": prefix, "h": digest})
            ).scalar_one()
     row = (await owner_conn.execute(text(
-        "INSERT INTO abha_agreements (order_id, decision, channel, api_key_id, declared_actor) "
-        "VALUES (:o, 'AGREED', 'FAMILY_APP', :k, 'x') RETURNING id, recorded_at"), {"o": order, "k": key})).one()
+        "INSERT INTO abha_agreements (order_id, decision, channel, api_key_id, declared_actor, question_version) "
+        "VALUES (:o, 'AGREED', 'FAMILY_APP', :k, 'x', 'FAMILY_APP_UNSPECIFIED') RETURNING id, recorded_at"), {"o": order, "k": key})).one()
     assert row.recorded_at is not None
     for statement in ("UPDATE abha_agreements SET decision = 'DECLINED' WHERE id = :a",
                       "DELETE FROM abha_agreements WHERE id = :a"):

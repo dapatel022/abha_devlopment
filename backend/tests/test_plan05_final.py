@@ -126,7 +126,7 @@ async def test_any_phone_holder_answer_blocks_the_app_even_when_not_the_latest(c
         "INSERT INTO abha_agreements (order_id, decision, channel, patient_link_id, patient_session_id) "
         "VALUES (:o, 'DECLINED', 'ORDER_PHONE_LINK', :l, :s)"), {"o": order_id, "l": link_id, "s": session_id})
     await owner_conn.execute(text(           # a later app row (e.g. from before this rule): the patient's still counts
-        "INSERT INTO abha_agreements (order_id, decision, channel, api_key_id, declared_actor) "
-        "VALUES (:o, 'AGREED', 'FAMILY_APP', :k, 'acct-holder-7')"), {"o": order_id, "k": f.app.id})
+        "INSERT INTO abha_agreements (order_id, decision, channel, api_key_id, declared_actor, question_version) "
+        "VALUES (:o, 'AGREED', 'FAMILY_APP', :k, 'acct-holder-7', 'FAMILY_APP_UNSPECIFIED')"), {"o": order_id, "k": f.app.id})
     r = await client.post(f"/api/v1/orders/{order_id}/abha", json={"agree": True}, headers=fam_headers(f.app))
     assert r.status_code == 409 and r.json()["detail"]["code"] == "PHONE_HOLDER_DECIDED", r.text

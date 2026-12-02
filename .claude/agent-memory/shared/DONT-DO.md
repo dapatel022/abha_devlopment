@@ -1036,3 +1036,12 @@ of the generated SQL, before it shipped)
   that sometimes contains "TG": a flaky failure unrelated to the code under test.
 - **Instead:** remove random tokens (links, codes) from a text before searching it for content, or search for whole
   words.
+
+## 123. A new database rule checked only against the new tests (2026-12-02, plan 06 review round 3, found by the coordinator's full run)
+- **What:** 0075 made a FAMILY_APP ABHA answer name the app's own question version (spec M-1) and added the
+  `abha_binding_releases` table. The builder ran only the ABDM test files (the full runs were stopped for host load),
+  so 25 older tests that seed a FAMILY_APP answer with raw SQL (billing DHIS, results, family) and the app-role
+  allow-list test failed in every full run (26 failed, clocks in step) — the commits looked finished without it.
+- **Instead:** a migration that adds a CHECK, trigger or table is not done until the WHOLE suite has run once; grep
+  the tests for raw INSERTs into the changed table (`grep -rn "INSERT INTO <table>" tests/`) and fix each seed to the
+  shape the real path now writes; add every new table to `APP_ROLE_ALLOWLIST` in the same commit.

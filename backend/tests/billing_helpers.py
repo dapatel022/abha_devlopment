@@ -208,6 +208,7 @@ async def allow_future_months(owner_conn) -> None:
 async def agree_abha(owner_conn, order_id, decision: str = "AGREED") -> None:
     """The order's ABHA answer, written directly (a family app's answer: its key and the declared person)."""
     await owner_conn.execute(text(
-        "INSERT INTO abha_agreements (order_id, decision, channel, api_key_id, declared_actor) VALUES (:o, "
-        "CAST(:d AS abha_decision), 'FAMILY_APP', (SELECT id FROM api_keys ORDER BY created_at LIMIT 1), 'tester')"),
+        "INSERT INTO abha_agreements (order_id, decision, channel, api_key_id, declared_actor, question_version) "
+        "VALUES (:o, CAST(:d AS abha_decision), 'FAMILY_APP', (SELECT id FROM api_keys ORDER BY created_at LIMIT 1), "
+        "'tester', 'FAMILY_APP_UNSPECIFIED')"),
         {"o": order_id, "d": decision})

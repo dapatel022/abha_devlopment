@@ -296,6 +296,9 @@ APP_ROLE_ALLOWLIST = {
     "abdm_callback_tokens_seen": {"SELECT", "INSERT", "DELETE"},
     # Plan 06 review round 1 (0066): what a verified discovery offered — insert-only.
     "abdm_discovery_matches": {"SELECT", "INSERT"},
+    # Plan 06 review round 3 (0075, S-1): a released ABHA binding (sender's correction or the operator's wrong-ABHA
+    # route) — insert-only; the migration guard refuses a downgrade that would lose these rows.
+    "abha_binding_releases": {"SELECT", "INSERT"},
 }
 
 
