@@ -204,8 +204,10 @@ async def test_crashed_worker_mid_event_is_counted_and_retried_after_the_lease(h
     assert claimed is not None and claimed[0] == event_id
     row = await _get(event_id)
     assert row.attempts == 1 and row.status == OutboxStatus.PENDING
-    lease = (row.available_at - datetime.now(timezone.utc)).total_seconds()
-    assert worker.LEASE_SECONDS - 30 < lease <= worker.LEASE_SECONDS
+    # the lease on the DATABASE clock (DONT-DO #30): the host clock may run a millisecond behind it (2026-12-02: 300.001)
+    lease = (await owner_conn.execute(text("SELECT EXTRACT(EPOCH FROM available_at - clock_timestamp()) FROM outbox_events "
+                                           "WHERE id = :e"), {"e": event_id})).scalar_one()
+    assert worker.LEASE_SECONDS - 30 < float(lease) <= worker.LEASE_SECONDS
     assert await worker.run_once() == 0       # still leased: nobody else picks it up
     await owner_conn.execute(text("UPDATE outbox_events SET available_at = now() - interval '1 second'"))
     assert await worker.run_once() == 1       # lease expired: retried
