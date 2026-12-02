@@ -19,6 +19,7 @@ from datetime import date, datetime
 from sqlalchemy import (
     BigInteger,
     Boolean,
+    CheckConstraint,
     Date,
     DateTime,
     ForeignKey,
@@ -89,6 +90,9 @@ class CareContextState(enum.StrEnum):
     LINKING = "LINKING"
     LINKED = "LINKED"
     LINK_FAILED = "LINK_FAILED"
+    #: Review round 3 (S-1, migrations 0074/0075): bound to an ABHA that is not the order's patient's — terminal; never
+    #: served, notified or linked again; the order's right ABHA links to a NEW care context.
+    WRONG_PATIENT = "WRONG_PATIENT"
 
 
 class CareContextEventKind(enum.StrEnum):
@@ -98,6 +102,8 @@ class CareContextEventKind(enum.StrEnum):
     NOTIFIED = "NOTIFIED"
     SERVING_STOPPED_WITHDRAWN = "SERVING_STOPPED_WITHDRAWN"
     SERVING_STOPPED_DECLINED = "SERVING_STOPPED_DECLINED"
+    #: Review round 3 (S-1): the operator (or the sender's correction before linking) marked it WRONG_PATIENT.
+    WRONG_PATIENT = "WRONG_PATIENT"
 
 
 class ConsentStatus(enum.StrEnum):
@@ -334,7 +340,9 @@ class AbdmCareContext(Base):
     created_at: Mapped[datetime] = _ts(False, "now()")
 
     __table_args__ = (UniqueConstraint("reference", name="uq_abdm_care_contexts_reference"),
-                      UniqueConstraint("order_id", "lab_member_id", name="uq_abdm_care_contexts_order_lab"),
+                      # Review round 3 (S-1, 0075): one LIVE care context per (order, lab) — a WRONG_PATIENT one stays.
+                      Index("uq_abdm_care_contexts_order_lab_live", "order_id", "lab_member_id", unique=True,
+                            postgresql_where=text("state <> 'WRONG_PATIENT'")),
                       Index("ix_abdm_care_contexts_lab_address", "lab_member_id", "abha_address_digest"))
 
 
@@ -516,6 +524,8 @@ class AbhaVerificationAttempt(Base):
     #: Review round 2 (Q-5, migration 0070): the ABHA NUMBER the patient named on an order sent with no ABHA — its
     #: keyed digest only (the number itself lives in the request's memory).
     abha_digest: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    #: Review round 3 (data M-2, migration 0075): its ciphertext, so the key rotation re-keys the digest.
+    abha_encrypted: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     __table_args__ = (Index("ix_abha_verification_attempts_order", "order_id", "created_at"),
                       Index("ix_abha_verification_attempts_sender", "sender_member_id", "created_at"))
@@ -623,6 +633,8 @@ def _declare_checks() -> None:
      '(((txn_encrypted IS NULL) AND (abha_address_encrypted IS NULL)) OR ((hmac_key_fp IS NOT NULL) AND (enc_key_fp IS NOT NULL)))'),
     (AbhaVerificationAttempt, "ck_abha_verification_attempts_initiator",
      "(((initiated_by)::text = ANY ((ARRAY['PATIENT'::character varying, 'SENDER'::character varying])::text[])) AND (((initiated_by)::text = 'SENDER'::text) = (sender_member_id IS NOT NULL)))"),
+    (AbhaVerificationAttempt, "ck_abha_verification_attempts_abha_pair",
+     '((abha_encrypted IS NULL) OR (abha_digest IS NOT NULL))'),
     (AbhaVerificationAttempt, "ck_abha_verification_attempts_named_by_patient",
      "((abha_digest IS NULL) OR ((initiated_by)::text = 'PATIENT'::text))"),
     (AbhaVerificationAttempt, "ck_abha_verification_attempts_method",
@@ -642,3 +654,21 @@ def _declare_checks() -> None:
 
 
 _declare_checks()
+
+
+class AbhaBindingRelease(Base):
+    """Review round 3 (S-1, migration 0075): a BINDING verification set aside (append-only) — by the sender's
+    correction before anything was linked (SENDER_CORRECTION) or by the operator's wrong-ABHA route. ``policy.m1_binding``
+    never returns a released verification."""
+    __tablename__ = "abha_binding_releases"
+
+    id: Mapped[uuid.UUID] = _id()
+    verification_id: Mapped[uuid.UUID] = _fk("abha_verifications", nullable=False)
+    order_id: Mapped[uuid.UUID] = _fk("orders", nullable=False)
+    reason_code: Mapped[str] = mapped_column(String(32), nullable=False)
+    released_at: Mapped[datetime] = _ts(False, "now()")
+
+    __table_args__ = (UniqueConstraint("verification_id", name="uq_abha_binding_releases_verification"),
+                      Index("ix_abha_binding_releases_order", "order_id"),
+                      CheckConstraint("reason_code IN ('SENDER_CORRECTION', 'ANOTHER_PERSONS_ABHA', 'PATIENT_REPORTED', "
+                                      "'SENDER_REPORTED', 'LAB_REPORTED')", name="ck_abha_binding_releases_reason"))

@@ -51,6 +51,26 @@ CLINIC_CLASH_SQL = ("SELECT count(*) FROM (SELECT 1 FROM phone_text_holds GROUP 
 #: whose downgrade would lose the data. The whole path is checked BEFORE its first step (alembic/env.py), so nothing is
 #: undone and committed before a refusal. The steps keep their own checks as backstops.
 DOWNGRADE_REFUSALS: dict[str, tuple[tuple[str, str], ...]] = {
+    # Plan 06 review round 3 (data M-1; DONT-DO #72 — every migration has its entry or a stated "loses nothing").
+    "0075_abdm_r3": (
+        ("SELECT count(*) FROM abha_binding_releases", "ABHA bindings were released (a sender's correction or the "
+         "operator's wrong-ABHA mark)"),
+        ("SELECT count(*) FROM abha_agreements WHERE question_version LIKE 'FAMILY_APP%'",
+         "family-app answers name the app's own question version"),
+        ("SELECT count(*) FROM abha_verification_attempts WHERE abha_encrypted IS NOT NULL",
+         "ABHA code requests keep the patient-named number's ciphertext (the key rotation re-keys its digest)"),
+    ),
+    "0074_abdm_r3_values": (
+        ("SELECT (SELECT count(*) FROM abdm_care_contexts WHERE state::text = 'WRONG_PATIENT') + (SELECT count(*) FROM "
+         "abdm_care_context_events WHERE kind::text = 'WRONG_PATIENT')",
+         "care contexts are marked WRONG_PATIENT (never served again)"),
+    ),
+    "0073_abdm_r2_security": (
+        ("SELECT count(*) FROM abdm_consent_artefacts WHERE signed_detail_sha256 IS NOT NULL",
+         "verified consent artefacts carry their signed consent detail's digest"),
+        ("SELECT count(*) FROM abdm_callback_tokens_seen", "seen callback tokens are stored with their binding"),
+    ),
+    # 0072 loses nothing (its guards are rebuilt from 0064's pieces; ``consecutive_1016`` is a counter that restarts).
     # Plan 06 review round 2 (Q-8; DONT-DO #72 repeated): this round's rows, and the round-1 steps 0065/0066 the round-1
     # guard forgot.
     "0071_abdm_r2_consent": (
