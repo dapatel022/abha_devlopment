@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
-import { api, newIdempotencyKey, onPatientSessionInvalid, onSessionInvalid, setCredentialSource } from './client';
+import { api, newIdempotencyKey, onMembershipNotAccepted, onPatientSessionInvalid, onSessionInvalid, setCredentialSource } from './client';
 import { ApiError, kindOf } from './errors';
 
 type Call = { url: string; init: RequestInit };
@@ -224,6 +224,18 @@ describe('api client', () => {
     const err = await caught(api('GET', '/api/v1/orders'));
     expect(seen).toHaveBeenCalledTimes(1);
     expect(kindOf(err)).toBe('forbidden');
+  });
+
+  test('membership_not_accepted_403_fires_its_own_listener_not_the_sign_out', async () => {
+    const signOut = vi.fn();
+    const notAccepted = vi.fn();
+    onSessionInvalid(signOut);
+    const off = onMembershipNotAccepted(notAccepted);
+    answer = async () => detail(403, 'MEMBERSHIP_NOT_ACCEPTED');
+    await caught(api('GET', '/api/v1/orders'));
+    expect(notAccepted).toHaveBeenCalledTimes(1);
+    expect(signOut).not.toHaveBeenCalled();
+    off();
   });
 
   test('an_ordinary_403_does_not_sign_out', async () => {

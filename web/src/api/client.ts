@@ -30,6 +30,7 @@ export const DEFAULT_TIMEOUT_MS = 25_000;
 let source: CredentialSource = { session: () => null, patient: () => null };
 const sessionListeners = new Set<() => void>();
 const patientListeners = new Set<() => void>();
+const notAcceptedListeners = new Set<() => void>();
 // The credential each listener group was last told about: one failed credential → one notification, however many
 // requests were in flight with it (a page polling three routes signs out once).
 let reportedSession: string | null = null;
@@ -45,6 +46,12 @@ export function setCredentialSource(src: CredentialSource): void {
 export function onSessionInvalid(cb: () => void): () => void {
   sessionListeners.add(cb);
   return () => { sessionListeners.delete(cb); };
+}
+
+/** 403 MEMBERSHIP_NOT_ACCEPTED: the chosen membership waits for the person's own acceptance (account page). */
+export function onMembershipNotAccepted(cb: () => void): () => void {
+  notAcceptedListeners.add(cb);
+  return () => { notAcceptedListeners.delete(cb); };
 }
 
 /** 401 PATIENT_SESSION_INVALID. */
@@ -145,6 +152,7 @@ export async function api<T>(method: Method, path: ApiPath, opts: ApiOptions = {
     const err = await readError(res);
     if (sessionToken && ((res.status === 401 && err.code === 'INVALID_SESSION')
       || (res.status === 403 && err.code === 'MEMBERSHIP_NOT_YOURS'))) sessionFailed(sessionToken);
+    if (sessionToken && res.status === 403 && err.code === 'MEMBERSHIP_NOT_ACCEPTED') notify(notAcceptedListeners);
     if (patientToken && res.status === 401 && err.code === 'PATIENT_SESSION_INVALID') patientFailed(patientToken);
     throw err;
   }

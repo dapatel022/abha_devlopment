@@ -1,0 +1,32 @@
+import { Fragment } from 'react';
+import { Link, Outlet } from 'react-router';
+import { useMembershipRedirect } from '../auth/RequireMembership';
+import { useSession } from '../auth/SessionProvider';
+import { ROLE_TEXT } from '../text/roles';
+import { TEXT } from '../text/en';
+import { Nav } from './Nav';
+
+/** The signed-in frame: skip link, header (who and for which member), the role's menu, and the page in <main>. */
+export function AppShell() {
+  const { membership, role, signOut } = useSession();
+  const redirect = useMembershipRedirect();
+  if (redirect) return <>{redirect}</>;
+  return (
+    <>
+      <a className="skip-link" href="#main">{TEXT.shell.skip}</a>
+      <header className="app-header">
+        <span className="app-name">{TEXT.appName}</span>
+        <span className="acting-as">
+          <span dir="auto">{membership?.legal_name ?? TEXT.shell.networkOperator}</span>
+          {role ? <span className="muted"> · {ROLE_TEXT[role]}</span> : null}
+        </span>
+        <Link to="/account">{TEXT.shell.account}</Link>
+        <button type="button" onClick={() => { void signOut(); }}>{TEXT.shell.signOut}</button>
+      </header>
+      {role ? <Nav role={role} /> : null}
+      <main id="main" tabIndex={-1}>
+        <Fragment key={membership?.id}><Outlet /></Fragment>
+      </main>
+    </>
+  );
+}

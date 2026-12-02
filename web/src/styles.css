@@ -58,3 +58,14 @@ button.danger { background: var(--critical); border-color: var(--critical); colo
 .hint { margin: 0; color: var(--muted); font-size: 0.875rem; }
 .field-error { margin: 0; color: var(--critical); font-weight: 600; display: flex; gap: 0.25rem; align-items: center; }
 .has-error input, .has-error select, .has-error textarea { border: 2px solid var(--critical-line); }
+.narrow { max-width: 36rem; }
+.app-header { display: flex; flex-wrap: wrap; gap: 0.5rem 1rem; align-items: center; padding: 0.5rem 1rem; border-bottom: 1px solid var(--line); background: var(--surface); }
+.app-name { font-weight: 700; margin-right: auto; }
+.nav ul { display: flex; flex-wrap: wrap; gap: 0.25rem 1rem; list-style: none; margin: 0; padding: 0.5rem 1rem; border-bottom: 1px solid var(--line); }
+.nav a { display: inline-block; padding: 0.5rem 0.25rem; }
+.nav a.active { font-weight: 700; text-decoration-thickness: 3px; }
+.actions { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; }
+button.link { border: none; background: none; color: var(--focus); text-decoration: underline; padding: 0.5rem 0; }
+.plain-list { list-style: none; padding: 0; }
+.plain-list li { padding: 0.5rem 0; border-bottom: 1px solid var(--line); }
+button.choice { width: 100%; text-align: left; }
