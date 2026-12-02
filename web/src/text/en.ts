@@ -29,6 +29,28 @@ export const TEXT = {
     flag: 'Flag',
     result: 'Result',
   },
+  state: {
+    loading: 'Loading…',
+    empty: 'Nothing to show yet.',
+    retry: 'Try again',
+    network: 'We could not reach the service. Check your connection and try again.',
+    server: 'Something went wrong on our side. Please try again.',
+  },
+  dialog: {
+    cancel: 'Go back',
+  },
+  form: {
+    required: '(required)',
+    leaveTitle: 'Leave without saving?',
+    leaveBody: 'What you typed on this page has not been sent and will be lost.',
+    leave: 'Leave',
+    stay: 'Stay on this page',
+  },
+  changed: {
+    thisOrder: 'This order',
+    sentence: (label: string, clock: string) => `${label} changed since ${clock}.`,
+    reload: 'Reload',
+  },
   errors: {
     network: 'We could not reach the service. Check your connection and try again.',
     timeout: 'The service took too long to answer. Check your connection and try again.',

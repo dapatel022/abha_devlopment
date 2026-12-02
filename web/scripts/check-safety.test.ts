@@ -44,7 +44,8 @@ const CASES: Array<[string, string, string]> = [
   ['client reorder of lab rows', 'pages/patient/PatientLabs.tsx', 'const r = rows.toSorted(cmp);'],
 ];
 
-describe('check-safety', () => {
+// Each test starts a Node process: slow on a loaded host.
+describe('check-safety', { timeout: 60_000 }, () => {
   test.each(CASES)('safety_check_refuses_each_forbidden_pattern: %s in %s', (rule, file, body) => {
     const { status, out } = runOn({ [file]: body, 'clean.ts': 'export const ok = 1;\n' });
     expect(status).toBe(1);

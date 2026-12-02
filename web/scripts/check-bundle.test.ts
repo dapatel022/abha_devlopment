@@ -37,7 +37,8 @@ const run = (root: string) => {
   return { status: r.status, out: `${r.stdout}${r.stderr}` };
 };
 
-describe('check-bundle', () => {
+// Each test starts a Node process: slow on a loaded host.
+describe('check-bundle', { timeout: 60_000 }, () => {
   test('bundle_check_fails_when_the_patient_chunks_exceed_150_kb_gzip', () => {
     // 60 + 50 + 30 + 20 KB of incompressible text ≈ 120 KB gzip of base64 (base64 compresses to ~75 %) — so use more.
     const root = dist({ 'assets/index-a.js': 90_000, 'assets/shared-b.js': 60_000, 'assets/PatientArea-c.js': 40_000,
