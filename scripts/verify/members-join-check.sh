@@ -266,7 +266,7 @@ call POST "/api/v1/admin/members/$APP_ID/api-keys" op '{"name":"ehr production"}
 grep -qE '(oni|onk)_' <<<"$BODY" && fail "the operator's response contains a token or key"
 CLAIM=$(latest_message_text "$APP_PHONE" KEY_CLAIM | grep -oE 'oni_[A-Za-z0-9_-]+' | head -1); remember "$CLAIM"
 call POST "/api/v1/public/api-key-claims/$CLAIM" none '{"claim":true}'; expect 201
-APP_KEY=$(field .key); remember "$APP_KEY"
+APP_KEY=$(field .key); APP_KEY_ID=$(field .id); remember "$APP_KEY"
 call POST "/api/v1/public/api-key-claims/$CLAIM" none '{"claim":true}'; expect 404
 
 step "the clinic authorises the app: sendable for that clinic and doctor, not for another"
@@ -358,6 +358,11 @@ grep -qE '(oni|ons|onk)_[A-Za-z0-9_-]{8,}' "$RUN_LOGS" && { echo "  leak: a toke
 grep -q "app.access GET /api/v1/public/invites/{token} 200" "$RUN_LOGS" || fail "access log does not use route templates"
 echo "→ $LINES log lines checked: $LEAKS leaks; access lines use route templates"
 [[ "$LEAKS" == "0" ]] || fail "secrets in the logs"
+
+# --------------------------------------------------------------------------------------------- clean up (plan 06 r3)
+step "the EHR key is revoked (200, then 401) — no live-check key is left active (DONT-DO #58, NB-032)"
+call POST "/api/v1/admin/api-keys/$APP_KEY_ID/revoke" op; expect 200
+call GET "/api/v1/members/me/sendability?clinic_id=$CLINIC_ID&doctor_id=$DOCTOR_ID" "key:$APP_KEY"; expect 401
 
 echo
 echo "MEMBERS JOIN CHECK PASSED"

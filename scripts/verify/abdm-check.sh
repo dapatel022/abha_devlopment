@@ -35,10 +35,23 @@
 #  18. ABDM-1022 at the fake → the gateway host PAUSED in the status; after the back-off the row is sent;
 #  19. the fake stopped → a new order, report and ABHA answer each answer 2xx within 2 s; ledger rows wait; the fake
 #      restarted → they are sent;
-#  20. the API restarted with ABDM_ENABLED=false → a callback answers 404 ABDM_OFF, verify/start 409; the core works;
-#  21. no name, phone, ABHA number or address, OTP, token, dataPushUrl path or secret in the logs (API, worker, fake),
+#  20. (review round 3, spec M-7) Q-15: an order sent with an ABHA number and never checked by code — discovery with
+#      ABDM's VERIFIED number binds it (ABDM_LOGIN_DISCOVERY, the number recorded) and links it;
+#  21. S-1: an order carrying the SON's ABHA number — the patient's code check is refused ABHA_PERSON_MISMATCH (nothing
+#      bound); the EHR corrects the number with PATCH /orders/{id}/abha; the patient's own ABHA binds and links;
+#  22. S-2: the EHR sends "agree" with its code check → 422 ABHA_DECISION_PATIENT_ONLY (nothing recorded, the code not
+#      used); its GET /orders/{id}/abha shows patient_answered and LINKED, never the answer;
+#  23. T-1: an order sent with NO ABHA — a home-made ABHA address (no KYC) named on the results page → 409
+#      ABHA_SELF_LINK_NEEDS_KYC; the patient's own ABHA number → bound and linked;
+#  24. S-1: the operator marks that order's linked ABHA as the wrong person's (a reason code) → WRONG_PATIENT; a record
+#      request for it serves nothing; the EHR may correct the order's ABHA again;
+#  25. the API restarted with ABDM_ENABLED=false → a callback answers 404 ABDM_OFF, verify/start 409; the core works;
+#  26. no name, phone, ABHA number or address, OTP, token, dataPushUrl path or secret in the logs (API, worker, fake),
 #      audit details, outbox payloads, webhook payloads or the operator's ABDM lists; ERROR lines counted;
-#  22. the EHR key revoked (200, then 401); sessions signed out; the fake, API and worker stopped.
+#  27. the EHR key revoked (200, then 401); sessions signed out; the fake, API and worker stopped.
+# Suite-only (no live step): the sender's PATCH replacing a bound-but-unlinked ABHA (the binding released), the race of a
+# PATCH during a code check (ABHA_CHANGED), the age-only ±1-year rule, the replay store on a skewed clock and the clock
+# alarm, the inline host pause, a late answer to a last attempt (D-1), the family app's question version.
 #
 # Needs: OPERATOR_KEY (not revoked here: revoke it yourself last, DONT-DO #58), a migrated database (alembic upgrade
 # head), MinIO running, ports API_PORT and FAKE_PORT free. LOG_DIR (default: the temp dir, deleted at exit) keeps api.log, worker.log and
@@ -78,10 +91,11 @@ remember() { printf '%s\n' "$1" >> "$SECRETS"; }
 rnd() { printf '%04d' $(( (RANDOM * 32768 + RANDOM) % 10000 )); }
 phone() { printf '+91%s%s%s' "$1" "$(rnd)" "$(rnd | cut -c1-3)"; }
 LAB_A_PHONE=$(phone 961); LAB_B_PHONE=$(phone 962); CLINIC_PHONE=$(phone 963); APP_PHONE=$(phone 965)
-P1=$(phone 971); P3=$(phone 973)
-for p in "$LAB_A_PHONE" "$LAB_B_PHONE" "$CLINIC_PHONE" "$APP_PHONE" "$P1" "$P3"; do remember "${p#+91}"; done
+P1=$(phone 971); P3=$(phone 973); P5=$(phone 975); P6=$(phone 976); P7=$(phone 977)
+for p in "$LAB_A_PHONE" "$LAB_B_PHONE" "$CLINIC_PHONE" "$APP_PHONE" "$P1" "$P3" "$P5" "$P6" "$P7"; do remember "${p#+91}"; done
 NAME1="Meena Abdmcheck"; NAME2="Bina Abdmcheck"; NAME3="Chitra Abdmcheck"; HOLDER="Ravi Abdmholder"
-for n in "$NAME1" "$NAME2" "$NAME3" "$HOLDER" "Abdmcheck"; do remember "$n"; done
+NAME5="Leela Abdmcheck"; NAME6="Nita Abdmcheck"; NAME7="Asha Abdmcheck"
+for n in "$NAME1" "$NAME2" "$NAME3" "$HOLDER" "$NAME5" "$NAME6" "$NAME7" "Abdmcheck"; do remember "$n"; done
 # Review round 1 (P-8): a FRESH test ABHA per run (Luhn-valid 14 digits, random addresses), so the script can be run
 # again on the same database; the fake's profile is set to it every time the fake starts (start_fake).
 abha_number() { python3 -c 'import secrets
@@ -90,9 +104,13 @@ t = sum((lambda x: x - 9 if x > 9 else x)(int(c) * 2) if i % 2 == 0 else int(c) 
 d += str((10 - t % 10) % 10)
 print(f"{d[:2]}-{d[2:6]}-{d[6:10]}-{d[10:]}")'; }
 ABHA_NUMBER=$(abha_number); ABHA2_NUMBER=$(abha_number)
+ABHA3_NUMBER=$(abha_number); ABHA4_NUMBER=$(abha_number); ABHA5_NUMBER=$(abha_number); ABHA6_NUMBER=$(abha_number)
 ABHA_SUFFIX="${ABHA_NUMBER: -4}"; ABHA2_SUFFIX="${ABHA2_NUMBER: -4}"
 TAG=$(python3 -c 'import secrets, string; print("".join(secrets.choice(string.ascii_lowercase) for _ in range(8)))')
 ABHA_ADDRESS="meena.$TAG@sbx"; PHR2_ADDRESS="bina.$TAG@sbx"; HOLDER_ADDRESS="ravi.$TAG@sbx"
+LEELA_ADDRESS="leela.$TAG@sbx"; NITA_ADDRESS="nita.$TAG@sbx"; ASHA_ADDRESS="asha.$TAG@sbx"; ASHA_MADE="asha.home.$TAG@sbx"
+for v in "$ABHA3_NUMBER" "$ABHA4_NUMBER" "$ABHA5_NUMBER" "$ABHA6_NUMBER"; do remember "${v//-/}"; remember "${v#91-}"; done
+for v in "$LEELA_ADDRESS" "$NITA_ADDRESS" "$ASHA_ADDRESS" "$ASHA_MADE"; do remember "$v"; done
 for v in "${ABHA_NUMBER//-/}" "${ABHA_NUMBER#91-}" "$ABHA_ADDRESS" "${ABHA2_NUMBER//-/}" "${ABHA2_NUMBER#91-}" \
          "$PHR2_ADDRESS" "$HOLDER_ADDRESS" "$TAG" \
          "6.4271" "fake-link-token-" "fake-token-" "_hiu/push" "x-token-" "t-token-"; do remember "$v"; done
@@ -186,9 +204,10 @@ upload() {  # upload ORDER_ID AUTH FILE → FILE_ID
   BODY=$(cat "$BODY_FILE"); echo "\$ curl -X POST /api/v1/lab/orders/$1/report-files [session, application/pdf] → $STATUS"
   expect 201; FILE_ID=$(field .file_id)
 }
-order() {  # order PHONE NAME BIRTH_DATE ABHA_NUMBER ABHA_ADDRESS|"" KEY_SUFFIX → ORDER
-  local address=""; [[ -n "$5" ]] && address=",\"abha_address\":\"$5\""
-  call POST /api/v1/orders "keyactor:$APP_KEY" "{\"patient\":{\"full_name\":\"$2\",\"phone\":\"$1\",\"birth_date\":\"$3\",\"sex\":\"FEMALE\",\"abha_number\":\"$4\"$address},\"tests\":[\"HBA1C\"],\"urgency\":\"ROUTINE\",\"lab_choice\":{\"mode\":\"PATIENT_CHOSE_IN_CLINIC\",\"lab_id\":\"$LAB_A\"},\"clinic_id\":\"$CLINIC_ID\",\"doctor_id\":\"$DOCTOR_ID\"}" "Idempotency-Key: abdm-$RUN_ID-$6"
+order() {  # order PHONE NAME BIRTH_DATE ABHA_NUMBER|"" ABHA_ADDRESS|"" KEY_SUFFIX → ORDER
+  local address="" number=""; [[ -n "$5" ]] && address=",\"abha_address\":\"$5\""
+  [[ -n "$4" ]] && number=",\"abha_number\":\"$4\""
+  call POST /api/v1/orders "keyactor:$APP_KEY" "{\"patient\":{\"full_name\":\"$2\",\"phone\":\"$1\",\"birth_date\":\"$3\",\"sex\":\"FEMALE\"$number$address},\"tests\":[\"HBA1C\"],\"urgency\":\"ROUTINE\",\"lab_choice\":{\"mode\":\"PATIENT_CHOSE_IN_CLINIC\",\"lab_id\":\"$LAB_A\"},\"clinic_id\":\"$CLINIC_ID\",\"doctor_id\":\"$DOCTOR_ID\"}" "Idempotency-Key: abdm-$RUN_ID-$6"
   expect 201; ORDER=$(field .id)
   for s in accept sample-collected; do call POST "/api/v1/lab/orders/$ORDER/$s" "bearer:$LAB_A_TOKEN"; expect 200; done
 }
@@ -197,13 +216,16 @@ report() {  # report ORDER VALUE → REPORT (HbA1c with LOINC, an interpreter an
   call POST "/api/v1/lab/orders/$1/reports" "bearer:$LAB_A_TOKEN" "{\"file_id\":\"$FILE_ID\",\"tests\":[\"HBA1C\"],\"values\":[{\"test_code\":\"HBA1C\",\"value_quantity\":\"$2\",\"unit\":\"%\",\"reference_high\":\"5.7\",\"flag\":\"HIGH\"}],\"interpreter\":{\"name\":\"Dr. Path Abdmcheck\",\"registration_number\":\"KA/PATH/77\"},\"conclusion\":\"Raised HbA1c; repeat in three months.\"}"
   expect 201; REPORT=$(field .id)
 }
+profile() {  # profile NUMBER ADDRESS FIRST_NAME YEAR [GENDER] [KYC] — the TEST ABHA the fake's next M1 login verifies
+  fake profile "{\"ABHANumber\":\"$1\",\"preferredAbhaAddress\":\"$2\",\"firstName\":\"$3\",\"middleName\":\"\",\"lastName\":\"${7:-Abdmcheck}\",\"gender\":\"${5:-F}\",\"yearOfBirth\":\"$4\",\"kycVerified\":${6:-true}}"
+}
 start_fake() {
   (cd "$BACKEND" && exec .venv/bin/python -m tests.fake_abdm.server --port "$FAKE_PORT" \
      --our-base-url "http://127.0.0.1:$API_PORT/abdm" --key-file "$WORK/fake-key.pem") >> "$FAKE_LOG" 2>&1 &
   FAKE_PID=$!
   wait_until 15 "the fake gateway starts" -- bash -c "curl -s -o /dev/null -w '%{http_code}' $FAKE/health | grep -q 200 && echo yes"
   echo "→ fake gateway on 127.0.0.1:$FAKE_PORT (pid $FAKE_PID)"
-  fake profile "{\"ABHANumber\":\"$ABHA_NUMBER\",\"preferredAbhaAddress\":\"$ABHA_ADDRESS\"}"   # this run's ABHA (P-8)
+  profile "$ABHA_NUMBER" "$ABHA_ADDRESS" Meena 1984   # this run's ABHA (P-8), with its holder's details (S-1)
 }
 abdm_env() {  # the ABDM settings for the API and the worker (the secret from a 0600 file, never printed)
   local key; key=$(curl -s "$FAKE/_test/callback-key")
@@ -455,10 +477,10 @@ step "discovery: a second order (same phone, another person, M1-verified, never 
 order "$P1" "$NAME2" "1990-02-03" "$ABHA2_NUMBER" "" 2; O2="$ORDER"
 report "$O2" "5.1913"; R2="$REPORT"
 open_order "$P1" RESULT_READY; PATIENT2="$PATIENT"
-fake profile "{\"ABHANumber\":\"$ABHA2_NUMBER\",\"preferredAbhaAddress\":\"$PHR2_ADDRESS\"}"
+profile "$ABHA2_NUMBER" "$PHR2_ADDRESS" Bina 1990
 call POST /api/v1/patient/order/abha/verify/start "patient:$PATIENT2" '{"method":"ABHA_NUMBER"}'; expect 200; ATTEMPT=$(field .attempt_id)
 call POST /api/v1/patient/order/abha/verify/confirm "patient:$PATIENT2" "{\"attempt_id\":\"$ATTEMPT\",\"otp\":\"123456\"}"; expect 200
-fake profile "{\"ABHANumber\":\"$ABHA_NUMBER\",\"preferredAbhaAddress\":\"$ABHA_ADDRESS\"}"
+profile "$ABHA_NUMBER" "$ABHA_ADDRESS" Meena 1984
 [[ "$(owner_sql "SELECT count(*) FROM abdm_care_contexts WHERE order_id = '$O2'")" == "0" ]] || fail "linked before the patient answered"
 fake discover "{\"hip_id\":\"$HFR_A\",\"abha_address\":\"$HOLDER_ADDRESS\",\"name\":\"$HOLDER\",\"gender\":\"M\",\"year_of_birth\":1960,\"mobile\":\"${P1: -10}\"}"
 wait_until 10 "on-discover" -- bash -c "[[ \$(curl -s $FAKE/_control/state | jq '[.requests[]|select(.op==\"ON_DISCOVER\")]|length') -ge 1 ]] && echo yes"
@@ -533,7 +555,80 @@ start_fake
 wait_until 60 "sent after the restart" -- sql_is "SELECT status FROM abdm_requests WHERE order_id = '$O3' AND op = 'SMS_NOTIFY'" ANSWERED
 echo "→ $(ledger "order_id = '$O3'")"
 
-# ================================================================================================ 20. switched off
+# ================================================================================================ 20-24. review round 3
+discover_count() { fake_count ON_DISCOVER; }
+step "Q-15: an order sent with an ABHA number, never checked by code — discovery with ABDM's VERIFIED number binds it and links it"
+order "$P5" "$NAME5" "1988-03-04" "$ABHA3_NUMBER" "" 5; O5="$ORDER"
+report "$O5" "5.5121"
+open_order "$P5" RESULT_READY; PATIENT5="$PATIENT"
+call POST /api/v1/patient/order/abha "patient:$PATIENT5" '{"agree":true}'; expect 200
+N=$(discover_count)
+fake discover "{\"hip_id\":\"$HFR_A\",\"abha_address\":\"$LEELA_ADDRESS\",\"name\":\"$NAME5\",\"gender\":\"F\",\"year_of_birth\":1988,\"mobile\":\"${P5: -10}\",\"abha_number\":\"$ABHA3_NUMBER\"}"
+wait_until 10 "on-discover" -- bash -c "[[ \$(curl -s $FAKE/_control/state | jq '[.requests[]|select(.op==\"ON_DISCOVER\")]|length') -gt $N ]] && echo yes"
+FOUND=$(fake_last_body ON_DISCOVER)
+CC5_REF=$(jq -r '.patient[0].careContexts[0].referenceNumber' <<<"$FOUND"); CC5_PATIENT=$(jq -r '.patient[0].referenceNumber' <<<"$FOUND")
+[[ "$CC5_REF" == "$(owner_sql "SELECT reference FROM abdm_care_contexts WHERE order_id = '$O5'")" ]] || fail "discovery did not offer order 5"
+N_INIT=$(fake_count ON_LINK_INIT)
+fake link-init "{\"hip_id\":\"$HFR_A\",\"transaction_id\":\"txn5-$RUN_ID\",\"abha_address\":\"$LEELA_ADDRESS\",\"patient_reference\":\"$CC5_PATIENT\",\"care_contexts\":[\"$CC5_REF\"]}"
+wait_until 10 "on-init" -- bash -c "[[ \$(curl -s $FAKE/_control/state | jq '[.requests[]|select(.op==\"ON_LINK_INIT\")]|length') -gt $N_INIT ]] && echo yes"
+LINK_REF=$(fake_last_body ON_LINK_INIT | jq -r .link.referenceNumber)
+TEXT=$(latest_message_text "$P5" ABDM_LINK_OTP); CODE=$(grep -oE '^[0-9]{6}' <<<"$TEXT"); remember "$CODE"
+fake link-confirm "{\"hip_id\":\"$HFR_A\",\"link_ref\":\"$LINK_REF\",\"otp\":\"$CODE\"}"
+wait_until 10 "order 5 LINKED by discovery" -- sql_is "SELECT state FROM abdm_care_contexts WHERE order_id = '$O5'" LINKED
+ROW=$(owner_sql "SELECT string_agg(method::text || ':' || coalesce(abha_mask, '-'), ',' ORDER BY seq) FROM abha_verifications WHERE order_id = '$O5'")
+echo "→ $(mask <<<"$ROW")"; [[ "$ROW" == "ABDM_LOGIN_DISCOVERY:XXXX-XXXX-XX-${ABHA3_NUMBER: -4}" ]] || fail "the discovery binding does not record ABDM's verified number"
+
+step "S-1: an order carrying the SON's ABHA number — the patient's code check is refused ABHA_PERSON_MISMATCH; the EHR corrects it (PATCH); her own ABHA binds and links"
+order "$P6" "$NAME6" "1992-06-07" "$ABHA4_NUMBER" "" 6; O6="$ORDER"
+report "$O6" "5.6131"
+open_order "$P6" RESULT_READY; PATIENT6="$PATIENT"
+call POST /api/v1/patient/order/abha "patient:$PATIENT6" '{"agree":true}'; expect 200
+profile "$ABHA4_NUMBER" "$HOLDER_ADDRESS" Ravi 1960 M true Abdmholder
+call POST /api/v1/patient/order/abha/verify/start "patient:$PATIENT6" '{"method":"ABHA_NUMBER"}'; expect 200; ATTEMPT=$(field .attempt_id)
+call POST /api/v1/patient/order/abha/verify/confirm "patient:$PATIENT6" "{\"attempt_id\":\"$ATTEMPT\",\"otp\":\"123456\"}"; expect 409
+[[ "$(field .detail.code)" == "ABHA_PERSON_MISMATCH" ]] || fail "the son's ABHA was not refused"
+[[ "$(owner_sql "SELECT count(*) FROM abha_verifications WHERE order_id = '$O6'")" == "0" ]] || fail "something was bound"
+call PATCH "/api/v1/orders/$O6/abha" "keyactor:$APP_KEY" "{\"abha_number\":\"$ABHA5_NUMBER\"}" "Idempotency-Key: abdm-$RUN_ID-patch6"; expect 200
+[[ "$(field .abha_mask)" == "XXXX-XXXX-XX-${ABHA5_NUMBER: -4}" && "$(field .decision)" == "null" ]] || fail "PATCH answer"
+profile "$ABHA5_NUMBER" "$NITA_ADDRESS" Nita 1992
+call POST /api/v1/patient/order/abha/verify/start "patient:$PATIENT6" '{"method":"ABHA_NUMBER"}'; expect 200; ATTEMPT=$(field .attempt_id)
+call POST /api/v1/patient/order/abha/verify/confirm "patient:$PATIENT6" "{\"attempt_id\":\"$ATTEMPT\",\"otp\":\"123456\"}"; expect 200
+wait_until 10 "order 6 LINKED" -- sql_is "SELECT state FROM abdm_care_contexts WHERE order_id = '$O6'" LINKED
+
+step "S-2: the EHR sends agree with its code check → 422 ABHA_DECISION_PATIENT_ONLY; its GET /orders/{id}/abha shows patient_answered, never the answer"
+call POST "/api/v1/orders/$O6/abha/verify/start" "keyactor:$APP_KEY" '{"method":"ABHA_NUMBER"}'; expect 200; ATTEMPT=$(field .attempt_id)
+BEFORE=$(owner_sql "SELECT count(*) FROM abha_agreements WHERE order_id = '$O6'")
+call POST "/api/v1/orders/$O6/abha/verify/confirm" "keyactor:$APP_KEY" "{\"attempt_id\":\"$ATTEMPT\",\"otp\":\"123456\",\"agree\":true}"; expect 422
+[[ "$(field .detail.code)" == "ABHA_DECISION_PATIENT_ONLY" ]] || fail "the EHR's agree was not refused"
+[[ "$(owner_sql "SELECT count(*) FROM abha_agreements WHERE order_id = '$O6'")" == "$BEFORE" ]] || fail "an answer was recorded"
+call GET "/api/v1/orders/$O6/abha" "keyactor:$APP_KEY"; expect 200
+[[ "$(field .decision)|$(field .patient_answered)|$(field .abha_binding)" == "null|true|LINKED" ]] || fail "the EHR's ABHA status view"
+
+step "T-1: an order sent with NO ABHA — a home-made ABHA address (no KYC) → 409 ABHA_SELF_LINK_NEEDS_KYC; her own ABHA number → bound and linked"
+order "$P7" "$NAME7" "1975-01-02" "" "" 7; O7="$ORDER"
+report "$O7" "5.7141"
+open_order "$P7" RESULT_READY; PATIENT7="$PATIENT"
+profile "" "$ASHA_MADE" Asha 1975 F false
+call POST /api/v1/patient/order/abha/verify/start "patient:$PATIENT7" "{\"method\":\"ABHA_ADDRESS\",\"abha_address\":\"$ASHA_MADE\"}"; expect 200; ATTEMPT=$(field .attempt_id)
+call POST /api/v1/patient/order/abha/verify/confirm "patient:$PATIENT7" "{\"attempt_id\":\"$ATTEMPT\",\"otp\":\"123456\",\"agree\":true}"; expect 409
+[[ "$(field .detail.code)" == "ABHA_SELF_LINK_NEEDS_KYC" ]] || fail "a home-made address was not refused"
+profile "$ABHA6_NUMBER" "$ASHA_ADDRESS" Asha 1975
+call POST /api/v1/patient/order/abha/verify/start "patient:$PATIENT7" "{\"method\":\"ABHA_NUMBER\",\"abha_number\":\"$ABHA6_NUMBER\"}"; expect 200; ATTEMPT=$(field .attempt_id)
+call POST /api/v1/patient/order/abha/verify/confirm "patient:$PATIENT7" "{\"attempt_id\":\"$ATTEMPT\",\"otp\":\"123456\",\"agree\":true}"; expect 200
+wait_until 10 "order 7 LINKED" -- sql_is "SELECT state FROM abdm_care_contexts WHERE order_id = '$O7'" LINKED
+CC7=$(owner_sql "SELECT c.reference || ' ' || p.reference FROM abdm_care_contexts c JOIN abdm_patient_refs p ON p.id = c.patient_ref_id WHERE c.order_id = '$O7'")
+
+step "S-1: the operator marks order 7's ABHA as the wrong person's → WRONG_PATIENT; a record request serves nothing; the EHR may correct the ABHA again"
+call POST "/api/v1/admin/abdm/orders/$O7/wrong-abha" op '{"reason_code":"PATIENT_REPORTED"}'; expect 200
+[[ "$(field .care_contexts_marked)|$(field .abdm_unlink)" == "1|NOT_SENT_PART_B" ]] || fail "the wrong-ABHA mark"
+[[ "$(owner_sql "SELECT state FROM abdm_care_contexts WHERE order_id = '$O7'")" == "WRONG_PATIENT" ]] || fail "state"
+grant "consent-$RUN_ID-7" "${CC7%% *}" "${CC7##* }" "$ASHA_ADDRESS"
+hi "consent-$RUN_ID-7" -7 0.04
+[[ "$(owner_sql "SELECT hi_status || '|' || reason FROM abdm_hi_transfer_items i JOIN abdm_hi_transfers t ON t.id = i.transfer_id WHERE t.transaction_id = '$TXN'")" == "ERRORED|NOT_OURS" ]] || fail "a wrong-patient record was served"
+call PATCH "/api/v1/orders/$O7/abha" "keyactor:$APP_KEY" "{\"abha_number\":\"$ABHA3_NUMBER\"}" "Idempotency-Key: abdm-$RUN_ID-patch7"; expect 200
+[[ "$(field .abha_binding)" == "NOT_CONFIRMED" ]] || fail "the order's ABHA is not free again"
+
+# ================================================================================================ 25. switched off
 step "the API restarted with ABDM_ENABLED=false → a callback 404 ABDM_OFF; verify/start 409 ABDM_OFF; the core works"
 stop_pid "$API_PID"; API_PID=""; start_api false
 STATUS=$(curl -s -o "$BODY_FILE" -w '%{http_code}' -X POST "$API_BASE/abdm/api/v3/hip/patient/care-context/discover" -H 'Content-Type: application/json' -H "REQUEST-ID: $(uuidgen | tr A-Z a-z)" -d '{}')
