@@ -11,6 +11,24 @@ export const TEXT = {
   patient: {
     title: 'Your test order',
   },
+  labels: {
+    orderReference: 'Order reference',
+    labCode: 'Code to show at the lab',
+    patient: 'Patient',
+  },
+  results: {
+    noFlag: 'No flag from the lab',
+    noUnit: '(no unit given)',
+    noRange: 'No range given',
+    range: 'Range',
+    rangeBoth: (low: string, high: string) => `${low} to ${high}`,
+    rangeLowOnly: (low: string) => `${low} or more`,
+    rangeHighOnly: (high: string) => `${high} or less`,
+    labComment: 'Lab comment',
+    interpretation: 'Interpretation',
+    flag: 'Flag',
+    result: 'Result',
+  },
   errors: {
     network: 'We could not reach the service. Check your connection and try again.',
     timeout: 'The service took too long to answer. Check your connection and try again.',
