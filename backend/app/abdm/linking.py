@@ -74,6 +74,8 @@ async def on_generate_token(db: AsyncSession, row: AbdmCallback, body: dict) -> 
     if req is None or req.care_context_id is None:
         return
     cc = await db.get(AbdmCareContext, req.care_context_id)
+    if cc.state == CareContextState.WRONG_PATIENT:
+        return                                   # round 3 (S-1): a care context marked wrong-patient never moves again
     token = body.get("linkToken")
     if _error(body) is not None or not isinstance(token, str) or not token:
         await _lock_order_of(db, cc.order_id)
@@ -115,6 +117,8 @@ async def on_carecontext(db: AsyncSession, row: AbdmCallback, body: dict) -> Non
     cc = await db.get(AbdmCareContext, req.care_context_id)
     order = await _lock_order_of(db, cc.order_id)          # the order row FIRST (K-9)
     await db.refresh(cc)
+    if cc.state == CareContextState.WRONG_PATIENT:
+        return                                   # round 3 (S-1): never linked, never published
     error = _error(body)
     if error is not None:
         if cc.state != CareContextState.LINKED:
@@ -149,6 +153,9 @@ async def context_on_notify(db: AsyncSession, row: AbdmCallback, body: dict) -> 
         return
     cc = await db.get(AbdmCareContext, req.care_context_id)
     order = await _lock_order_of(db, cc.order_id)
+    await db.refresh(cc)
+    if cc.state == CareContextState.WRONG_PATIENT:
+        return                                   # round 3 (S-1): a late notify answer publishes nothing
     db.add(AbdmCareContextEvent(care_context_id=cc.id, kind=CareContextEventKind.NOTIFIED,
                                 root_report_id=req.root_report_id, request_id=req.id, callback_id=row.id))
     if req.root_report_id is not None:

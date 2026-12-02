@@ -46,8 +46,15 @@ async def _clinic_verifies(client, w, order_id, *, agree):
     r = await client.post(f"/api/v1/orders/{order_id}/abha/verify/start", json={"method": "ABHA_NUMBER"},
                           headers=key_headers(w.clinic))
     assert r.status_code == 200, r.text
+    attempt = r.json()["attempt_id"]
+    # Review round 3 (S-2 — changed deliberately): a clinic's or EHR's answer is REFUSED before the code is used; the
+    # same code then confirms the ABHA without it (identity only).
+    if agree is not None:
+        r = await client.post(f"/api/v1/orders/{order_id}/abha/verify/confirm", json={
+            "attempt_id": attempt, "otp": "123456", "agree": agree}, headers=key_headers(w.clinic))
+        assert r.status_code == 422 and r.json()["detail"]["code"] == "ABHA_DECISION_PATIENT_ONLY", r.text
     r = await client.post(f"/api/v1/orders/{order_id}/abha/verify/confirm", json={
-        "attempt_id": r.json()["attempt_id"], "otp": "123456", "agree": agree}, headers=key_headers(w.clinic))
+        "attempt_id": attempt, "otp": "123456"}, headers=key_headers(w.clinic))
     assert r.status_code == 200, r.text
     return r.json()
 
@@ -69,7 +76,7 @@ async def test_a_clinics_agree_with_the_code_is_identity_only_and_links_nothing(
     statement = (await owner_conn.execute(text(
         "SELECT detail FROM audit_events WHERE action = 'abha.sender_statement_recorded' AND subject_id = :o"),
         {"o": str(order_id)})).scalars().all()
-    assert len(statement) == 1 and statement[0]["agree"] is True
+    assert statement == []                    # round 3 (S-2): refused, so not even the statement is recorded
     assert fake_gateway.received("GENERATE_LINK_TOKEN") == [] and fake_gateway.received("LINK_CARE_CONTEXT") == []
     assert await _cc_state(owner_conn, order_id) in (None, "PENDING_TOKEN")
     # The patient's own answer through the link links (the clinic's verification is the identity evidence).

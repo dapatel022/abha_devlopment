@@ -105,7 +105,7 @@ async def test_a_clinic_senders_agree_with_the_code_is_the_clinics_statement_onl
     assert r.status_code == 200, r.text
     r = await client.post(f"/api/v1/orders/{order_id}/abha/verify/confirm", json={
         "attempt_id": r.json()["attempt_id"], "otp": "123456", "agree": True}, headers=key_headers(w.clinic))
-    assert r.status_code == 200, r.text
+    assert r.status_code == 422 and r.json()["detail"]["code"] == "ABHA_DECISION_PATIENT_ONLY", r.text   # round 3, S-2
     await drain()
     assert await _channels(owner_conn, order_id) == []
     assert fake_gateway.received("LINK_CARE_CONTEXT") == []

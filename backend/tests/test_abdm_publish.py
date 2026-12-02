@@ -250,7 +250,7 @@ async def test_adult_relative_needs_abha_holder_act(client, make_member_key, own
     await ready_lab(owner_conn, w.near.member_id)
     phone = "+919812309111"
     body = family_body("CHOSEN_IN_APP", w.near, relationship="SPOUSE", basis="ADULT_PATIENT_AGREED",
-                       ref="spouse-1", phone=phone)
+                       ref="spouse-1", phone=phone, name="Meena Test")   # round 3 (S-1): the ABHA is hers
     body["patient"].update(abha_number="91-2345-6789-0123", abha_address=ABHA_ADDRESS)
     order = await place_family(client, w.app, body)
     for step in ("accept", "sample-collected"):

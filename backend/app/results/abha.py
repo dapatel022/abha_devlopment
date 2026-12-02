@@ -37,7 +37,14 @@ QUESTION = "Add the results of this order to your ABHA record?"
 #: wording gets a NEW key here and in the database CHECK (migration 0068); a key is never re-used for other words.
 QUESTION_VERSION = "ABHA_Q1"
 PHR_LINK_VERSION = "ABDM_PHR_LINK_1"
+#: Plan 06 review round 3 (spec M-1, migration 0075): a family app shows its OWN screen; its answer names the APP's
+#: question version — the app declares it from this short list (a new entry needs a migration), never our ABHA_Q1.
+FAMILY_APP_VERSIONS = ("FAMILY_APP_UNSPECIFIED", "FAMILY_APP_ABHA_Q1")
+FAMILY_APP_DEFAULT_VERSION = "FAMILY_APP_UNSPECIFIED"
 QUESTIONS = {
+    "FAMILY_APP_UNSPECIFIED": "Answered in the family app; the app did not say which wording it showed.",
+    "FAMILY_APP_ABHA_Q1": "Answered in the family app, which declares it showed: \"Add the results of this order to "
+                          "your ABHA record?\"",
     QUESTION_VERSION: QUESTION,
     #: No question of ours is shown: the person linked the report in their own ABHA app, after ABDM's login, with the
     #: code texted to the order's phone (``discovery.otp_wording``: "<code> is your code to add a lab report from <lab>
@@ -115,6 +122,35 @@ async def publishable(db: AsyncSession, order_id: uuid.UUID) -> bool:
     return row is not None and row.decision == AbhaDecision.AGREED
 
 
+_CLINIC_NOT_POSSIBLE = {
+    "LAB_HAS_NO_HFR_ID": "This lab is not yet connected to ABHA, so the results of this order cannot be added to the "
+                         "patient's ABHA record yet.",
+    "NO_ABHA_NUMBER": "No ABHA was given with this order. Add it with PATCH /api/v1/orders/{order_id}/abha, or the "
+                      "patient can confirm their own ABHA on their results link.",
+}
+
+
+async def _clinic_view(db: AsyncSession, order: Order, reason: str | None, row, verified: bool) -> AbhaOut:
+    """Plan 06 review round 3 (S-2, spec M-8): what a clinic and its EHR see — the masked identifiers, whether the
+    ABHA is confirmed or linked, whether the patient has answered; NEVER the answer (it is the patient's), in the
+    sender's voice."""
+    from app.abdm.policy import counting_for, counts
+    answered = row is not None and counts(row.channel, counting_for(order))
+    linked = (await db.execute(text("SELECT EXISTS (SELECT 1 FROM abdm_care_contexts WHERE order_id = :o AND state = "
+                                    "'LINKED')"), {"o": order.id})).scalar_one()
+    binding = "LINKED" if linked else "CONFIRMED" if verified else "NOT_CONFIRMED"
+    if reason is not None:
+        message = _CLINIC_NOT_POSSIBLE[reason].replace("{order_id}", str(order.id))
+    else:
+        message = ("Only the patient decides whether the results of this order are added to their ABHA record, on "
+                   "their results link or in their ABHA app. " + ("The patient has answered." if answered else
+                                                                   "The patient has not answered yet."))
+    return AbhaOut(can_add=reason is None, reason=reason, question=QUESTION if reason is None else None,
+                   message=message, decision=None, recorded_at=None, publish_status=None, abha_mask=order.abha_mask,
+                   consent_basis=None, abha_verified=verified, abha_address_mask=order.abha_address_mask,
+                   patient_answered=answered, abha_binding=binding)
+
+
 async def view(db: AsyncSession, order: Order, *, for_patient: bool = True) -> AbhaOut:
     """Review round 2 (spec M-1, Q-1): the PATIENT's view shows a decision only when it is theirs (it came through one
     of the order's counting channels) — never the family app's answer on an adult relative's order, never an older
@@ -127,6 +163,8 @@ async def view(db: AsyncSession, order: Order, *, for_patient: bool = True) -> A
         row = None
     basis = order.consent_basis.value if order.consent_basis is not None else None
     verified = await abha_verified(db, order.id)
+    if not for_patient and order.family_account_ref is None:
+        return await _clinic_view(db, order, reason, await latest(db, order.id), verified)
     if reason is not None:
         return AbhaOut(can_add=False, reason=reason, question=None, message=_NOT_POSSIBLE[reason], decision=None,
                        recorded_at=None, publish_status=None, abha_mask=order.abha_mask, consent_basis=basis,
@@ -149,7 +187,8 @@ async def record(db: AsyncSession, patient: Any, order: Order, agree: bool) -> A
                                 "actor_user_id": f"patient_link:{patient.link_id}", "member_id": None})
 
 
-async def record_by_app(db: AsyncSession, caller: Any, order: Order, agree: bool) -> AbhaOut:
+async def record_by_app(db: AsyncSession, caller: Any, order: Order, agree: bool,
+                        question_version: str | None = None) -> AbhaOut:
     """Plan 05 (P5-16): the family app records its user's answer (channel FAMILY_APP, its key and the declared
     person). Same rules as the link: the latest answer wins across both, nothing is pushed while ABDM is off."""
     if caller.actor_user_id is None:
@@ -161,6 +200,7 @@ async def record_by_app(db: AsyncSession, caller: Any, order: Order, agree: bool
     # lock (DONT-DO #61). Whether the holder IS the patient is plan 06's question (an OTP to the ABHA's own mobile).
     return await _record(db, order, agree, channel=AgreementChannel.FAMILY_APP,
                          deny_if_holder_decided=adult_relative(order), for_patient=False,
+                         question_version=question_version or FAMILY_APP_DEFAULT_VERSION,
                          evidence={"api_key_id": caller.key_id, "declared_actor": caller.actor_user_id},
                          audit={"actor_key_id": caller.key_id, "actor_type": caller.actor_type,
                                 "actor_user_id": caller.actor_user_id, "member_id": caller.member_id})
@@ -175,24 +215,13 @@ async def record_by_holder(db: AsyncSession, order: Order, agree: bool, *, verif
                          evidence={"abha_verification_id": verification_id}, audit=audit)
 
 
-async def record_sender_statement(db: AsyncSession, order: Order, agree: bool, *, verification_id: uuid.UUID,
-                                  audit: dict) -> None:
-    """Plan 06 review round 2 (Q-1 — reverses round 1's P-3; design §8.2 [LAW]): a CLINIC sender (dashboard, key, or
-    its EHR) sent "agree" with a successful M1 code. That is the SENDER's statement — recorded as an audit row naming the
-    verification — and NEVER an agreement row: only the patient's own act is the patient's agreement. The M1
-    verification itself stays identity evidence (C-11)."""
-    await AuditService(db).record(**audit, action="abha.sender_statement_recorded", subject_type="order",
-                                  subject_id=str(order.id),
-                                  detail={"order_id": order.id, "agree": agree, "abha_verification_id": verification_id,
-                                          "counts_as_agreement": False})
-
-
 async def record_for_app(db: AsyncSession, order: Order, agree: bool, *, api_key_id, declared_actor, audit: dict,
-                         deny_if_holder_decided: bool) -> AbhaOut:
+                         deny_if_holder_decided: bool, question_version: str | None = None) -> AbhaOut:
     """Plan 06 review round 1 (P-3): a family app's "agree" sent with its M1 code — the APP's answer (FAMILY_APP), with
     the same holder rule as ``record_by_app``."""
     return await _record(db, order, agree, channel=AgreementChannel.FAMILY_APP,
                          deny_if_holder_decided=deny_if_holder_decided, for_patient=False,
+                         question_version=question_version or FAMILY_APP_DEFAULT_VERSION,
                          evidence={"api_key_id": api_key_id, "declared_actor": declared_actor}, audit=audit)
 
 
@@ -227,6 +256,8 @@ async def _record(db: AsyncSession, order: Order, agree: bool, *, channel: Agree
     if reason is not None:
         raise ApiError(409, "ABHA_NOT_POSSIBLE", _NOT_POSSIBLE[reason], None)
     decision = AbhaDecision.AGREED if agree else AbhaDecision.DECLINED
+    if channel == AgreementChannel.FAMILY_APP and question_version not in FAMILY_APP_VERSIONS:
+        question_version = FAMILY_APP_DEFAULT_VERSION      # round 3 (spec M-1): never our ABHA_Q1 for the app's screen
     row = AbhaAgreement(order_id=order.id, decision=decision, channel=channel, question_version=question_version,
                         **evidence)
     db.add(row)

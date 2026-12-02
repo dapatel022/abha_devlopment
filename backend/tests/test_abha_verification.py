@@ -205,7 +205,7 @@ async def test_family_app_verify_needs_actor(client, make_member_key, owner_conn
     from tests.family_helpers import fam_headers, family_body, family_world, place_family
     w = await family_world(client, make_member_key, owner_conn)
     await lab_with_hfr(owner_conn, w.near.member_id, HFR_A)
-    body = family_body("CHOSEN_IN_APP", w.near, phone="+919812307101")
+    body = family_body("CHOSEN_IN_APP", w.near, phone="+919812307101", name="Meena Test")   # round 3 (S-1)
     body["patient"]["abha_number"] = ABHA_NUMBER
     order = await place_family(client, w.app, body)
     r = await client.post(f"/api/v1/orders/{order['id']}/abha/verify/start", json={"method": "ABHA_NUMBER"},

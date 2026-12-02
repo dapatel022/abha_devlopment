@@ -166,7 +166,8 @@ async def offer(db: AsyncSession, order, address: str, *, strict: bool, number: 
     discovery the strict match itself, at init/confirm "a verified discovery offered it to this address").
     Coordinator ruling C-13: ``number`` is the ABHA number ABDM VERIFIED on the discovery (its verifiedIdentifiers); an
     order that carries an ABHA number is bound by discovery only when that number is the order's — no number, or
-    another, refuses the demographic path. Orders with no ABHA identifier at all may still bind on the strict match."""
+    another, refuses the demographic path. Review round 2 (Q-15): an order with NO ABHA identifier is never bound
+    here (the patient's own M1 check on their results page binds it) — and (round 3, spec M-2) this docstring says so."""
     from app.abdm.publish import current_roots
     mine = crypto.lookup_digests(address, purpose="abha_address")
     if order.abha_address_digest and order.abha_address_digest not in mine:
@@ -211,7 +212,7 @@ async def _candidates(db: AsyncSession, lab: Member, req: DiscoverRequest) -> li
                                        AbdmCareContext.abha_address_digest.in_(digests)), 1), else_=0)
     rank = (linked_here, Order.created_at.desc())
     verified = select(AbhaVerification.order_id).where(AbhaVerification.abha_address_digest.in_(digests),
-                                                        AbhaVerification.method.in_(policy.BINDING_METHODS))
+                                                        policy.live_binding())
     for order in (await db.execute(select(Order).where(Order.lab_member_id == lab.id, Order.id.in_(verified), current)
                                    .order_by(*rank).limit(MAX_CANDIDATES))).scalars():
         found[order.id] = order
@@ -249,7 +250,8 @@ async def match(db: AsyncSession, lab: Member, req: DiscoverRequest, *, callback
     profile = await db.get(LabAbdmProfile, lab.id)
     for order, how in matched:
         cc = (await db.execute(select(AbdmCareContext).where(
-            AbdmCareContext.order_id == order.id, AbdmCareContext.lab_member_id == lab.id))).scalar_one_or_none()
+            AbdmCareContext.order_id == order.id, AbdmCareContext.lab_member_id == lab.id,
+            AbdmCareContext.state != CareContextState.WRONG_PATIENT))).scalar_one_or_none()
         if cc is None:
             from app.results.models import OrderReport
             first = (await db.execute(select(func.min(OrderReport.created_at)).where(
@@ -394,7 +396,8 @@ async def _requested(db: AsyncSession, lab: Member, body: dict) -> list[AbdmCare
     if not refs:
         return []
     return list((await db.execute(select(AbdmCareContext).where(
-        AbdmCareContext.reference.in_(refs), AbdmCareContext.lab_member_id == lab.id)
+        AbdmCareContext.reference.in_(refs), AbdmCareContext.lab_member_id == lab.id,
+        AbdmCareContext.state != CareContextState.WRONG_PATIENT)               # round 3 (S-1): never linked again
         .order_by(AbdmCareContext.created_at))).scalars())
 
 

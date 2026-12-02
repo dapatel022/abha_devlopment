@@ -66,7 +66,9 @@ async def status(caller: OperatorCaller, db: DbSession):
         "AND NOT EXISTS (SELECT 1 FROM abha_publications p WHERE p.root_report_id = r.id) "
         "AND (SELECT g.decision::text FROM abha_agreements g WHERE g.order_id = r.order_id ORDER BY g.seq DESC "
         "LIMIT 1) = 'AGREED'"))).scalar_one()
+    from app.abdm import clock
     return {"enabled": s.ABDM_ENABLED, "environment": s.ABDM_ENVIRONMENT, "hosts": await backoff.host_status(db),
+            "clock_skew": await clock.in_episode(db),
             "host_db_clock_gap_seconds": round(float(gap), 3), "requests": requests, "dropped_last_24h": dropped,
             "waiting_publications": waiting, "callback_token_verify": s.ABDM_CALLBACK_TOKEN_VERIFY}
 
@@ -251,3 +253,45 @@ async def retry(request_id: uuid.UUID, caller: OperatorCaller, db: DbSession, id
 class RetryOut(BaseModel):
     request_id: uuid.UUID
     retry_of_request_id: uuid.UUID
+
+
+class WrongAbhaIn(BaseModel):
+    """Review round 3 (S-1): a reason CODE only — never free text (no patient detail can be typed in)."""
+    model_config = ConfigDict(extra="forbid")
+    reason_code: Literal["ANOTHER_PERSONS_ABHA", "PATIENT_REPORTED", "SENDER_REPORTED", "LAB_REPORTED"]
+
+
+@router.post("/orders/{order_id}/wrong-abha")
+async def wrong_abha(order_id: uuid.UUID, body: WrongAbhaIn, caller: OperatorCaller, db: DbSession):
+    """Review round 3 (S-1, spec I-1, security I-2): the order's report went to (or is bound to) an ABHA that is not the
+    patient's. Under the order lock: every care context of the order that carries an ABHA is marked WRONG_PATIENT — never
+    served, notified or linked again; every QUEUED or PUSHING transfer covering one is cancelled (FAILED, NOT_OURS, the
+    HIU told); every binding of the order is released, so the sender can correct the ABHA and the patient confirm the
+    right one (a NEW care context). Refused 409 while a link is in flight, and when nothing is bound or linked.
+    Audited (``abdm.wrong_abha_marked``: ids and counts, never an identifier). ABDM's own record is NOT changed: telling
+    ABDM to unlink is Part B work (B-list) — the wrong ABHA app may keep listing the display."""
+    from app.abdm import correction, policy, transfer
+    from app.abdm.models import AbdmCareContext, CareContextState
+    from app.orders import service as orders
+    from app.orders.models import Order
+    order = await db.get(Order, order_id)
+    if order is None:
+        raise ApiError(404, "ORDER_NOT_FOUND", "No such order", None)
+    await orders.lock_parties(db, order)
+    order = await orders.lock_order(db, order_id)
+    states = set((await db.execute(select(AbdmCareContext.state).where(AbdmCareContext.order_id == order_id))
+                  ).scalars())
+    if CareContextState.LINKING in states:
+        raise ApiError(409, "LINK_IN_FLIGHT", "A link of this order is in flight; try again in a few minutes", None)
+    if await policy.m1_binding(db, order_id) is None and CareContextState.LINKED not in states:
+        raise ApiError(409, "NOTHING_BOUND", "This order is not bound or linked to any ABHA", None)
+    marked = await correction.mark_wrong_patient(db, order, only_unlinked=False)
+    cancelled = await transfer.cancel_for_care_contexts(db, [cc.reference for cc in marked])
+    released = await policy.release_bindings(db, order_id, body.reason_code)
+    await AuditService(db).record(**_audit(caller), action="abdm.wrong_abha_marked", subject_type="order",
+                                  subject_id=str(order_id), detail={
+                                      "order_id": order_id, "reason_code": body.reason_code,
+                                      "care_context_ids": [cc.id for cc in marked], "bindings_released": released,
+                                      "transfers_cancelled": cancelled})
+    return {"order_id": order_id, "care_contexts_marked": len(marked), "bindings_released": released,
+            "transfers_cancelled": cancelled, "abdm_unlink": "NOT_SENT_PART_B"}

@@ -58,10 +58,11 @@ async def family_patient_results(order_id: uuid.UUID, caller: MemberCaller, db: 
 @router.get("/orders/{order_id}/abha", response_model=AbhaOut)
 async def family_abha_question(order_id: uuid.UUID, caller: MemberCaller, db: DbSession):
     """Plan 05 (P5-16): the ABHA question for a family order ("Add the results of this order to your ABHA record?"),
-    with the order's consent basis."""
+    with the order's consent basis. Plan 06 review round 3 (S-2, spec M-8): a clinic or its EHR reads its order's ABHA
+    STATUS here — the masked identifiers, ``abha_binding`` (NOT_CONFIRMED / CONFIRMED / LINKED) and
+    ``patient_answered`` — never the patient's answer (``decision`` is always null for them)."""
     from app.results import abha
     order = await orders.visible_order(db, caller, order_id)
-    _family_order_only(order)
     return await abha.view(db, order, for_patient=False)
 
 
@@ -73,7 +74,7 @@ async def family_abha_answer(order_id: uuid.UUID, body: AbhaIn, caller: MemberCa
     from app.results import abha
     order = await orders.visible_order(db, caller, order_id)
     _family_order_only(order)
-    return await abha.record_by_app(db, caller, order, body.agree)
+    return await abha.record_by_app(db, caller, order, body.agree, question_version=body.question_version)
 
 
 @router.post("/orders/{order_id}/results/{report_id}/download-link", response_model=DownloadLink)

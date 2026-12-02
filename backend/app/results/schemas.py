@@ -298,6 +298,9 @@ class ResendIn(_In):
 
 class AbhaIn(_In):
     agree: bool
+    #: Plan 06 review round 3 (spec M-1): a FAMILY APP names the wording it showed (default FAMILY_APP_UNSPECIFIED);
+    #: the patient's own route never takes one (422).
+    question_version: Literal["FAMILY_APP_UNSPECIFIED", "FAMILY_APP_ABHA_Q1"] | None = None
 
 
 class AbhaOut(BaseModel):
@@ -319,3 +322,7 @@ class AbhaOut(BaseModel):
     #: Plan 06 (P6-14): the ABHA holder verified the ABHA for this order; the order's ABHA address (masked).
     abha_verified: bool = False
     abha_address_mask: str | None = None
+    #: Plan 06 review round 3 (S-2, spec M-8): ONLY in a clinic's / EHR's view — whether the patient has answered (never
+    #: the answer) and the ABHA's state on this order.
+    patient_answered: bool | None = None
+    abha_binding: Literal["NOT_CONFIRMED", "CONFIRMED", "LINKED"] | None = None

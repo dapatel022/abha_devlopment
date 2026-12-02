@@ -193,27 +193,40 @@ async def test_agreement_evidence_per_channel(client, make_member_key, owner_con
                                               {"o": order_id})).one()
     key_id = (await owner_conn.execute(text("SELECT id FROM api_keys LIMIT 1"))).scalar_one()
     callback = await insert_callback(owner_conn, kind="LINK_CONFIRM", status="DONE")
+    # Plan 06 review round 3 (security M-2): an ABHA_HOLDER_OTP answer cites a verification made through the PATIENT's
+    # own route — the seeded verification above is a sender's, so the holder's row cites this one.
+    holder_v = uuid.uuid4()
+    await owner_conn.execute(text(
+        "INSERT INTO abha_verifications (id, order_id, method, abha_address_digest, abha_address_encrypted, "
+        "abha_address_mask, patient_session_id, hmac_key_fp, enc_key_fp) SELECT :id, order_id, method, "
+        "abha_address_digest, abha_address_encrypted, abha_address_mask, :s, hmac_key_fp, enc_key_fp FROM "
+        "abha_verifications WHERE id = :src"), {"id": holder_v, "s": session, "src": ids["abha_verifications"]})
     # Plan 06 review round 2 (Q-1): a PHR-app link names its own question version (ck_abha_agreements_question).
     insert = ("INSERT INTO abha_agreements (order_id, decision, channel, patient_link_id, patient_session_id, "
               "api_key_id, declared_actor, abha_verification_id, callback_id, question_version) VALUES (:o, 'AGREED', "
               ":c, :l, :s, :k, :a, :v, :cb, :q)")
     none = {"l": None, "s": None, "k": None, "a": None, "v": None, "cb": None}
     good = [("ORDER_PHONE_LINK", {"l": link, "s": session}), ("FAMILY_APP", {"k": key_id, "a": "acct-holder-7"}),
-            ("ABHA_HOLDER_OTP", {"v": ids["abha_verifications"]}), ("ABDM_PHR_LINK", {"cb": callback})]
+            ("ABHA_HOLDER_OTP", {"v": holder_v}), ("ABDM_PHR_LINK", {"cb": callback})]
     for channel, ev in good:
         await owner_conn.execute(text(insert), {**none, **ev, "o": order_id, "c": channel,
-                                                "q": "ABDM_PHR_LINK_1" if channel == "ABDM_PHR_LINK" else "ABHA_Q1"})
+                                                "q": _version(channel)})
     bad = [("ORDER_PHONE_LINK", {"k": key_id}),                                   # the carry-forward tightening
            ("ORDER_PHONE_LINK", {"l": link, "s": session, "k": key_id}),
            ("ORDER_PHONE_LINK", {"l": link, "s": session, "v": ids["abha_verifications"]}),
            ("FAMILY_APP", {"k": key_id, "a": "x", "cb": callback}),
            ("ABHA_HOLDER_OTP", {}), ("ABHA_HOLDER_OTP", {"l": link, "s": session}),
-           ("ABHA_HOLDER_OTP", {"v": ids["abha_verifications"], "k": key_id, "a": "x"}),
+           ("ABHA_HOLDER_OTP", {"v": holder_v, "k": key_id, "a": "x"}),
            ("ABDM_PHR_LINK", {}), ("ABDM_PHR_LINK", {"cb": callback, "v": ids["abha_verifications"]})]
     for channel, ev in bad:
         await _raises(owner_conn, insert, {**none, **ev, "o": order_id, "c": channel,
-                                           "q": "ABDM_PHR_LINK_1" if channel == "ABDM_PHR_LINK" else "ABHA_Q1"},
+                                           "q": _version(channel)},
                       name="ck_abha_agreements_evidence")
+
+
+def _version(channel: str) -> str:
+    """Round 2 (Q-1) / round 3 (spec M-1): each channel's own question version."""
+    return {"ABDM_PHR_LINK": "ABDM_PHR_LINK_1", "FAMILY_APP": "FAMILY_APP_UNSPECIFIED"}.get(channel, "ABHA_Q1")
 
 
 async def test_lab_profile_lab_only_and_hip_name_shape(make_member_key, owner_conn):

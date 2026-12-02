@@ -1431,8 +1431,12 @@ async def events_of(db: AsyncSession, order_id: uuid.UUID) -> list[EventOut]:
 async def abha_verified(db: AsyncSession, order_id: uuid.UUID) -> bool:
     """Plan 06 (P6-14): a verification row exists for the order. Read by SQL: the orders module never imports
     ``app.abdm`` (P6-1)."""
-    return bool((await db.execute(text("SELECT EXISTS (SELECT 1 FROM abha_verifications WHERE order_id = :o)"),
-                                  {"o": order_id})).scalar_one())
+    # Plan 06 review round 3 (S-1): a released binding (the sender's correction, the operator's wrong-ABHA mark) no
+    # longer makes the order's ABHA "verified".
+    return bool((await db.execute(text(
+        "SELECT EXISTS (SELECT 1 FROM abha_verifications v WHERE v.order_id = :o AND v.method::text IN "
+        "('M1_ABHA_NUMBER_OTP', 'M1_ABHA_ADDRESS_OTP', 'ABDM_LOGIN_DISCOVERY') AND NOT EXISTS (SELECT 1 FROM "
+        "abha_binding_releases r WHERE r.verification_id = v.id))"), {"o": order_id})).scalar_one())
 
 
 def patient_out(patient: Patient, order: Order, *, verified: bool = False) -> PatientOut:

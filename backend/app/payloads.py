@@ -567,7 +567,8 @@ class AbhaAgreementDetail(Payload):
     #: Plan 05: which door the answer came through (DERIVED from the enum, DONT-DO #56).
     channel: Literal[tuple(c.value for c in _AgreementChannel)] | None = None  # type: ignore[valid-type]
     #: Plan 06 review round 2 (Q-1): which question the answer was to (``results.abha.QUESTIONS``).
-    question_version: Literal["ABHA_Q1", "ABDM_PHR_LINK_1"] | None = None
+    question_version: Literal["ABHA_Q1", "ABDM_PHR_LINK_1", "FAMILY_APP_UNSPECIFIED",  # round 3 (spec M-1)
+                              "FAMILY_APP_ABHA_Q1"] | None = None
 
 
 class AbhaSenderStatementDetail(Payload):
@@ -606,9 +607,42 @@ class AbhaCorrectedDetail(Payload):
     order_id: uuid.UUID
     number_changed: bool
     address_changed: bool
+    #: Review round 3 (S-1): how many bindings the correction released (an unlinked binding replaced).
+    bindings_released: Count | None = None
 
 
 register_audit("order.abha_corrected", AbhaCorrectedDetail)
+
+BindingReleaseReason = Literal["SENDER_CORRECTION", "ANOTHER_PERSONS_ABHA", "PATIENT_REPORTED", "SENDER_REPORTED",
+                               "LAB_REPORTED"]
+
+
+class AbhaBindingReleasedDetail(Payload):
+    """Plan 06 review round 3 (S-1): the sender replaced an ABHA a code check bound, before anything was linked."""
+    order_id: uuid.UUID
+    reason_code: BindingReleaseReason
+    bindings_released: Count
+    care_contexts_marked: Count
+
+
+class AbdmWrongAbhaDetail(Payload):
+    """Plan 06 review round 3 (S-1): the operator marked an order's ABHA as the wrong person's — ids and counts only."""
+    order_id: uuid.UUID
+    reason_code: BindingReleaseReason
+    care_context_ids: list[uuid.UUID] = Field(max_length=50)
+    bindings_released: Count
+    transfers_cancelled: Count
+
+
+class AbdmClockSkewDetail(Payload):
+    """Plan 06 review round 3 (T-3): host − database clock, in seconds, when an episode started or ended."""
+    gap_seconds: float = Field(ge=-1e9, le=1e9)
+
+
+register_audit("abha.binding_released", AbhaBindingReleasedDetail)
+register_audit("abdm.wrong_abha_marked", AbdmWrongAbhaDetail)
+register_audit("abdm.clock_skew_detected", AbdmClockSkewDetail)
+register_audit("abdm.clock_skew_cleared", AbdmClockSkewDetail)
 
 
 class TestNotPerformedDetail(Payload):

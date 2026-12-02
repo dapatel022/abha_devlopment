@@ -218,7 +218,8 @@ async def ensure_care_context(db: AsyncSession, order, lab, profile, verificatio
         ref = (await db.execute(select(AbdmPatientRef).where(
             AbdmPatientRef.lab_member_id == lab.id, AbdmPatientRef.abha_address_digest.in_(digests)))).scalar_one()
     cc = (await db.execute(select(AbdmCareContext).where(
-        AbdmCareContext.order_id == order.id, AbdmCareContext.lab_member_id == lab.id))).scalar_one_or_none()
+        AbdmCareContext.order_id == order.id, AbdmCareContext.lab_member_id == lab.id,
+        AbdmCareContext.state != CareContextState.WRONG_PATIENT))).scalar_one_or_none()
     if cc is None:
         first = (await db.execute(select(func.min(OrderReport.created_at)).where(
             OrderReport.order_id == order.id, OrderReport.lab_member_id == lab.id))).scalar_one()
@@ -284,6 +285,11 @@ async def _gate(db: AsyncSession, req: AbdmRequest, *, sms: bool = False) -> boo
     if req.order_id is None:
         return False
     order = await _locked(db, req.order_id)
+    if req.care_context_id is not None:
+        # Review round 3 (S-1): a row queued for a care context later marked wrong-patient is never sent.
+        cc = await db.get(AbdmCareContext, req.care_context_id)
+        if cc is None or cc.state == CareContextState.WRONG_PATIENT:
+            return False
     _row, allowed, sms_ok, ready, lab, _profile, verification = await _gate_state(db, order)
     if not ready or lab is None or lab.hfr_id != req.facility_id:
         return False

@@ -81,8 +81,11 @@ async def test_the_abha_cannot_be_changed_once_linked(client, make_member_key, o
     await nested.rollback()
 
 
-async def test_the_abha_cannot_be_changed_away_from_a_bound_one(client, make_member_key, owner_conn, fake_gateway):
-    """Q-5: the patient's code check bound the order to the ABHA; the sender may not point the order at another."""
+async def test_a_bound_abha_that_linked_nothing_can_be_replaced_by_the_sender(client, make_member_key, owner_conn,
+                                                                              fake_gateway):
+    """Q-5 as CHANGED by review round 3 (S-1 — this test changed deliberately; it asserted ABHA_LOCKED): the patient's
+    code check bound the order but nothing is linked (the lab is not ready) — the sender may replace the ABHA; the old
+    binding is released (audited) and the order's ABHA is no longer "verified" until the patient confirms the new one."""
     from tests.abdm_helpers import patient_verifies
     from tests.orders_helpers import key_headers
     phone = "+919812335021"
@@ -90,9 +93,11 @@ async def test_the_abha_cannot_be_changed_away_from_a_bound_one(client, make_mem
     patient = await open_order(client, phone)
     await patient_verifies(client, patient)
     r = await _patch(client, key_headers(w.clinic), order_id, {"abha_address": "someone.else@sbx"})
-    assert r.status_code == 409 and r.json()["detail"]["code"] == "ABHA_LOCKED", r.text
-    r = await _patch(client, key_headers(w.clinic), order_id, {"abha_number": "91-1111-2222-3333"})
-    assert r.status_code == 409 and r.json()["detail"]["code"] == "ABHA_LOCKED", r.text
+    assert r.status_code == 200, r.text
+    assert r.json()["abha_verified"] is False
+    released = (await owner_conn.execute(text("SELECT count(*) FROM abha_binding_releases WHERE order_id = :o"),
+                                         {"o": order_id})).scalar_one()
+    assert released == 1
 
 
 async def test_the_correction_route_follows_the_sibling_sender_rules(client, make_member_key, owner_conn,
@@ -188,7 +193,7 @@ async def test_an_abha_whose_details_are_not_the_patients_does_not_bind(client, 
                           json={"method": "ABHA_NUMBER", "abha_number": "91-2345-6789-0123"}, headers=patient)
     r = await client.post("/api/v1/patient/order/abha/verify/confirm",
                           json={"attempt_id": r.json()["attempt_id"], "otp": "123456"}, headers=patient)
-    assert r.status_code == 409 and r.json()["detail"]["code"] == "ABHA_DIFFERS", r.text
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "ABHA_PERSON_MISMATCH", r.text   # round 3 (S-1)
     assert (await owner_conn.execute(text("SELECT count(*) FROM abha_verifications WHERE order_id = :o"),
                                      {"o": order_id})).scalar_one() == 0
 

@@ -236,7 +236,7 @@ async def test_q19_the_strict_name_rule_applies_to_a_self_named_abha(client, mak
     phone = "+919812337201" if "middleName" in names else "+919812337202"
     r, bound = await _self_name(client, make_member_key, owner_conn, fake_gateway, phone,
                                 profile={"middleName": "", **names})
-    assert r.status_code == 409 and r.json()["detail"]["code"] == "ABHA_DIFFERS", r.text
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "ABHA_PERSON_MISMATCH", r.text   # round 3 (S-1)
     assert bound == 0
 
 
@@ -246,18 +246,19 @@ async def test_q19_the_year_of_birth_must_equal_the_orders(client, make_member_k
     phone = {"1985": "+919812337211", "": "+919812337212", None: "+919812337213", "nineteen": "+919812337214"}[year]
     r, bound = await _self_name(client, make_member_key, owner_conn, fake_gateway, phone,
                                 profile={"yearOfBirth": year})
-    assert r.status_code == 409 and r.json()["detail"]["code"] == "ABHA_DIFFERS", r.text
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "ABHA_PERSON_MISMATCH", r.text   # round 3 (S-1)
     assert bound == 0
 
 
 async def test_q19_no_birth_date_and_another_mobile_is_refused(client, make_member_key, owner_conn, fake_gateway):
     """Q-19.3: an order with only an age, and ABDM's verified mobile is not the order's phone → 409
-    ABHA_SELF_LINK_NEEDS_DOB, the patient told to ask the clinic or app for the date of birth or the ABHA."""
+    ABHA_SELF_LINK_NEEDS_DOB; review round 3 (S-3 — changed deliberately): the patient is told to ask the clinic or app
+    to add their ABHA to the order (no route adds a date of birth)."""
     r, bound = await _self_name(client, make_member_key, owner_conn, fake_gateway, "+919812337221",
                                 profile={"mobile": "9812399999"}, patient_over=None)
     assert r.status_code == 409 and r.json()["detail"]["code"] == "ABHA_SELF_LINK_NEEDS_DOB", r.text
     message = r.json()["detail"]["message"]
-    assert "date of birth" in message and "clinic or app" in message
+    assert "add your ABHA number or address to this order" in message and "clinic or app" in message
     assert bound == 0
 
 

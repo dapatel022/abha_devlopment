@@ -63,18 +63,24 @@ def _supplied(body: VerifyStartIn) -> str | None:
 async def patient_verify_confirm(body: VerifyConfirmIn, patient: PatientDep, db: DbSession):
     _on()
     _result_session(patient)
+    if body.ask_patient or body.question_version is not None:
+        raise ApiError(422, "SENDER_FIELDS_ONLY", "ask_patient and question_version are for senders", "ask_patient")
     await db.commit()
     return await verification.confirm(patient.order_id, attempt_id=body.attempt_id, otp=body.otp, agree=body.agree,
                                       evidence=verification.evidence_for_patient(patient))
 
 
-async def _sender_order(db, caller, order_id: uuid.UUID) -> uuid.UUID:
+async def _sender_order(db, caller, order_id: uuid.UUID, body: VerifyConfirmIn | None = None) -> uuid.UUID:
     """Review C-8: a sender ACTION like cancel and resend-link — ``own_only`` (a doctor acts only on orders in their own
-    name, even when the clinic lets doctors see all its orders) and the family-app actor rule, the same calls."""
+    name, even when the clinic lets doctors see all its orders) and the family-app actor rule, the same calls.
+    Review round 3 (S-2): a clinic's or EHR's ABHA decision is refused HERE, before the code is used."""
     from app.orders import service as orders
     _on()
     order = await orders.visible_order(db, caller, order_id, own_only=True)
     orders.require_family_actor(caller, order, "verifies the ABHA")
+    if body is not None and order.family_account_ref is None and (body.agree is not None
+                                                                   or body.question_version is not None):
+        raise ApiError(422, "ABHA_DECISION_PATIENT_ONLY", verification.PATIENT_ONLY, "agree")
     await db.commit()
     return order.id
 
@@ -93,9 +99,38 @@ async def sender_verify_start(order_id: uuid.UUID, body: VerifyStartIn, caller: 
 @router.post("/orders/{order_id}/abha/verify/confirm", response_model=VerifyOut)
 @write_roles("DOCTOR", "CLINIC_STAFF")
 async def sender_verify_confirm(order_id: uuid.UUID, body: VerifyConfirmIn, caller: MemberCaller, db: DbSession):
-    oid = await _sender_order(db, caller, order_id)
-    return await verification.confirm(oid, attempt_id=body.attempt_id, otp=body.otp, agree=body.agree,
-                                      evidence=verification.evidence_for_member(caller))
+    """The sender confirms the ABHA the ORDER carries with the code ABDM sent to that ABHA's own mobile — identity
+    evidence only. Review round 3 (S-2): only the patient decides whether results go to their ABHA record — a clinic or
+    its EHR that sends ``agree`` (true or false) gets 422 ``ABHA_DECISION_PATIENT_ONLY`` before the code is used; send
+    ``ask_patient: true`` to text the patient their results link instead. A family app may send ``agree`` (the app's
+    answer, counted only on the account holder's or a child's order) with ``question_version``. The answer's ``abha``
+    for a clinic order carries ``patient_answered`` and ``abha_binding``, never the patient's answer."""
+    oid = await _sender_order(db, caller, order_id, body)
+    out = await verification.confirm(oid, attempt_id=body.attempt_id, otp=body.otp, agree=body.agree,
+                                     evidence=verification.evidence_for_member(caller),
+                                     question_version=body.question_version)
+    if body.ask_patient:
+        out.patient_asked = await _ask_patient(caller, oid)
+    return out
+
+
+async def _ask_patient(caller, order_id: uuid.UUID) -> bool:
+    """Review round 3 (S-2): the sender asks that the patient be asked — a new RESULT link texted to the order's phone
+    (the ABHA question is on that page), through the clinic's own resend-link rules (limits, audit). False when the
+    order has no results yet, or a limit refuses it (the patient gets the link with the results anyway)."""
+    from app.db import SessionLocal
+    from app.orders import service as orders
+    from app.orders.models import Order
+    async with SessionLocal() as db, db.begin():
+        order = await db.get(Order, order_id)
+        await orders.lock_parties(db, order)
+        order = await orders.lock_order(db, order_id)
+        try:
+            async with db.begin_nested():
+                await orders.resend_link(db, caller, order, "RESULT")
+        except ApiError:
+            return False
+    return True
 
 
 @router.patch("/orders/{order_id}/abha", response_model=AbhaOut)

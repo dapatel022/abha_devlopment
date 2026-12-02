@@ -151,8 +151,9 @@ async def test_abha_evidence_check(client, make_member_key, owner_conn, db_sessi
     f = await family_world(client, make_member_key, owner_conn)
     order_id = await _at_sample(client, f)
     with pytest.raises(IntegrityError, match="ck_abha_agreements_evidence"):
-        await db_session.execute(text("INSERT INTO abha_agreements (order_id, decision, channel) "
-                                      "VALUES (:o, 'AGREED', 'FAMILY_APP')"), {"o": order_id})
+        await db_session.execute(text("INSERT INTO abha_agreements (order_id, decision, channel, question_version) "
+                                      "VALUES (:o, 'AGREED', 'FAMILY_APP', 'FAMILY_APP_UNSPECIFIED')"),
+                                 {"o": order_id})
     await db_session.rollback()
     with pytest.raises(IntegrityError, match="ck_abha_agreements_evidence"):
         await db_session.execute(text(

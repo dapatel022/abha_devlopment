@@ -98,15 +98,37 @@ class OrderGate:
         return self.agreed and self.binding is not None and self.lab_ready
 
 
+def live_binding():
+    """Review round 3 (S-1): the SQL condition "this verification binds and was never released" (a sender's correction
+    before linking, or the operator's wrong-ABHA mark, released it — ``abha_binding_releases``)."""
+    from sqlalchemy import exists
+
+    from app.abdm.models import AbhaBindingRelease, AbhaVerification
+    return AbhaVerification.method.in_(BINDING_METHODS) & ~exists().where(
+        AbhaBindingRelease.verification_id == AbhaVerification.id)
+
+
 async def m1_binding(db, order_id):
     """The latest BINDING verification of the order (BINDING_METHODS: M1, or ABDM's login through discovery — never
-    a DISCOVERY_LINK row: a phone OTP proves no ABHA)."""
+    a DISCOVERY_LINK row: a phone OTP proves no ABHA) that was never released (review round 3, S-1)."""
     from sqlalchemy import select
 
     from app.abdm.models import AbhaVerification
-    return (await db.execute(select(AbhaVerification).where(
-        AbhaVerification.order_id == order_id, AbhaVerification.method.in_(BINDING_METHODS))
-        .order_by(AbhaVerification.seq.desc()).limit(1))).scalar_one_or_none()
+    return (await db.execute(select(AbhaVerification).where(AbhaVerification.order_id == order_id, live_binding())
+                             .order_by(AbhaVerification.seq.desc()).limit(1))).scalar_one_or_none()
+
+
+async def release_bindings(db, order_id, reason_code: str) -> int:
+    """Review round 3 (S-1): set aside EVERY live binding of the order (append-only rows); returns how many."""
+    from sqlalchemy import select
+
+    from app.abdm.models import AbhaBindingRelease, AbhaVerification
+    ids = (await db.execute(select(AbhaVerification.id).where(AbhaVerification.order_id == order_id, live_binding())
+                            )).scalars().all()
+    for vid in ids:
+        db.add(AbhaBindingRelease(verification_id=vid, order_id=order_id, reason_code=reason_code))
+    await db.flush()
+    return len(ids)
 
 
 async def order_gate(db, order, *, gate: str, address: str | None = None) -> OrderGate:

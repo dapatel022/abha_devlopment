@@ -69,7 +69,7 @@ async def test_the_worker_runs_every_lane_with_its_own_pass(monkeypatch):
     monkeypatch.setattr(retention, "run_once", lambda **kw: record("retention", **kw))
     stop = asyncio.Event()
     lanes = worker.lanes(stop)
-    assert set(lanes) == {"outgoing", "inbox", "discovery", "transfers", "retention"}
+    assert set(lanes) == {"outgoing", "inbox", "discovery", "transfers", "retention", "clock"}   # round 3 (T-3)
     for name in ("outgoing", "inbox", "discovery", "transfers", "retention"):
         await lanes[name]()
     assert calls == [("dispatcher", {"stop": stop}), ("inbox", {"exclude": inbox.DISCOVERY_KINDS}),
@@ -138,7 +138,7 @@ async def test_a_self_named_abha_of_another_gender_never_binds(client, make_memb
     from tests.test_abdm_r2_security import _self_name
     r, bound = await _self_name(client, make_member_key, owner_conn, fake_gateway, "+919812337251",
                                 profile={"gender": "M"})
-    assert r.status_code == 409 and r.json()["detail"]["code"] == "ABHA_DIFFERS", r.text
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "ABHA_PERSON_MISMATCH", r.text   # round 3 (S-1)
     assert bound == 0
 
 
