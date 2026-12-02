@@ -925,7 +925,10 @@ of the generated SQL, before it shipped)
 - **Instead:** list what each piece of evidence proves and who can produce it; a binding needs at least one piece the
   adversary cannot make (here ABDM's VERIFIED, KYC-created ABHA number, checked against the identifier the order
   carries). A record with no strong identifier is bound only by the strongest channel (an OTP to the ABHA's own mobile,
-  with the verified details matching the order).
+  with the verified details matching the order). **Corrected in review round 3 (T-1 — this "Instead" was itself the
+  repeat):** an OTP to an ABHA ADDRESS's own mobile is NOT strong when the patient names the address — the phone holder
+  can make the address, with the patient's details typed in, on their own mobile. A patient-named ABHA binds only when
+  it is KYC-backed (the ABHA-NUMBER route, or ABDM's kycVerified=true) AND its verified details are the order's patient's.
 
 ## 108. An exponential back-off computed in a 32-bit integer (2026-12-01, plan 06 review round 2, data I-1)
 - **What:** `power(2, n)::int` overflowed after ~26 throttles or ~30 timeouts (5.7 hours of an outage): no pause was
@@ -980,3 +983,56 @@ of the generated SQL, before it shipped)
   module functions through the module (`discovery.strict_match`); keep every boundary test clear of clock rounding
   (exact differences of values from ONE clock, or a margin far from the limit); and read WHICH test killed each
   mutant — an unrelated test is a flaky test, not a kill.
+
+## 116. Checking the person only on the path that looks weakest (2026-12-02, plan 06 review round 3, spec I-1 / security I-2 — a repeat of #31)
+- **What:** round 2 compared ABDM's verified name, gender and year of birth with the order's patient only when the
+  PATIENT named their own ABHA. An ABHA the ORDER carried — typed by a clinic, or put there by a family app — was
+  "confirmed" by the code to that ABHA's mobile alone: a son's ABHA on his mother's order, or the account holder's own
+  ABHA on a spouse's order, bound and linked a woman's report into a man's record, and nothing could undo it.
+- **Instead:** a binding check compares the PERSON on every path (whoever typed the identifier picks the identity);
+  and every irreversible binding has an audited undo for the state in which it is still possible (here: the sender's
+  correction before linking, the operator's wrong-patient mark after).
+
+## 117. A fix whose test writes the state the fix reads (2026-12-02, plan 06 review round 3, data I-1)
+- **What:** round 2 made an answer to a FAILED/NO_ANSWER row processable — and tested it with
+  `UPDATE abdm_requests SET status = 'FAILED', last_error = 'NO_ANSWER'`. The dispatcher never wrote NO_ANSWER
+  (`None if ex.error else "NO_ANSWER"`, and a timeout always carries an error), so the fix was unreachable and its
+  mutant (D3-06) survived 444 tests.
+- **Instead:** produce the state through the real path (here a transport that lets ABDM take the request and fails our
+  read, or a proxy 504) — move only TIME by hand, never the state under test; and check that a mutant of the WRITER
+  of that state is killed, not only one of the reader.
+
+## 118. Two clocks for one rule, again (2026-12-02, plan 06 review round 3, security I-4 — a repeat of #30)
+- **What:** callback tokens were accepted by the HOST clock but remembered (and purged) by the DATABASE clock: with the
+  host 300 s behind, a used token was stored already expired, purged, and accepted again with another body.
+- **Instead:** a rule that spans two systems uses ONE clock for every comparison (here the database's, read once in the
+  transaction that records the token), keeps its records for the widest window either clock could still accept, and
+  raises an operator alert when the clocks drift apart beyond the tolerance.
+
+## 119. A mutation run that is "done" while its survivors are real gaps (2026-12-02, plan 06 review round 3, security I-5 / data I-2 — a repeat of #87)
+- **What:** the round-2 run pinned its own survivors but five new identity guards (`report_current_ignores_superseded`,
+  `patient_rebinds_bound`, `c13_off`, `same_word_prefix`, `no_answer_counts_for_relative`) and three ledger guards
+  (D3-03, D3-13, D3-22) had no test that failed when they were removed.
+- **Instead:** mutate EVERY guard a round adds (each condition, each branch of a classification), list the mutant per
+  guard in the ledger, and for each survivor write the test or the equivalence argument before calling the round done.
+
+## 120. Status documents updated "later" (2026-12-02, plan 06 review round 3, spec I-4 — a third-round repeat)
+- **What:** `backend/README.md` and `release-1-progress.md` still said "awaiting round 2" a round later; the owner note
+  said artefact signatures were not verified after they were; the plan named setting values that never existed.
+- **Instead:** a status update touches CLAUDE.md, README, release-1-progress, the owner note's box and §6/§7, KNOWN-BUGS
+  and the plan's rows TOGETHER, and the round's "done" includes a grep for stale phrases ("awaiting round", old setting
+  names, superseded rules) with its output kept.
+
+
+## 121. A cached session kept after the server said it is dead (2026-12-02, plan 06 review round 3, found by the live check)
+- **What:** a 401 on a never-retried ABDM call (the M1 OTP request) went straight back without dropping the cached
+  gateway session, and the verify route read the 4xx as "ABHA not found — give the same answer": after the gateway
+  forgot our session, every patient was told a code was sent and then "code not accepted", until the session expired.
+- **Instead:** a 401 always drops the cached credential (re-sending only what is safe to re-send); a failure of OUR
+  credentials is never folded into an answer about the user's data — it is "please try again".
+
+## 122. A "no personal data in this text" check that can match inside a random token (2026-12-02, plan 06 review round 3, live check)
+- **What:** family-check searched the patient's text for `TG` (a test code) — and the text carries a random link token
+  that sometimes contains "TG": a flaky failure unrelated to the code under test.
+- **Instead:** remove random tokens (links, codes) from a text before searching it for content, or search for whole
+  words.

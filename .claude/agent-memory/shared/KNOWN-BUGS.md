@@ -35,6 +35,9 @@ Harmless test data; reset the dev volume before real data (as NB-003).
 ## NB-006 — Shared host overload stalls the database (2026-11-24)
 With other projects' containers running, host load reached 336–500 and even `SELECT 1` hung for over 30 minutes.
 Not a code fault, but suite and live-check timings from this machine are not performance evidence.
+- **2026-12-02 (plan 06 round 3):** load average 296 → 864 from software outside this project stopped the round-3
+  mutation run and both full-suite runs: the Docker VM's database / MinIO clocks jumped by up to 944 s inside single
+  mutants (the runner repeats any mutant whose clocks differ by > 2 s; one was repeated three times in two hours).
 
 ## NB-007 — The operator cannot refuse a held change except by suspending (2026-11-25, plan 02 review round 3)
 An identity change sets the re-verification marker; since plan 04A round 1 a held webhook / ABDM client id / HFR id /
@@ -161,7 +164,7 @@ wait). That wait and the dispatcher waits in `test_webhooks.py` are now bounded 
 test has a hard limit (`tests/conftest.py` `_hang_guard`, standard-library faulthandler, `TEST_HANG_SECONDS`
 default 300): a hang prints every stack and ends the run instead of stalling it.
 
-## NB-017 — CLOSED 2026-11-27 by plan 05 (built, round-1 fixes done, awaiting round 2)
+## NB-017 — CLOSED 2026-11-27 by plan 05 (plan 05 DONE 2026-11-28)
 Per-phone ceilings exist — per (SENDER, phone) since review round 1 (ruling G-1, DONT-DO #62):
 `ORDERS_PER_PHONE_PER_DAY` (10 orders from one family app to one phone; a doctor's order is never refused; 429) and
 `PATIENT_TEXTS_PER_PHONE_PER_DAY` (once one sender sent 10 texts of any kind to a phone, its routine ones are held and
@@ -357,8 +360,9 @@ the dev volume before real data (as NB-021 already says).
 
 ## NB-031 — Plan 06 Part A leftovers (2026-11-29; BUILT against a fake gateway only) — the duplicate-HFR item CLOSED in review round 1; the rest stays open (each is Part B work or an owner step)
 - **Forged-callback residual until B8 (P6-6):** callback tokens are verified as RS256 JWTs against CONFIGURED keys; ABDM's
-  real issuer, audience and keys (or JWKS) are unknown until NHA answers Q3. Consent-artefact signatures are stored,
-  NOT verified. No real report may be served before B8.
+  real issuer, audience and keys (or JWKS) are unknown until NHA answers Q3. Consent-artefact signatures ARE verified
+  (round 2, Q-14) against configured keys, in OUR reading of the format (RS256 over the canonical consentDetail) —
+  unconfirmed until B8. No real report may be served before B8 (a code gate: `ABDM_B8_FORMATS_CONFIRMED`).
 - **Every ABDM message shape is UNCONFIRMED** until Part B: the fixtures under `backend/tests/fake_abdm/fixtures/` were
   written from the research (each carries `_source`); error codes ABDM-1010 / ABDM-1011 (no match / link refused) and
   our own refusal codes on `hip/on-request` are guesses; the checksum encoding (MD5 hex), the page limit (4 MB),
@@ -397,17 +401,44 @@ the dev volume before real data (as NB-021 already says).
   HOST clock (0067's ±5-minute band stays; carry-forward: write it from the database clock and audit the other
   host-vs-database comparisons); (m) the name rule for ABHA-app discovery (R2-7) never matches a surname-first spelling;
   (n) the patient's own ABHA on an order sent without one binds only when ABDM's verified name, gender and year of birth
-  are the order's (R2-11) — a strongly different ABHA name needs the sender's PATCH. (o) (Q-18 residual) a forged GRANTED with a valid ABDM token, sent BEFORE
+  are the order's (R2-11) — the STRICT rule (R2-32): ANY extra or reordered name word refuses (an Aadhaar middle name
+  the clinic did not type, "Meena Kumari Test" vs "Meena Test"); the clinic's PATCH adding the ABHA number is the remedy
+  (then the relaxed rule applies) — spec M-5, round 3. (o) (Q-18 residual) a forged GRANTED with a valid ABDM token, sent BEFORE
   ABDM's genuine GRANTED for the same consent id, is stored unverified and the genuine one then does nothing (the insert
   keeps the first) — nothing is served either way; B8 decides whether an unverified artefact should be replaced by a
   verified one; (p) (Q-19) if ABDM's real profile masks the mobile, every self-named ABHA on an age-only order is
   refused (409 ABHA_SELF_LINK_NEEDS_DOB; the sender adds the ABHA).
+- **Review round 3 additions (2026-12-02):** (q) S-1: every binding compares ABDM's verified details with the order's
+  patient — a clinic's typo in the patient's NAME, GENDER, BIRTH DATE or AGE blocks every ABHA binding of that order,
+  and no route corrects those fields (only the ABHA): the clinic cancels and re-orders (an owner question, §10 of the
+  owner note); (r) T-1: the KYC flag of the PHR (ABHA-address) login profile is read as `kycVerified` — UNCONFIRMED (B8
+  item e); if the real field differs, every patient-named ABHA ADDRESS is refused (the safe side; the number route
+  works); (s) S-1: the operator's wrong-ABHA mark changes OUR side only — ABDM is not told (B12; the wrong person's ABHA
+  app keeps listing the bland display); (t) security M-5: a callback token is single-use for whoever presents it first
+  — a genuine ABDM re-delivery under a NEW request id is dropped TOKEN_REPLAYED (B8 item f); (u) security M-10 first
+  half: a stolen SERVICE login could still insert a discovery match the 0069 trigger cannot tie to the DISCOVER's
+  offered address, and seed replay-store rows within the 3-hour window (rows further out are refused, 0075) — both
+  need the service role's password; (v) the clock alarm writes audit rows (one per episode) but texts nobody: the
+  operator must watch `GET /api/v1/admin/abdm/status` (`clock_skew`) until hosting wires an alert.
 
-## NB-032 — `members-join-check.sh` leaves its EHR test key active (found 2026-12-02, plan 06 review round 2 cleanup)
-- **What:** the members-join live check claims an EHR app key ("ehr production", `Live Check EHR – TEST ONLY`) through
-  a one-time link and never revokes it. On the dev database 13 of 37 such keys were still active (one per earlier run).
-  The raw keys were only ever held in the script's memory, so nobody holds them — but an active credential is still a
-  credential (DONT-DO #58).
-- **Done:** round 2's own run key was revoked through the operator API (200; checked revoked in the table).
-- **Open:** the script should revoke its EHR key as its last step (as `abdm-check.sh` does: 200, then 401), and the 12
-  older dev keys should be revoked by the owner through the operator API. Not changed in this round (outside plan 06).
+## NB-032 — Live checks left member API keys active on dev (found 2026-12-02, plan 06 review round 2 cleanup) — CLOSED in review round 3 (spec M-4, security M-8)
+- **What (corrected, spec M-4):** the owner SQL counted **22** active member keys left by earlier live checks
+  (2026-11-25..28), not 12: `ehr production` 12 (members-join, which never revoked its key), `ehr` 6 and `lis` 4 (older
+  runs of orders/results/money/abdm and catalogue/orders that stopped before their clean-up step). The keys are stored
+  hashed and nobody holds the raw values — but an active credential is a door (DONT-DO #58).
+- **Done (round 3):** `members-join-check.sh` now revokes its EHR key as its last step (200, then 401);
+  `scripts/dev/revoke-stale-live-check-keys.sql` (owner, dev only, refuses any non-TEST-ONLY member, skips keys younger
+  than an hour) revoked the stale keys with one `api_key.revoked` audit row each (actor SYSTEM
+  `owner:housekeeping-NB-032`) — run and counts in the plan-06 ledger (round 3).
+- **Still true (2026-12-02):** a live check that FAILS before its own clean-up step leaves its keys active (this
+  round's first live pass left 4: three abdm-check `ehr` keys and one family-check `family` key). The builder revoked
+  them and its own operator key through the API (5 × 200, the operator key then 401, 5 `api_key.revoked` audit rows);
+  only the owner's `bootstrap` key is active. Anyone re-running a failed check: run the owner SQL afterwards.
+
+## NB-033 — Keyed "decide later" code digests are not re-keyed by the key rotation (found 2026-12-02, plan 06 review round 3, data M-2 coverage test)
+- **What:** `orders.code_digest` and `order_code_attempts.code_digest` are HMAC digests with no ciphertext beside them;
+  `rotate-pii-keys` moves the row's fingerprint but cannot re-key the digest. Look-ups try every configured key, so a
+  live code keeps working until the PREVIOUS key is retired; after that, a code issued before the rotation stops
+  matching at the lab counter (the patient's link still works and can issue a new code).
+- **Listed** in `app/security/rotation.py` `DIGESTS_NOT_ROTATED` (the coverage test fails on any NEW unlisted keyed
+  digest). **Open:** retire the previous key only after the longest choice window (or store the code encrypted).
