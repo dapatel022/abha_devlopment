@@ -600,6 +600,18 @@ class Settings(BaseSettings):
                 raise ValueError(f"{name} must be positive")
         if self.ABDM_LINK_QUIET_MINUTES < 0:
             raise ValueError("ABDM_LINK_QUIET_MINUTES must not be negative (0 = link at once)")
+        # Plan 06 review round 3 (data M-4): the database (0069) accepts a binding through discovery only for a DISCOVER
+        # of the last day — a longer window would make every later link fail in the database.
+        if self.ABDM_DISCOVERY_LINK_WINDOW_MINUTES > 1440:
+            raise ValueError("ABDM_DISCOVERY_LINK_WINDOW_MINUTES is at most 1440 (the database's one-day rule, 0069)")
+        # Review round 3 (T-3, security M-10): the replay store keeps a token for up to 2 × this + leeway + 6 minutes,
+        # and the database refuses a row kept longer than 3 hours (0075).
+        if self.ABDM_CALLBACK_TOKEN_MAX_LIFETIME_SECONDS > 3600:
+            raise ValueError("ABDM_CALLBACK_TOKEN_MAX_LIFETIME_SECONDS is at most 3600")
+        # Review round 3 (security M-6): ABDM's production only from a production service — a local or test process
+        # may run presence-only tokens and no replay store.
+        if self.ABDM_ENVIRONMENT == "production" and self.ENVIRONMENT != "production":
+            raise ValueError("ABDM_ENVIRONMENT=production is allowed only with ENVIRONMENT=production")
 
     def _b8_is_in_force(self, local: bool) -> None:
         """Review round 2 (Q-14, security I-2 — B8 is a hard gate in code, not a promise in a note): outside local/test

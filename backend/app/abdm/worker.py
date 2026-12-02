@@ -37,14 +37,16 @@ def lanes(stop: asyncio.Event) -> dict[str, Callable[[], Awaitable[int]]]:
     """Review round 1 (P-19, P-14): the ABDM loop runs as independent LANES, so nothing that needs no gateway call waits
     behind one that hangs, and a revocation never waits behind discoveries: OUTGOING (the dispatcher — gateway calls),
     INBOX (every callback but discovery), DISCOVERY (DISCOVER, LINK_INIT, LINK_CONFIRM: ABDM's 10-second budget),
-    TRANSFERS (pushes to HIUs) and RETENTION (the periodic purge of discovery bodies and old drop counts)."""
-    from app.abdm import retention
+    TRANSFERS (pushes to HIUs) and RETENTION (the periodic purge of discovery bodies and old drop counts). Review round 3
+    (T-3): CLOCK compares the host and database clocks (an operator alert per episode)."""
+    from app.abdm import clock, retention
     return {
         "outgoing": lambda: dispatcher.run_once(stop=stop),
         "inbox": lambda: inbox.run_once(exclude=inbox.DISCOVERY_KINDS),
         "discovery": lambda: inbox.run_once(kinds=inbox.DISCOVERY_KINDS, sweep=False),
         "transfers": transfer.run_once,
         "retention": retention.run_once,
+        "clock": clock.check,
     }
 
 

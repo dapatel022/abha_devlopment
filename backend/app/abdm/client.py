@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 import httpx
 from sqlalchemy import func, update
 
-from app.abdm.errors import AbdmError, parse_error, timeout_error
+from app.abdm.errors import AbdmAction, AbdmError, parse_error, timeout_error
 from app.abdm.headers import build_headers
 from app.abdm.operations import NO_RETRY, SPECS, Op
 from app.abdm.session import SessionCache, SessionError
@@ -132,7 +132,6 @@ class SyncResult:
 
 
 def paused_result() -> SyncResult:
-    from app.abdm.errors import AbdmAction
     return SyncResult(503, None, AbdmError(code="ABDM_PAUSED", http_status=503, action=AbdmAction.BACKOFF))
 
 
@@ -161,6 +160,13 @@ async def send_sync(op: Op, body: dict | None, *, facility_id: str | None = None
             answered_at=func.now() if ok else None, http_status=exchange.status or None,
             error_code=exchange.error.code if exchange.error else None,
             error_action=exchange.error.action.value if exchange.error else None))
+        # Review round 3 (data M-3): the inline calls feed the SAME host state as the dispatcher — a timeout counts
+        # toward the timeout pause, a 1016 toward the CLOCK_SKEW pause, any answer as before.
+        if exchange.status == 0:
+            await backoff.record_timeout(db, spec.host)
+        elif (exchange.error is not None and exchange.error.action == AbdmAction.NEW_REQUEST_ID
+              and await backoff.record_1016(db, spec.host)):
+            logger.warning("abdm host %s paused: CLOCK_SKEW (ABDM-1016 again and again)", spec.host)
         if exchange.status:
             await backoff.record_outcome(db, spec.host, exchange.error)
     parsed = None

@@ -226,12 +226,22 @@ async def _replayed(token: str, binding: str) -> AbdmDropReason | None:
     from app.abdm.models import AbdmCallbackTokenSeen
     from app.abdm.tokens import expiry_of
     from app.db import SessionLocal
+    s = get_settings()
     token_sha = hashlib.sha256(token.encode()).hexdigest()
+    exp = expiry_of(token)
     async with SessionLocal() as db, db.begin():
+        # Review round 3 (T-3, security I-4; DONT-DO #30): the token's expiry is checked on the DATABASE clock too, read
+        # once in THIS transaction — a host clock running behind can never accept a token the store would already have
+        # forgotten.
+        db_now = float((await db.execute(text("SELECT extract(epoch FROM now())"))).scalar_one())
+        if db_now > exp + s.ABDM_CALLBACK_TOKEN_LEEWAY_SECONDS:
+            return AbdmDropReason.TOKEN_EXPIRED
+        # Kept until greatest(exp, now) + the longest lifetime + leeway + 5 minutes (database clock): never forgotten
+        # while the API could still accept it, whichever clock is ahead.
+        keep = int(s.ABDM_CALLBACK_TOKEN_MAX_LIFETIME_SECONDS) + int(s.ABDM_CALLBACK_TOKEN_LEEWAY_SECONDS) + 300
         stored = (await db.execute(insert(AbdmCallbackTokenSeen).values(
             token_sha256=token_sha, binding_sha256=binding,
-            expires_at=func.to_timestamp(expiry_of(token)) + text(
-                f"make_interval(secs => {int(get_settings().ABDM_CALLBACK_TOKEN_LEEWAY_SECONDS)})"))
+            expires_at=func.greatest(func.to_timestamp(exp), func.now()) + text(f"make_interval(secs => {keep})"))
             .on_conflict_do_nothing(index_elements=["token_sha256"]).returning(AbdmCallbackTokenSeen.token_sha256))
         ).scalar_one_or_none()
         if stored is not None:

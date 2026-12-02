@@ -528,7 +528,9 @@ async def _process(transfer_id: uuid.UUID, attempts: int) -> None:
                 pages_sent=func.greatest(AbdmHiTransfer.pages_sent, number)))
             if result.rowcount != 1:
                 return
-    await _finish(transfer_id, attempts, plan.facts, _outcomes(plan, total, None, frozenset(skipped)), ok=True)
+    # Review round 3 (security M-4): TRANSFERRED only when at least one page went; otherwise FAILED, each item saying why.
+    await _finish(transfer_id, attempts, plan.facts, _outcomes(plan, total, None, frozenset(skipped)),
+                  ok=total - len(skipped) > 0)
 
 
 async def run_once(limit: int = 2) -> int:
@@ -549,15 +551,39 @@ async def run_once(limit: int = 2) -> int:
 
 
 # ------------------------------------------------------------------------------------------------ revocation
+async def cancel_for_care_contexts(db: AsyncSession, references: list[str]) -> int:
+    """Review round 3 (S-1): the operator marked these care contexts WRONG_PATIENT — every QUEUED or PUSHING transfer
+    whose artefact covers one is cancelled in the mark's own transaction (FAILED, every item ERRORED NOT_OURS, one
+    HI_NOTIFY); a worker mid-push finds its fence gone. Returns how many."""
+    if not references:
+        return 0
+    wanted = set(references)
+    ids = []
+    for t in (await db.execute(select(AbdmHiTransfer).where(
+            AbdmHiTransfer.status.in_((TransferStatus.QUEUED, TransferStatus.PUSHING))))).scalars():
+        artefact = await db.get(AbdmConsentArtefact, t.consent_artefact_id) if t.consent_artefact_id else None
+        if artefact is not None and wanted & {c["care_context_reference"] for c in artefact.care_contexts}:
+            ids.append(t.id)
+    return await _cancel(db, ids, HiItemReason.NOT_OURS)
+
+
 async def cancel_for_consent(db: AsyncSession, consent_id: str, reason: HiItemReason) -> int:
     """P-9: a REVOKED / EXPIRED notice cancels the consent's QUEUED and PUSHING transfers IN THE NOTICE'S OWN
     TRANSACTION: FAILED, every care context of the artefact ERRORED with the reason, one HI_NOTIFY. A worker mid-push
     finds its fence gone before its next page and stops (it writes nothing more). Returns how many were cancelled."""
+    ids = (await db.execute(select(AbdmHiTransfer.id).where(
+        AbdmHiTransfer.consent_id == consent_id,
+        AbdmHiTransfer.status.in_((TransferStatus.QUEUED, TransferStatus.PUSHING))))).scalars().all()
+    return await _cancel(db, list(ids), reason)
+
+
+async def _cancel(db: AsyncSession, ids: list, reason: HiItemReason) -> int:
     from app.abdm.ledger import queue_call
     from app.members.models import Member
+    if not ids:
+        return 0
     rows = (await db.execute(select(AbdmHiTransfer).where(
-        AbdmHiTransfer.consent_id == consent_id,
-        AbdmHiTransfer.status.in_((TransferStatus.QUEUED, TransferStatus.PUSHING)))
+        AbdmHiTransfer.id.in_(ids), AbdmHiTransfer.status.in_((TransferStatus.QUEUED, TransferStatus.PUSHING)))
         .order_by(AbdmHiTransfer.created_at).with_for_update())).scalars().all()
     for t in rows:
         artefact = await db.get(AbdmConsentArtefact, t.consent_artefact_id) if t.consent_artefact_id else None

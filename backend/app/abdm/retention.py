@@ -5,7 +5,8 @@
   body is removed (``body_purged_at`` set; the row keeps its metadata). A LINK_INIT that a link confirmation still
   needs is long past its code's lifetime by then.
 ★ DROP COUNTS (abdm_callback_drop_counts): rows older than ABDM_DROP_COUNTS_RETENTION_DAYS are deleted.
-★ SEEN TOKENS (review round 2, Q-14): replay-store rows whose token has expired are deleted.
+★ SEEN TOKENS (review round 2, Q-14; round 3, T-3): replay-store rows past their keep time (greatest(exp, now) + the
+  longest token lifetime + leeway + 5 minutes, database clock) are deleted.
 At most once a minute per process; returns how many rows it changed (0 keeps the lane idle).
 """
 

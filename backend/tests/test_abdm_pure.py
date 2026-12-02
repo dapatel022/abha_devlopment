@@ -191,7 +191,8 @@ def test_abdm_settings_validator(monkeypatch):
     s = _settings()
     assert (s.ABDM_ENVIRONMENT, s.abdm_cm_id, s.abdm_gateway_url) == ("sandbox", "sbx", "https://dev.abdm.gov.in")
     assert s.abdm_abha_url == "https://abhasbx.abdm.gov.in"
-    prod = _settings(ABDM_ENVIRONMENT="production")
+    # Review round 3 (security M-6): ABDM's production only from a production service.
+    prod = _settings(ABDM_ENVIRONMENT="production", ENVIRONMENT="production")
     assert (prod.abdm_cm_id, prod.abdm_gateway_url) == ("abdm", "https://apis.abdm.gov.in")
     assert _settings(ABDM_GATEWAY_BASE_URL="http://127.0.0.1:9460/").abdm_gateway_url == "http://127.0.0.1:9460"
     # Recommended answers are the defaults (OD6-1..OD6-8).

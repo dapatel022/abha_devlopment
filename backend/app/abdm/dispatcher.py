@@ -154,21 +154,36 @@ async def record(c: Claimed, ex: Exchange) -> bool:
             result = await db.execute(_fenced(c).values(**base, status=AbdmRequestStatus.QUEUED, available_at=(
                 func.now() + text(f"make_interval(secs => {retry_delay(c.attempts)})"))))
             return result.rowcount == 1
-        # Review round 2 (data M-3): a persistent 1016 pauses the whole host (CLOCK_SKEW) after a few in a row.
-        if action == AbdmAction.NEW_REQUEST_ID and await backoff.record_1016(db, spec.host):
-            logger.warning("abdm host %s paused: CLOCK_SKEW (ABDM-1016 again and again)", spec.host)
         replaced = action == AbdmAction.NEW_REQUEST_ID and await _may_replace(db, c.id)
-        last_error = ("CLOCK_SKEW" if action == AbdmAction.NEW_REQUEST_ID and not replaced
-                      else None if ex.error else "NO_ANSWER")
-        result = await db.execute(_fenced(c).values(**base, status=AbdmRequestStatus.FAILED, last_error=last_error))
+        result = await db.execute(_fenced(c).values(**base, status=AbdmRequestStatus.FAILED,
+                                                    last_error=final_error(ex, action, replaced)))
         if result.rowcount != 1:
             return False
+        # Review round 2 (data M-3): a persistent 1016 pauses the whole host (CLOCK_SKEW) after a few in a row. Review
+        # round 3 (data M-5): counted only once the fenced write took — a worker that lost its row counts nothing.
+        if action == AbdmAction.NEW_REQUEST_ID and await backoff.record_1016(db, spec.host):
+            logger.warning("abdm host %s paused: CLOCK_SKEW (ABDM-1016 again and again)", spec.host)
         if replaced:
             await retry_as_new_row(db, c.id, delay_seconds=s.ABDM_1016_RETRY_DELAY_SECONDS)
         if ex.status:
             await backoff.record_outcome(db, spec.host, ex.error)
         logger.warning("abdm request %s (%s) FAILED: %s %s", c.id, c.op.value, ex.status, base["error_code"])
         return True
+
+
+def no_answer(ex: Exchange, action: AbdmAction) -> bool:
+    """Review round 3 (D-1, data I-1): the attempt got NO answer from ABDM itself — a timeout or a connection reset
+    after sending (status 0), a 408, or a 5xx (a front proxy's 502/503/504, or a server error) — so ABDM may well have
+    taken it and its answer may still arrive."""
+    return action == AbdmAction.RETRY and (ex.status in (0, 408) or ex.status >= 500)
+
+
+def final_error(ex: Exchange, action: AbdmAction, replaced: bool) -> str | None:
+    """The ``last_error`` of a row that ends FAILED: CLOCK_SKEW for a 1016 with no replacement; NO_ANSWER when its last
+    attempt got no answer (``ledger.answerable`` then still accepts ABDM's late answer); None when ABDM answered."""
+    if action == AbdmAction.NEW_REQUEST_ID and not replaced:
+        return "CLOCK_SKEW"
+    return "NO_ANSWER" if no_answer(ex, action) else None
 
 
 async def _may_replace(db: AsyncSession, request_id: uuid.UUID) -> bool:

@@ -38,6 +38,10 @@ async def record_outcome(db: AsyncSession, host: str, error: AbdmError | None) -
     if error.http_status:                              # an answer came: the host is not hanging
         await db.execute(text("UPDATE abdm_host_pauses SET consecutive_timeouts = 0 WHERE host = :h AND "
                               "consecutive_timeouts > 0"), {"h": host})
+        if error.action != AbdmAction.NEW_REQUEST_ID:
+            # Review round 3 (data M-5): the 1016 streak is "in a row" — any OTHER answer from the host ends it.
+            await db.execute(text("UPDATE abdm_host_pauses SET consecutive_1016 = 0 WHERE host = :h AND "
+                                  "consecutive_1016 > 0"), {"h": host})
     if error.action == AbdmAction.BACKOFF:
         row = insert(AbdmHostPause).values(
             host=host, consecutive_1022=1, reason_code=error.code or "ABDM-1022",

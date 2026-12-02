@@ -93,9 +93,24 @@ PROTECTED_TABLES: tuple[ProtectedTable, ...] = (
                    encrypted_only=("raw_encrypted",)),
     ProtectedTable("abdm_hi_transfers", (), encrypted_only=("push_url_encrypted", "hiu_key_encrypted")),
     ProtectedTable("abha_verifications", (ProtectedValue("abha", "abha"), ProtectedValue("abha_address", "abha_address"))),
-    ProtectedTable("abha_verification_attempts", (ProtectedValue("abha_address", "abha_address"),),
-                   encrypted_only=("txn_encrypted",)),
+    # Plan 06 review round 3 (data M-2): the patient-named ABHA number's digest is re-keyed from its ciphertext (0075).
+    # An OLDER attempt holds only the digest: it is skipped and reported (it keeps its own, truthful fingerprint) — it
+    # is closed and its txn gone, so nothing in it needs to be read again.
+    ProtectedTable("abha_verification_attempts", (ProtectedValue("abha_address", "abha_address"),
+                                                  ProtectedValue("abha", "abha")),
+                   encrypted_only=("txn_encrypted",),
+                   skip_when="abha_digest IS NOT NULL AND abha_encrypted IS NULL"),
 )
+
+#: Plan 06 review round 3 (data M-2): KEYED digest columns the rotation cannot re-key (no ciphertext beside them), each
+#: with the reason — tests/test_rotation.py fails if a new keyed digest is neither rotated nor listed here.
+DIGESTS_NOT_ROTATED: dict[tuple[str, str], str] = {
+    ("orders", "code_digest"): "a 'decide later' code lives only while the patient decides; look-ups try every "
+                               "configured key (patients.code_digests), so it works until the previous key is retired "
+                               "— a code issued before the rotation then stops matching (KNOWN-BUGS NB-033)",
+    ("order_code_attempts", "code_digest"): "a lab's code look-up record, counted for an hour (rate limits); never "
+                                            "looked up after that",
+}
 
 
 def covered_columns() -> set[tuple[str, str]]:
