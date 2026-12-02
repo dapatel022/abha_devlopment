@@ -115,9 +115,12 @@ async def _call(op: Op, body: dict | None, *, request_id: uuid.UUID, facility_id
             except httpx.HTTPError as exc:
                 logger.warning("abdm %s: no answer (%s)", op.value, type(exc).__name__)
                 return Exchange(0, None, timeout_error())
-            if response.status_code == 401 and attempt == 1 and op not in NO_RETRY:
-                _session.invalidate()      # P6-9: a 401 on a SAFE op renews the session and re-sends ONCE
-                continue
+            if response.status_code == 401:
+                # P6-9: a 401 on a SAFE op renews the session and re-sends ONCE. Review round 3 (found by the live
+                # check): on a never-retried op the dead session is dropped too, so the NEXT request renews it.
+                _session.invalidate()
+                if attempt == 1 and op not in NO_RETRY:
+                    continue
             return Exchange(response.status_code, response.content,
                             parse_error(response.status_code, response.content))
     raise AssertionError("unreachable")

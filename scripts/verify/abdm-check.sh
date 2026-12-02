@@ -32,19 +32,19 @@
 #      → ERRORED NO_CURRENT_REPORT;
 #  17. the first patient says "no" after linking → STOPPED_AFTER_ADDING with the exact text; a request → ERRORED
 #      DECLINED;
-#  18. ABDM-1022 at the fake → the gateway host PAUSED in the status; after the back-off the row is sent;
-#  19. the fake stopped → a new order, report and ABHA answer each answer 2xx within 2 s; ledger rows wait; the fake
-#      restarted → they are sent;
-#  20. (review round 3, spec M-7) Q-15: an order sent with an ABHA number and never checked by code — discovery with
+#  18. (review round 3, spec M-7) Q-15: an order sent with an ABHA number and never checked by code — discovery with
 #      ABDM's VERIFIED number binds it (ABDM_LOGIN_DISCOVERY, the number recorded) and links it;
-#  21. S-1: an order carrying the SON's ABHA number — the patient's code check is refused ABHA_PERSON_MISMATCH (nothing
+#  19. S-1: an order carrying the SON's ABHA number — the patient's code check is refused ABHA_PERSON_MISMATCH (nothing
 #      bound); the EHR corrects the number with PATCH /orders/{id}/abha; the patient's own ABHA binds and links;
-#  22. S-2: the EHR sends "agree" with its code check → 422 ABHA_DECISION_PATIENT_ONLY (nothing recorded, the code not
+#  20. S-2: the EHR sends "agree" with its code check → 422 ABHA_DECISION_PATIENT_ONLY (nothing recorded, the code not
 #      used); its GET /orders/{id}/abha shows patient_answered and LINKED, never the answer;
-#  23. T-1: an order sent with NO ABHA — a home-made ABHA address (no KYC) named on the results page → 409
+#  21. T-1: an order sent with NO ABHA — a home-made ABHA address (no KYC) named on the results page → 409
 #      ABHA_SELF_LINK_NEEDS_KYC; the patient's own ABHA number → bound and linked;
-#  24. S-1: the operator marks that order's linked ABHA as the wrong person's (a reason code) → WRONG_PATIENT; a record
+#  22. S-1: the operator marks that order's linked ABHA as the wrong person's (a reason code) → WRONG_PATIENT; a record
 #      request for it serves nothing; the EHR may correct the order's ABHA again;
+#  23. ABDM-1022 at the fake → the gateway host PAUSED in the status; after the back-off the row is sent;
+#  24. the fake stopped → a new order, report and ABHA answer each answer 2xx within 2 s; ledger rows wait; the fake
+#      restarted → they are sent;
 #  25. the API restarted with ABDM_ENABLED=false → a callback answers 404 ABDM_OFF, verify/start 409; the core works;
 #  26. no name, phone, ABHA number or address, OTP, token, dataPushUrl path or secret in the logs (API, worker, fake),
 #      audit details, outbox payloads, webhook payloads or the operator's ABDM lists; ERROR lines counted;
@@ -356,8 +356,9 @@ call POST /api/v1/patient/order/abha "patient:$PATIENT1" '{"agree":true}'; expec
 [[ "$(field .message)" == "Thank you. Before the results of this order are added, please confirm your ABHA: ABDM will send a code to the mobile number registered with your ABHA." ]] || fail "message"
 
 step "the fake received ONE SMS_NOTIFY for the order's phone (compared, not printed) naming lab A's HIP"
-wait_until 15 "SMS_NOTIFY reaches the fake" -- bash -c "[[ \$(curl -s $FAKE/_control/state | jq '[.requests[]|select(.op==\"SMS_NOTIFY\")]|length') == 1 ]] && echo yes"
-SMS=$(fake_last_body SMS_NOTIFY)
+# Review round 3: counted for THIS order's phone (rows an earlier, interrupted run left queued may reach this run's fake).
+wait_until 15 "SMS_NOTIFY reaches the fake" -- bash -c "[[ \$(curl -s $FAKE/_control/state | jq '[.requests[]|select(.op==\"SMS_NOTIFY\" and .body.notification.phoneNo==\"${P1: -10}\")]|length') == 1 ]] && echo yes"
+SMS=$(fake_state | jq -c "[.requests[] | select(.op == \"SMS_NOTIFY\" and .body.notification.phoneNo == \"${P1: -10}\")] | last | .body")
 [[ "$(jq -r .notification.phoneNo <<<"$SMS")" == "${P1: -10}" && "$(jq -r .notification.hip.id <<<"$SMS")" == "$HFR_A" ]] || fail "SMS_NOTIFY body"
 echo "→ phoneNo = the order's phone (…${P1: -2}); hip = lab A ($HFR_A, $(jq -r .notification.hip.name <<<"$SMS"))"
 
@@ -532,30 +533,7 @@ grant "consent-$RUN_ID-4" "$CC1_REF" "$CC1_PATIENT"
 hi "consent-$RUN_ID-4" -7 0.04
 [[ "$(owner_sql "SELECT hi_status || '|' || reason FROM abdm_hi_transfer_items i JOIN abdm_hi_transfers t ON t.id = i.transfer_id WHERE t.transaction_id = '$TXN'")" == "ERRORED|DECLINED" ]] || fail "declined served"
 
-# ================================================================================================ 18. throttling
-step "ABDM-1022 at the fake → the gateway host PAUSED; after the 5-second back-off the row is sent"
-fake error-next '{"op":"BRIDGE_URL","http_status":429,"code":"ABDM-1022"}'
-call POST /api/v1/admin/abdm/bridge/url op; expect 201; BR="$(field .request_id)"
-wait_until 10 "the host paused" -- bash -c "curl -s -H 'X-API-Key: $OPERATOR_KEY' -H 'X-Actor-Id: $ACTOR' $API_BASE/api/v1/admin/abdm/status | jq -r .hosts.gateway | grep -q PAUSED && echo yes"
-echo "→ status: gateway PAUSED"
-wait_until 30 "the row sent after the pause" -- sql_is "SELECT status FROM abdm_requests WHERE id = '$BR'" DONE
-call GET /api/v1/admin/abdm/status op; expect 200; [[ "$(field .hosts.gateway)" == "OK" ]] || fail "still paused"
-
-# ================================================================================================ 19. ABDM down
-step "the fake stopped → a new order, its report and the ABHA answer each answer 2xx within 2 s; ledger rows wait; restarted → sent"
-stop_pid "$FAKE_PID"; FAKE_PID=""; echo "→ fake gateway stopped"
-order "$P3" "$NAME3" "1979-07-09" "$ABHA_NUMBER" "$ABHA_ADDRESS" 3; O3="$ORDER"; awk -v e="$ELAPSED" 'BEGIN{exit !(e < 2)}' || fail "slow"
-report "$O3" "5.8317"; awk -v e="$ELAPSED" 'BEGIN{exit !(e < 2)}' || fail "report slow (${ELAPSED}s)"
-open_order "$P3" RESULT_READY; PATIENT3="$PATIENT"
-call POST /api/v1/patient/order/abha "patient:$PATIENT3" '{"agree":true}'; expect 200
-awk -v e="$ELAPSED" 'BEGIN{exit !(e < 2)}' || fail "answer slow (${ELAPSED}s)"
-wait_until 15 "the SMS link waits (tried, not sent)" -- sql_is "SELECT (status = 'QUEUED' AND attempts >= 1)::text FROM abdm_requests WHERE order_id = '$O3' AND op = 'SMS_NOTIFY'" true
-echo "→ $(ledger "order_id = '$O3'")"
-start_fake
-wait_until 60 "sent after the restart" -- sql_is "SELECT status FROM abdm_requests WHERE order_id = '$O3' AND op = 'SMS_NOTIFY'" ANSWERED
-echo "→ $(ledger "order_id = '$O3'")"
-
-# ================================================================================================ 20-24. review round 3
+# ================================================================================================ 18-22. review round 3 (before the fake is stopped and restarted)
 discover_count() { fake_count ON_DISCOVER; }
 step "Q-15: an order sent with an ABHA number, never checked by code — discovery with ABDM's VERIFIED number binds it and links it"
 order "$P5" "$NAME5" "1988-03-04" "$ABHA3_NUMBER" "" 5; O5="$ORDER"
@@ -628,6 +606,29 @@ hi "consent-$RUN_ID-7" -7 0.04
 call PATCH "/api/v1/orders/$O7/abha" "keyactor:$APP_KEY" "{\"abha_number\":\"$ABHA3_NUMBER\"}" "Idempotency-Key: abdm-$RUN_ID-patch7"; expect 200
 [[ "$(field .abha_binding)" == "NOT_CONFIRMED" ]] || fail "the order's ABHA is not free again"
 
+# ================================================================================================ 23. throttling
+step "ABDM-1022 at the fake → the gateway host PAUSED; after the 5-second back-off the row is sent"
+fake error-next '{"op":"BRIDGE_URL","http_status":429,"code":"ABDM-1022"}'
+call POST /api/v1/admin/abdm/bridge/url op; expect 201; BR="$(field .request_id)"
+wait_until 10 "the host paused" -- bash -c "curl -s -H 'X-API-Key: $OPERATOR_KEY' -H 'X-Actor-Id: $ACTOR' $API_BASE/api/v1/admin/abdm/status | jq -r .hosts.gateway | grep -q PAUSED && echo yes"
+echo "→ status: gateway PAUSED"
+wait_until 30 "the row sent after the pause" -- sql_is "SELECT status FROM abdm_requests WHERE id = '$BR'" DONE
+call GET /api/v1/admin/abdm/status op; expect 200; [[ "$(field .hosts.gateway)" == "OK" ]] || fail "still paused"
+
+# ================================================================================================ 24. ABDM down
+step "the fake stopped → a new order, its report and the ABHA answer each answer 2xx within 2 s; ledger rows wait; restarted → sent"
+stop_pid "$FAKE_PID"; FAKE_PID=""; echo "→ fake gateway stopped"
+order "$P3" "$NAME3" "1979-07-09" "$ABHA_NUMBER" "$ABHA_ADDRESS" 3; O3="$ORDER"; awk -v e="$ELAPSED" 'BEGIN{exit !(e < 2)}' || fail "slow"
+report "$O3" "5.8317"; awk -v e="$ELAPSED" 'BEGIN{exit !(e < 2)}' || fail "report slow (${ELAPSED}s)"
+open_order "$P3" RESULT_READY; PATIENT3="$PATIENT"
+call POST /api/v1/patient/order/abha "patient:$PATIENT3" '{"agree":true}'; expect 200
+awk -v e="$ELAPSED" 'BEGIN{exit !(e < 2)}' || fail "answer slow (${ELAPSED}s)"
+wait_until 15 "the SMS link waits (tried, not sent)" -- sql_is "SELECT (status = 'QUEUED' AND attempts >= 1)::text FROM abdm_requests WHERE order_id = '$O3' AND op = 'SMS_NOTIFY'" true
+echo "→ $(ledger "order_id = '$O3'")"
+start_fake
+wait_until 60 "sent after the restart" -- sql_is "SELECT status FROM abdm_requests WHERE order_id = '$O3' AND op = 'SMS_NOTIFY'" ANSWERED
+echo "→ $(ledger "order_id = '$O3'")"
+
 # ================================================================================================ 25. switched off
 step "the API restarted with ABDM_ENABLED=false → a callback 404 ABDM_OFF; verify/start 409 ABDM_OFF; the core works"
 stop_pid "$API_PID"; API_PID=""; start_api false
@@ -639,7 +640,7 @@ call POST /api/v1/patient/order/abha/verify/start "patient:$PATIENT3" '{"method"
 order "$P3" "$NAME3" "1979-07-09" "$ABHA_NUMBER" "" 4; O4="$ORDER"
 call GET /api/v1/admin/abdm/status op; expect 200; [[ "$(field .enabled)" == "false" ]] || fail "status while off"
 
-# ================================================================================================ 21. leaks
+# ================================================================================================ 26. leaks
 step "no name, phone, ABHA value, OTP, token, push path or secret in logs, audit, outbox, webhooks or the operator's lists"
 HITS=0
 for path in status labs "callbacks?status=DROPPED" "callbacks?status=FAILED" "requests?status=FAILED" \
@@ -667,7 +668,7 @@ echo "→ $LINES log lines checked, $HITS leaks; ERROR lines: $ERRORS"
 [[ "$HITS" == "0" ]] || fail "$HITS leaks"
 [[ "$LINES" -gt 40 ]] || fail "only $LINES log lines"
 
-# ================================================================================================ 22. clean up
+# ================================================================================================ 27. clean up
 step "the EHR key revoked (200, then 401); sessions signed out; the fake, the API and the worker stopped"
 call POST "/api/v1/admin/api-keys/$APP_KEY_ID/revoke" op; expect 200
 call GET "/api/v1/orders/$O1" "key:$APP_KEY"; expect 401

@@ -438,3 +438,27 @@ def test_m4_the_discovery_link_window_fits_the_databases_day(minutes, ok):
     else:
         with pytest.raises(ValidationError, match="ABDM_DISCOVERY_LINK_WINDOW_MINUTES"):
             Settings(_env_file=None, **values)
+
+
+# ================================================================================================ found by the live check
+async def test_a_gateway_that_forgot_our_session_never_turns_into_code_not_accepted(client, make_member_key, owner_conn,
+                                                                                    fake_gateway):
+    """Found by round 3's live check (abdm-check step 21 after the fake restarted): the gateway forgot our session, the
+    never-retried OTP request got 401 — the patient was told a code was sent ("same answer") and then "code not
+    accepted", and the dead session stayed cached for every later request. Now: a 401 is answered "try again" (it says
+    nothing about the ABHA) and the session is renewed, so the next request works."""
+    from tests.abdm_helpers import abdm_order
+    from tests.test_patient_links import open_order
+    phone = "+919812342041"
+    await abdm_order(client, make_member_key, owner_conn, phone)
+    patient = await open_order(client, phone)
+    r = await client.post("/api/v1/patient/order/abha/verify/start", json={"method": "ABHA_NUMBER"}, headers=patient)
+    assert r.status_code == 200, r.text                        # the session (and the certificate) are cached now
+    fake_gateway.state.tokens_issued.clear()                   # the gateway restarted and forgot our session
+    r = await client.post("/api/v1/patient/order/abha/verify/start", json={"method": "ABHA_NUMBER"}, headers=patient)
+    assert r.status_code == 502 and r.json()["detail"]["code"] == "ABDM_ERROR", r.text
+    r = await client.post("/api/v1/patient/order/abha/verify/start", json={"method": "ABHA_NUMBER"}, headers=patient)
+    assert r.status_code == 200, r.text
+    r = await client.post("/api/v1/patient/order/abha/verify/confirm",
+                          json={"attempt_id": r.json()["attempt_id"], "otp": "123456"}, headers=patient)
+    assert r.status_code == 200, r.text

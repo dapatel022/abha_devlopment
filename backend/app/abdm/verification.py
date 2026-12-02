@@ -225,8 +225,10 @@ async def start(order_id: uuid.UUID, *, method: Literal["ABHA_NUMBER", "ABHA_ADD
             result = await send_sync(Op.PHR_LOGIN_OTP, shapes.phr_login_otp(
                 encrypted_address=encrypt_oaep_sha1(address, key)), order_id=order_id)
     txn = (result.json or {}).get("txnId") if isinstance(result.json, dict) else None
-    if result.error is not None and 400 <= result.status < 500 and result.error.code != "ABDM_PAUSED":
+    if (result.error is not None and 400 <= result.status < 500 and result.status != 401
+            and result.error.code != "ABDM_PAUSED"):
         return started          # not found (or refused): the SAME answer; no code was sent; confirm says "not accepted"
+    # Review round 3 (live check): a 401 is OUR session, never the ABHA — "try again" (the session is renewed).
     if result.error is not None or not isinstance(txn, str) or not txn:
         await _close(attempt_id, "OTP_FAILED")
         raise _abdm_failed(result)

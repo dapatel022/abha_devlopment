@@ -389,7 +389,7 @@ grep -q "All your lab results on this order are ready." <<<"$TEXT" || fail "the 
 CRIT_LINK=$(grep -oE 'onp_[A-Za-z0-9_-]+' <<<"$TEXT" | head -1); [[ -n "$CRIT_LINK" ]] || fail "no results link in the critical text"
 remember "$CRIT_LINK"
 call POST /api/v1/patient-links/peek none "{\"token\":\"$CRIT_LINK\"}"; expect 200
-grep -qE "Familycheck|1942|6.3579|TG|Lipid" <<<"$TEXT" && fail "the patient's critical text carries a name, test or value"
+sed -E 's/onp_[A-Za-z0-9_-]+//g' <<<"$TEXT" | grep -qE "Familycheck|1942|6.3579|TG|Lipid" && fail "the patient's critical text carries a name, test or value"
 LAB_TEXT=$(latest_message_text "$LAB_A_PHONE" CRITICAL_NO_DOCTOR_LAB); echo "→ lab: $(mask <<<"$LAB_TEXT")"
 grep -q "Please phone the patient now" <<<"$LAB_TEXT" && grep -q "$APP_TEXT" <<<"$LAB_TEXT" || fail "lab text"
 grep -qE "Familycheck|1942|6.3579|TG" <<<"$LAB_TEXT" && fail "the lab's text carries patient data"
@@ -480,7 +480,7 @@ for _ in $(seq 1 40); do [[ "$(count_messages "$SHARED" CRITICAL_RESULT_PATIENT)
 TEXT=$(latest_message_text "$SHARED" CRITICAL_RESULT_PATIENT); echo "→ patient: $(mask <<<"$TEXT")"
 grep -q "has corrected a lab report on lab order $O1_REF" <<<"$TEXT" || fail "the critical correction does not say 'corrected' (H-6)"
 grep -q "See the corrected report here" <<<"$TEXT" || fail "the critical correction's link wording (H-6)"
-grep -qE "Familycheck|1942|6.3579|TG|Lipid" <<<"$TEXT" && fail "the corrected critical text carries a name, test or value"
+sed -E 's/onp_[A-Za-z0-9_-]+//g' <<<"$TEXT" | grep -qE "Familycheck|1942|6.3579|TG|Lipid" && fail "the corrected critical text carries a name, test or value"
 remember "$(grep -oE 'onp_[A-Za-z0-9_-]+' <<<"$TEXT" | head -1)"
 call POST "/api/v1/lab/orders/$O1/critical-alerts/patient-contacted" "bearer:$LAB_A_TOKEN" '' 'X-Actor-Id: lab:bench-1'; expect 200
 
