@@ -1,6 +1,7 @@
 import { Fragment } from 'react';
 import { Link, Outlet } from 'react-router';
 import { useMembershipRedirect } from '../auth/RequireMembership';
+import { SessionTimers } from '../auth/SessionTimers';
 import { useSession } from '../auth/SessionProvider';
 import { ROLE_TEXT } from '../text/roles';
 import { TEXT } from '../text/en';
@@ -13,6 +14,7 @@ export function AppShell() {
   if (redirect) return <>{redirect}</>;
   return (
     <>
+      <SessionTimers />
       <a className="skip-link" href="#main">{TEXT.shell.skip}</a>
       <header className="app-header">
         <span className="app-name">{TEXT.appName}</span>

@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react';
+import { SessionTimers } from '../auth/SessionTimers';
 import { useSession } from '../auth/SessionProvider';
 import { TEXT } from '../text/en';
 
@@ -7,6 +8,7 @@ export function PlainShell({ children }: { children: ReactNode }) {
   const { signOut } = useSession();
   return (
     <>
+      <SessionTimers />
       <a className="skip-link" href="#main">{TEXT.shell.skip}</a>
       <header className="app-header">
         <span className="app-name">{TEXT.appName}</span>

@@ -46,6 +46,14 @@ export const TEXT = {
     confirmEmail: 'Confirm email',
     emailConfirmed: (mask: string) => `Your email ${mask} is confirmed. You can now sign in with it.`,
   },
+  idle: {
+    title: 'Are you still there?',
+    body: 'You have not used this page for a while. To protect patient information you will be signed out.',
+    critical: 'A critical result is still open. If you are signed out, the network keeps escalating it on its own: '
+      + 'the ordering doctor is texted, then the clinic\'s admins.',
+    countdown: (s: number) => `Signing out in ${s} seconds`,
+    stay: 'Stay signed in',
+  },
   shell: {
     skip: 'Skip to main content',
     mainMenu: 'Main menu',
