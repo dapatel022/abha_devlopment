@@ -99,3 +99,40 @@ async def test_a_phr_link_yes_stops_counting_once_the_operator_marks_its_abha_wr
     assert r.status_code == 200, r.text
     g, answer = await _gate(order_id)
     assert answer is None and g.agreed is False and g.binding is None
+
+
+async def test_a_holders_no_is_never_skipped_after_a_correction(client, make_member_key, owner_conn, fake_gateway):
+    """Second push-time review (HIGH): only a "yes" tied to a released ABHA is skipped — a "no" always stays in effect,
+    so an earlier "yes" through the order's link can never come back over it."""
+    phone = "+919812340305"
+    w, order_id, _rep = await abdm_order(client, make_member_key, owner_conn, phone, ready=False, patient_over=BORN)
+    patient = await patient_answers(client, phone, agree=True)       # ORDER_PHONE_LINK AGREED
+    await patient_verifies(client, patient, agree=False)             # then the ABHA holder's NO (latest)
+    await _correct_to_other_abha(client, fake_gateway, w, order_id, patient)
+    g, answer = await _gate(order_id)
+    assert answer == ("ABHA_HOLDER_OTP", "DECLINED") and g.agreed is False
+
+
+async def test_a_yes_still_counts_when_the_bindings_digest_is_under_another_key(client, make_member_key, owner_conn,
+                                                                               fake_gateway, monkeypatch):
+    """Second push-time review (MEDIUM): the answer's ABHA is compared with the binding's ADDRESS (every digest it could
+    be stored under), never one stored digest against another — mid key-rotation the two rows may differ."""
+    from types import SimpleNamespace
+
+    from app.abdm import policy
+    from app.db import SessionLocal
+    from app.orders.models import Order
+    phone = "+919812340306"
+    _w, order_id, _rep = await abdm_order(client, make_member_key, owner_conn, phone, ready=False, patient_over=BORN)
+    patient = await open_order(client, phone)
+    await patient_verifies(client, patient, agree=True)
+    real = policy.m1_binding
+
+    async def rotated(db, oid):
+        b = await real(db, oid)
+        return None if b is None else SimpleNamespace(abha_address_digest="0" * 64,
+                                                      abha_address_encrypted=b.abha_address_encrypted)
+    monkeypatch.setattr(policy, "m1_binding", rotated)
+    async with SessionLocal() as db:
+        row = await policy.effective_answer(db, await db.get(Order, uuid.UUID(str(order_id))))
+    assert row is not None and (row.channel.value, row.decision.value) == ("ABHA_HOLDER_OTP", "AGREED")

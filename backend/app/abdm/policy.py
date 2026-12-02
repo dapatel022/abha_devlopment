@@ -159,21 +159,30 @@ async def effective_answer(db, order):
     another ABHA or to none, it is nobody's answer about the order's ABHA: it is skipped (kept, append-only) and an
     earlier answer that still counts (e.g. a "no" through the order's link) is the answer again. Every other channel's
     answer is unaffected (the order-phone holder's ORDER_PHONE_LINK answer is about "your ABHA", not an address).
-    Fails closed: an answer whose address cannot be read (a digest mid key-rotation) does not count."""
+    Only a "yes" is ever skipped: a "no" stays in effect whichever ABHA it was given for (second push-time review).
+    The answer's ABHA is matched against the bound ADDRESS under every key (``crypto.lookup_digests``); a "yes" whose
+    ABHA cannot be read does not count (fails closed)."""
     from sqlalchemy import select
 
-    from app.results.models import AbhaAgreement
+    from app.results.models import AbhaAgreement, AbhaDecision
+    from app.security import crypto
     rows = (await db.execute(select(AbhaAgreement).where(AbhaAgreement.order_id == order.id)
                              .order_by(AbhaAgreement.seq.desc()))).scalars().all()
-    binding = None
+    current: list[str] | None = None
     looked = False
     for row in rows:
         if getattr(row.channel, "value", row.channel) not in ADDRESS_BOUND_CHANNELS:
             return row
+        if row.decision != AbhaDecision.AGREED:
+            return row                          # a "no" is NEVER skipped, whichever ABHA it was given for
         if not looked:
             binding, looked = await m1_binding(db, order.id), True
+            if binding is not None and binding.abha_address_encrypted:
+                # every digest the bound ADDRESS could be stored under (current and previous key) — never one stored
+                # digest against another, which differ mid key-rotation (second push-time review)
+                current = crypto.lookup_digests(crypto.decrypt(binding.abha_address_encrypted), purpose="abha_address")
         digest = await _answer_address_digest(db, row)
-        if binding is not None and digest is not None and digest == binding.abha_address_digest:
+        if current is not None and digest is not None and digest in current:
             return row
     return None
 

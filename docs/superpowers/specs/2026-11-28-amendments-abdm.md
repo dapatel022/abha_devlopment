@@ -545,8 +545,11 @@ each.
   wrong-ABHA mark) and the order is moved to another ABHA, that "yes" is kept on record but no longer counts: nothing
   is linked or served on it, and the order's answer is the latest one that still counts — so a "no" the patient gave
   earlier through the results link counts again. The patient's own answer through the results link ("add this report
-  to your ABHA") is not tied to one ABHA and keeps counting. *Cost:* after a correction, a patient whose only answer
-  was given with the old ABHA's code is asked again (one more step) before the report reaches the new ABHA.
+  to your ABHA") is not tied to one ABHA and keeps counting. Only a "yes" is ever set aside this way: a "no" always
+  stays in effect, whichever ABHA it was given for, so an older "yes" can never come back over it. The old and new ABHA
+  are compared by the address itself (under the current and the previous key), so a key change cannot confuse them.
+  *Cost:* after a correction, a patient whose only answer was given with the old ABHA's code is asked again (one more
+  step) before the report reaches the new ABHA.
 
 **What a clinic or EHR may say and see (S-2, spec M-8)**
 - **A clinic's or EHR's "agree" (or "no") is refused** (spec question 3: refuse): 422 `ABHA_DECISION_PATIENT_ONLY`, before
