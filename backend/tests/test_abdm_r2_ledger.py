@@ -11,7 +11,7 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 
-from tests.abdm_helpers import HFR_A, drain, insert_callback, insert_request, ledger, move_ledger_due
+from tests.abdm_helpers import HFR_A, drain, insert_callback, insert_request, move_ledger_due
 
 
 async def _pause(owner_conn, host="gateway", **cols):
@@ -87,28 +87,9 @@ async def test_a_throttled_abha_code_request_is_a_clean_answer_never_a_500(clien
 
 
 # ================================================================================================ data M-1, M-4
-async def test_an_answer_after_the_last_attempt_timed_out_is_processed(client, make_member_key, owner_conn,
-                                                                       fake_gateway, monkeypatch):
-    """Data M-1: ABDM took the last attempt but our read timed out (FAILED, NO_ANSWER); its answer then arrives — it
-    is processed, never dropped UNKNOWN_REQUEST with the care context stuck."""
-    from app.config import get_settings
-    from tests.abdm_helpers import abdm_order, patient_answers, patient_verifies
-    monkeypatch.setattr(get_settings(), "ABDM_MAX_ATTEMPTS", 1)
-    phone = "+919812337011"
-    _w, order_id, _rep = await abdm_order(client, make_member_key, owner_conn, phone)
-    patient = await patient_answers(client, phone)
-    await fake_gateway.control.post("/_control/chaos", json={"hold": True})
-    await patient_verifies(client, patient)
-    await drain()                                              # token request sent, its answer held
-    [token] = await ledger(owner_conn, "GENERATE_LINK_TOKEN")
-    await owner_conn.execute(text("UPDATE abdm_requests SET status = 'FAILED', last_error = 'NO_ANSWER' WHERE id = :i"),
-                             {"i": token["id"]})              # the last attempt's read timed out
-    await fake_gateway.control.post("/_control/release")
-    await drain()
-    assert (await ledger(owner_conn, "GENERATE_LINK_TOKEN"))[0]["status"] == "ANSWERED"
-    state = (await owner_conn.execute(text("SELECT state::text FROM abdm_care_contexts WHERE order_id = :o"),
-                                      {"o": order_id})).scalar_one()
-    assert state == "LINKED"
+# Review round 3 (D-1, data I-1): the round-2 test of a late answer to a LAST attempt set the row's state by hand
+# (``UPDATE … SET status = 'FAILED', last_error = 'NO_ANSWER'``) — a state the dispatcher never produced. It is replaced
+# by tests/test_abdm_r3_ledger.py::test_d1_an_answer_to_a_last_attempt_with_no_answer_is_processed (the real transport).
 
 
 async def test_an_answer_for_a_row_whose_worker_died_is_matched_once_its_lease_expired(

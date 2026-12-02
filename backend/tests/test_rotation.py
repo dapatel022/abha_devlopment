@@ -54,6 +54,20 @@ def test_every_encrypted_column_is_covered():
     assert encrypted and encrypted == covered_columns()
 
 
+def test_every_keyed_digest_column_is_rotated_or_listed():
+    """Plan 06 review round 3 (data M-2): every KEYED digest column is re-keyed by the rotation (a ciphertext beside it)
+    or listed in ``DIGESTS_NOT_ROTATED`` with the reason it cannot be — a digest left on the old key while its row's
+    fingerprint claims the new one is never silent."""
+    import app.models_registry  # noqa: F401
+    from app.db import Base
+    from app.security.rotation import DIGESTS_NOT_ROTATED, PROTECTED_TABLES
+    digests = {(t.name, c.name) for t in Base.metadata.tables.values() for c in t.columns if c.name.endswith("_digest")}
+    rotated = {(t.table, f"{v.prefix}_digest") for t in PROTECTED_TABLES for v in t.values}
+    assert ("abha_verification_attempts", "abha_digest") in rotated
+    assert digests - rotated == set(DIGESTS_NOT_ROTATED)
+    assert all(reason for reason in DIGESTS_NOT_ROTATED.values())
+
+
 async def _seed(client, operator_key, member_key):
     await make_user(member_key.member_id)                                  # users (phone)
     await invite_lab(client, operator_key)                                 # members, member_invites, messages

@@ -182,6 +182,8 @@ def make_fake(state: FakeState, *, our_app=None, our_base_url: str | None = None
             if "detail_status" in body:                     # Q-18 probe: a status INSIDE the signed detail
                 d["status"] = body["detail_status"]
             n["signature"] = state.sign_consent(d)
+            if body.get("tamper_after_signing"):          # round 3 (T-2): one signed field changed after signing
+                d["requester"]["name"] = "Dr Changed After Signing"
             # Review round 2 (Q-18) probes: an envelope that disagrees with the SIGNED detail it carries.
             if "outer_consent_id" in body:
                 n["consentId"] = body["outer_consent_id"]
