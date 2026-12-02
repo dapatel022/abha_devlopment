@@ -111,3 +111,39 @@ async def release_for_correction(db: AsyncSession, caller: Any, order, reason_co
                                                          "bindings_released": released,
                                                          "care_contexts_marked": len(marked)})
     return released
+
+
+async def mark_wrong_abha(db: AsyncSession, order_id: uuid.UUID, reason_code: str, *, audit: dict) -> dict:
+    """Review round 3 (S-1): the operator's wrong-ABHA mark (``router_admin.wrong_abha``) — under the order lock: every
+    care context of the order that carries an address → WRONG_PATIENT, every QUEUED or PUSHING transfer covering one
+    cancelled, every live binding released, one audit row (ids and counts). 409 LINK_IN_FLIGHT while a link is in flight,
+    409 NOTHING_BOUND when nothing is bound or linked."""
+    from sqlalchemy import select
+
+    from app.abdm import policy, transfer
+    from app.abdm.models import AbdmCareContext, CareContextState
+    from app.audit.service import AuditService
+    from app.orders import service as orders
+    from app.orders.models import Order
+    order = await db.get(Order, order_id)
+    if order is None:
+        raise ApiError(404, "ORDER_NOT_FOUND", "No such order", None)
+    await orders.lock_parties(db, order)
+    order = await orders.lock_order(db, order_id)
+    states = set((await db.execute(select(AbdmCareContext.state).where(AbdmCareContext.order_id == order_id))
+                  ).scalars())
+    if CareContextState.LINKING in states:
+        raise ApiError(409, "LINK_IN_FLIGHT", "A link of this order is in flight; try again in a few minutes", None)
+    if await policy.m1_binding(db, order_id) is None and CareContextState.LINKED not in states:
+        raise ApiError(409, "NOTHING_BOUND", "This order is not bound or linked to any ABHA", None)
+    marked = await mark_wrong_patient(db, order, only_unlinked=False)
+    cancelled = await transfer.cancel_for_care_contexts(db, [cc.reference for cc in marked])
+    released = await policy.release_bindings(db, order_id, reason_code)
+    await AuditService(db).record(**audit, action="abdm.wrong_abha_marked", subject_type="order",
+                                  subject_id=str(order_id), detail={
+                                      "order_id": order_id, "reason_code": reason_code,
+                                      "care_context_ids": [cc.id for cc in marked], "bindings_released": released,
+                                      "transfers_cancelled": cancelled})
+    return {"order_id": order_id, "care_contexts_marked": len(marked), "bindings_released": released,
+            "transfers_cancelled": cancelled, "abdm_unlink": "NOT_SENT_PART_B"}
+

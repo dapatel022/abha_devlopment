@@ -59,8 +59,14 @@ async def answer_abha(body: AbhaIn, patient: PatientDep, db: DbSession):
     """Recorded with the time and the channel (this link). ABDM is switched off: nothing is sent; the report is added
     when the connection is available (plan 06)."""
     _result_session(patient)
+    _our_question_only(body)
+    return await abha.record(db, patient, await db.get(Order, patient.order_id), body.agree)
+
+
+def _our_question_only(body: AbhaIn) -> None:
+    """Plan 06 review round 3 (spec M-1): the patient answered OUR question on this page (ABHA_Q1) — a family app's
+    question version is refused here."""
     if body.question_version is not None:
-        # Plan 06 review round 3 (spec M-1): the patient answered OUR question on this page (ABHA_Q1).
         raise ApiError(422, "QUESTION_VERSION_APP_ONLY", "question_version is for a family app's own screen; this page "
                        "asks its own question", "question_version")
-    return await abha.record(db, patient, await db.get(Order, patient.order_id), body.agree)
+

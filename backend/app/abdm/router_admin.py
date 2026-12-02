@@ -270,28 +270,5 @@ async def wrong_abha(order_id: uuid.UUID, body: WrongAbhaIn, caller: OperatorCal
     right one (a NEW care context). Refused 409 while a link is in flight, and when nothing is bound or linked.
     Audited (``abdm.wrong_abha_marked``: ids and counts, never an identifier). ABDM's own record is NOT changed: telling
     ABDM to unlink is Part B work (B-list) — the wrong ABHA app may keep listing the display."""
-    from app.abdm import correction, policy, transfer
-    from app.abdm.models import AbdmCareContext, CareContextState
-    from app.orders import service as orders
-    from app.orders.models import Order
-    order = await db.get(Order, order_id)
-    if order is None:
-        raise ApiError(404, "ORDER_NOT_FOUND", "No such order", None)
-    await orders.lock_parties(db, order)
-    order = await orders.lock_order(db, order_id)
-    states = set((await db.execute(select(AbdmCareContext.state).where(AbdmCareContext.order_id == order_id))
-                  ).scalars())
-    if CareContextState.LINKING in states:
-        raise ApiError(409, "LINK_IN_FLIGHT", "A link of this order is in flight; try again in a few minutes", None)
-    if await policy.m1_binding(db, order_id) is None and CareContextState.LINKED not in states:
-        raise ApiError(409, "NOTHING_BOUND", "This order is not bound or linked to any ABHA", None)
-    marked = await correction.mark_wrong_patient(db, order, only_unlinked=False)
-    cancelled = await transfer.cancel_for_care_contexts(db, [cc.reference for cc in marked])
-    released = await policy.release_bindings(db, order_id, body.reason_code)
-    await AuditService(db).record(**_audit(caller), action="abdm.wrong_abha_marked", subject_type="order",
-                                  subject_id=str(order_id), detail={
-                                      "order_id": order_id, "reason_code": body.reason_code,
-                                      "care_context_ids": [cc.id for cc in marked], "bindings_released": released,
-                                      "transfers_cancelled": cancelled})
-    return {"order_id": order_id, "care_contexts_marked": len(marked), "bindings_released": released,
-            "transfers_cancelled": cancelled, "abdm_unlink": "NOT_SENT_PART_B"}
+    from app.abdm import correction
+    return await correction.mark_wrong_abha(db, order_id, body.reason_code, audit=_audit(caller))
