@@ -290,7 +290,7 @@ doctor and the patient, and — if the patient agrees — into the patient's ABH
   through the HL7 validator (both need the owner's permission to download the tools); callback tokens against ABDM's
   REAL keys (B8 — required before any real report is served); ABHA creation and M4 (not built); the web pages.
   **Before review round 1 / Part B read** the plan-06 section of `plan-01-carry-forward.md` and KNOWN-BUGS NB-031.
-- **2026-11-29: Plan 06 Part A BUILT, round-1 fixes done, awaiting round 2.** Review round 1 (3 reviewers: 2 Critical —
+- **2026-11-29: Plan 06 Part A BUILT, round-1 fixes done** (then: awaiting round 2 — superseded by the 2026-12-02 entry). Review round 1 (3 reviewers: 2 Critical —
   the same one found twice — 30 Important, 31 Minor) fixed test-first under the coordinator's rulings P-1..P-21, C-12
   and C-13 (fix list `.superpowers/sdd/2026-11-28-plan-06-abdm/fix-r1.md`; builder rulings R1-1..R1-46 in the ledger;
   every behaviour change, its cost and the answers to the reviewers' questions in the owner note §8). The Critical: a
@@ -307,7 +307,7 @@ doctor and the patient, and — if the patient agrees — into the patient's ABH
   defence); Fidelius against `fidelius-cli`; the web pages; per-process limits with more than one worker. **Before
   round 2 read** the owner note §8, the "Added by plan 06 review round 1" section of `plan-01-carry-forward.md` and
   KNOWN-BUGS NB-031.
-- **2026-12-01: Plan 06 Part A BUILT, round-2 fixes done, awaiting round 3.** Review round 2 (3 reviewers: 0 Critical,
+- **2026-12-01: Plan 06 Part A BUILT, round-2 fixes done** (then: awaiting round 3 — superseded by the 2026-12-02 entry). Review round 2 (3 reviewers: 0 Critical,
   14 Important, 24 Minor) plus four findings of an automated security review of the round-2 commits — all fixed
   test-first under the coordinator's rulings Q-1..Q-19 (fix list `.superpowers/sdd/2026-11-28-plan-06-abdm/fix-r2.md`;
   builder rulings R2-1..R2-32 in the ledger; owner note §9). **Only the patient's own act is their agreement** (Q-1
@@ -334,6 +334,30 @@ doctor and the patient, and — if the patient agrees — into the patient's ABH
   Fidelius against `fidelius-cli`, FHIR through the HL7 validator (the owner's permission is needed to download them);
   the web pages for Q-5; more than one worker process. **Before round 3 read** the owner note §9, the "Added by plan 06
   review round 2" section of `plan-01-carry-forward.md` and KNOWN-BUGS NB-031 (h)–(p).
+- **2026-12-02: Plan 06 Part A BUILT, round-3 fixes done, awaiting the coordinator's final check** (NOT marked DONE).
+  Review round 3 (3 reviewers: 0 Critical, 11 Important, 23 Minor) fixed test-first under the coordinator's rulings
+  S-1..S-4, T-1..T-4, D-1, D-2 and every minor (fix list `.superpowers/sdd/2026-11-28-plan-06-abdm/fix-r3.md`; builder
+  rulings R3-1..R3-27 in the ledger; owner note §10 with ONE new owner question, Q-R3-1). **Every ABHA binding now checks
+  the PERSON** (gender, year of birth — an age ±1 year — and name) whoever typed the ABHA (S-1); a wrong ABHA is undone
+  by the sender's PATCH before linking and by the operator's audited `POST /api/v1/admin/abdm/orders/{id}/wrong-abha`
+  after (WRONG_PATIENT: never served again, transfers cancelled; ABDM is not told until Part B, B12); a patient naming
+  their own ABHA needs a KYC-backed one (T-1); a clinic's or EHR's "agree" is refused 422 (S-2; `ask_patient` texts the
+  results link instead; clinics read `GET /orders/{id}/abha` without the answer); every ABHA text names a step that
+  exists (S-3, a static route map); a late ABDM answer to a last attempt is processed on the real path (D-1); the replay
+  store uses the database clock and a clock-skew alarm exists (T-3); a 401 drops the cached gateway session (found by
+  the live check). Migrations 0074–0075. **Tested:** the round-3 test modules and every older test file their changes touched passed at the code before the final pins; **the two full-suite runs at the final code are NOT done yet** — stopped 2026-12-02 ~07:30 UTC because other software on the host pushed the load average to 300–860 and the Docker VM's database and MinIO clocks jumped by up to 944 s (NB-006; a skewed run never counts); ruff clean; RED first (`round3-red.log`: batch 1, 44 of
+  69 failed on the old code, every pass a missing test proven by a killed mutant; batch 2 the live-found session bug);
+  mutations: **INCOMPLETE** — the builder's own 38: 34 killed in the run, B3-15 and B3-16 survived and were then pinned (`tests/test_r3_late_pins.py`; each pin passes on the real code and fails under its mutant), B3-11 and B3-12 to be re-run (re-targeted mid-run after the route logic moved into `correction.mark_wrong_abha`); the security reviewer's 44: 3 run, 3 killed, 41 NOT run; the data reviewer's 51: NOT run (same host-load stop); live `abdm-check.sh` (27 steps — five new: Q-15 discovery binding, S-1 refusal + the EHR's PATCH,
+  S-2 refusal + status view, T-1 refusal + self-naming, the operator's wrong-ABHA mark) PASSED three times back to back,
+  then money 35 + results 28 + orders 25 + catalogue 16 + members-join 27 (now revoking its EHR key) + foundation 14
+  PASSED on a fresh API + worker, family 29 PASSED on a fresh API + worker re-run (its first try failed at step 2, a
+  sign-in code refused — not reproduced); 0 ERROR / 0 WARNING / 0 Traceback lines; dev DB migrated 0073 → 0075 with its
+  older rows (0 NOT VALID constraints; 26 older FAMILY_APP/ABHA_Q1 answers kept); 22 stale dev live-check keys revoked
+  with audit rows (NB-032 closed). **NOT tested:** any call to real ABDM; ABDM's real KYC field for an ABHA-address
+  login, one-token-per-callback and signed bodies (B8 e–g); an un-link at ABDM (B12); the clock alarm reaching a person;
+  more than one worker; the web pages; Fidelius / HL7 validator (not downloaded). **Before the final check / Part B
+  read** the owner note §10, the "Added by plan 06 review round 3" carry-forward section and KNOWN-BUGS NB-031 (q)–(v),
+  NB-033.
 - **No ABDM sandbox access yet** — the owner's company applies for it. Part B (B1–B11) waits for it.
 - Copying from `../online-clinic/abha-identity-service` and `pharmacy-network-service` is now allowed **as the
   approved design lists** (read only there; copy, never link).

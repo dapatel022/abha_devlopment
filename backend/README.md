@@ -452,11 +452,12 @@ is off.
   replayed deliveries, ABHA publications, re-presented payments, round-off notes, TDS holds, shared references, TDS
   cancel rows or certificates with a quarter exist.
 
-## What exists (plan 06 Part A, ABDM connector — BUILT against a FAKE gateway, round-1 fixes done, awaiting round 2)
+## What exists (plan 06 Part A, ABDM connector — BUILT against a FAKE gateway, round-3 fixes done, awaiting the coordinator's final check)
 Plan `docs/superpowers/plans/2026-11-28-plan-06-abdm.md`; ledger `.superpowers/sdd/2026-11-28-plan-06-abdm/progress.md`;
-owner note `docs/superpowers/specs/2026-11-28-amendments-abdm.md` (§6 tested / NOT tested, §7 as built). All code in
-`app/abdm/` (FHIR builders in `app/fhir/`, which never import `app/abdm`); migrations 0057–0060. **Part B needs ABDM
-sandbox access — nothing here has ever talked to real ABDM.**
+owner note `docs/superpowers/specs/2026-11-28-amendments-abdm.md` (§6 tested / NOT tested, §7 as built, §8–§10 the
+three review rounds). All code in `app/abdm/` (FHIR builders in `app/fhir/`, which never import `app/abdm`); migrations
+0057–0075. **Part B needs ABDM sandbox access — nothing here has ever talked to real ABDM; ABDM cannot start outside
+local/test until Part B sets `app.config.ABDM_B8_FORMATS_CONFIRMED` (the B8 gate).**
 - **Switch:** `ABDM_ENABLED=false` by default; while false nothing is queued or sent, callbacks answer 404 `ABDM_OFF`,
   the ABHA verify routes 409 `ABDM_OFF`. The worker's fifth loop (ABDM) sleeps.
 - **Settings** (all in `.env.example`): `ABDM_ENVIRONMENT` (sandbox), `ABDM_GATEWAY_BASE_URL` / `ABDM_ABHA_BASE_URL`
@@ -465,10 +466,22 @@ sandbox access — nothing here has ever talked to real ABDM.**
   `ABDM_LINK_POLICY`, `ABDM_SMS_NOTIFY_POLICY`, `ABDM_DISCOVERY_POLICY`, `ABDM_LINK_QUIET_MINUTES`,
   `ABDM_WITHDRAWN_SERVE`, `ABDM_REQUIRE_LAB_DPA`, `ABDM_STRUCTURED_REPORTS`, `ABHA_CREATION_ENABLED` (true refused),
   and the ABHA-code budgets `ABHA_VERIFY_*`.
-- **Linking needs a PROVEN ABHA address** (security review C-11, widened in review round 1): an M1 check (an OTP sent by
-  ABDM to the ABHA's own mobile) of the exact address, or ABDM's own login of the address in the person's ABHA app
-  with a strict match (name, gender, year of birth, ABDM's verified mobile = the order phone, and — when the order
-  carries one — the same ABDM-verified ABHA number, C-13) plus the order phone's code. A phone code alone never binds.
+- **Linking needs a PROVEN ABHA address of the RIGHT PERSON** (C-11, tightened by rounds 1–3): an M1 check (an OTP sent
+  by ABDM to the ABHA's own mobile) of the exact address, or ABDM's own login of the address in the person's ABHA app
+  WITH an ABHA number ABDM verified (the order's own when it carries one; an order sent with NO ABHA is never found from
+  an ABHA app — round 2, Q-15) plus the strict match and the order phone's code. Round 3 (S-1): EVERY binding compares
+  ABDM's verified gender, year of birth (an age: ±1 year) and name with the order's patient (409
+  `ABHA_PERSON_MISMATCH`); a patient naming their own ABHA on an order sent without one needs a KYC-backed ABHA (T-1:
+  their number, or an address ABDM marks KYC-verified; else 409 `ABHA_SELF_LINK_NEEDS_KYC`). A phone code alone never
+  binds. A clinic's or EHR's ABHA decision is refused (422 `ABHA_DECISION_PATIENT_ONLY`, S-2); only the patient decides.
+- **Correcting an ABHA:** `PATCH /api/v1/orders/{id}/abha` (the sender; Idempotency-Key; audited) — also replaces a bound
+  ABHA while nothing is linked (round 3, the old binding released); once linked, the operator's
+  `POST /api/v1/admin/abdm/orders/{id}/wrong-abha` (a reason code) marks it WRONG_PATIENT: never served again, queued
+  transfers cancelled, the order's ABHA free again (ABDM is not told — Part B, B12). A clinic or EHR reads its order's
+  ABHA status with `GET /api/v1/orders/{id}/abha` (never the patient's answer).
+- **Round 3 reliability:** a late answer to a last attempt that timed out is processed (NO_ANSWER); the callback-token
+  replay store uses the database clock and a worker `clock` lane raises an operator alert on host/database clock skew;
+  the inline ABHA calls share the host pause (503 `ABHA_SERVICE_UNAVAILABLE` while paused); migrations 0074–0075.
 - **Review round 1 (migrations 0062–0067):** every page of a transfer re-checks the consent, agreement, binding, quiet
   period, lab and deadline under a lock, and a withdrawal cancels queued transfers; one approved lab per HFR id (409
   `HFR_ID_IN_USE`); `GET /api/v1/lab/abdm/readiness` (the lab's own view); every outgoing body in
@@ -486,7 +499,7 @@ sandbox access — nothing here has ever talked to real ABDM.**
   process for the live check — `.venv/bin/python -m tests.fake_abdm.server --port 8350 --our-base-url
   http://127.0.0.1:8300/abdm --key-file <0600 file>` (127.0.0.1 only; it never contacts anything else). Live check:
   `OPERATOR_KEY=… scripts/verify/abdm-check.sh` starts the fake, an API on 8300 and a worker with ABDM on against the
-  fake, and stops them (22 steps).
+  fake, and stops them (27 steps since review round 3).
 - **NOT done:** Fidelius byte-for-byte against `fidelius-cli` and FHIR through the HL7 validator (both need the
   owner's permission to download the tools); anything on the ABDM sandbox.
 
