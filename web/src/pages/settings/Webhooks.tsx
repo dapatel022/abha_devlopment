@@ -5,6 +5,7 @@
  */
 import { useState } from 'react';
 import { api } from '../../api/client';
+import { apiPath, withQuery } from '../../api/path';
 import type { Schemas } from '../../api/types';
 import { TEXT } from '../../text/en';
 import { DELIVERY_STATUS_TEXT } from '../../text/statuses';
@@ -29,7 +30,7 @@ export default function Webhooks({ title }: { title: string }) {
     { isEmpty: () => false });
   const [filter, setFilter] = useState<DeliveryStatus | ''>('');
   const deliveries = useApi<DeliveryPage>((signal) => api<DeliveryPage>('GET',
-    `/api/v1/members/me/webhook-deliveries?${filter ? `status=${filter}&` : ''}limit=50`, { signal }), [filter]);
+    withQuery('/api/v1/members/me/webhook-deliveries', { status: filter || undefined, limit: 50 }), { signal }), [filter]);
   const [asking, setAsking] = useState(false);
   const [secret, setSecret] = useState<SecretOut | null>(null);
   const [replayed, setReplayed] = useState<number | null>(null);
@@ -54,7 +55,7 @@ export default function Webhooks({ title }: { title: string }) {
   function replayOne(id: string) {
     setReplayed(null);
     void replay.run(async () => {
-      await api('POST', `/api/v1/members/me/webhook-deliveries/${id}/replay`);
+      await api('POST', apiPath`/api/v1/members/me/webhook-deliveries/${id}/replay`);
       deliveries.reload();
     });
   }
@@ -77,9 +78,8 @@ export default function Webhooks({ title }: { title: string }) {
       ) : null}
       <p><button type="button" onClick={() => { rotate.setError(null); setAsking(true); }}>{T.secretButton}</button></p>
       <ConfirmDialog open={asking} title={T.secretTitle} confirmLabel={T.secretConfirm} busy={rotate.busy}
-        onConfirm={makeSecret} onCancel={() => setAsking(false)}>
+        onConfirm={makeSecret} onCancel={() => setAsking(false)} error={rotate.error}>
         <p>{T.secretBody}</p>
-        <ErrorNotice error={rotate.error} />
       </ConfirmDialog>
 
       <h2>{T.deliveriesTitle}</h2>
@@ -101,7 +101,7 @@ export default function Webhooks({ title }: { title: string }) {
       ) : null}
       <StateView result={deliveries} empty={<p>{T.noDeliveries}</p>}>
         {(data) => (
-          <table>
+          <div className="table-wrap"><table>
             <caption className="sr-only">{T.deliveriesTitle}</caption>
             <thead>
               <tr>
@@ -132,7 +132,7 @@ export default function Webhooks({ title }: { title: string }) {
                 </tr>
               ))}
             </tbody>
-          </table>
+          </table></div>
         )}
       </StateView>
     </PageFrame>

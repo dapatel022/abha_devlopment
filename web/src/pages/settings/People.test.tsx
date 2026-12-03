@@ -1,22 +1,23 @@
 import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, test, vi } from 'vitest';
+import type { Schemas } from '../../api/types';
 import { expectNoAxeViolations } from '../../test/axe';
 import { CADMIN_M, LADMIN_M, USER, me, storeSession } from '../../test/people';
 import { renderAt } from '../../test/render';
-import { fakeServer, json } from '../../test/server';
+import { fakeServer, json, type MembershipRevoked, type StaffInviteRevoked } from '../../test/server';
 
 afterEach(() => { vi.unstubAllGlobals(); });
 
-const PEOPLE = [
+const PEOPLE: Schemas['MemberPersonOut'][] = [
   { id: 'a0000000-0000-4000-8000-000000000001', user_id: USER.id, full_name: USER.full_name, phone_mask: '******0101',
     role: 'CLINIC_ADMIN', created_at: '2026-11-01T08:35:00Z' },
   { id: 'a0000000-0000-4000-8000-000000000002', user_id: 'b0000000-0000-4000-8000-000000000002', full_name: 'Meena Desk',
     phone_mask: '******0202', role: 'CLINIC_STAFF', created_at: '2026-11-02T08:35:00Z' },
 ];
-const INVITES = [{ id: 'c0000000-0000-4000-8000-000000000001', role: 'CLINIC_STAFF', invitee_name: 'Ravi New',
+const INVITES: Schemas['PendingStaffInvite'][] = [{ id: 'c0000000-0000-4000-8000-000000000001', role: 'CLINIC_STAFF', invitee_name: 'Ravi New',
   destination_mask: '******0303', expires_at: '2026-12-05T08:35:00Z', created_at: '2026-12-03T08:35:00Z' }];
-const DOCTORS = [
+const DOCTORS: Schemas['DoctorOut'][] = [
   { id: 'd0000000-0000-4000-8000-000000000001', full_name: 'Dr. Linked', council: 'NMC', registration_number: 'N/1',
     hpr_id: null, has_login: true, is_active: true, verification_status: 'APPROVED', created_at: '2026-11-01T08:35:00Z' },
   { id: 'd0000000-0000-4000-8000-000000000002', full_name: 'Dr. Unlinked', council: 'NMC', registration_number: 'N/2',
@@ -27,11 +28,11 @@ function setup(m = CADMIN_M) {
   storeSession({ membershipId: m.id });
   return fakeServer({
     'GET /api/v1/auth/me': () => json(200, me([m])),
-    'GET /api/v1/members/me/memberships': () => json(200, { items: PEOPLE }),
-    'GET /api/v1/members/me/staff-invites': () => json(200, { items: INVITES }),
-    'GET /api/v1/members/me/doctors': () => json(200, { items: DOCTORS }),
+    'GET /api/v1/members/me/memberships': () => json(200, { items: PEOPLE } satisfies Schemas['MemberPeople']),
+    'GET /api/v1/members/me/staff-invites': () => json(200, { items: INVITES } satisfies Schemas['PendingStaffInvites']),
+    'GET /api/v1/members/me/doctors': () => json(200, { items: DOCTORS } satisfies Schemas['DoctorList']),
     'POST /api/v1/members/me/staff-invites': () => json(201, { invite_id: 'c0000000-0000-4000-8000-000000000009',
-      role: 'DOCTOR', expires_at: '2026-12-05T08:35:00Z', destination_mask: '******0404' }),
+      role: 'DOCTOR', expires_at: '2026-12-05T08:35:00Z', destination_mask: '******0404' } satisfies Schemas['StaffInviteIssued']),
   });
 }
 
@@ -40,7 +41,7 @@ describe('people', () => {
     const user = userEvent.setup();
     const server = setup();
     server.on(`POST /api/v1/members/me/memberships/${PEOPLE[1]!.id}/revoke`, () => json(200, { id: PEOPLE[1]!.id,
-      revoked_at: '2026-12-03T09:00:00Z' }));
+      revoked_at: '2026-12-03T09:00:00Z' } satisfies MembershipRevoked));
     renderAt('/settings/people');
     expect(await screen.findByText('******0202')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: `Remove ${USER.full_name}` })).toBeNull();   // not yourself
@@ -89,7 +90,8 @@ describe('people', () => {
     const user = userEvent.setup();
     const server = setup();
     const route = `POST /api/v1/members/me/staff-invites/${INVITES[0]!.id}/revoke`;
-    server.on(route, () => json(200, { id: INVITES[0]!.id, revoked_at: '2026-12-03T09:00:00Z', used_at: null }));
+    server.on(route, () => json(200, { id: INVITES[0]!.id, revoked_at: '2026-12-03T09:00:00Z',
+      used_at: null } satisfies StaffInviteRevoked));
     renderAt('/settings/people');
     await user.click(await screen.findByRole('button', { name: 'Withdraw the invite for Ravi New' }));
     const dialog = await screen.findByRole('dialog');

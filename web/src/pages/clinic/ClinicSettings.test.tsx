@@ -1,6 +1,7 @@
 import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, test, vi } from 'vitest';
+import type { Schemas } from '../../api/types';
 import { expectNoAxeViolations } from '../../test/axe';
 import { CADMIN_M, DOCTOR_M, me, storeSession } from '../../test/people';
 import { renderAt } from '../../test/render';
@@ -8,14 +9,14 @@ import { fakeServer, json, refusal } from '../../test/server';
 
 afterEach(() => { vi.unstubAllGlobals(); });
 
-function doctor(i: number, over: Record<string, unknown> = {}) {
+function doctor(i: number, over: Partial<Schemas['DoctorOut']> = {}): Schemas['DoctorOut'] {
   return { id: `d0000000-0000-4000-8000-${String(i).padStart(12, '0')}`, full_name: `Dr. Number ${i}`, council: 'SMC-KA',
     registration_number: `KA/${i}`, hpr_id: null, has_login: false, is_active: true, verification_status: 'APPROVED',
     created_at: '2026-11-01T08:35:00Z', ...over };
 }
-const APP_A = { id: 'a0000000-0000-4000-8000-00000000000a', legal_name: 'Care EHR', app_kind: 'EHR' };
-const APP_B = { id: 'a0000000-0000-4000-8000-00000000000b', legal_name: 'Family Health', app_kind: 'PHR' };
-const AUTH = { id: 'au000000-0000-4000-8000-000000000001', app_member_id: APP_A.id, clinic_member_id: 'c1',
+const APP_A: Schemas['DirectoryApp'] = { id: 'a0000000-0000-4000-8000-00000000000a', legal_name: 'Care EHR', app_kind: 'EHR' };
+const APP_B: Schemas['DirectoryApp'] = { id: 'a0000000-0000-4000-8000-00000000000b', legal_name: 'Family Health', app_kind: 'PHR' };
+const AUTH: Schemas['AuthorisationOut'] = { id: 'au000000-0000-4000-8000-000000000001', app_member_id: APP_A.id, clinic_member_id: 'c1',
   granted_at: '2026-12-01T08:35:00Z', revoked_at: null };
 
 function setup(over: Record<string, () => Response | Promise<Response>> = {}) {
@@ -23,16 +24,18 @@ function setup(over: Record<string, () => Response | Promise<Response>> = {}) {
   let doctors = [doctor(1, { has_login: true }), doctor(2), doctor(3, { is_active: false })];
   const server = fakeServer({
     'GET /api/v1/auth/me': () => json(200, me([CADMIN_M])),
+    // Slices of the profile (MemberProfileOut, also the visibility answer): the settings page reads only these fields.
     'GET /api/v1/members/me': () => json(200, { kind: 'CLINIC', verification_status: 'APPROVED', suspended: false,
-      reverification_fields: [], doctors_see_all_clinic_orders: false }),
+      reverification_fields: [], doctors_see_all_clinic_orders: false } satisfies Partial<Schemas['MemberProfileOut']>),
     'PUT /api/v1/members/me/order-visibility': () => json(200, { doctors_see_all_clinic_orders: true,
-      reverification_fields: [], verification_status: 'APPROVED', suspended: false, kind: 'CLINIC' }),
-    'GET /api/v1/members/me/doctors': () => json(200, { items: doctors }),
+      reverification_fields: [], verification_status: 'APPROVED', suspended: false, kind: 'CLINIC' } satisfies Partial<Schemas['MemberProfileOut']>),
+    'GET /api/v1/members/me/doctors': () => json(200, { items: doctors } satisfies Schemas['DoctorList']),
     'POST /api/v1/members/me/doctors': () => { doctors = [...doctors, doctor(4, { full_name: 'Dr. New One' })];
       return json(201, doctor(4)); },
-    'GET /api/v1/members/me/app-authorisations': () => json(200, { items: [AUTH] }),
-    'GET /api/v1/directory/apps': () => json(200, { items: [APP_A, APP_B] }),
-    'POST /api/v1/members/me/app-authorisations': () => json(201, { ...AUTH, id: 'au2', app_member_id: APP_B.id }),
+    'GET /api/v1/members/me/app-authorisations': () => json(200, { items: [AUTH] } satisfies Schemas['AuthorisationList']),
+    'GET /api/v1/directory/apps': () => json(200, { items: [APP_A, APP_B] } satisfies Schemas['DirectoryApps']),
+    'POST /api/v1/members/me/app-authorisations': () => json(201, { ...AUTH, id: 'au2',
+      app_member_id: APP_B.id } satisfies Schemas['AuthorisationOut']),
     ...over,
   });
   return server;
@@ -48,6 +51,8 @@ describe('clinic settings', () => {
     expect(screen.getByText(/Seeing is not acting/)).toBeInTheDocument();
     expect(screen.getByText(/cancel or resend only orders in their own name/)).toBeInTheDocument();
     await user.click(box);
+    // Asked first, naming the effect (web review r1, Y-4 / UX-34).
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Yes, change it' }));
     await waitFor(() => expect(server.called('PUT /api/v1/members/me/order-visibility')).toHaveLength(1));
     expect(server.called('PUT /api/v1/members/me/order-visibility')[0]!.body)
       .toEqual({ doctors_see_all_clinic_orders: true });
@@ -110,7 +115,8 @@ describe('clinic settings', () => {
   test('authorise_an_app_from_the_directory_and_revoke_with_confirm', async () => {
     const user = userEvent.setup();
     const revoke = `POST /api/v1/members/me/app-authorisations/${AUTH.id}/revoke`;
-    const server = setup({ [revoke]: () => json(200, { ...AUTH, revoked_at: '2026-12-03T09:00:00Z' }) });
+    const server = setup({ [revoke]: () => json(200, { ...AUTH,
+      revoked_at: '2026-12-03T09:00:00Z' } satisfies Schemas['AuthorisationOut']) });
     renderAt('/clinic/settings');
     expect(await screen.findByText('Care EHR')).toBeInTheDocument();
     const select = screen.getByLabelText(/Software to authorise/);
@@ -144,7 +150,8 @@ describe('clinic settings — a failed switch', () => {
     renderAt('/clinic/settings');
     const box = await screen.findByLabelText(/Every doctor of the clinic can see all its orders/);
     await user.click(box);
-    expect(await screen.findByText('Only a clinic admin')).toBeInTheDocument();
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Yes, change it' }));
+    expect(await within(screen.getByRole('dialog')).findByText('Only a clinic admin')).toBeInTheDocument();
     expect(box).not.toBeChecked();
   });
 });

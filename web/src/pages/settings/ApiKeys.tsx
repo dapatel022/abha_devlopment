@@ -3,8 +3,9 @@
  * Idempotency-Key per intent), revoke with a confirmation. At most 10 active keys (MAX_ACTIVE_KEYS_PER_MEMBER).
  * Step-up OTP before creating a key is owner decision OD-W7 — not built.
  */
-import { useRef, useState, type FormEvent } from 'react';
-import { api, newIdempotencyKey } from '../../api/client';
+import { useState, type FormEvent } from 'react';
+import { api } from '../../api/client';
+import { apiPath } from '../../api/path';
 import type { Schemas } from '../../api/types';
 import { TEXT } from '../../text/en';
 import { ConfirmDialog } from '../../ui/ConfirmDialog';
@@ -15,6 +16,7 @@ import { PageFrame } from '../../ui/PageFrame';
 import { ShownOnce } from '../../ui/ShownOnce';
 import { StateView } from '../../ui/StateView';
 import { useApi } from '../../ui/useApi';
+import { useIntentKey } from '../../ui/intent';
 import { useWrite } from '../../ui/useWrite';
 
 type MyKey = Schemas['MyKey'];
@@ -29,7 +31,8 @@ export default function ApiKeys({ title }: { title: string }) {
   const [nameError, setNameError] = useState<string | null>(null);
   const [issued, setIssued] = useState<ApiKeyIssued | null>(null);
   const [revoking, setRevoking] = useState<MyKey | null>(null);
-  const intent = useRef<{ key: string; name: string } | null>(null);
+  const intent = useIntentKey();
+  const [lost, setLost] = useState(false);
   const create = useWrite();
   const revoke = useWrite();
   const active = keys.data?.items.filter((k) => !k.revoked_at).length ?? 0;
@@ -40,16 +43,25 @@ export default function ApiKeys({ title }: { title: string }) {
     const wanted = name.trim();
     if (!wanted) { setNameError(T.errors.keyName); return; }
     setNameError(null);
+    setLost(false);
     // One key per intent: a retry of the same name reuses it, so a lost answer never makes a second key.
-    if (!intent.current || intent.current.name !== wanted) intent.current = { key: newIdempotencyKey(), name: wanted };
-    const idempotencyKey = intent.current.key;
     void create.run(async () => {
-      const answer = await api<ApiKeyIssued>('POST', '/api/v1/members/me/api-keys',
-        { body: { name: wanted }, idempotencyKey });
-      intent.current = null;
-      setName('');
-      setIssued(answer);
-      keys.reload();
+      try {
+        const answer = await intent.run({ name: wanted }, (idempotencyKey) => api<ApiKeyIssued>('POST',
+          '/api/v1/members/me/api-keys', { body: { name: wanted }, idempotencyKey }));
+        setName('');
+        setIssued(answer);
+        keys.reload();
+      } catch (e) {
+        // The key WAS made, but its one-time answer was lost and is never replayed (API-7): say so, show the list (the
+        // key nobody holds can be revoked there), and the next press is a new intent (the intent ended on this 409).
+        if ((e as { code?: string }).code === 'IDEMPOTENT_REPLAY_HAS_SECRET') {
+          setLost(true);
+          keys.reload();
+          return;
+        }
+        throw e;
+      }
     });
   }
 
@@ -57,7 +69,7 @@ export default function ApiKeys({ title }: { title: string }) {
     const key = revoking;
     if (!key) return;
     void revoke.run(async () => {
-      await api('DELETE', `/api/v1/members/me/api-keys/${key.id}`);
+      await api('DELETE', apiPath`/api/v1/members/me/api-keys/${key.id}`);
       setRevoking(null);
       keys.reload();
     });
@@ -74,12 +86,13 @@ export default function ApiKeys({ title }: { title: string }) {
           {(p) => <input {...p} value={name} maxLength={100} onChange={(e) => setName(e.target.value)} />}
         </Field>
         {atCap ? <p className="notice tone-warning" role="status">{T.keyCap}</p> : null}
+        {lost ? <div role="alert" className="notice tone-warning"><p>{T.keyLost}</p></div> : null}
         {create.error && create.error.code !== 'TOO_MANY_KEYS' ? <ErrorNotice error={create.error} /> : null}
         <button type="submit" className="primary" disabled={create.busy || atCap}>{T.createKey}</button>
       </form>
       <StateView result={keys} empty={<p>{T.noKeys}</p>}>
         {(data) => (
-          <table>
+          <div className="table-wrap"><table>
             <caption className="sr-only">{T.keysTitle}</caption>
             <thead>
               <tr>
@@ -106,13 +119,13 @@ export default function ApiKeys({ title }: { title: string }) {
                 </tr>
               ))}
             </tbody>
-          </table>
+          </table></div>
         )}
       </StateView>
       <ConfirmDialog open={revoking !== null} title={T.revokeTitle} confirmLabel={T.revokeConfirm} danger
-        busy={revoke.busy} onConfirm={onRevoke} onCancel={() => setRevoking(null)}>
+        busy={revoke.busy} onConfirm={onRevoke} onCancel={() => setRevoking(null)} error={revoke.error}>
+        <p><strong dir="auto">{revoking?.name}</strong> <code>{revoking?.key_prefix}</code></p>
         <p>{T.revokeBody}</p>
-        <ErrorNotice error={revoke.error} />
       </ConfirmDialog>
     </PageFrame>
   );

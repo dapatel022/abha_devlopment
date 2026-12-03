@@ -5,8 +5,9 @@
  * clinic authorises to order in its name (from the directory; withdraw with a confirmation).
  * Routes: backend/app/members/router_self.py, app/members/authorisations.py (GET /directory/apps).
  */
-import { useRef, useState, type FormEvent } from 'react';
-import { api, newIdempotencyKey } from '../../api/client';
+import { useState, type FormEvent } from 'react';
+import { api } from '../../api/client';
+import { apiPath } from '../../api/path';
 import type { Schemas } from '../../api/types';
 import { TEXT } from '../../text/en';
 import { COUNCILS } from '../../text/india';
@@ -18,31 +19,54 @@ import { PageFrame } from '../../ui/PageFrame';
 import { PersonName } from '../../ui/PersonName';
 import { StateView } from '../../ui/StateView';
 import { useApi } from '../../ui/useApi';
-import { useWrite } from '../../ui/useWrite';
+import { Icon } from '../../ui/Icon';
+import { answerKnown, useIntentKey } from '../../ui/intent';
+import { asApiError, useWrite } from '../../ui/useWrite';
 
 type Doctor = Schemas['DoctorOut'];
 type Profile = Pick<Schemas['MemberProfileOut'], 'doctors_see_all_clinic_orders'>;
 const T = TEXT.clinicSettings;
 const REGISTRATION = /^[A-Za-z0-9/._ -]{2,50}$/;
 
+/**
+ * Whether every doctor sees all the clinic's orders — a privacy setting, so it is never shown wrongly (web review r1,
+ * Y-4 / API-3): the change is asked first, naming its effect (UX-34); on a definite refusal the box stays as stored
+ * and the reason is said; on a lost answer (time-out, network, 5xx — the server may have committed) the stored value is
+ * READ AGAIN and shown with "we could not confirm the change". The box always shows the value the server stored.
+ */
 function Visibility() {
   const profile = useApi<Profile>((signal) => api<Profile>('GET', '/api/v1/members/me', { signal }), [],
     { isEmpty: () => false });
-  const [value, setValue] = useState<boolean | null>(null);
+  const [stored, setStored] = useState<boolean | null>(null);
+  const [asking, setAsking] = useState<boolean | null>(null);
+  const [said, setSaid] = useState<'saved' | 'unconfirmed' | null>(null);
   const write = useWrite();
-  const shown = value ?? Boolean(profile.data?.doctors_see_all_clinic_orders);
+  const shown = stored ?? Boolean(profile.data?.doctors_see_all_clinic_orders);
 
-  function toggle(next: boolean) {
-    const before = shown;
-    setValue(next);   // the box follows the press at once; the stored value replaces it, or a failure undoes it
+  function change() {
+    const next = asking;
+    if (next === null) return;
+    setSaid(null);
     void write.run(async () => {
       try {
         const answer = await api<Profile>('PUT', '/api/v1/members/me/order-visibility',
           { body: { doctors_see_all_clinic_orders: next } });
-        setValue(Boolean(answer.doctors_see_all_clinic_orders));
+        setStored(Boolean(answer.doctors_see_all_clinic_orders));
+        setAsking(null);
+        setSaid('saved');
       } catch (e) {
-        setValue(before);
-        throw e;
+        if (answerKnown(e)) throw e;
+        // Unknown outcome: never guess. Show what is stored now.
+        setAsking(null);
+        setSaid('unconfirmed');
+        try {
+          const now = await api<Profile>('GET', '/api/v1/members/me');
+          setStored(Boolean(now.doctors_see_all_clinic_orders));
+        } catch {
+          setStored(null);
+          profile.reload();
+        }
+        throw asApiError(e);
       }
     });
   }
@@ -54,12 +78,22 @@ function Visibility() {
         {() => (
           <>
             <label className="block">
-              <input type="checkbox" checked={shown} disabled={write.busy} onChange={(e) => toggle(e.target.checked)} />{' '}
+              <input type="checkbox" checked={shown} disabled={write.busy}
+                onChange={(e) => { write.setError(null); setAsking(e.target.checked); }} />{' '}
               {T.visibility}
             </label>
             <p className="hint">{T.visibilityOff}</p>
             <p className="notice tone-info">{T.seeingIsNotActing}</p>
-            <ErrorNotice error={write.error} />
+            {said === 'saved' ? <p role="status" className="notice tone-ok"><Icon name="check" /> {T.visibilitySaved(shown)}</p> : null}
+            {said === 'unconfirmed' ? (
+              <div role="alert" className="notice tone-warning">
+                <Icon name="alert" /><p>{T.visibilityUnconfirmed(shown)}</p>
+              </div>
+            ) : asking === null ? <ErrorNotice error={write.error} /> : null}
+            <ConfirmDialog open={asking !== null} title={T.visibilityConfirmTitle} confirmLabel={T.visibilityConfirm}
+              busy={write.busy} onConfirm={change} onCancel={() => setAsking(null)} error={write.error}>
+              <p>{asking ? T.visibilityOnBody : T.visibilityOffBody}</p>
+            </ConfirmDialog>
           </>
         )}
       </StateView>
@@ -72,13 +106,13 @@ function Doctors() {
   const [asking, setAsking] = useState<{ doctor: Doctor; to: boolean } | null>(null);
   const [draft, setDraft] = useState({ full_name: '', council: '', registration_number: '' });
   const [errors, setErrors] = useState<Record<string, string>>({});
-  const intent = useRef<{ key: string; body: string } | null>(null);
+  const intent = useIntentKey();
   const act = useWrite();
   const add = useWrite();
 
   function linkMe(d: Doctor) {
     void act.run(async () => {
-      await api('POST', `/api/v1/members/me/doctors/${d.id}/link-me`);
+      await api('POST', apiPath`/api/v1/members/me/doctors/${d.id}/link-me`);
       doctors.reload();
     });
   }
@@ -87,7 +121,7 @@ function Doctors() {
     const target = asking;
     if (!target) return;
     void act.run(async () => {
-      await api('POST', `/api/v1/members/me/doctors/${target.doctor.id}/${target.to ? 'reactivate' : 'deactivate'}`);
+      await api('POST', apiPath`/api/v1/members/me/doctors/${target.doctor.id}/${target.to ? 'reactivate' : 'deactivate'}`);
       setAsking(null);
       doctors.reload();
     });
@@ -103,12 +137,8 @@ function Doctors() {
     if (Object.keys(found).length > 0) return;
     const body = { full_name: draft.full_name.trim(), council: draft.council,
       registration_number: draft.registration_number.trim() };
-    const signature = JSON.stringify(body);
-    if (!intent.current || intent.current.body !== signature) intent.current = { key: newIdempotencyKey(), body: signature };
-    const idempotencyKey = intent.current.key;
     void add.run(async () => {
-      await api('POST', '/api/v1/members/me/doctors', { body, idempotencyKey });
-      intent.current = null;
+      await intent.run(body, (idempotencyKey) => api('POST', '/api/v1/members/me/doctors', { body, idempotencyKey }));
       setDraft({ full_name: '', council: '', registration_number: '' });
       doctors.reload();
     });
@@ -120,7 +150,7 @@ function Doctors() {
       <ErrorNotice error={asking ? null : act.error} />
       <StateView result={doctors}>
         {(data) => (
-          <table>
+          <div className="table-wrap"><table>
             <caption className="sr-only">{T.doctorsTitle}</caption>
             <thead>
               <tr>
@@ -150,7 +180,7 @@ function Doctors() {
                 </tr>
               ))}
             </tbody>
-          </table>
+          </table></div>
         )}
       </StateView>
       <form noValidate onSubmit={onAdd}>
@@ -177,9 +207,9 @@ function Doctors() {
       <ConfirmDialog open={asking !== null} danger={asking ? !asking.to : false} busy={act.busy}
         title={asking?.to ? T.reactivateTitle : T.deactivateTitle}
         confirmLabel={asking?.to ? T.reactivateConfirm : T.deactivateConfirm}
-        onConfirm={confirmActive} onCancel={() => setAsking(null)}>
+        onConfirm={confirmActive} onCancel={() => setAsking(null)} error={act.error}>
+        <p><strong dir="auto">{asking?.doctor.full_name}</strong></p>
         <p>{asking?.to ? T.reactivateBody : T.deactivateBody}</p>
-        <ErrorNotice error={act.error} />
       </ConfirmDialog>
     </section>
   );
@@ -192,7 +222,7 @@ function Apps() {
     { isEmpty: () => false });
   const [chosen, setChosen] = useState('');
   const [withdrawing, setWithdrawing] = useState<Schemas['AuthorisationOut'] | null>(null);
-  const intent = useRef<{ key: string; app: string } | null>(null);
+  const intent = useIntentKey();
   const write = useWrite();
   const names = new Map((directory.data?.items ?? []).map((a) => [a.id, a.legal_name]));
   const active = (granted.data?.items ?? []).filter((a) => !a.revoked_at);
@@ -203,11 +233,10 @@ function Apps() {
   function authorise(e: FormEvent) {
     e.preventDefault();
     if (!chosen) return;
-    if (!intent.current || intent.current.app !== chosen) intent.current = { key: newIdempotencyKey(), app: chosen };
-    const idempotencyKey = intent.current.key;
+    const body = { app_member_id: chosen };
     void write.run(async () => {
-      await api('POST', '/api/v1/members/me/app-authorisations', { body: { app_member_id: chosen }, idempotencyKey });
-      intent.current = null;
+      await intent.run(body, (idempotencyKey) => api('POST', '/api/v1/members/me/app-authorisations',
+        { body, idempotencyKey }));
       setChosen('');
       granted.reload();
     });
@@ -217,7 +246,7 @@ function Apps() {
     const target = withdrawing;
     if (!target) return;
     void write.run(async () => {
-      await api('POST', `/api/v1/members/me/app-authorisations/${target.id}/revoke`);
+      await api('POST', apiPath`/api/v1/members/me/app-authorisations/${target.id}/revoke`);
       setWithdrawing(null);
       granted.reload();
     });
@@ -253,9 +282,9 @@ function Apps() {
       </form>
       {withdrawing ? null : <ErrorNotice error={write.error} />}
       <ConfirmDialog open={withdrawing !== null} title={T.withdrawTitle} confirmLabel={T.withdrawConfirm} danger
-        busy={write.busy} onConfirm={confirmWithdraw} onCancel={() => setWithdrawing(null)}>
+        busy={write.busy} onConfirm={confirmWithdraw} onCancel={() => setWithdrawing(null)} error={write.error}>
+        <p><strong dir="auto">{withdrawing ? nameOf(withdrawing.app_member_id) : ''}</strong></p>
         <p>{T.withdrawBody}</p>
-        <ErrorNotice error={write.error} />
       </ConfirmDialog>
     </section>
   );

@@ -4,8 +4,9 @@
  * ROLES_BY_KIND); a DOCTOR login names one doctor record without a login. Step-up OTP for admin-role invites is
  * owner decision OD-W7 — not built.
  */
-import { useRef, useState, type FormEvent } from 'react';
-import { api, newIdempotencyKey } from '../../api/client';
+import { useState, type FormEvent } from 'react';
+import { api } from '../../api/client';
+import { apiPath } from '../../api/path';
 import type { Schemas } from '../../api/types';
 import { asRole, type Role } from '../../auth/roles';
 import { useSession } from '../../auth/SessionProvider';
@@ -20,6 +21,7 @@ import { PageFrame } from '../../ui/PageFrame';
 import { PersonName } from '../../ui/PersonName';
 import { StateView } from '../../ui/StateView';
 import { useApi } from '../../ui/useApi';
+import { useIntentKey } from '../../ui/intent';
 import { useWrite } from '../../ui/useWrite';
 
 type Person = Schemas['MemberPersonOut'];
@@ -44,7 +46,7 @@ function InviteForm({ kind, onSent }: { kind: string; onSent(): void }) {
   const [phone, setPhone] = useState('');
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [sent, setSent] = useState<string | null>(null);
-  const intent = useRef<{ key: string; body: string } | null>(null);
+  const intent = useIntentKey();
   const write = useWrite();
   const doctors = useApi<Schemas['DoctorList']>((signal) => (role === 'DOCTOR'
     ? api<Schemas['DoctorList']>('GET', '/api/v1/members/me/doctors', { signal })
@@ -62,14 +64,10 @@ function InviteForm({ kind, onSent }: { kind: string; onSent(): void }) {
     setErrors(found);
     if (Object.keys(found).length > 0) return;
     const body = { role, full_name: fullName.trim(), phone: mobile, ...(role === 'DOCTOR' ? { doctor_id: doctorId } : {}) };
-    const signature = JSON.stringify(body);
-    if (!intent.current || intent.current.body !== signature) intent.current = { key: newIdempotencyKey(), body: signature };
-    const idempotencyKey = intent.current.key;
     setSent(null);
     void write.run(async () => {
-      const answer = await api<Schemas['StaffInviteIssued']>('POST', '/api/v1/members/me/staff-invites',
-        { body, idempotencyKey });
-      intent.current = null;
+      const answer = await intent.run(body, (idempotencyKey) => api<Schemas['StaffInviteIssued']>('POST',
+        '/api/v1/members/me/staff-invites', { body, idempotencyKey }));
       setSent(answer.destination_mask);
       setRole(''); setDoctorId(''); setFullName(''); setPhone('');
       onSent();
@@ -127,7 +125,7 @@ export default function People({ title }: { title: string }) {
     const person = removing;
     if (!person) return;
     void write.run(async () => {
-      await api('POST', `/api/v1/members/me/memberships/${person.id}/revoke`);
+      await api('POST', apiPath`/api/v1/members/me/memberships/${person.id}/revoke`);
       setRemoving(null);
       people.reload();
     });
@@ -137,7 +135,7 @@ export default function People({ title }: { title: string }) {
     const invite = withdrawing;
     if (!invite) return;
     void write.run(async () => {
-      await api('POST', `/api/v1/members/me/staff-invites/${invite.id}/revoke`);
+      await api('POST', apiPath`/api/v1/members/me/staff-invites/${invite.id}/revoke`);
       setWithdrawing(null);
       invites.reload();
     });
@@ -147,7 +145,7 @@ export default function People({ title }: { title: string }) {
     <PageFrame title={title}>
       <StateView result={people}>
         {(data) => (
-          <table>
+          <div className="table-wrap"><table>
             <caption className="sr-only">{T.peopleTitle}</caption>
             <thead>
               <tr>
@@ -171,7 +169,7 @@ export default function People({ title }: { title: string }) {
                 </tr>
               ))}
             </tbody>
-          </table>
+          </table></div>
         )}
       </StateView>
       <h2>{T.invitesTitle}</h2>
@@ -192,14 +190,14 @@ export default function People({ title }: { title: string }) {
       </StateView>
       <InviteForm kind={membership?.member_kind ?? ''} onSent={invites.reload} />
       <ConfirmDialog open={removing !== null} title={T.removeTitle} confirmLabel={T.removeConfirm} danger
-        busy={write.busy} onConfirm={confirmRemove} onCancel={() => setRemoving(null)}>
+        busy={write.busy} onConfirm={confirmRemove} onCancel={() => setRemoving(null)} error={write.error}>
+        <p><strong dir="auto">{removing?.full_name}</strong></p>
         <p>{T.removeBody}</p>
-        <ErrorNotice error={write.error} />
       </ConfirmDialog>
       <ConfirmDialog open={withdrawing !== null} title={T.withdrawTitle} confirmLabel={T.withdrawConfirm} danger
-        busy={write.busy} onConfirm={confirmWithdraw} onCancel={() => setWithdrawing(null)}>
+        busy={write.busy} onConfirm={confirmWithdraw} onCancel={() => setWithdrawing(null)} error={write.error}>
+        <p><strong dir="auto">{withdrawing?.invitee_name ?? withdrawing?.destination_mask}</strong></p>
         <p>{T.withdrawBody}</p>
-        <ErrorNotice error={write.error} />
       </ConfirmDialog>
     </PageFrame>
   );

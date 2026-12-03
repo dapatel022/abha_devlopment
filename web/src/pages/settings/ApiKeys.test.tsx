@@ -1,6 +1,7 @@
 import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, test, vi } from 'vitest';
+import type { Schemas } from '../../api/types';
 import { expectNoAxeViolations } from '../../test/axe';
 import { CADMIN_M, me, storeSession } from '../../test/people';
 import { renderAt } from '../../test/render';
@@ -12,20 +13,20 @@ const LIST = 'GET /api/v1/members/me/api-keys';
 const CREATE = 'POST /api/v1/members/me/api-keys';
 const RAW = 'onk_live_NewKeyRawValue_shown_once_only';
 
-function key(i: number, over: Record<string, unknown> = {}) {
+function key(i: number, over: Partial<Schemas['MyKey']> = {}): Schemas['MyKey'] {
   return { id: `cccccccc-0000-4000-8000-${String(i).padStart(12, '0')}`, name: `key ${i}`, key_prefix: `onk_pref${i}`,
     created_at: '2026-12-01T08:35:00Z', last_used_at: null, revoked_at: null, ...over };
 }
 
-function setup(items: unknown[], extra: Record<string, (c: never) => Response | Promise<Response>> = {}) {
+function setup(items: Schemas['MyKey'][], extra: Record<string, (c: never) => Response | Promise<Response>> = {}) {
   storeSession({ membershipId: CADMIN_M.id });
   let current = items;
   const server = fakeServer({
     'GET /api/v1/auth/me': () => json(200, me([CADMIN_M])),
-    [LIST]: () => json(200, { items: current }),
+    [LIST]: () => json(200, { items: current } satisfies Schemas['MyKeys']),
     ...extra,
   });
-  return { server, set: (next: unknown[]) => { current = next; } };
+  return { server, set: (next: Schemas['MyKey'][]) => { current = next; } };
 }
 
 describe('API keys', () => {
@@ -34,7 +35,8 @@ describe('API keys', () => {
     const { server, set } = setup([key(1)]);
     server.on(CREATE, () => {
       set([key(1), key(2, { name: 'lis', key_prefix: 'onk_live_New' })]);
-      return json(201, { id: key(2).id, key: RAW, key_prefix: 'onk_live_New', created_at: '2026-12-03T08:35:00Z' });
+      return json(201, { id: key(2).id, key: RAW, key_prefix: 'onk_live_New',
+        created_at: '2026-12-03T08:35:00Z' } satisfies Schemas['ApiKeyIssued']);
     });
     renderAt('/settings/api-keys');
     await user.type(await screen.findByLabelText(/Name of the new key/), 'lis');
@@ -56,7 +58,8 @@ describe('API keys', () => {
     const { server } = setup([], {
       [CREATE]: () => {
         if (first) { first = false; return Promise.reject(new TypeError('network')); }
-        return json(201, { id: key(2).id, key: RAW, key_prefix: 'onk_live_New', created_at: '2026-12-03T08:35:00Z' });
+        return json(201, { id: key(2).id, key: RAW, key_prefix: 'onk_live_New',
+          created_at: '2026-12-03T08:35:00Z' } satisfies Schemas['ApiKeyIssued']);
       },
     });
     renderAt('/settings/api-keys');
@@ -90,7 +93,7 @@ describe('API keys', () => {
     const { server, set } = setup([key(1)]);
     server.on(`DELETE /api/v1/members/me/api-keys/${key(1).id}`, () => {
       set([key(1, { revoked_at: '2026-12-03T09:00:00Z' })]);
-      return json(200, { id: key(1).id, revoked_at: '2026-12-03T09:00:00Z' });
+      return json(200, { id: key(1).id, revoked_at: '2026-12-03T09:00:00Z' } satisfies Schemas['ApiKeyRevoked']);
     });
     renderAt('/settings/api-keys');
     await user.click(await screen.findByRole('button', { name: 'Revoke key 1' }));

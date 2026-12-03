@@ -1,6 +1,7 @@
 import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, test, vi } from 'vitest';
+import type { Schemas } from '../../api/types';
 import { expectNoAxeViolations } from '../../test/axe';
 import { LADMIN_M, me, storeSession } from '../../test/people';
 import { renderAt } from '../../test/render';
@@ -11,7 +12,8 @@ afterEach(() => { vi.unstubAllGlobals(); });
 const DELIVERIES = 'GET /api/v1/members/me/webhook-deliveries';
 const SECRET = 'whsec_SecretShownOnce_ZZZ_value';
 
-function delivery(i: number, status: string, over: Record<string, unknown> = {}) {
+function delivery(i: number, status: Schemas['DeliveryStatus'],
+  over: Partial<Schemas['DeliveryOut']> = {}): Schemas['DeliveryOut'] {
   return { id: `dddddddd-0000-4000-8000-${String(i).padStart(12, '0')}`, event_id: `eeeeeeee-0000-4000-8000-${String(i).padStart(12, '0')}`,
     event_type: 'order.status_changed', order_id: 'ffffffff-0000-4000-8000-000000000001', seq: i, status, attempts: 3,
     last_status_code: status === 'FAILED' ? 500 : 200, last_error: status === 'FAILED' ? 'HTTP_5XX' : null,
@@ -23,8 +25,10 @@ function setup(extra: Record<string, () => Response | Promise<Response>> = {}) {
   storeSession({ membershipId: LADMIN_M.id });
   return fakeServer({
     'GET /api/v1/auth/me': () => json(200, me([LADMIN_M])),
-    'GET /api/v1/members/me': () => json(200, { webhook_url: 'https://lis.example/hooks', pending_webhook_url: null }),
-    [DELIVERIES]: () => json(200, { items: [delivery(1, 'FAILED'), delivery(2, 'DELIVERED')] }),
+    // A slice of the profile: the webhooks page reads only these two fields.
+    'GET /api/v1/members/me': () => json(200, { webhook_url: 'https://lis.example/hooks',
+      pending_webhook_url: null } satisfies Partial<Schemas['MemberProfileOut']>),
+    [DELIVERIES]: () => json(200, { items: [delivery(1, 'FAILED'), delivery(2, 'DELIVERED')] } satisfies Schemas['DeliveryPage']),
     ...extra,
   });
 }
@@ -33,7 +37,7 @@ describe('webhooks', () => {
   test('webhook_secret_shown_once_and_rotating_warns_no_overlap', async () => {
     const user = userEvent.setup();
     const server = setup({ 'POST /api/v1/members/me/webhook-secret': () => json(201, { secret: SECRET,
-      created_at: '2026-12-03T08:35:00Z', scheme: 'hmac-sha256', signature_header: 'X-Network-Signature' }) });
+      created_at: '2026-12-03T08:35:00Z', scheme: 'hmac-sha256', signature_header: 'X-Network-Signature' } satisfies Schemas['SecretOut']) });
     renderAt('/settings/webhooks');
     await user.click(await screen.findByRole('button', { name: 'Create or rotate the signing secret' }));
     const dialog = await screen.findByRole('dialog');
@@ -62,7 +66,8 @@ describe('webhooks', () => {
     const user = userEvent.setup();
     const one = `POST /api/v1/members/me/webhook-deliveries/${delivery(1, 'FAILED').id}/replay`;
     const server = setup({
-      'POST /api/v1/members/me/webhook-deliveries/replay-failed': () => json(200, { replayed: 2 }),
+      'POST /api/v1/members/me/webhook-deliveries/replay-failed': () => json(200,
+        { replayed: 2 } satisfies Schemas['ReplayedOut']),
       [one]: () => json(200, delivery(1, 'PENDING', { replay_count: 1 })),
     });
     renderAt('/settings/webhooks');

@@ -1,6 +1,7 @@
 import { screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, test, vi } from 'vitest';
+import type { Schemas } from '../../api/types';
 import { expectNoAxeViolations } from '../../test/axe';
 import { DOCTOR_M, me, storeSession } from '../../test/people';
 import { renderAt } from '../../test/render';
@@ -8,9 +9,9 @@ import { fakeServer, json } from '../../test/server';
 
 afterEach(() => { vi.unstubAllGlobals(); });
 
-const ENTRY = { id: 'e1', lab_id: 'l9', doctor_id: 'd1', clinic_id: 'c1', added_at: '2026-12-01T08:35:00Z',
+const ENTRY: Schemas['ShortlistItem'] = { id: 'e1', lab_id: 'l9', doctor_id: 'd1', clinic_id: 'c1', added_at: '2026-12-01T08:35:00Z',
   name: 'Hill Lab', can_receive_orders: false };
-const ROW = { lab_id: 'l1', name: 'Alpha Diagnostics', distance_km: 1.2, total_price_paise: 30000,
+const ROW: Schemas['LabListItem'] = { lab_id: 'l1', name: 'Alpha Diagnostics', distance_km: 1.2, total_price_paise: 30000,
   total_price_rupees: '300.00', accredited: false, doctor_shortlisted: false,
   address: { line1: '5 Road', line2: null, city: 'Bengaluru', pincode: '560034' }, opening_hours: [],
   prices: [{ code: 'CBC', price_paise: 30000, price_rupees: '300.00' }] };
@@ -20,16 +21,16 @@ function setup() {
   let items = [ENTRY];
   return fakeServer({
     'GET /api/v1/auth/me': () => json(200, me([DOCTOR_M])),
-    'GET /api/v1/lab-shortlist': () => json(200, { items }),
+    'GET /api/v1/lab-shortlist': () => json(200, { items } satisfies Schemas['ShortlistPage']),
     'GET /api/v1/catalogue/tests': () => json(200, { items: [{ id: 't1', code: 'CBC', name: 'Complete blood count',
-      components: [], is_panel: false, loinc_code: null, retired: false, specimen: 'BLOOD', family_rule: 'ANY' }], total: 1 }),
+      components: [], is_panel: false, loinc_code: null, retired: false, specimen: 'WHOLE_BLOOD', family_rule: 'ALLOWED' }], total: 1 } satisfies Schemas['CataloguePage']),
     'GET /api/v1/lab-list': () => json(200, { items: [ROW], total: 1, limit: 20, offset: 0, sort: 'distance',
-      radius_km: 10, tests: ['CBC'], location_approximate: false }),
+      radius_km: 10, tests: ['CBC'], location_approximate: false } satisfies Schemas['LabListOut']),
     'POST /api/v1/lab-shortlist': () => { items = [...items, { ...ENTRY, id: 'e2', lab_id: 'l1', name: 'Alpha Diagnostics',
       can_receive_orders: true }]; return json(201, { id: 'e2', lab_id: 'l1', doctor_id: 'd1', clinic_id: 'c1',
-      added_at: '2026-12-03T08:35:00Z' }); },
+      added_at: '2026-12-03T08:35:00Z' } satisfies Schemas['ShortlistEntryOut']); },
     'POST /api/v1/lab-shortlist/l9/remove': () => { items = items.filter((i) => i.lab_id !== 'l9');
-      return json(200, { lab_id: 'l9', removed: true }); },
+      return json(200, { lab_id: 'l9', removed: true } satisfies Schemas['ShortlistRemoved']); },
   });
 }
 

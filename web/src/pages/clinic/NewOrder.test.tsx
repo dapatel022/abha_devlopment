@@ -1,6 +1,7 @@
 import { act, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, test, vi } from 'vitest';
+import type { Schemas } from '../../api/types';
 import { expectNoAxeViolations } from '../../test/axe';
 import { CADMIN_M, DOCTOR_M, STAFF_M, me, storeSession } from '../../test/people';
 import { renderAt } from '../../test/render';
@@ -8,26 +9,27 @@ import { fakeServer, json, refusal, type Handler } from '../../test/server';
 
 afterEach(() => { vi.unstubAllGlobals(); });
 
-function test_(code: string, name: string, components: string[] = [], over: Record<string, unknown> = {}) {
+function test_(code: string, name: string, components: string[] = [],
+  over: Partial<Schemas['CatalogueTestOut']> = {}): Schemas['CatalogueTestOut'] {
   return { id: `t-${code}`, code, name, components, is_panel: components.length > 0, loinc_code: null,
-    retired: false, specimen: 'BLOOD', family_rule: 'ANY', ...over };
+    retired: false, specimen: 'WHOLE_BLOOD', family_rule: 'ALLOWED', ...over };
 }
 const CATALOGUE = [test_('CBC', 'Complete blood count', ['HB', 'WBC']), test_('HB', 'Haemoglobin'),
   test_('HBA1C', 'HbA1c'), test_('KFT', 'Kidney function test', ['NA', 'K', 'CREAT']),
   test_('ELECTROLYTES', 'Electrolytes', ['NA', 'K', 'CL'])];
-const DOCTORS = [
+const DOCTORS: Schemas['DoctorOut'][] = [
   { id: 'd0000000-0000-4000-8000-000000000001', full_name: 'Dr. Asha Rao', council: 'NMC', registration_number: 'N/1',
     hpr_id: null, has_login: true, is_active: true, verification_status: 'APPROVED', created_at: '2026-11-01T08:35:00Z' },
   { id: 'd0000000-0000-4000-8000-000000000002', full_name: 'Dr. Not Yet', council: 'NMC', registration_number: 'N/2',
     hpr_id: null, has_login: false, is_active: true, verification_status: 'PENDING', created_at: '2026-11-01T08:35:00Z' },
 ];
 const ORDER_ID = '0d000000-0000-4000-8000-0000000000aa';
-const LAB_ROW = { lab_id: 'l1', name: 'Alpha Diagnostics', distance_km: 1.2, total_price_paise: 30000,
+const LAB_ROW: Schemas['LabListItem'] = { lab_id: 'l1', name: 'Alpha Diagnostics', distance_km: 1.2, total_price_paise: 30000,
   total_price_rupees: '300.00', accredited: false, doctor_shortlisted: false,
   address: { line1: '5 Road', line2: null, city: 'Bengaluru', pincode: '560034' }, opening_hours: [],
   prices: [{ code: 'CBC', price_paise: 30000, price_rupees: '300.00' }] };
 
-function created() {
+function created(): Schemas['OrderCreated'] {
   return { id: ORDER_ID, short_ref: 'ABCD1234', status: 'SENT', choice_mode: 'PATIENT_CHOSE_IN_CLINIC',
     chosen_by: 'PATIENT', lab_id: 'l1', suggested_lab_id: null, order_kind: 'LAB', created_at: '2026-12-03T08:35:00Z' };
 }
@@ -36,11 +38,13 @@ function setup(m = DOCTOR_M, create: Handler = () => json(201, created())) {
   storeSession({ membershipId: m.id });
   return fakeServer({
     'GET /api/v1/auth/me': () => json(200, me([m])),
-    'GET /api/v1/catalogue/tests': () => json(200, { items: CATALOGUE, total: CATALOGUE.length }),
-    'GET /api/v1/members/me/doctors': () => json(200, { items: DOCTORS }),
+    'GET /api/v1/catalogue/tests': () => json(200, { items: CATALOGUE,
+      total: CATALOGUE.length } satisfies Schemas['CataloguePage']),
+    'GET /api/v1/members/me/doctors': () => json(200, { items: DOCTORS } satisfies Schemas['DoctorList']),
     'GET /api/v1/lab-list': () => json(200, { items: [LAB_ROW], total: 1, limit: 20, offset: 0, sort: 'distance',
-      radius_km: 10, tests: ['CBC'], location_approximate: false }),
-    'GET /api/v1/members/me/sendability': () => json(200, { ok: false, reasons: ['SUSPENDED', 'DOCTOR_NOT_APPROVED'] }),
+      radius_km: 10, tests: ['CBC'], location_approximate: false } satisfies Schemas['LabListOut']),
+    'GET /api/v1/members/me/sendability': () => json(200, { ok: false,
+      reasons: ['SUSPENDED', 'DOCTOR_NOT_APPROVED'] } satisfies Schemas['SendabilityOut']),
     [`GET /api/v1/orders/${ORDER_ID}`]: () => json(404, {}),
     'POST /api/v1/orders': create,
   });
@@ -51,6 +55,7 @@ type U = ReturnType<typeof userEvent.setup>;
 async function fillPatient(user: U, opts: { age?: string; birth?: string } = { age: '38' }) {
   await user.type(await screen.findByLabelText(/Patient's full name/), 'Meera Iyer');
   await user.type(screen.getByLabelText(/Patient's mobile number/), '9876500101');
+  await user.type(screen.getByLabelText(/Type the mobile number again/), '9876500101');
   await user.click(screen.getByRole('radio', { name: 'Female' }));
   if (opts.birth) await user.type(screen.getByLabelText(/Date of birth/), opts.birth);
   if (opts.age) await user.type(screen.getByLabelText(/Age in years/), opts.age);
@@ -73,7 +78,13 @@ async function fillAll(user: U) {
   await chooseLabHere(user);
 }
 
-const place = () => screen.getByRole('button', { name: 'Place order' });
+// Web review r1 (Y-1): "Review order" checks and shows a summary; only "Place order" on the summary sends.
+const review = () => screen.getByRole('button', { name: 'Review order' });
+async function placeOrder(user: U) {
+  await user.click(review());
+  const dialog = await screen.findByRole('dialog', { name: 'Check the order before placing it' });
+  await user.click(within(dialog).getByRole('button', { name: 'Place order' }));
+}
 
 describe('new order', () => {
   test('doctor_form_has_no_doctor_picker', async () => {
@@ -82,7 +93,7 @@ describe('new order', () => {
     renderAt('/orders/new');
     await fillAll(user);
     expect(screen.queryByLabelText(/Doctor the order is in the name of/)).toBeNull();
-    await user.click(place());
+    await placeOrder(user);
     await waitFor(() => expect(server.called('POST /api/v1/orders')).toHaveLength(1));
     const body = server.called('POST /api/v1/orders')[0]!.body as Record<string, unknown>;
     expect(body).not.toHaveProperty('doctor_id');
@@ -98,11 +109,11 @@ describe('new order', () => {
     await fillAll(user);
     const doctor = screen.getByLabelText(/Doctor the order is in the name of/);
     expect([...doctor.querySelectorAll('option')].map((o) => o.textContent)).not.toContain('Dr. Not Yet');
-    await user.click(place());
+    await user.click(review());
     expect(await screen.findByText('Choose the doctor the order is in the name of.')).toBeInTheDocument();
     expect(server.called('POST /api/v1/orders')).toHaveLength(0);
     await user.selectOptions(doctor, DOCTORS[0]!.id);
-    await user.click(place());
+    await placeOrder(user);
     await waitFor(() => expect(server.called('POST /api/v1/orders')).toHaveLength(1));
     expect((server.called('POST /api/v1/orders')[0]!.body as { doctor_id: string }).doctor_id).toBe(DOCTORS[0]!.id);
   });
@@ -120,15 +131,15 @@ describe('new order', () => {
     await fillPatient(user, { age: '38', birth: '1988-04-02' });
     await pickTest(user, 'Complete blood count');
     await chooseLabHere(user);
-    await user.click(place());
+    await user.click(review());
     expect(await screen.findByText('Give the date of birth OR the age, not both.')).toBeInTheDocument();
     await user.clear(screen.getByLabelText(/Age in years/));
     await user.clear(screen.getByLabelText(/Date of birth/));
-    await user.click(place());
+    await user.click(review());
     expect(await screen.findByText('Give the date of birth or the age.')).toBeInTheDocument();
     expect(server.called('POST /api/v1/orders')).toHaveLength(0);
     await user.type(screen.getByLabelText(/Date of birth/), '1988-04-02');
-    await user.click(place());
+    await placeOrder(user);
     await waitFor(() => expect(server.called('POST /api/v1/orders')).toHaveLength(1));
     const patient = (server.called('POST /api/v1/orders')[0]!.body as { patient: Record<string, unknown> }).patient;
     expect(patient.birth_date).toBe('1988-04-02');
@@ -144,7 +155,7 @@ describe('new order', () => {
     expect(urgent.closest('label')!.querySelector('svg')).not.toBeNull();
     expect(screen.getByRole('radio', { name: /Routine/ })).toBeChecked();
     await user.click(urgent);
-    await user.click(place());
+    await placeOrder(user);
     await waitFor(() => expect(server.called('POST /api/v1/orders')).toHaveLength(1));
     expect((server.called('POST /api/v1/orders')[0]!.body as { urgency: string }).urgency).toBe('URGENT');
   });
@@ -162,7 +173,7 @@ describe('new order', () => {
     await pickTest(user, 'Kidney function test');
     await pickTest(user, 'Electrolytes');
     expect(await screen.findByText(/Kidney function test and Electrolytes contain the same tests/)).toBeInTheDocument();
-    expect(place()).toBeDisabled();
+    expect(review()).toBeDisabled();
   });
 
   test('retired_test_refused', async () => {
@@ -170,7 +181,7 @@ describe('new order', () => {
     setup(DOCTOR_M, () => refusal(409, 'TEST_RETIRED', 'A test on this order has been retired from the catalogue', 'tests'));
     renderAt('/orders/new');
     await fillAll(user);
-    await user.click(place());
+    await placeOrder(user);
     const message = await screen.findByText('A test on this order has been retired from the catalogue');
     expect(message.closest('fieldset')).toHaveAccessibleName(/Tests/);
   });
@@ -181,7 +192,7 @@ describe('new order', () => {
     renderAt('/orders/new');
     await fillAll(user);
     await user.type(screen.getByLabelText(/Note for the lab/), 'call 98765 00101');
-    await user.click(place());
+    await placeOrder(user);
     const note = screen.getByLabelText(/Note for the lab/);
     await waitFor(() => expect(note).toHaveAttribute('aria-invalid', 'true'));
     expect(note).toHaveAccessibleDescription(/Do not type a phone or Aadhaar number here/);
@@ -192,7 +203,7 @@ describe('new order', () => {
     const server = setup();
     renderAt('/orders/new');
     await user.type(await screen.findByLabelText(/Patient's mobile number/), '12345');
-    await user.click(place());
+    await user.click(review());
     expect(await screen.findByText('Enter the patient\'s 10-digit Indian mobile number.')).toBeInTheDocument();
     expect(server.called('POST /api/v1/orders')).toHaveLength(0);
   });
@@ -210,7 +221,7 @@ describe('new order', () => {
     await user.click(screen.getByRole('radio', { name: /Ask the patient to choose/ }));
     expect(screen.queryByLabelText(/The patient agreed to this lab/)).toBeNull();
     expect(screen.queryByLabelText(/Patient's pincode/)).toBeNull();
-    await user.click(place());
+    await placeOrder(user);
     await waitFor(() => expect(server.called('POST /api/v1/orders')).toHaveLength(1));
     expect((server.called('POST /api/v1/orders')[0]!.body as { lab_choice: unknown }).lab_choice)
       .toEqual({ mode: 'ASK_PATIENT', patient_agreed: false });
@@ -229,7 +240,7 @@ describe('new order', () => {
     await user.click(screen.getByRole('button', { name: 'Show labs' }));
     await user.click(await screen.findByRole('radio', { name: /Alpha Diagnostics/ }));
     await user.click(screen.getByLabelText(/The patient agreed to this lab/));
-    await user.click(place());
+    await placeOrder(user);
     await waitFor(() => expect(server.called('POST /api/v1/orders')).toHaveLength(1));
     expect((server.called('POST /api/v1/orders')[0]!.body as { lab_choice: unknown }).lab_choice)
       .toEqual({ mode: 'DOCTOR_PRESELECTED', lab_id: 'l1', patient_agreed: true });
@@ -242,7 +253,7 @@ describe('new order', () => {
     await fillPatient(user);
     await pickTest(user, 'Complete blood count');
     await user.click(screen.getByRole('radio', { name: /The patient chose a lab here/ }));
-    await user.click(place());
+    await user.click(review());
     expect(await screen.findByText('Choose the lab from the list.')).toBeInTheDocument();
     expect(server.called('POST /api/v1/orders')).toHaveLength(0);
   });
@@ -253,7 +264,8 @@ describe('new order', () => {
     const server = setup(DOCTOR_M, () => new Promise<Response>((ok) => { release = () => ok(json(201, created())); }));
     renderAt('/orders/new');
     await fillAll(user);
-    const button = place();
+    await user.click(review());
+    const button = within(await screen.findByRole('dialog')).getByRole('button', { name: 'Place order' });
     await user.dblClick(button);
     await user.click(button);
     release();
@@ -270,9 +282,11 @@ describe('new order', () => {
     });
     renderAt('/orders/new');
     await fillAll(user);
-    await user.click(place());
-    await screen.findByText(/could not reach the service/);
-    await user.click(place());
+    await placeOrder(user);
+    // The failure is said INSIDE the review dialog, which stays open for the retry (Y-7).
+    const dialog = screen.getByRole('dialog');
+    await within(dialog).findByText(/could not reach the service/);
+    await user.click(within(dialog).getByRole('button', { name: 'Place order' }));
     await waitFor(() => expect(server.called('POST /api/v1/orders')).toHaveLength(2));
     const [a, b] = server.called('POST /api/v1/orders');
     expect(a!.headers.get('Idempotency-Key')).toBe(b!.headers.get('Idempotency-Key'));
@@ -283,7 +297,7 @@ describe('new order', () => {
     setup(DOCTOR_M, () => refusal(403, 'SENDER_NOT_SENDABLE', 'This order cannot be sent now: SUSPENDED'));
     renderAt('/orders/new');
     await fillAll(user);
-    await user.click(place());
+    await placeOrder(user);
     const alert = await screen.findByText(/This order cannot be sent now/);
     const box = alert.closest('[role="alert"]')!;
     expect(await within(box as HTMLElement).findByText(/membership is suspended/)).toBeInTheDocument();
@@ -295,7 +309,7 @@ describe('new order', () => {
     setup();
     const { router } = renderAt('/orders/new');
     await fillAll(user);
-    await user.click(place());
+    await placeOrder(user);
     await waitFor(() => expect(router.state.location.pathname).toBe(`/orders/${ORDER_ID}`));
   });
 

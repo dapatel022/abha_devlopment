@@ -6,3 +6,8 @@ export function indianMobile(typed: string): string | null {
   else if (digits.length === 11 && digits.startsWith('0')) digits = digits.slice(1);
   return /^[6-9]\d{9}$/.test(digits) ? digits : null;
 }
+
+/** "9812340401" → "+91 98123 40401": read back in groups so a wrong digit is seen (web review r1, UX-2). */
+export function groupedMobile(tenDigits: string): string {
+  return `+91 ${tenDigits.slice(0, 5)} ${tenDigits.slice(5)}`;
+}

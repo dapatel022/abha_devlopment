@@ -4,9 +4,10 @@
  * unacknowledged critical results at once (a heading inside an alert). Status, urgency and the critical mark are
  * colour + icon + words.
  */
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Link } from 'react-router';
 import { api } from '../../api/client';
+import { withQuery } from '../../api/path';
 import type { Schemas } from '../../api/types';
 import { formatOrderCode } from '../../format/codes';
 import { ATTENTION_TEXT } from '../../text/attention';
@@ -19,9 +20,12 @@ import { StateView } from '../../ui/StateView';
 import { StatusBadge } from '../../ui/StatusBadge';
 import { UrgencyBadge } from '../../ui/UrgencyBadge';
 import { useApi } from '../../ui/useApi';
+import { useReportCriticalOpen } from '../../shell/criticalOpen';
 
 type OrderPage = Schemas['OrderPage'];
 const PAGE = 50;
+/** The API refuses an offset above 10 000 (backend/app/orders/router.py:list_orders). */
+const MAX_OFFSET = 10_000;
 const T = TEXT.orders;
 
 export default function OrdersList({ title }: { title: string }) {
@@ -30,9 +34,19 @@ export default function OrdersList({ title }: { title: string }) {
   const critical = useApi<OrderPage>((signal) => api<OrderPage>('GET', '/api/v1/orders?critical=true&limit=1',
     { signal }), [], { isEmpty: () => false });
   const list = useApi<OrderPage>((signal) => api<OrderPage>('GET',
-    `/api/v1/orders?${criticalOnly ? 'critical=true&' : ''}limit=${PAGE}&offset=${offset}`, { signal }),
-  [criticalOnly, offset]);
+    withQuery('/api/v1/orders', { critical: criticalOnly ? true : undefined, limit: PAGE, offset }), { signal }),
+  [criticalOnly, offset], { isEmpty: (d) => d.items.length === 0 && d.total === 0 });
   const criticalTotal = critical.data?.total ?? 0;
+  // The idle warning says a critical result keeps escalating after a sign-out while this list shows one (UX-27).
+  useReportCriticalOpen(criticalTotal > 0);
+
+  // After a refresh the page may lie past the end (others acknowledged, orders moved): step back to the last page
+  // that has rows, never show "no orders" while there are some (API-9).
+  const data = list.data;
+  useEffect(() => {
+    if (!data || data.items.length > 0 || data.total === 0 || offset === 0) return;
+    setOffset(Math.min(Math.floor((data.total - 1) / PAGE) * PAGE, MAX_OFFSET));
+  }, [data, offset]);
 
   const refresh = () => { critical.reload(); list.reload(); };
 
@@ -60,7 +74,7 @@ export default function OrdersList({ title }: { title: string }) {
           const current = Math.floor(page.offset / PAGE) + 1;
           return (
             <>
-              <table className="orders">
+              <div className="table-wrap"><table className="orders">
                 <caption className="sr-only">{T.listCaption}</caption>
                 <thead>
                   <tr>
@@ -89,13 +103,14 @@ export default function OrdersList({ title }: { title: string }) {
                     </tr>
                   ))}
                 </tbody>
-              </table>
+              </table></div>
               <nav aria-label={T.listCaption} className="pager">
                 <p>{T.pages(page.total, current, pages)}</p>
                 <button type="button" disabled={current <= 1} onClick={() => setOffset(Math.max(0, offset - PAGE))}>
                   {T.previous}
                 </button>
-                <button type="button" disabled={current >= pages} onClick={() => setOffset(offset + PAGE)}>
+                <button type="button" disabled={current >= pages || offset + PAGE > MAX_OFFSET}
+                  onClick={() => setOffset(offset + PAGE)}>
                   {T.next}
                 </button>
               </nav>

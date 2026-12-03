@@ -1,7 +1,7 @@
 import { act, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, test, vi } from 'vitest';
-import type { Attention } from '../../api/types';
+import type { Attention, Schemas } from '../../api/types';
 import { ATTENTION_TEXT } from '../../text/attention';
 import { expectNoAxeViolations } from '../../test/axe';
 import { DOCTOR_M, me, storeSession } from '../../test/people';
@@ -10,7 +10,7 @@ import { fakeServer, json, type Seen } from '../../test/server';
 
 afterEach(() => { vi.unstubAllGlobals(); });
 
-function order(i: number, over: Record<string, unknown> = {}) {
+function order(i: number, over: Partial<Schemas['OrderSummary']> = {}): Schemas['OrderSummary'] {
   return { id: `0d000000-0000-4000-8000-${String(i).padStart(12, '0')}`, short_ref: `ABCD${String(1000 + i)}`,
     patient_name: `Patient ${i}`, doctor: { id: 'd1', full_name: 'Dr. Asha Rao' }, lab: { id: 'l1', name: 'City Lab' },
     status: 'SENT', status_changed_at: '2026-12-03T08:35:00Z', created_at: '2026-12-03T08:35:00Z', urgency: 'ROUTINE',
@@ -18,16 +18,17 @@ function order(i: number, over: Record<string, unknown> = {}) {
     clinic_id: 'c1', order_kind: 'LAB', ...over };
 }
 
-function setup(items: unknown[], opts: { total?: number; critical?: number } = {}) {
+function setup(items: Schemas['OrderSummary'][], opts: { total?: number; critical?: number } = {}) {
   storeSession({ membershipId: DOCTOR_M.id });
   return fakeServer({
     'GET /api/v1/auth/me': () => json(200, me([DOCTOR_M])),
     'GET /api/v1/orders': (c: Seen) => {
       const q = new URL(c.url, 'http://x').searchParams;
       if (q.get('critical') === 'true' && q.get('limit') === '1') {
-        return json(200, { items: [], total: opts.critical ?? 0, limit: 1, offset: 0 });
+        return json(200, { items: [], total: opts.critical ?? 0, limit: 1, offset: 0 } satisfies Schemas['OrderPage']);
       }
-      return json(200, { items, total: opts.total ?? items.length, limit: 50, offset: Number(q.get('offset') ?? 0) });
+      return json(200, { items, total: opts.total ?? items.length, limit: 50,
+        offset: Number(q.get('offset') ?? 0) } satisfies Schemas['OrderPage']);
     },
   });
 }

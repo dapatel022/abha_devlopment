@@ -5,7 +5,8 @@
  * shortlist is a mark, never a position. A name search only narrows the list, within the radius.
  */
 import { useEffect, useState, type FormEvent } from 'react';
-import { api } from '../../api/client';
+import { api, type ApiPath } from '../../api/client';
+import { withQuery } from '../../api/path';
 import type { Schemas } from '../../api/types';
 import { formatPaise } from '../../format/money';
 import { TEXT } from '../../text/en';
@@ -22,14 +23,9 @@ const LIMIT = 20;
 
 interface Query { tests: string; pincode: string; name: string; sort: 'distance' | 'price'; offset: number }
 
-function urlFor(q: Query, doctorId?: string): `/api/v1/${string}` {
-  const params = new URLSearchParams({ tests: q.tests, pincode: q.pincode });
-  if (q.name) params.set('name', q.name);
-  params.set('sort', q.sort);
-  params.set('limit', String(LIMIT));
-  params.set('offset', String(q.offset));
-  if (doctorId) params.set('doctor_id', doctorId);
-  return `/api/v1/lab-list?${params.toString()}`;
+function urlFor(q: Query, doctorId?: string): ApiPath {
+  return withQuery('/api/v1/lab-list', { tests: q.tests, pincode: q.pincode, name: q.name || undefined, sort: q.sort,
+    limit: LIMIT, offset: q.offset, doctor_id: doctorId });
 }
 
 function hours(lab: LabListItem): string {
@@ -46,10 +42,17 @@ function LabRow({ lab, checked, showMarks, onPick }: {
         <input type="radio" name="lab" checked={checked} onChange={onPick} />{' '}
         <span data-testid="lab-name" dir="auto" className="lab-name">{lab.name}</span>
       </label>
-      <span className="lab-distance">{T.km(lab.distance_km)}</span>
-      <span className="lab-total">{T.total}: <strong>{formatPaise(lab.total_price_paise)}</strong></span>
-      {lab.accredited ? <Badge text={{ label: T.accredited, icon: 'check', tone: 'ok' }} /> : null}
-      {showMarks && lab.doctor_shortlisted ? <Badge text={{ label: T.shortlisted, icon: 'info', tone: 'info' }} /> : null}
+      {/* Distance and price set apart in words (web review r1, UX-5). */}
+      <p className="lab-facts">
+        <span className="lab-distance">{T.km(lab.distance_km)}</span>{T.factSeparator}
+        <span className="lab-total">{T.total}: <strong>{formatPaise(lab.total_price_paise)}</strong></span>
+      </p>
+      {lab.accredited || (showMarks && lab.doctor_shortlisted) ? (
+        <p className="actions">
+          {lab.accredited ? <Badge text={{ label: T.accredited, icon: 'check', tone: 'ok' }} /> : null}
+          {showMarks && lab.doctor_shortlisted ? <Badge text={{ label: T.shortlisted, icon: 'info', tone: 'info' }} /> : null}
+        </p>
+      ) : null}
       <ul className="lab-prices">
         {lab.prices.map((p) => <li key={p.code}><TestName code={p.code} /> {formatPaise(p.price_paise)}</li>)}
       </ul>
