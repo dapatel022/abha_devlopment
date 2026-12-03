@@ -690,3 +690,32 @@ round-1 owner questions Q-1..Q-4 and Q-W1).
 - **Spec Q-2 (lawyer, with OD6-2):** an ABHA line in the results text; until then `ask_patient` texts the plain results
   link.
 
+
+## Added by the web plan (2026-12-03; plan WEB A1–C4, D1 — rulings W-1..W-15, Y-1..Y-14 in the ledger)
+- **Hosting go-live gates (`web/README.md` "What the hosting proxy must do"):** one name for the web app and the API,
+  no CORS; the exact security headers on every HTML answer; `no-store` everywhere except hashed `/assets/*`
+  (immutable); never log `/join/*`, `/claim-key/*`, `/api/v1/public/invites/*`, `/api/v1/public/api-key-claims/*`,
+  `/api/v1/files/*`; per-address limits on every public route, above all `/api/v1/patient-links/renew|find` (NB-022)
+  and `/api/v1/public/pincodes/*`; HTTPS with HSTS.
+- **Before real patients:** register `PATIENT_NEW_LINK` (and the morning summary's "Lost your link?" sentence before
+  switching `PHONE_SUMMARY_NEW_LINK_LINE` on) with DLT; the owner's answers to OD-W3, OD-W4 (with the lawyer, OD-2),
+  OD-W9, OD-W10.
+- **Not built, owner decisions:** OD-W7 (a fresh code before dangerous admin acts) and OD-W8 (operator step-up and a
+  shorter operator idle limit) — NB-034; OD-W5 map pin; OD-W6 / O-7 "new / reviewed" marker; Q-R3-1 (a sender's
+  correction of the patient's details); a view of the remaining ABHA codes (no route); the sex in the patient's results
+  header (B9: no field).
+- **Backend follow-ups:** move the invite and key-claim TEXTS to the fragment form (`/join#oni_…`), then retire the
+  `/public/invites/{token}` and `/public/api-key-claims/{token}` path routes (B10) — the live checks in
+  `scripts/verify/*-check.sh` still use the path routes; the self-link timing difference (NB-034 (c)) if the owner
+  wants it gone (send from the worker).
+- **Plan 08 (integrators):** the family-app developer documents and the EHR vendors' notes for
+  `POST /orders/{id}/results/mark-reviewed` (coverage rows #42, #50).
+- **Messaging:** status texts to members (#10) need the messaging templates and DLT; the screens show the same facts.
+- **Money (owner / accountant):** feature gating by plan (OD7-4), a printable tax invoice and credit note (Q-A12), the
+  operator's webhook replay after 3 member replays (DONT-DO #95), payment details (Q-7).
+- **ABDM Part B:** the patient's "Confirm the ABHA on this order" step (D1, DONT-DO #130) follows
+  WAITING_FOR_ABHA_CHECK; when the sandbox shows ABDM's real M1 answers, re-check the page's words for each ABDM refusal
+  (`PatientAbha.tsx` `abhaMessage`). The ABDM journey (`web-e2e.sh --abdm`) must stay on the FAKE gateway.
+- **Browsers and hosts not tested:** only the installed Google Chrome (desktop and a 360×640 phone profile with Slow 3G
+  and a 4× CPU slowdown) on the developer's Mac; not Safari, Firefox, a real Android/iOS phone, Linux or the hosting.
+- **The journeys' dev leftovers:** NB-035.

@@ -6,6 +6,8 @@ import { defineConfig, devices } from '@playwright/test';
  * 'chrome'`); no browser is downloaded (ruling W-15). One worker: the journeys share one live world.
  */
 const PREVIEW_LOG = process.env.PREVIEW_LOG ?? 'preview.log';
+/** The phone journeys: `mobile.spec.ts` itself and any `<name>.mobile.spec.ts`. */
+const MOBILE = /(^|[\\/.])mobile\.spec\.ts$/;
 
 export default defineConfig({
   testDir: 'e2e',
@@ -28,9 +30,11 @@ export default defineConfig({
     serviceWorkers: 'block',
   },
   projects: [
-    { name: 'main', testIgnore: /\.mobile\.spec\.ts$/, use: { ...devices['Desktop Chrome'], channel: 'chrome' } },
-    // Phones (plan D1): 360×640 journeys live in *.mobile.spec.ts.
-    { name: 'mobile', testMatch: /\.mobile\.spec\.ts$/,
+    // The ABDM journey (plan D1) needs the FAKE gateway: only `web-e2e.sh --abdm` starts it (and sets E2E_FAKE_ABDM).
+    { name: 'main', testIgnore: process.env.E2E_FAKE_ABDM ? [MOBILE] : [MOBILE, /(^|[\\/])abdm\.spec\.ts$/],
+      use: { ...devices['Desktop Chrome'], channel: 'chrome' } },
+    // Phones (plan D1): 360×640 journeys — e2e/mobile.spec.ts and any *.mobile.spec.ts.
+    { name: 'mobile', testMatch: MOBILE,
       use: { ...devices['Pixel 5'], viewport: { width: 360, height: 640 }, channel: 'chrome' } },
   ],
   webServer: {

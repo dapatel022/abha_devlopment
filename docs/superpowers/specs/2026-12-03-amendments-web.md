@@ -1,4 +1,4 @@
-# Amendments to the lab-order design — the web app's backend additions (plan WEB, Part B)
+# Amendments to the lab-order design — the web app and its backend additions (plan WEB)
 
 **Status: PROPOSED — for the owner to confirm.** Written 2026-12-03 with plan
 `docs/superpowers/plans/2026-12-03-plan-web-dashboards.md` (Part B). The approved design
@@ -17,6 +17,10 @@ measured by a test named beside it (DONT-DO #71).
 > - **Go-live gate (NB-022):** the hosting proxy MUST rate-limit `/api/v1/patient-links/renew` and `/find` per IP.
 >   Without it, anyone can make the network text a known phone up to 2 links per order per day.
 > - Decisions for you: **OD-W3** (limits, the 90-day window, the wording), the DLT text, and the questions in §9.
+> - **The web pages (tasks A1–C4, D1):** what each owner decision (OD-W1..OD-W10) was built as, and what it costs, is in
+>   §10. **Not built and not protected yet:** a fresh code before dangerous admin and operator acts (OD-W7, OD-W8 —
+>   NB-034). **A bug the last task found and fixed:** a patient asked to "confirm your ABHA" had no button to do it on an
+>   order that already carried an ABHA (§11). What was tested and what was NOT is in §12.
 
 ## 1. "Text me a new link" — the groundwork (task B1a)
 
@@ -139,3 +143,42 @@ never the patient, tests, notes or prices; every view audited. `GET /admin/texts
   "Lost your link?" sentence (§3) before switching it on.
 - **OD-W2:** 30 minutes on the server (§5).
 - **OD-W4:** the four consent-basis sentences on the patient's page (§4).
+- **OD-W9:** 10 idle minutes on a patient's results visit (§10).
+- **OD-W10:** a PDF already open in another tab stays visible after an idle sign-out — accept? (§10)
+
+## 10. The web pages as built — the owner decisions (plan WEB A1–C4, D1)
+Each was built with the recommended answer; each can be reversed.
+- **OD-W1 Downloads:** npm packages from the approved list only (plus four the listed ones need — ledger A1); NO
+  browser download: the journeys use the Google Chrome already installed on the machine.
+- **OD-W2 Idle times:** 15 minutes in the browser (a warning one minute before), 30 minutes on the server, a keep-alive
+  at most every 5 minutes while the person is active (§5). Background checks never keep a session alive.
+- **OD-W3, OD-W4:** §1–§4 above.
+- **OD-W5 Map pin:** not built; a lab's location is its pincode's centre (§7). Cost: a lab far from that centre is
+  listed a little off.
+- **OD-W6 "New / reviewed" marker:** not built (what counts as reviewed is undecided). Flags still clear only when a
+  person presses "Show results".
+- **OD-W7 Step-up for dangerous admin acts:** NOT built. A signed-in clinic or lab admin can create an API key, invite
+  an admin, rotate the webhook secret or change the contact with no fresh code (NB-034 (a)).
+- **OD-W8 Operator sessions:** NOT built. The operator has the same idle limits as everyone and no fresh code before
+  approve / suspend / waive / wrong-ABHA (NB-034 (b)).
+- **OD-W9 Shared family phones:** the patient's visit ends after 10 idle minutes once results are on screen
+  (`VITE_PATIENT_IDLE_MINUTES`). Cost: a patient who reads slowly opens the link again (one code).
+- **OD-W10 Known limitation:** a report PDF already opened in ANOTHER tab stays visible after an idle sign-out — the
+  browser owns that tab. Its 5-minute download link stops working. Documented in `web/README.md`.
+- **One code per hand-opened tab (W-2):** a session lives only in its tab. A person who opens a second tab by hand
+  signs in again; three tabs use the 3 sign-in codes a phone gets per 15 minutes.
+- **Phones (D1 Step 4):** the patient pages load 138.2 KB of compressed JavaScript (the limit is 150 KB; measured by
+  `npm run check:bundle` on 2026-12-03). The time from opening the texted link to the "send me the code" step on a
+  360×640 phone with Chrome's "Slow 3G" and a 4× slower processor: see §12 (measured by `e2e/mobile.spec.ts`).
+- **What the hosting proxy must do** (headers, caching per path, paths never logged, rate limits): `web/README.md`.
+  The rate limits on `/patient-links/renew|find` are a go-live gate (NB-022).
+
+## 11. Found by the last task (D1): the ABHA check had no button
+After a patient says "yes" on an order that CARRIES an ABHA, the network answers "please confirm your ABHA: ABDM will
+send a code to the mobile number registered with your ABHA". The results page showed that sentence but offered the code
+step only on orders sent WITHOUT an ABHA — so the patient could not do what they were told, and the results were never
+added. **Fixed** (test-first, `web/src/pages/patient/d1.test.tsx`, DONT-DO #130): while the network waits for that
+check, the page shows "Confirm the ABHA on this order" — one press asks ABDM for the code (nothing to type: the ABHA is
+the order's), then the code. No answer is sent with the code (the question above was already answered). The ABDM
+journey (`web/e2e/abdm.spec.ts`) follows it to "added".
+

@@ -1087,3 +1087,22 @@ commit; then run the whole suite once.
 the host load average near 200 the full run took 2 h 45 m instead of 22 min, the processes had not finished starting,
 and both tests failed although the code was right. **Do instead:** wait on a deadline (`time.monotonic() + 60`) and
 stop early if the process has exited (`proc.poll() is not None`); a passing run costs no extra time.
+
+## 130. A message that asks for a step the page does not offer (2026-12-03, web plan D1, found by writing the ABDM journey)
+**What happened:** after a patient said "yes" on an order that CARRIES an ABHA, the API answered WAITING_FOR_ABHA_CHECK —
+"please confirm your ABHA: ABDM will send a code to the mobile number registered with your ABHA" — and the results page
+showed that sentence, but offered the code step only on an order sent WITHOUT an ABHA. The patient was told to do
+something no button did; the results were never added. Every unit test passed: each tested its own branch, and none
+followed a status the API can return to the step its message names.
+**Do instead:** for every status/message the API can send to a page, a test that the page offers the step the message
+names (`src/pages/patient/d1.test.tsx`), and a journey that follows it end to end (`e2e/abdm.spec.ts`). The backend's
+S-3 "every ABHA text names a step that exists" rule must hold on the web too.
+**Check elsewhere:** every API `message`/`notice` rendered as sent (patient, lab, clinic pages) — does a control for its
+instruction exist in that state?
+
+## 131. A test-runner pattern that never matches the file the plan names (2026-12-03, web plan D1)
+**What happened:** the Playwright `mobile` project matched `/\.mobile\.spec\.ts$/`; the plan's file is
+`e2e/mobile.spec.ts` (no dot before "mobile"), so it would have run in the DESKTOP project — at 1280 px, without the
+phone checks — and passed. web-e2e.sh also ran `--project=main` only. **Do instead:** test the runner's own
+configuration against the real file names (`web/scripts/e2e-config.test.ts`: which project picks up which file) and
+run every project the plan names.

@@ -208,6 +208,12 @@ limit (G-1: doctor orders are never refused): 25 orders to one phone = 25 texts 
 cancellations per (sender, phone digest) (`cancelled-order-status`) but nothing alerts. **Before real use:** a per-key
 rate limit at the proxy for EVERY key kind (apps, clinics, EHRs), an operator alert on many orders or cancellations per
 (sender, phone), and the owner/lawyer question Q-R1 (an adult relative's order on the relative's own phone).
+**Plan WEB (2026-12-03) adds public routes that text a phone or answer anyone:** `POST /api/v1/patient-links/renew` and
+`/find` ("Text me a new link" — a link goes only to the order's own phone, at most 2 per order per India day and 10
+minutes apart, the answer always `202 ACCEPTED`; anyone who knows a phone number and an order reference can make the
+network text that phone that often) and `GET /api/v1/public/pincodes/{pincode}` (no credentials). **Go-live gate:** a
+per-address proxy limit on all three, and on `/patient-links/peek|otp|verify` as before; the timing difference of
+renew/find is NB-034 (c).
 
 ## NB-023 — A critical alert never learns that a QUEUED text was not delivered (2026-11-27, plan 05 review round 1, data M-5/M-6)
 Critical-alert contacts record QUEUED (the outbox row was written) or FAILED (queuing raised). A text that was queued
@@ -442,3 +448,27 @@ the dev volume before real data (as NB-021 already says).
   matching at the lab counter (the patient's link still works and can issue a new code).
 - **Listed** in `app/security/rotation.py` `DIGESTS_NOT_ROTATED` (the coverage test fails on any NEW unlisted keyed
   digest). **Open:** retire the previous key only after the longest choice window (or store the code encrypted).
+
+## NB-034 — Web plan: what is NOT protected yet (2026-12-03, plan WEB; owner decisions OD-W7, OD-W8, OD-W10, W-3)
+- **(a) OD-W7 — no step-up for dangerous admin acts:** a signed-in clinic or lab ADMIN creates an API key, invites an
+  admin, rotates the webhook secret or asks for a contact change with no fresh code and no text to the other admins. A
+  stolen admin session (an unlocked shared computer within 15 idle minutes) can do all of it. Not built — owner decision.
+- **(b) OD-W8 — operator sessions:** the operator has the same 15/30-minute idle limits as everyone, and no fresh code
+  before approve, suspend, waive or the wrong-ABHA mark. Not built — owner decision.
+- **(c) Self-link timing (W-3, measured in Part B):** `renew` and `find` answer the same bytes for a hit and a miss,
+  but a hit takes about 8 ms longer (median 11.3 ms against 2.9–3.1 ms locally), so a caller who times them can tell
+  whether a phone number and order reference can get a link now. Accepted; the proxy's per-address limit (NB-022)
+  keeps probing slow; moving the send to the worker would remove it (not built).
+- **(d) OD-W10:** a report PDF already open in another tab stays visible after an idle sign-out (the browser owns
+  that tab; its download link expires after 5 minutes). Documented in `web/README.md`; accept or not.
+
+## NB-035 — Dev database leftovers from the web journeys (2026-12-03, plan WEB D1)
+Each `web-e2e.sh` run leaves on the dev database (and MinIO): its test clinics, labs (with HFR ids), family and EHR
+apps (keys revoked, sessions signed out — teardown checks 200 then 401), orders, reports and their encrypted PDFs, texts
+in the local capture, audit and outbox rows, and the run's operator person (deactivated: memberships revoked, sessions
+ended, checked 401). `suspended.spec.ts` lifts both suspensions it made. **`--abdm` adds:** ABDM lab profiles (HIP
+name, DPA), care contexts and publications, one WRONG_PATIENT withdrawal and one wrong-ABHA mark, abdm_requests rows,
+and the operator's bridge check marks EARLIER runs' labs as not linked to the bridge (the fake lists only this run's
+lab) — harmless on dev (they are test labs), never run against a real environment. Names, phones and ABHA numbers are
+fictional and fresh per run. Clean with the rest of the dev volume before real data (NB-021).
+

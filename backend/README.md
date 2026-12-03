@@ -259,7 +259,7 @@ Design: `docs/superpowers/specs/2026-11-23-lab-order-network-design.md`.
 - **Operator checks:** `python -m app.cli storage-check` (reachable, ciphertext at rest, anonymous read and listing
   refused) and `python -m app.cli report-object-check FILE_ID` (the stored object is not the PDF and decrypts to it).
 
-**Not built yet:** the web app dashboards (plan WEB), ABDM publishing (plan 06; agreements wait as `WAITING_FOR_ABDM`), billing (plan 07); a real
+**Not built yet (at plan 04B; the web app, ABDM and billing were built later — see their sections):** the web app dashboards (plan WEB), ABDM publishing (plan 06; agreements wait as `WAITING_FOR_ABDM`), billing (plan 07); a real
 SMS/WhatsApp/email provider; retention jobs (KNOWN-BUGS NB-004); editing a doctor's registration (add a new record and
 deactivate the old one).
 
@@ -503,6 +503,31 @@ local/test until Part B sets `app.config.ABDM_B8_FORMATS_CONFIRMED` (the B8 gate
 - **NOT done:** Fidelius byte-for-byte against `fidelius-cli` and FHIR through the HL7 validator (both need the
   owner's permission to download the tools); anything on the ABDM sandbox.
 
+## What exists (plan WEB — the backend additions B1–B10 the web pages need)
+The web app is in `web/` (`web/README.md`); it calls only the public API. Its backend additions (owner note
+`docs/superpowers/specs/2026-12-03-amendments-web.md`, PROPOSED):
+- **B1a–B1d — "Text me a new link" (O-5):** `POST /api/v1/patient-links/renew {token}` (from an old link) and
+  `POST /api/v1/patient-links/find {phone, short_ref}` (`/o/new`). Always `202 {"status":"ACCEPTED"}`; a link goes ONLY
+  to the order's own phone through the essential text `PATIENT_NEW_LINK`, at most 2 per order per India day and 10
+  minutes apart (`PATIENT_SELF_LINKS_PER_ORDER_PER_INDIA_DAY`, `PATIENT_SELF_LINK_MIN_MINUTES`), a results link only
+  within 90 days of the latest report (`PATIENT_SELF_LINK_RESULTS_WINDOW_DAYS`); never anyone else's budget. Migration
+  0076. The morning summary's "Lost your link?" sentence is built and switched OFF (`PHONE_SUMMARY_NEW_LINK_LINE`).
+- **B2:** `GET /patient/order` names who ordered and on what basis (`ordered_by_text`, `ask_about_text`,
+  `get_new_link_text`, `for_adult_relative`, `consent_basis_text`).
+- **B3, B7:** count-only background routes `GET /orders/alert-counts`, `GET /lab/orders/alert-counts`,
+  `GET /orders/{id}/seq`, `GET /lab/orders/{id}/seq`; the order answer gains `open_flags` and `viewer_actions`.
+- **B4:** a dashboard session ends after `SESSION_IDLE_MINUTES` (30) without an ordinary request (database clock;
+  migration 0077); the background routes never keep it alive.
+- **B5:** `GET /api/v1/public/pincodes/{pincode}` — a lab's location from its pincode's centre (no credentials).
+- **B6:** the operator's audited support view `GET /api/v1/admin/orders/{id}`, `GET /admin/texts/phone-status`,
+  `GET /admin/texts/cancelled-orders?days=`, and the CLI `deactivate-operator-user`.
+- **B8:** every `/api/v1` answer carries `Cache-Control: no-store`.
+- **B9, B10:** the patient's results name each value's test and carry a "whose results" header; invite and key-claim
+  tokens in a POST body (`/public/invites/peek|complete`, `/public/api-key-claims/peek|collect`).
+- **Tested:** the backend suite (Part B modules) and the web journeys `scripts/verify/web-e2e.sh` (with `--abdm` for the
+  ABDM journey against the fake gateway) — see `scripts/verify/README.md`. **NOT tested:** a real SMS provider, the
+  hosting proxy and its limits, any browser other than the installed Chrome.
+
 ## Public endpoints and the proxy
 These routes have no authentication and **must** be rate-limited by the reverse proxy, per client address as
 the proxy itself sees it (never `X-Forwarded-For` supplied by the client), with a body-size limit:
@@ -526,6 +551,9 @@ BODY, web review SEC-2 — the `…/{token}` routes stay until the web app has m
 NB-022). Every `/api/v1` answer carries `Cache-Control: no-store` (B8). Dashboard sessions end after
 `SESSION_IDLE_MINUTES` (30) without a request (B4); the count-only routes `GET /api/v1/orders/alert-counts`,
 `GET /api/v1/lab/orders/alert-counts` and the `…/orders/{id}/seq` routes never keep a session alive.
+**Go-live gates for the web app** (plan WEB D1): the per-address limits on `POST /api/v1/patient-links/renew`,
+`POST /api/v1/patient-links/find` and `GET /api/v1/public/pincodes/*`, the never-logged paths above, and the headers
+and caching per path in `web/README.md` "What the hosting proxy must do".
 
 **Plan 06 — ABDM callbacks** `POST /abdm/api/v3/*` (the nine paths in `app/abdm/operations.py` `CALLBACK_PATHS`) are
 public too: ABDM's gateway posts to them. The proxy must rate-limit them per client address and cap their bodies at
@@ -613,6 +641,10 @@ OPERATOR_KEY=... API_LOG=api.log WORKER_LOG=worker.log ../scripts/verify/money-c
 # ABDM (plan 06 Part A): the script starts its OWN fake gateway (8350), API (8300) and worker with ABDM on against the
 # fake and stops them — run it with NO API on 8300; LOG_DIR keeps api.log/worker.log/fake.log:
 OPERATOR_KEY=... LOG_DIR=/tmp/abdm-logs ../scripts/verify/abdm-check.sh
+# the web app's journeys (plan WEB): the script starts its OWN API (8300), worker and web preview (5173) — with
+# --abdm also the fake gateway (8350), ABDM on against it — and stops them; run it with nothing on those ports:
+OPERATOR_KEY=... ../scripts/verify/web-e2e.sh
+OPERATOR_KEY=... ../scripts/verify/web-e2e.sh --abdm
 ```
 The suite also needs the local MinIO (`docker compose up -d minio` + `minio-init`): report files go to the real test
 bucket, never to mocks.

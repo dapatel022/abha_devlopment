@@ -356,6 +356,62 @@ export async function rememberPatientSession(page: Page): Promise<void> {
   if (token) remember(token);
 }
 
+/** The patient session token this page holds, for the harness's own reads of what the API says to that patient. */
+export async function patientTokenOf(page: Page): Promise<string> {
+  const token = await page.evaluate(() => {
+    const raw = sessionStorage.getItem('onp.session');
+    return raw ? String((JSON.parse(raw) as { token?: unknown }).token ?? '') : '';
+  });
+  if (!token) throw new Error('this page holds no patient session');
+  remember(token);
+  return token;
+}
+
+/**
+ * A texted patient link opened on the page: the code asked for and typed (plan WEB A20's door). Waits for the first
+ * page behind the door: the order ("Order reference:") or, for a RESULT link, the results.
+ */
+export async function openPatientLink(page: Page, link: string, phone: string): Promise<void> {
+  await page.goto(link);
+  await expect(page).toHaveURL(/\/o$/);
+  const before = await markMessages(phone);
+  await page.getByRole('button', { name: 'Send me the code' }).click();
+  await expect(page.getByLabel(/6-digit code/)).toBeVisible();
+  await page.getByLabel(/6-digit code/).fill(await latestCode(phone, 'OTP', before));
+  await page.getByRole('button', { name: 'Open my order' }).click();
+  await expect(page.getByText('Order reference:').or(page.getByRole('heading', { name: 'Your results' })).first())
+    .toBeVisible();
+  await rememberPatientSession(page);
+}
+
+/** Polls `probe` until it returns a value (not null/undefined/false), up to `seconds` — a deadline (DONT-DO #129). */
+export async function waitUntil<T>(what: string, seconds: number, probe: () => Promise<T | null | undefined | false>,
+  everyMs = 1000): Promise<T> {
+  const deadline = Date.now() + seconds * 1000;
+  for (;;) {
+    const got = await probe();
+    if (got !== null && got !== undefined && got !== false) return got;
+    if (Date.now() >= deadline) throw new Error(`timed out after ${seconds} s: ${what}`);
+    await new Promise((r) => { setTimeout(r, everyMs); });
+  }
+}
+
+/** A Luhn-valid fictional 14-digit ABHA number `91-XXXX-XXXX-XXXX` (as abdm-check.sh makes them); both of its digit
+ *  forms are recorded as run secrets. */
+export function freshAbhaNumber(): string {
+  let d = '91';
+  for (let i = 0; i < 11; i += 1) d += String(Math.floor(Math.random() * 10));
+  let total = 0;
+  [...d].reverse().forEach((c, i) => {
+    const n = Number(c);
+    total += i % 2 === 0 ? (n * 2 > 9 ? n * 2 - 9 : n * 2) : n;
+  });
+  d += String((10 - (total % 10)) % 10);
+  remember(d);
+  remember(d.slice(2));
+  return `${d.slice(0, 2)}-${d.slice(2, 6)}-${d.slice(6, 10)}-${d.slice(10)}`;
+}
+
 // ------------------------------------------------------------------------------------------------- operator person
 /**
  * The run's ONE operator person (plan WEB C4; web-e2e.sh creates it, signs it in once through the API and deactivates

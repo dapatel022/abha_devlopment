@@ -6,7 +6,13 @@
 # API and worker by PID (DONT-DO #16) and checks the logs: no ERROR/Traceback line, and none of the run's phones, names,
 # codes, links, tokens or keys in the API, worker or preview log.
 #
-# Usage:  OPERATOR_KEY=… scripts/verify/web-e2e.sh [playwright arguments, e.g. e2e/join.spec.ts]
+# Usage:  OPERATOR_KEY=… scripts/verify/web-e2e.sh [--abdm] [playwright arguments, e.g. e2e/join.spec.ts]
+#   (no flag)      every journey with ABDM switched OFF (the dev default): the desktop project `main` and the phone
+#                  project `mobile` (e2e/mobile.spec.ts — 360×640, Slow 3G, 4× CPU slowdown; plan WEB D1).
+#   --abdm         the ABDM journey only (e2e/abdm.spec.ts, plan WEB D1 Step 1): starts the FAKE ABDM gateway
+#                  (backend tests/fake_abdm, 127.0.0.1:FAKE_PORT, default 8350 — NO call goes to any real ABDM host) and
+#                  the API and worker with ABDM switched on against it, as scripts/verify/abdm-check.sh does. The fake's
+#                  log is scanned like the others.
 #   OPERATOR_KEY   an operator API key (backend: python -m app.cli create-operator-key …) — read from the environment
 #                  only; never pass it as an argument. The API and worker do not receive it.
 #   LOG_DIR        keep api.log, worker.log and preview.log there (default: a private temporary folder, deleted)
@@ -21,12 +27,17 @@
 set -uo pipefail
 umask 077
 
+ABDM=0
+if [[ "${1:-}" == "--abdm" ]]; then ABDM=1; shift; fi
+FAKE_PORT="${FAKE_PORT:-8350}"; FAKE="http://127.0.0.1:$FAKE_PORT"
+
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 BACKEND="$ROOT/backend"
 WEB="$ROOT/web"
 : "${OPERATOR_KEY:?OPERATOR_KEY must be set (in the environment, never as an argument)}"
 
-for port in 8300 5173; do
+PORTS=(8300 5173); [[ "$ABDM" == "1" ]] && PORTS+=("$FAKE_PORT")
+for port in "${PORTS[@]}"; do
   if lsof -ti "tcp:$port" -sTCP:LISTEN >/dev/null 2>&1; then
     echo "port $port is busy: stop whatever listens there first (this script starts its own API and web server)" >&2
     exit 2
@@ -37,7 +48,21 @@ WORK="$(mktemp -d)"
 LOGS="${LOG_DIR:-$WORK}"; mkdir -p "$LOGS"
 API_LOG="$LOGS/api.log"; WORKER_LOG="$LOGS/worker.log"; PREVIEW_LOG="$LOGS/preview.log"
 SECRETS="$WORK/secrets"; : > "$SECRETS"; : > "$API_LOG"; : > "$WORKER_LOG"; : > "$PREVIEW_LOG"
-API_PID=""; WORKER_PID=""
+API_PID=""; WORKER_PID=""; FAKE_PID=""; FAKE_LOG=""
+remember_secret() { printf '%s\n' "$1" >> "$SECRETS"; }
+# Waits up to SECONDS for COMMAND to succeed (a deadline, never a count of tries — DONT-DO #129); stops early when the
+# process PID (if given) has exited. Usage: wait_for SECONDS PID|"" COMMAND...
+wait_for() {
+  local seconds="$1" pid="$2"; shift 2
+  local deadline=$((SECONDS + seconds))
+  while (( SECONDS < deadline )); do
+    "$@" && return 0
+    if [[ -n "$pid" ]] && ! kill -0 "$pid" 2>/dev/null; then return 1; fi
+    sleep 0.5
+  done
+  "$@"
+}
+healthy() { curl -s -o /dev/null -w '%{http_code}' "$1/health" 2>/dev/null | grep -q 200; }
 OP_USER_ID=""; OP_SESSION_FILE="$WORK/operator-session.json"; OP_AUTH="$WORK/operator-auth.header"
 
 # One statement as the database owner (credentials from backend/alembic/.env into PG* variables, never argv).
@@ -67,15 +92,15 @@ retire_operator_user() {
 }
 
 stop_backend() {
-  for pid in $API_PID $WORKER_PID; do
+  for pid in $API_PID $WORKER_PID $FAKE_PID; do
     kill -0 "$pid" 2>/dev/null && kill "$pid" 2>/dev/null
   done
-  for pid in $API_PID $WORKER_PID; do
+  for pid in $API_PID $WORKER_PID $FAKE_PID; do
     for _ in $(seq 1 50); do kill -0 "$pid" 2>/dev/null || break; sleep 0.2; done
     kill -0 "$pid" 2>/dev/null && kill -9 "$pid" 2>/dev/null
     wait "$pid" 2>/dev/null
   done
-  API_PID=""; WORKER_PID=""
+  API_PID=""; WORKER_PID=""; FAKE_PID=""
   return 0
 }
 cleanup() { retire_operator_user; stop_backend; rm -rf "$WORK"; }
@@ -91,19 +116,41 @@ COMMON_ENV=(
   NETWORK_SUPPORT_EMAIL=billing@example.org
 )
 
-echo "== starting the API (127.0.0.1:8300) and the worker against the dev database"
-(cd "$BACKEND" && exec env -u OPERATOR_KEY "${COMMON_ENV[@]}" \
+ABDM_ENV=()
+if [[ "$ABDM" == "1" ]]; then
+  echo "== the FAKE ABDM gateway (127.0.0.1:$FAKE_PORT; tests/fake_abdm — no real ABDM host is ever called)"
+  FAKE_LOG="$LOGS/fake.log"; : > "$FAKE_LOG"
+  # A random client secret per run (0600 file, never printed), recorded for the leak scan.
+  python3 -I -c 'import secrets; print(secrets.token_urlsafe(24))' > "$WORK/fake-secret"
+  remember_secret "$(cat "$WORK/fake-secret")"
+  (cd "$BACKEND" && exec env -u OPERATOR_KEY .venv/bin/python -m tests.fake_abdm.server --port "$FAKE_PORT" \
+     --our-base-url "http://127.0.0.1:8300/abdm" --key-file "$WORK/fake-key.pem" >>"$FAKE_LOG" 2>&1) &
+  FAKE_PID=$!
+  wait_for 60 "$FAKE_PID" healthy "$FAKE" || { echo "the fake gateway did not start; see its log" >&2; tail -5 "$FAKE_LOG" >&2; exit 1; }
+  # The API and worker verify callback tokens with the fake's TEST key (fetched from the fake: no secret), as
+  # abdm-check.sh's abdm_env does.
+  KEY_JSON="$(curl -s "$FAKE/_test/callback-key")"
+  jfield() { python3 -I -c 'import json,sys;print(json.loads(sys.argv[1])[sys.argv[2]])' "$KEY_JSON" "$1"; }
+  ABDM_ENV=(ABDM_ENABLED=true ABDM_ENVIRONMENT=sandbox ABDM_GATEWAY_BASE_URL="$FAKE" ABDM_ABHA_BASE_URL="$FAKE"
+            ABDM_CLIENT_ID=fake ABDM_CLIENT_SECRET="$(cat "$WORK/fake-secret")"
+            ABDM_CALLBACK_PUBLIC_BASE_URL="http://127.0.0.1:8300/abdm" ABDM_LINK_QUIET_MINUTES=0
+            ABDM_CALLBACK_TOKEN_VERIFY=JWT ABDM_CALLBACK_TOKEN_ISSUER="$(jfield issuer)"
+            ABDM_CALLBACK_TOKEN_AUDIENCE="$(jfield audience)" ABDM_CALLBACK_TOKEN_PUBLIC_KEYS="$(jfield public_key)"
+            ABDM_BACKOFF_1022_SECONDS=5 ABDM_CONSENT_SIGNATURE_VERIFY=RS256 ABDM_TOKEN_REPLAY_STORE=DATABASE
+            ABDM_CONSENT_SIGNATURE_PUBLIC_KEYS="$(jfield consent_public_key)" ABDM_DISCOVERY_POLICY=STRICT_UNLESS_DECLINED)
+  echo "→ fake gateway pid $FAKE_PID healthy"
+fi
+
+echo "== starting the API (127.0.0.1:8300) and the worker against the dev database (ABDM $([[ "$ABDM" == "1" ]] && echo "ON, the fake" || echo off))"
+(cd "$BACKEND" && exec env -u OPERATOR_KEY "${COMMON_ENV[@]}" ${ABDM_ENV[@]+"${ABDM_ENV[@]}"} \
   .venv/bin/uvicorn app.main:create_app --factory --host 127.0.0.1 --port 8300 --no-access-log >>"$API_LOG" 2>&1) &
 API_PID=$!
-(cd "$BACKEND" && exec env -u OPERATOR_KEY "${COMMON_ENV[@]}" TIMER_SWEEP_SECONDS=5 BILLING_SWEEP_SECONDS=5 \
-  .venv/bin/python -m app.outbox.worker >>"$WORKER_LOG" 2>&1) &
+(cd "$BACKEND" && exec env -u OPERATOR_KEY "${COMMON_ENV[@]}" ${ABDM_ENV[@]+"${ABDM_ENV[@]}"} TIMER_SWEEP_SECONDS=5 \
+  BILLING_SWEEP_SECONDS=5 .venv/bin/python -m app.outbox.worker >>"$WORKER_LOG" 2>&1) &
 WORKER_PID=$!
-for _ in $(seq 1 120); do
-  curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8300/health 2>/dev/null | grep -q 200 && break
-  kill -0 "$API_PID" 2>/dev/null || { echo "the API exited at start; see its log" >&2; tail -5 "$API_LOG" >&2; exit 1; }
-  sleep 0.5
-done
-curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8300/health | grep -q 200 || { echo "API not healthy" >&2; exit 1; }
+wait_for 90 "$API_PID" healthy http://127.0.0.1:8300 \
+  || { echo "the API is not healthy (or exited at start); see its log" >&2; tail -5 "$API_LOG" >&2; exit 1; }
+kill -0 "$WORKER_PID" 2>/dev/null || { echo "the worker exited at start; see its log" >&2; tail -5 "$WORKER_LOG" >&2; exit 1; }
 echo "→ API pid $API_PID healthy; worker pid $WORKER_PID"
 
 echo "== catalogue and pincode seeds (idempotent CLI, as catalogue-check.sh)"
@@ -123,7 +170,8 @@ printf '{"phone": "+91%s"}' "$OP_DIGITS" > "$WORK/otp-request.json"
 curl -s -o "$WORK/otp.json" -H 'Content-Type: application/json' --data-binary @"$WORK/otp-request.json" \
   http://127.0.0.1:8300/api/v1/auth/otp/request
 CODE=""
-for _ in $(seq 1 60); do
+OTP_DEADLINE=$((SECONDS + 60))
+while (( SECONDS < OTP_DEADLINE )); do
   ROW="$(cd "$BACKEND" && env -u OPERATOR_KEY .venv/bin/python -m app.cli messages-list --to "+91$OP_DIGITS" --limit 5 \
     | awk -F'\t' '$3 == "OTP" && $6 == "DELIVERED" { print $1; exit }')"
   if [[ -n "$ROW" ]]; then
@@ -160,30 +208,40 @@ echo "→ the operator key is not in the built files"
 
 echo "== Playwright journeys (installed Chrome)"
 # Playwright writes an error-context page snapshot on a failure: keep it in the private folder deleted on exit.
-(cd "$WEB" && E2E_SECRETS_FILE="$SECRETS" PREVIEW_LOG="$PREVIEW_LOG" PW_OUTPUT_DIR="$WORK/test-results" \
-  E2E_OPERATOR_SESSION_FILE="$OP_SESSION_FILE" npx playwright test --project=main "$@")
+if [[ "$ABDM" == "1" ]]; then
+  PW_ARGS=(--project=main); [[ $# -gt 0 ]] && PW_ARGS+=("$@") || PW_ARGS+=(e2e/abdm.spec.ts)
+  PW_ENV=(E2E_FAKE_ABDM="$FAKE")
+else
+  PW_ARGS=(--project=main --project=mobile "$@"); PW_ENV=()
+fi
+(cd "$WEB" && env ${PW_ENV[@]+"${PW_ENV[@]}"} E2E_SECRETS_FILE="$SECRETS" PREVIEW_LOG="$PREVIEW_LOG" \
+  PW_OUTPUT_DIR="$WORK/test-results" E2E_OPERATOR_SESSION_FILE="$OP_SESSION_FILE" npx playwright test "${PW_ARGS[@]}")
 RESULT=$?
 retire_operator_user || RESULT=1
 
 echo
-stop_backend; echo "API and worker stopped"
-for pid in $(lsof -ti tcp:8300 -sTCP:LISTEN 2>/dev/null) $(lsof -ti tcp:5173 -sTCP:LISTEN 2>/dev/null); do
-  echo "a process still listens on 8300/5173 (pid $pid)" >&2; RESULT=1
+stop_backend; echo "API and worker$([[ "$ABDM" == "1" ]] && echo " and the fake gateway") stopped"
+for port in "${PORTS[@]}"; do
+  for pid in $(lsof -ti "tcp:$port" -sTCP:LISTEN 2>/dev/null); do
+    echo "a process still listens on $port (pid $pid)" >&2; RESULT=1
+  done
 done
 
-ERRORS=$(cat "$API_LOG" "$WORKER_LOG" | grep -cE '\bERROR\b|Traceback')
-echo "$ERRORS ERROR lines (api.log, worker.log)"
-[[ "$ERRORS" == "0" ]] || { grep -nE '\bERROR\b|Traceback' "$API_LOG" "$WORKER_LOG" | cut -c1-200 | head -20 >&2; RESULT=1; }
+LOGS_CHECKED=("$API_LOG" "$WORKER_LOG"); [[ -n "$FAKE_LOG" ]] && LOGS_CHECKED+=("$FAKE_LOG")
+ERRORS=$(cat "${LOGS_CHECKED[@]}" | grep -cE '\bERROR\b|Traceback')
+echo "$ERRORS ERROR lines (api.log, worker.log$([[ -n "$FAKE_LOG" ]] && echo ", fake.log"))"
+[[ "$ERRORS" == "0" ]] || { grep -nE '\bERROR\b|Traceback' "${LOGS_CHECKED[@]}" | cut -c1-200 | head -20 >&2; RESULT=1; }
 
 # A scan of nothing proves nothing: the journeys must have recorded their phones, names, codes and tokens.
 if [[ "$(grep -c . "$SECRETS")" == "0" ]]; then echo "no run secrets were recorded — the leak scan would be empty" >&2; RESULT=1; fi
 # The scan reads the secrets from the 0600 file (never from a command line — web review r1, SEC-7) and also looks for
 # every token shape of the network, the patient session (onps_) and webhook secrets (whsec_) included (SEC-6).
-SCAN_OUT=$("$ROOT/scripts/verify/web-leak-scan.sh" "$SECRETS" "$API_LOG" "$WORKER_LOG" "$PREVIEW_LOG" 2>&1)
+SCAN_OUT=$("$ROOT/scripts/verify/web-leak-scan.sh" "$SECRETS" "$API_LOG" "$WORKER_LOG" "$PREVIEW_LOG" ${FAKE_LOG:+"$FAKE_LOG"} 2>&1)
 SCAN_STATUS=$?
 printf '%s\n' "$SCAN_OUT" | sed '$d' >&2
-echo "$(printf '%s\n' "$SCAN_OUT" | tail -1) in api.log, worker.log, preview.log ($(grep -c . "$SECRETS") run secrets checked; $(cat "$API_LOG" "$WORKER_LOG" | wc -l | tr -d ' ') API+worker log lines)"
+echo "$(printf '%s\n' "$SCAN_OUT" | tail -1) in api.log, worker.log, preview.log$([[ -n "$FAKE_LOG" ]] && echo ", fake.log") ($(grep -c . "$SECRETS") run secrets checked; $(cat "$API_LOG" "$WORKER_LOG" | wc -l | tr -d ' ') API+worker log lines)"
 [[ "$SCAN_STATUS" == "0" ]] || RESULT=1
 
-if [[ "$RESULT" == "0" ]]; then echo "WEB E2E PASSED"; else echo "WEB E2E FAILED"; fi
+MODE=""; [[ "$ABDM" == "1" ]] && MODE=" (--abdm)"
+if [[ "$RESULT" == "0" ]]; then echo "WEB E2E PASSED$MODE"; else echo "WEB E2E FAILED$MODE"; fi
 exit "$RESULT"

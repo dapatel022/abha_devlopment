@@ -57,9 +57,11 @@ export async function markMessages(phone: string): Promise<Set<string>> {
   return new Set((await messagesTo(phone, 20)).map((r) => r.id));
 }
 
-/** The text of the newest DELIVERED message of `template` to `phone` (not one of `before`), waiting up to 30 s. */
+/** The text of the newest DELIVERED message of `template` to `phone` (not one of `before`), waiting up to 60 s — a
+ *  deadline, never a count of tries: on a loaded host one CLI read can take seconds (DONT-DO #129). */
 export async function latestText(phone: string, template: string, before: Set<string> = new Set()): Promise<string> {
-  for (let i = 0; i < 60; i += 1) {
+  const deadline = Date.now() + 60_000;
+  while (Date.now() < deadline) {
     const row = (await messagesTo(phone)).find((r) => r.template === template && r.status === 'DELIVERED'
       && !before.has(r.id));
     if (row) return (await cliRead(['messages-show', row.id])).trim();
