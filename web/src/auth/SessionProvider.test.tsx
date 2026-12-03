@@ -8,7 +8,7 @@ import SignIn from '../pages/SignIn';
 import Account from '../pages/Account';
 import { DOCTOR_M, CADMIN_M, me, storeSession } from '../test/people';
 import { renderAt } from '../test/render';
-import { fakeServer, json, refusal } from '../test/server';
+import { fakeServer, json, refusal, type SignedOut } from '../test/server';
 import { useApi } from '../ui/useApi';
 import { RequireMembership } from './RequireMembership';
 import { SessionProvider, useSession } from './SessionProvider';
@@ -17,9 +17,12 @@ afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 const SECOND = { ...CADMIN_M, legal_name: 'Lakeview Clinic' };
 
+/** The test-only probe page's own answer shape (a local type: it is not the real orders list, OrderPage). */
+interface ProbeAnswer { patient: string }
+
 /** A page that reads data belonging to the membership it was opened for. */
 function Probe() {
-  const result = useApi((signal) => api<{ patient: string }>('GET', '/api/v1/orders', { signal }), []);
+  const result = useApi((signal) => api<ProbeAnswer>('GET', '/api/v1/orders', { signal }), []);
   return (
     <section>
       <h1>Probe</h1>
@@ -55,7 +58,7 @@ describe('session provider', () => {
     fakeServer({
       'GET /api/v1/auth/me': () => json(200, me([DOCTOR_M, SECOND])),
       'GET /api/v1/orders': (c) => json(200, { patient: c.headers.get('X-Membership-Id') === DOCTOR_M.id
-        ? 'Ramesh Kumar' : 'Lakshmi Iyer' }),
+        ? 'Ramesh Kumar' : 'Lakshmi Iyer' } satisfies ProbeAnswer),
     });
     const { router } = renderAt('/probe', table);
     expect(await screen.findByText('Ramesh Kumar')).toBeInTheDocument();
@@ -72,7 +75,7 @@ describe('session provider', () => {
     fakeServer({
       'GET /api/v1/auth/me': () => json(200, me([DOCTOR_M, SECOND])),
       'GET /api/v1/orders': (c) => json(200, { patient: c.headers.get('X-Membership-Id') === DOCTOR_M.id
-        ? 'Ramesh Kumar' : 'Lakshmi Iyer' }),
+        ? 'Ramesh Kumar' : 'Lakshmi Iyer' } satisfies ProbeAnswer),
     });
     renderAt('/stay', table);
     expect(await screen.findByText('Ramesh Kumar')).toBeInTheDocument();
@@ -87,7 +90,7 @@ describe('session provider', () => {
     storeSession({ membershipId: DOCTOR_M.id });
     const server = fakeServer({
       'GET /api/v1/auth/me': () => json(200, me([DOCTOR_M])),
-      'GET /api/v1/orders': () => json(200, { patient: 'Ramesh Kumar' }),
+      'GET /api/v1/orders': () => json(200, { patient: 'Ramesh Kumar' } satisfies ProbeAnswer),
     });
     const { router } = renderAt('/probe', table);
     expect(await screen.findByText('Ramesh Kumar')).toBeInTheDocument();
@@ -124,7 +127,7 @@ describe('session provider', () => {
 
   test('restored_tab_after_idle_limit_signs_out_at_app_start', async () => {
     storeSession({ membershipId: DOCTOR_M.id, lastActivityAt: Date.now() - 16 * 60_000 });
-    const server = fakeServer({ 'POST /api/v1/auth/sign-out': () => json(200, {}) });
+    const server = fakeServer({ 'POST /api/v1/auth/sign-out': () => json(200, { status: 'signed_out' } satisfies SignedOut) });
     const { router } = renderAt('/orders');
     await waitFor(() => expect(router.state.location.pathname).toBe('/sign-in'));
     expect(server.called('POST /api/v1/auth/sign-out')).toHaveLength(1);
@@ -135,7 +138,7 @@ describe('session provider', () => {
   test('back_forward_restore_signs_out_at_app_start', async () => {
     vi.spyOn(performance, 'getEntriesByType').mockReturnValue([{ type: 'back_forward' } as unknown as PerformanceEntry]);
     storeSession({ membershipId: DOCTOR_M.id });
-    const server = fakeServer({ 'POST /api/v1/auth/sign-out': () => json(200, {}) });
+    const server = fakeServer({ 'POST /api/v1/auth/sign-out': () => json(200, { status: 'signed_out' } satisfies SignedOut) });
     const { router } = renderAt('/orders');
     await waitFor(() => expect(router.state.location.pathname).toBe('/sign-in'));
     expect(server.called('POST /api/v1/auth/sign-out')).toHaveLength(1);

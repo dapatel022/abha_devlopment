@@ -1,13 +1,14 @@
 import { screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { expectNoAxeViolations } from '../test/axe';
+import type { Schemas } from '../api/types';
 import { CADMIN_M, DOCTOR_M, LADMIN_M, LSTAFF_M, OPERATOR_M, STAFF_M, me, storeSession } from '../test/people';
 import { renderAt } from '../test/render';
 import { fakeServer, json } from '../test/server';
 
 afterEach(() => { vi.unstubAllGlobals(); });
 
-async function navLabels(m: { id: string }, path: string) {
+async function navLabels(m: Schemas['MembershipOut'], path: string) {
   storeSession({ membershipId: m.id });
   fakeServer({ 'GET /api/v1/auth/me': () => json(200, me([m])) });
   const utils = renderAt(path);
@@ -22,7 +23,9 @@ describe('shell and roles', () => {
     // kills: the old DOCTOR nav without New order and Shortlist (W-9)
     expect(await navLabels(DOCTOR_M, '/orders')).toEqual(['Orders', 'New order', 'Shortlist']);
     expect(await navLabels(STAFF_M, '/orders')).toEqual(['Orders', 'New order']);
-    expect(await navLabels(CADMIN_M, '/orders')).toEqual(['Orders', 'New order', 'Settings', 'API keys', 'Webhooks', 'People']);
+    // A clinic admin may be a self-linked doctor with a shortlist (web review r1, API-11).
+    expect(await navLabels(CADMIN_M, '/orders')).toEqual(['Orders', 'New order', 'Shortlist', 'Settings', 'API keys',
+      'Webhooks', 'People']);
     expect(await navLabels(LSTAFF_M, '/lab/orders')).toEqual(['Lab orders', 'Counter']);
     expect(await navLabels(LADMIN_M, '/lab/orders')).toEqual(['Lab orders', 'Counter', 'Tests and prices', 'Profile',
       'ABHA', 'Billing', 'API keys', 'Webhooks', 'People']);

@@ -1,10 +1,11 @@
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { Outlet, type RouteObject } from 'react-router';
 import { afterEach, beforeAll, beforeEach, describe, expect, test, vi } from 'vitest';
+import type { Schemas } from '../api/types';
 import { expectNoAxeViolations } from '../test/axe';
 import { DOCTOR_M, me, storeSession } from '../test/people';
 import { renderAt } from '../test/render';
-import { fakeServer, json } from '../test/server';
+import { fakeServer, json, type SignedOut } from '../test/server';
 import { IdleWarning } from './IdleWarning';
 import { SessionProvider } from './SessionProvider';
 import { SessionTimers } from './SessionTimers';
@@ -23,7 +24,7 @@ function signedInServer() {
   storeSession({ membershipId: DOCTOR_M.id });
   return fakeServer({
     'GET /api/v1/auth/me': () => json(200, me([DOCTOR_M])),
-    'POST /api/v1/auth/sign-out': () => json(200, { status: 'signed_out' }),
+    'POST /api/v1/auth/sign-out': () => json(200, { status: 'signed_out' } satisfies SignedOut),
   });
 }
 
@@ -161,5 +162,33 @@ describe('keep-alive', () => {
     renderAt('/t', table);
     await tick(0);
     expect(screen.getByTestId('t')).toBeEmptyDOMElement();
+  });
+
+  test('idle_sign_out_keeps_a_safe_return_path_and_says_why', async () => {
+    // web review r1, Y-11 / UX-10: lands on sign-in WITH the reason and a way back to the same page.
+    signedInServer();
+    const { router } = await openOrders();
+    await tick(15 * MIN + 2000);
+    expect(router.state.location.pathname).toBe('/sign-in');
+    const params = new URLSearchParams(router.state.location.search);
+    expect(params.get('next')).toBe('/orders');
+    expect(params.get('why')).toBe('idle');
+    for (let i = 0; i < 50 && !screen.queryByText(/signed out after 15 minutes without activity/); i += 1) await tick(10);
+    expect(screen.getByText(/signed out after 15 minutes without activity/)).toBeInTheDocument();
+  });
+
+  test('idle_warning_says_unsaved_typing_is_lost', () => {
+    render(<IdleWarning secondsLeft={30} onStay={() => {}} criticalOpen={false} />);
+    expect(screen.getByRole('alertdialog')).toHaveTextContent(/not sent will be lost|will be lost/);
+  });
+
+  test('orders_list_with_a_critical_result_makes_the_idle_warning_say_so', async () => {
+    // web review r1, UX-27: the warning's critical sentence must be reachable (a page tells the shell).
+    const server = signedInServer();
+    server.on('GET /api/v1/orders', (c) => json(200, { items: [], total: c.url.includes('critical=true') ? 2 : 0,
+      limit: 50, offset: 0 } satisfies Schemas['OrderPage']));
+    await openOrders();
+    await tick(14 * MIN + 1000);
+    expect(screen.getByRole('alertdialog')).toHaveTextContent(/critical result.*keeps escalating/i);
   });
 });

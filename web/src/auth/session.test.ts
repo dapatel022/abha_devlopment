@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { setCredentialSource } from '../api/client';
-import { fakeServer, json } from '../test/server';
+import { fakeServer, json, type SignedOut } from '../test/server';
 import { safeNext } from './next';
 import { restoreOrDiscard } from './restore';
 import { SESSION_KEY, sessionStore, touchActivity } from './session';
@@ -43,7 +43,7 @@ describe('session store', () => {
 describe('restoreOrDiscard', () => {
   test('restored_tab_after_idle_limit_signs_out', async () => {
     // kills: trusting any stored token
-    const server = fakeServer({ 'POST /api/v1/auth/sign-out': () => json(200, { status: 'signed_out' }) });
+    const server = fakeServer({ 'POST /api/v1/auth/sign-out': () => json(200, { status: 'signed_out' } satisfies SignedOut) });
     stored({ lastActivityAt: NOW - 16 * 60_000 });
     expect(restoreOrDiscard(NOW, 15, 'navigate')).toBe('discarded');
     expect(sessionStore.read()).toBeNull();
@@ -54,7 +54,7 @@ describe('restoreOrDiscard', () => {
 
   test('back_forward_restore_signs_out', () => {
     // kills: ignoring the navigation type
-    const server = fakeServer({ 'POST /api/v1/auth/sign-out': () => json(200, {}) });
+    const server = fakeServer({ 'POST /api/v1/auth/sign-out': () => json(200, { status: 'signed_out' } satisfies SignedOut) });
     stored({ lastActivityAt: NOW - 60_000 });
     expect(restoreOrDiscard(NOW, 15, 'back_forward')).toBe('discarded');
     expect(sessionStore.read()).toBeNull();
@@ -71,7 +71,7 @@ describe('restoreOrDiscard', () => {
   });
 
   test('an_expired_session_is_discarded', () => {
-    fakeServer({ 'POST /api/v1/auth/sign-out': () => json(200, {}) });
+    fakeServer({ 'POST /api/v1/auth/sign-out': () => json(200, { status: 'signed_out' } satisfies SignedOut) });
     stored({ expiresAt: '2026-12-03T08:00:00Z' });
     expect(restoreOrDiscard(NOW, 15, 'reload')).toBe('discarded');
   });

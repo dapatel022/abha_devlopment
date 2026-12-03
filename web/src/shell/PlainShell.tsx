@@ -2,10 +2,12 @@ import type { ReactNode } from 'react';
 import { SessionTimers } from '../auth/SessionTimers';
 import { useSession } from '../auth/SessionProvider';
 import { TEXT } from '../text/en';
+import { useFocusOnNavigate } from '../ui/usePageTitle';
 
 /** The frame for pages a signed-in person may use before choosing a membership (account, choose). */
 export function PlainShell({ children }: { children: ReactNode }) {
   const { signOut } = useSession();
+  useFocusOnNavigate();
   return (
     <>
       <SessionTimers />

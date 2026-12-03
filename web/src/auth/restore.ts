@@ -13,7 +13,7 @@ export function navigationType(): NavType {
 /**
  * On every app start (W-2): a stored session is live ONLY if its idle limit has not passed, it has not expired, and
  * the page was not restored from history. Otherwise the server is told (POST /auth/sign-out, sent while the token is
- * still readable) and the tab forgets it. `sessionStorage` is NOT "gone when the tab closes": browsers restore it.
+ * still readable) and the tab forgets it. the tab's session storage is NOT "gone when the tab closes": browsers restore it.
  */
 export function restoreOrDiscard(now: number, idleMinutes: number, navType: NavType): 'live' | 'discarded' {
   const s = sessionStore.read();

@@ -1,10 +1,12 @@
-import { Fragment } from 'react';
+import { Fragment, useState } from 'react';
 import { Link, Outlet } from 'react-router';
 import { useMembershipRedirect } from '../auth/RequireMembership';
 import { SessionTimers } from '../auth/SessionTimers';
 import { useSession } from '../auth/SessionProvider';
 import { ROLE_TEXT } from '../text/roles';
 import { TEXT } from '../text/en';
+import { useFocusOnNavigate } from '../ui/usePageTitle';
+import { CriticalOpenContext } from './criticalOpen';
 import { MemberStatusBanner } from './MemberStatusBanner';
 import { Nav } from './Nav';
 
@@ -12,10 +14,12 @@ import { Nav } from './Nav';
 export function AppShell() {
   const { membership, role, signOut } = useSession();
   const redirect = useMembershipRedirect();
+  const [criticalOpen, setCriticalOpen] = useState(false);
+  useFocusOnNavigate();
   if (redirect) return <>{redirect}</>;
   return (
-    <>
-      <SessionTimers />
+    <CriticalOpenContext.Provider value={setCriticalOpen}>
+      <SessionTimers criticalOpen={criticalOpen} />
       <a className="skip-link" href="#main">{TEXT.shell.skip}</a>
       <header className="app-header">
         <span className="app-name">{TEXT.appName}</span>
@@ -33,6 +37,6 @@ export function AppShell() {
           <Outlet />
         </Fragment>
       </main>
-    </>
+    </CriticalOpenContext.Provider>
   );
 }

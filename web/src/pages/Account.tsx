@@ -1,12 +1,14 @@
 import { useState, type FormEvent } from 'react';
 import { Link, useLocation } from 'react-router';
 import { api } from '../api/client';
+import { apiPath } from '../api/path';
 import { ApiError, kindOf } from '../api/errors';
 import type { Schemas } from '../api/types';
 import { asRole, homeFor } from '../auth/roles';
 import { useSession, type Membership } from '../auth/SessionProvider';
 import { ROLE_TEXT } from '../text/roles';
 import { TEXT } from '../text/en';
+import { usePageTitle } from '../ui/usePageTitle';
 import { Field } from '../ui/Field';
 import { PersonName } from '../ui/PersonName';
 
@@ -31,7 +33,7 @@ function PendingMembership({ m }: { m: Membership }) {
     setBusy(true);
     setError(null);
     try {
-      await api('POST', `/api/v1/auth/pending-memberships/${m.id}/${accept ? 'accept' : 'decline'}`);
+      await api('POST', apiPath`/api/v1/auth/pending-memberships/${m.id}/${accept ? 'accept' : 'decline'}`);
       await refreshMe();
     } catch (e) {
       setError(messageFor(e));
@@ -125,6 +127,7 @@ export default function Account() {
   const { me, role, signOut } = useSession();
   const location = useLocation();
   const notAccepted = (location.state as { reason?: string } | null)?.reason === 'not_accepted';
+  usePageTitle(TEXT.account.title);
   if (!me) return null;
   return (
     <>

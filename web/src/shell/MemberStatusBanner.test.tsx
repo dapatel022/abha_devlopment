@@ -1,5 +1,6 @@
 import { screen } from '@testing-library/react';
 import { afterEach, describe, expect, test, vi } from 'vitest';
+import type { Schemas } from '../api/types';
 import { expectNoAxeViolations } from '../test/axe';
 import { CADMIN_M, LADMIN_M, OPERATOR_M, me, storeSession } from '../test/people';
 import { renderAt } from '../test/render';
@@ -7,18 +8,19 @@ import { fakeServer, json } from '../test/server';
 
 afterEach(() => { vi.unstubAllGlobals(); });
 
-function profile(over: Record<string, unknown> = {}) {
+/** A slice of the profile (MemberProfileOut): the banner reads only these fields. */
+function profile(over: Partial<Schemas['MemberProfileOut']> = {}): Partial<Schemas['MemberProfileOut']> {
   return { verification_status: 'APPROVED', suspended: false, suspension_reason: null, reverification_required: false,
     reverification_fields: [], kind: 'CLINIC', accepting_orders: null, ...over };
 }
 
-function show(m: typeof CADMIN_M, prof: unknown, reasons: string[] = []) {
+function show(m: typeof CADMIN_M, prof: Partial<Schemas['MemberProfileOut']>, reasons: string[] = []) {
   storeSession({ membershipId: m.id });
   const server = fakeServer({
     'GET /api/v1/auth/me': () => json(200, me([m])),
     'GET /api/v1/members/me': () => json(200, prof),
     'GET /api/v1/members/me/eligibility': () => json(200, { can_receive_orders: reasons.length === 0,
-      can_send_orders: null, reasons }),
+      can_send_orders: null, reasons } satisfies Schemas['EligibilityOut']),
   });
   return { server, ...renderAt(m === OPERATOR_M ? '/operator/review' : m.member_kind === 'LAB' ? '/lab/orders' : '/orders') };
 }

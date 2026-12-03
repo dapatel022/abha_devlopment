@@ -31,7 +31,8 @@ export const PAGES: readonly PageDef[] = [
   { path: '/orders', title: 'Orders', area: 'clinic', roles: CLINIC, nav: 'Orders' },
   { path: '/orders/new', title: 'New order', area: 'clinic', roles: CLINIC, nav: 'New order' },
   { path: '/orders/:id', title: 'Order', area: 'clinic', roles: CLINIC },
-  { path: '/clinic/shortlist', title: 'Shortlist', area: 'clinic', roles: ['DOCTOR'], nav: 'Shortlist' },
+  // A clinic admin who is a self-linked doctor keeps a shortlist too (catalogue/shortlist.py; web review r1, API-11).
+  { path: '/clinic/shortlist', title: 'Shortlist', area: 'clinic', roles: ['DOCTOR', 'CLINIC_ADMIN'], nav: 'Shortlist' },
   { path: '/clinic/settings', title: 'Clinic settings', area: 'clinic', roles: ['CLINIC_ADMIN'], nav: 'Settings' },
   { path: '/lab/orders', title: 'Lab orders', area: 'lab', roles: LAB, nav: 'Lab orders' },
   { path: '/lab/orders/:id', title: 'Lab order', area: 'lab', roles: LAB },

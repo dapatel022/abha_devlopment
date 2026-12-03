@@ -1,6 +1,7 @@
 import { screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, test, vi } from 'vitest';
+import type { Schemas } from '../api/types';
 import { DOCTOR_M, LSTAFF_M, USER } from '../test/people';
 import { expectNoAxeViolations } from '../test/axe';
 import { renderAt } from '../test/render';
@@ -10,7 +11,7 @@ import { indianMobile } from './SignIn';
 afterEach(() => { vi.unstubAllGlobals(); });
 
 const CHALLENGE = '0c0c0c0c-0000-4000-8000-000000000001';
-const signedIn = (memberships: unknown[], pending: unknown[] = []) => ({ session_token: 'ons_new_session_token',
+const signedIn = (memberships: Schemas['MembershipOut'][], pending: Schemas['MembershipOut'][] = []): Schemas['SignedIn'] => ({ session_token: 'ons_new_session_token',
   expires_at: new Date(Date.now() + 12 * 3_600_000).toISOString(), user: USER, memberships, pending_memberships: pending });
 
 async function signInWith(user: ReturnType<typeof userEvent.setup>, phone = '98765 43210', code = '123456') {
@@ -24,7 +25,8 @@ describe('sign-in', () => {
   test('sign_in_by_phone_then_code', async () => {
     const user = userEvent.setup();
     const server = fakeServer({
-      'POST /api/v1/auth/otp/request': () => json(202, { challenge_id: CHALLENGE, expires_in_seconds: 300 }),
+      'POST /api/v1/auth/otp/request': () => json(202, { challenge_id: CHALLENGE,
+        expires_in_seconds: 300 } satisfies Schemas['OtpRequested']),
       'POST /api/v1/auth/otp/verify': () => json(200, signedIn([DOCTOR_M])),
     });
     const { router } = renderAt('/sign-in');
@@ -44,7 +46,8 @@ describe('sign-in', () => {
   test('one_membership_is_used_without_asking', async () => {
     const user = userEvent.setup();
     fakeServer({
-      'POST /api/v1/auth/otp/request': () => json(202, { challenge_id: CHALLENGE, expires_in_seconds: 300 }),
+      'POST /api/v1/auth/otp/request': () => json(202, { challenge_id: CHALLENGE,
+        expires_in_seconds: 300 } satisfies Schemas['OtpRequested']),
       'POST /api/v1/auth/otp/verify': () => json(200, signedIn([LSTAFF_M])),
     });
     const { router } = renderAt('/sign-in?next=%2Flab%2Fcounter');
@@ -55,7 +58,8 @@ describe('sign-in', () => {
   test('a_wrong_code_says_so_at_the_code_field', async () => {
     const user = userEvent.setup();
     fakeServer({
-      'POST /api/v1/auth/otp/request': () => json(202, { challenge_id: CHALLENGE, expires_in_seconds: 300 }),
+      'POST /api/v1/auth/otp/request': () => json(202, { challenge_id: CHALLENGE,
+        expires_in_seconds: 300 } satisfies Schemas['OtpRequested']),
       'POST /api/v1/auth/otp/verify': () => refusal(401, 'OTP_INVALID', 'The code is wrong or has expired'),
     });
     renderAt('/sign-in');
@@ -68,7 +72,8 @@ describe('sign-in', () => {
   test('email_sign_in_says_only_a_confirmed_email_works', async () => {
     const user = userEvent.setup();
     const server = fakeServer({
-      'POST /api/v1/auth/otp/request': () => json(202, { challenge_id: CHALLENGE, expires_in_seconds: 300 }),
+      'POST /api/v1/auth/otp/request': () => json(202, { challenge_id: CHALLENGE,
+        expires_in_seconds: 300 } satisfies Schemas['OtpRequested']),
     });
     renderAt('/sign-in');
     await user.click(await screen.findByRole('button', { name: 'Sign in with email instead' }));
@@ -105,9 +110,10 @@ describe('sign-in', () => {
   test('several_memberships_ask_once_and_send_the_header', async () => {
     const user = userEvent.setup();
     const server = fakeServer({
-      'POST /api/v1/auth/otp/request': () => json(202, { challenge_id: CHALLENGE, expires_in_seconds: 300 }),
+      'POST /api/v1/auth/otp/request': () => json(202, { challenge_id: CHALLENGE,
+        expires_in_seconds: 300 } satisfies Schemas['OtpRequested']),
       'POST /api/v1/auth/otp/verify': () => json(200, signedIn([DOCTOR_M, LSTAFF_M])),
-      'GET /api/v1/catalogue/tests': () => json(200, { items: [], total: 0 }),
+      'GET /api/v1/catalogue/tests': () => json(200, { items: [], total: 0 } satisfies Schemas['CataloguePage']),
     });
     const { router } = renderAt('/sign-in');
     await signInWith(user);
@@ -124,7 +130,8 @@ describe('sign-in', () => {
   test('pending_memberships_listed_and_sign_in_never_accepts', async () => {
     const user = userEvent.setup();
     const server = fakeServer({
-      'POST /api/v1/auth/otp/request': () => json(202, { challenge_id: CHALLENGE, expires_in_seconds: 300 }),
+      'POST /api/v1/auth/otp/request': () => json(202, { challenge_id: CHALLENGE,
+        expires_in_seconds: 300 } satisfies Schemas['OtpRequested']),
       'POST /api/v1/auth/otp/verify': () => json(200, signedIn([], [LSTAFF_M])),
     });
     const { router } = renderAt('/sign-in');

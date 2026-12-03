@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { useNavigate, useSearchParams } from 'react-router';
 import { api } from '../api/client';
 import { ApiError, kindOf } from '../api/errors';
@@ -9,6 +9,9 @@ import { useSession, type SignedIn } from '../auth/SessionProvider';
 import { indianMobile } from '../format/phone';
 import { TEXT } from '../text/en';
 import { Field } from '../ui/Field';
+import { IDLE_MINUTES } from '../auth/SessionProvider';
+import { Icon } from '../ui/Icon';
+import { usePageTitle } from '../ui/usePageTitle';
 
 type Requested = Schemas['OtpRequested'];
 
@@ -27,6 +30,9 @@ export default function SignIn() {
   const navigate = useNavigate();
   const [params] = useSearchParams();
   const next = safeNext(params.get('next'));
+  const idle = params.get('why') === 'idle';
+  const codeRef = useRef<HTMLInputElement>(null);
+  usePageTitle(TEXT.signIn.title);
   const [mode, setMode] = useState<'phone' | 'email'>('phone');
   const [contact, setContact] = useState('');
   const [challengeId, setChallengeId] = useState<string | null>(null);
@@ -79,6 +85,9 @@ export default function SignIn() {
     }
   }
 
+  // The code field appears after "Send code": focus goes to it (UX-15), so a screen reader says it is there.
+  useEffect(() => { if (challengeId) codeRef.current?.focus(); }, [challengeId]);
+
   const switchMode = () => {
     setMode(mode === 'phone' ? 'email' : 'phone');
     setContact('');
@@ -91,6 +100,11 @@ export default function SignIn() {
       <header className="app-header"><span className="app-name">{TEXT.appName}</span></header>
       <main id="main" tabIndex={-1} className="narrow">
         <h1>{TEXT.signIn.title}</h1>
+        {idle ? (
+          <div role="status" className="notice tone-info">
+            <Icon name="clock" /><p>{TEXT.signIn.idleEnded(IDLE_MINUTES)}</p>
+          </div>
+        ) : null}
         {challengeId === null ? (
           <form onSubmit={requestCode} noValidate>
             {mode === 'phone' ? (
@@ -115,8 +129,8 @@ export default function SignIn() {
           <form onSubmit={verify} noValidate>
             <p>{mode === 'phone' ? TEXT.signIn.codeSentPhone : TEXT.signIn.codeSentEmail}</p>
             <Field label={TEXT.signIn.codeLabel} error={error} required>
-              {(p) => <input {...p} inputMode="numeric" autoComplete="one-time-code" maxLength={6} className="mono"
-                value={code} onChange={(e) => setCode(e.target.value.replace(/\D/g, ''))} />}
+              {(p) => <input {...p} ref={codeRef} inputMode="numeric" autoComplete="one-time-code" className="mono"
+                value={code} onChange={(e) => setCode(e.target.value.replace(/\D/g, '').slice(0, 6))} />}
             </Field>
             <div className="actions">
               <button type="submit" className="primary" disabled={busy}>{TEXT.signIn.signIn}</button>

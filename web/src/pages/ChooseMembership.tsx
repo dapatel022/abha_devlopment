@@ -4,6 +4,7 @@ import { asRole, homeFor } from '../auth/roles';
 import { useSession } from '../auth/SessionProvider';
 import { ROLE_TEXT } from '../text/roles';
 import { TEXT } from '../text/en';
+import { usePageTitle } from '../ui/usePageTitle';
 
 /** Several memberships: choose once per tab which one this tab acts for (sent as X-Membership-Id). */
 export default function ChooseMembership() {
@@ -11,6 +12,7 @@ export default function ChooseMembership() {
   const navigate = useNavigate();
   const [params] = useSearchParams();
   const next = safeNext(params.get('next'));
+  usePageTitle(TEXT.choose.title);
   if (!me) return null;
   return (
     <>

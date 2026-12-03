@@ -21,9 +21,11 @@ export interface SessionValue {
   /** The membership this tab acts for (sent as X-Membership-Id), or null when none is chosen yet. */
   membership: Membership | null;
   role: Role | null;
+  /** Why this tab was signed out by the app itself (idle, a restored tab): sign-in says so (web review r1, Y-11). */
+  endedBy: 'idle' | null;
   signIn(s: SignedIn): void;
   choose(membershipId: string): void;
-  signOut(): Promise<void>;
+  signOut(opts?: { reason?: 'idle' }): Promise<void>;
   refreshMe(): Promise<void>;
   retry(): void;
 }
@@ -49,6 +51,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const [me, setMe] = useState<Me | null>(null);
   const [membershipId, setMembershipId] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
+  const [endedBy, setEndedBy] = useState<'idle' | null>(null);
 
   const forget = useCallback(() => {
     sessionStore.clear();
@@ -71,7 +74,9 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   // App start: is the stored session still live (W-2)? Then who is this person (GET /auth/me)?
   useEffect(() => {
     let current = true;
+    const hadSession = sessionStore.read() !== null;
     if (attempt === 0 && restoreOrDiscard(Date.now(), IDLE_MINUTES, navigationType()) === 'discarded') {
+      if (hadSession) setEndedBy('idle');
       setStatus('signed_out');
       return undefined;
     }
@@ -92,12 +97,28 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     return () => { current = false; };
   }, [attempt]);
 
-  // The session (or the membership it acts for) is gone: forget everything and unmount every page at once.
-  useEffect(() => onSessionInvalid(() => {
+  // The session (or the membership it acts for) is gone: forget everything and unmount every page at once. A 403
+  // MEMBERSHIP_NOT_YOURS leaves the session itself valid on the server: it is signed out there first (SEC-13, API-10).
+  useEffect(() => onSessionInvalid((why) => {
     const here = `${location.pathname}${location.search}`;
+    if (why === 'MEMBERSHIP_NOT_YOURS') void api('POST', '/api/v1/auth/sign-out').catch(() => undefined);
     forget();
     navigate(`/sign-in?next=${encodeURIComponent(safeNext(here))}`, { replace: true });
   }), [forget, navigate, location.pathname, location.search]);
+
+  // A page restored from the back/forward cache is a back/forward navigation: the restore rule (W-2) applies at once,
+  // before the old page can be read (SEC-9). restoreOrDiscard tells the server and clears the store.
+  useEffect(() => {
+    const onShow = (e: PageTransitionEvent | Event) => {
+      if (!(e as PageTransitionEvent).persisted || !sessionStore.read()) return;
+      restoreOrDiscard(Date.now(), IDLE_MINUTES, 'back_forward');
+      forget();
+      setEndedBy('idle');
+      navigate('/sign-in?why=idle', { replace: true });
+    };
+    window.addEventListener('pageshow', onShow);
+    return () => window.removeEventListener('pageshow', onShow);
+  }, [forget, navigate]);
 
   // The membership waits for this person's own acceptance: the account page lists it with Accept / Decline. The choice
   // is kept (clearing it here made the route guard redirect again and lose the explanation).
@@ -106,6 +127,11 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   }), [navigate]);
 
   const signIn = useCallback((s: SignedIn) => {
+    // A new sign-in in a tab that still holds another session: that one is signed out on the server first (SEC-13).
+    // The request's headers are built from the store synchronously, before the new token replaces it.
+    const old = sessionStore.read();
+    if (old && old.token !== s.session_token) void api('POST', '/api/v1/auth/sign-out').catch(() => undefined);
+    setEndedBy(null);
     const only = s.memberships.length === 1 ? s.memberships[0]!.id : null;
     sessionStore.save({ token: s.session_token, expiresAt: s.expires_at, membershipId: only, lastActivityAt: Date.now() });
     setMe({ user: s.user, memberships: s.memberships, pending_memberships: s.pending_memberships });
@@ -119,12 +145,20 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     setMembershipId(id);
   }, []);
 
-  const signOut = useCallback(async () => {
+  // An idle sign-out keeps a safe way back to the same page and says why on the sign-in page (Y-11, UX-10).
+  const signOut = useCallback(async (opts: { reason?: 'idle' } = {}) => {
+    const here = `${location.pathname}${location.search}`;
     const request = api('POST', '/api/v1/auth/sign-out').catch(() => undefined);
     forget();
-    navigate('/sign-in', { replace: true });
+    if (opts.reason === 'idle') {
+      setEndedBy('idle');
+      navigate(`/sign-in?next=${encodeURIComponent(safeNext(here))}&why=idle`, { replace: true });
+    } else {
+      setEndedBy(null);
+      navigate('/sign-in', { replace: true });
+    }
     await request;
-  }, [forget, navigate]);
+  }, [forget, navigate, location.pathname, location.search]);
 
   const refreshMe = useCallback(async () => {
     const answer = await api<Me>('GET', '/api/v1/auth/me');
@@ -136,9 +170,9 @@ export function SessionProvider({ children }: { children: ReactNode }) {
 
   const membership = me?.memberships.find((m) => m.id === membershipId) ?? null;
   const value = useMemo<SessionValue>(() => ({
-    status, me, membership, role: asRole(membership?.role), signIn, choose, signOut, refreshMe,
+    status, me, membership, role: asRole(membership?.role), endedBy, signIn, choose, signOut, refreshMe,
     retry: () => setAttempt((n) => n + 1),
-  }), [status, me, membership, signIn, choose, signOut, refreshMe]);
+  }), [status, me, membership, endedBy, signIn, choose, signOut, refreshMe]);
 
   return <SessionContext.Provider value={value}>{children}</SessionContext.Provider>;
 }
