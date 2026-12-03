@@ -20,6 +20,9 @@ import { StateView } from '../../ui/StateView';
 import { useApi } from '../../ui/useApi';
 
 const X = OT.texts;
+/** An unreadable held-text row is marked like a critical row (backend status.py:_hold_state). */
+const UNREADABLE = 'unreadable';
+const rowClass = (state: string) => (state === UNREADABLE ? 'row-critical' : undefined);
 const DAYS = [1, 7, 30, 90] as const;
 
 function MemberLink({ id }: { id: string | null }) {
@@ -53,7 +56,7 @@ function Held() {
                 <tbody>
                   {d.rows.map((r) => (
                     <tr key={`${r.phone_digest}-${r.sender_member_id ?? ''}-${r.clinic_member_id ?? ''}-${r.held_on}`}
-                      className={r.state === 'unreadable' ? 'row-critical' : undefined}>
+                      className={rowClass(r.state)}>
                       <td className="mono">{r.phone_digest}</td><td><MemberLink id={r.sender_member_id} /></td>
                       <td><MemberLink id={r.clinic_member_id} /></td><td>{formatDateOnly(r.held_on)}</td>
                       <td>{r.held_count}</td><td>{X.states[r.state] ?? r.state}</td>

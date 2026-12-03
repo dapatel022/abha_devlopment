@@ -2,7 +2,7 @@
  *  coordinates; an approximate or unknown pincode is refused with the server's own sentence. */
 import { screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { afterEach, describe, expect, test, vi } from 'vitest';
+import { afterEach, beforeAll, describe, expect, test, vi } from 'vitest';
 import type { Schemas } from '../../api/types';
 import { expectNoAxeViolations } from '../../test/axe';
 import { LADMIN_M, me, storeSession } from '../../test/people';
@@ -10,6 +10,11 @@ import { renderAt } from '../../test/render';
 import { fakeServer, json, refusal, type Handler, type Seen } from '../../test/server';
 
 afterEach(() => { vi.unstubAllGlobals(); window.history.replaceState(null, '', '/'); });
+// The public and lab chunks are loaded once before the first test (their lazy imports are slow on a loaded host).
+beforeAll(async () => {
+  await import('../../areas/public/PublicArea');
+  await import('../../areas/lab/LabArea');
+}, 120_000);
 
 const TOKEN = 'oni_LabJoinToken_abcdefghijklmnopqrstuv';
 const PEEK = 'POST /api/v1/public/invites/peek';
