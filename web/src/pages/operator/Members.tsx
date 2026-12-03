@@ -3,6 +3,7 @@ import { useState } from 'react';
 import { KIND_TEXT, OT, VERIFICATION_TEXT, type Op } from '../../text/operator';
 import { Field } from '../../ui/Field';
 import { PageFrame } from '../../ui/PageFrame';
+import { InviteForm } from './MemberActions';
 import { MemberPager } from './ReviewQueue';
 
 const KINDS = Object.keys(KIND_TEXT) as Op['MemberKind'][];
@@ -45,6 +46,7 @@ export default function Members({ title }: { title: string }) {
         <button type="submit">{OT.members.show}</button>
       </form>
       <MemberPager key={query} query={query} empty={OT.members.none} label={title} />
+      <InviteForm />
     </PageFrame>
   );
 }

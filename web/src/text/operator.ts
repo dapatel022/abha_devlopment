@@ -123,7 +123,7 @@ export const OT = {
     title: 'Member actions',
     inviteTitle: 'Invite a new member',
     legalName: 'Legal name',
-    kind: 'Kind',
+    kind: 'Kind of member to invite',
     channel: 'Send the link by',
     destination: 'Mobile number or email address',
     destinationHint: 'A 10-digit Indian mobile number for SMS or WhatsApp; an email address for email.',

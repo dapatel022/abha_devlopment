@@ -1,3 +1,5 @@
+import Catalogue from '../../pages/operator/Catalogue';
+import { MemberActions } from '../../pages/operator/MemberActions';
 import MemberDetail from '../../pages/operator/MemberDetail';
 import Members from '../../pages/operator/Members';
 import ReviewQueue from '../../pages/operator/ReviewQueue';
@@ -7,6 +9,9 @@ import { PlannedPage } from '../../ui/PlannedPage';
 export default function OperatorArea({ title, path }: { title: string; path: string }) {
   if (path === '/operator/review') return <ReviewQueue title={title} />;
   if (path === '/operator/members') return <Members title={title} />;
-  if (path === '/operator/members/:id') return <MemberDetail title={title} />;
+  if (path === '/operator/members/:id') {
+    return <MemberDetail title={title} actions={(view, id, reload) => <MemberActions view={view} memberId={id} reload={reload} />} />;
+  }
+  if (path === '/operator/catalogue') return <Catalogue title={title} />;
   return <PlannedPage title={title} />;
 }
