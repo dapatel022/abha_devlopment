@@ -1,3 +1,4 @@
+import type { Schemas } from '../api/types';
 import type { OrderStatus, Urgency } from '../api/types';
 import type { Badge } from './tone';
 
@@ -19,4 +20,10 @@ export const STATUS_TEXT: Record<OrderStatus, Badge> = {
 export const URGENCY_TEXT: Record<Urgency, Badge> = {
   ROUTINE: { label: 'Routine', icon: 'minus', tone: 'neutral' },
   URGENT: { label: 'Urgent', icon: 'urgent', tone: 'warning' },
+};
+
+export const DELIVERY_STATUS_TEXT: Record<Schemas['DeliveryStatus'], Badge> = {
+  PENDING: { label: 'Waiting to be sent', icon: 'clock', tone: 'info' },
+  DELIVERED: { label: 'Delivered', icon: 'check', tone: 'ok' },
+  FAILED: { label: 'Failed', icon: 'cross', tone: 'warning' },
 };

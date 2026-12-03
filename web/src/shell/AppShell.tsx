@@ -5,6 +5,7 @@ import { SessionTimers } from '../auth/SessionTimers';
 import { useSession } from '../auth/SessionProvider';
 import { ROLE_TEXT } from '../text/roles';
 import { TEXT } from '../text/en';
+import { MemberStatusBanner } from './MemberStatusBanner';
 import { Nav } from './Nav';
 
 /** The signed-in frame: skip link, header (who and for which member), the role's menu, and the page in <main>. */
@@ -27,7 +28,10 @@ export function AppShell() {
       </header>
       {role ? <Nav role={role} /> : null}
       <main id="main" tabIndex={-1}>
-        <Fragment key={membership?.id}><Outlet /></Fragment>
+        <Fragment key={membership?.id}>
+          {membership && role !== 'OPERATOR' ? <MemberStatusBanner kind={membership.member_kind ?? null} /> : null}
+          <Outlet />
+        </Fragment>
       </main>
     </>
   );

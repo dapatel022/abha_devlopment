@@ -13,7 +13,7 @@ import { TEXT } from './text/en';
 // Each area is its own chunk (plan A5); the patient pages (/o) must stay small for phones (scripts/check-bundle.mjs).
 const PatientArea = lazy(() => import('./areas/patient/PatientArea'));
 const PublicArea = lazy(() => import('./areas/public/PublicArea'));
-const AREAS: Record<Area, LazyExoticComponent<ComponentType<{ title: string }>>> = {
+const AREAS: Record<Area, LazyExoticComponent<ComponentType<{ title: string; path: string }>>> = {
   clinic: lazy(() => import('./areas/clinic/ClinicArea')),
   lab: lazy(() => import('./areas/lab/LabArea')),
   operator: lazy(() => import('./areas/operator/OperatorArea')),
@@ -63,7 +63,7 @@ export const routes: RouteObject[] = [
             path: page.path,
             element: (
               <RequireMembership roles={page.roles}>
-                <Suspense fallback={loading}><Page title={page.title} /></Suspense>
+                <Suspense fallback={loading}><Page title={page.title} path={page.path} /></Suspense>
               </RequireMembership>
             ),
           };
