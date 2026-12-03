@@ -46,6 +46,7 @@ import { LabAlertBox, OverdueMarker } from './LabAlertBox';
 import { LabReportView } from './LabReportView';
 import { FindReport } from './OwnReport';
 import { PendingTests, ReportActions } from './ReportActions';
+import { ReportForm } from './ReportForm';
 
 const R = LT.reports;
 const O = LT.order;
@@ -53,6 +54,8 @@ const MAX_RECOLLECTIONS = 3;
 /** Pending tests may be marked not performed once there is a sample (service.mark_not_performed). */
 const NOT_PERFORMED_STATES = new Set<Schemas['OrderStatus']>(['SAMPLE_COLLECTED', 'IN_TESTING', 'REPORT_READY']);
 const RECOLLECT_STATES = new Set<Schemas['OrderStatus']>(['SAMPLE_COLLECTED', 'IN_TESTING', 'REPORT_READY']);
+/** A report may be added once the sample is collected (results/service.py add_report: ORDER_STATE_CONFLICT before). */
+const REPORTABLE = new Set<Schemas['OrderStatus']>(['SAMPLE_COLLECTED', 'IN_TESTING', 'REPORT_READY']);
 
 export function LabResults({ order, results, ownLabId, onChanged }: {
   order: LabOrderOutB7; results: Schemas['ResultsOut']; ownLabId: string; onChanged: () => void;
@@ -260,6 +263,7 @@ export default function LabOrder({ title }: { title: string }) {
   const [readAt, setReadAt] = useState(() => new Date(serverNow()).toISOString());
   useEffect(() => { if (order.data) setReadAt(new Date(serverNow()).toISOString()); }, [order.data]);
   const reload = () => setRound((n) => n + 1);
+  const [sentVersion, setSentVersion] = useState<number | null>(null);
   const gone = order.state === 'empty' || (order.state === 'error' && order.error && kindOf(order.error) === 'not_found');
   return (
     <PageFrame title={title}>
@@ -280,6 +284,11 @@ export default function LabOrder({ title }: { title: string }) {
               <OverdueMarker overdue={o.overdue} />
               <Actions o={o} onChanged={reload} />
               <Facts o={o} />
+              {sentVersion !== null ? <p role="status" className="notice tone-ok"><Icon name="check" /> {LT.report.sent(sentVersion)}</p> : null}
+              {REPORTABLE.has(o.status) && o.tests_pending.length > 0 ? (
+                <ReportForm key={`${round}-${o.tests_pending.join(',')}`} order={o} ageSex={ageSex(o.patient)}
+                  onSent={(r) => { setSentVersion(r.version); reload(); }} onConflict={reload} />
+              ) : null}
               <StateView result={results}>
                 {(r) => (r ? <LabResults order={o} results={r} ownLabId={ownLabId} onChanged={reload} /> : null)}
               </StateView>
