@@ -12,6 +12,7 @@ from app.billing.router_admin import router as billing_admin_router
 from app.billing.router_lab import router as billing_lab_router
 from app.catalogue.router import router as catalogue_router
 from app.catalogue.router_admin import router as catalogue_admin_router
+from app.catalogue.router_public import router as catalogue_public_router
 from app.config import get_settings
 from app.errors import install_error_handlers, note_nul_bytes
 from app.joining.router import router as joining_router
@@ -72,6 +73,7 @@ def create_app() -> FastAPI:
     app.include_router(authorisations_router)
     app.include_router(catalogue_router)
     app.include_router(catalogue_admin_router)
+    app.include_router(catalogue_public_router)
     app.include_router(orders_router)
     app.include_router(patient_router)
     app.include_router(lab_orders_router)
