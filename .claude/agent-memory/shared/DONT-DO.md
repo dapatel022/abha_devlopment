@@ -1062,3 +1062,28 @@ of the generated SQL, before it shipped)
 **Do instead:** build every path with a helper that `encodeURIComponent`s each value and checks the shape the route
 expects (UUID, `onf_…`); validate typed ids before the request; a lint rule refuses raw `${}` inside `api()` paths.
 **Check elsewhere:** any page that puts a route param or a typed value into a path (operator, lab, clinic pages).
+
+## 126. A clean-up step that removes a folder someone else created (2026-12-03, web plan, two builders in one session)
+**What happened:** a builder ran `git worktree add <scratch>/wt <sha> ; …; git worktree remove --force <scratch>/wt`.
+The add failed because `<scratch>/wt` already existed — another builder's registered worktree — and the unconditional
+remove then deleted that builder's folder.
+**Do instead:** use a folder name unique to you (`mktemp -d` or a task-specific name), chain the clean-up with `&&` only
+after your own `add` succeeded, and never `--force` remove a path you did not just create.
+
+## 127. A correlated subquery inside another subquery's EXISTS without an alias (2026-12-03, web plan B3)
+**What happened:** an alert-count query nested a correlated subquery on `orders` inside an EXISTS subquery that also
+referenced `orders`; SQLAlchemy auto-correlated the inner one to the wrong level and it matched nothing (a 500 in the
+first green run). **Do instead:** alias the table (`aliased(Order)`) for every nested level and correlate explicitly
+(`.correlate(...)`); test the count against the list's own filter on rows that should and should not match.
+
+## 128. A wording change made without searching the tests for the old words (2026-12-03, web plan B2)
+**What happened:** B2 changed the "get a new link" sentence; an older exact-wording test in `test_phone_ceilings.py`
+failed in every commit until a later fix. **Do instead:** before changing any user-facing text,
+`grep -rn "<a distinctive piece of the old text>" backend/tests web/src` and update every exact-string test in the same
+commit; then run the whole suite once.
+
+## 129. A start-up wait written as a count of tries (2026-12-03, web plan Part B, found by the coordinator's full run)
+**What happened:** two tests that start a real worker or API process waited `for _ in range(50)` (5 s and 10 s). With
+the host load average near 200 the full run took 2 h 45 m instead of 22 min, the processes had not finished starting,
+and both tests failed although the code was right. **Do instead:** wait on a deadline (`time.monotonic() + 60`) and
+stop early if the process has exited (`proc.poll() is not None`); a passing run costs no extra time.

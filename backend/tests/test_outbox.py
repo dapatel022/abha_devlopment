@@ -178,8 +178,10 @@ async def test_real_worker_process_delivers_registered_events(owner_conn):
                             cwd=str(Path(__file__).resolve().parents[1]), env=dict(os.environ),
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     try:
+        import time
         status = None
-        for _ in range(50):
+        deadline = time.monotonic() + 60            # a deadline, not a count: a loaded host starts slowly
+        while time.monotonic() < deadline and proc.poll() is None:
             status = (await owner_conn.execute(text("SELECT status FROM outbox_events WHERE id = :id"),
                                                {"id": event_id})).scalar_one()
             if status != "PENDING":

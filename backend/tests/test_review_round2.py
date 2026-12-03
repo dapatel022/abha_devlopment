@@ -258,12 +258,15 @@ def test_real_api_process_writes_timestamped_access_lines(tmp_path):
                              "127.0.0.1", "--port", str(port), "--no-access-log"], cwd=str(BACKEND), env=env,
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     try:
-        for _ in range(50):
+        deadline = time.monotonic() + 60            # a deadline, not a count: a loaded host starts slowly
+        while True:
             try:
-                httpx.get(f"http://127.0.0.1:{port}/health", timeout=0.5)
+                httpx.get(f"http://127.0.0.1:{port}/health", timeout=2)
                 break
             except httpx.HTTPError:
-                time.sleep(0.1)
+                if time.monotonic() > deadline or proc.poll() is not None:
+                    raise
+                time.sleep(0.2)
         httpx.get(f"http://127.0.0.1:{port}/api/v1/members/me?api_key=onk_hidden", timeout=2)
     finally:
         proc.terminate()
