@@ -54,8 +54,8 @@ test('the API gives no other origin access (no CORS)', async () => {
   expect(preflight.headers.get('access-control-allow-headers')).toBeNull();
 });
 
-// PENDING plan B8 (W-5): the API does not send Cache-Control: no-store on its JSON answers yet.
-test.fixme('every /api/v1 answer carries Cache-Control: no-store (needs B8)', async ({ request }) => {
+// Plan B8 (W-5, committed): every /api/v1 answer carries Cache-Control: no-store.
+test('every /api/v1 answer carries Cache-Control: no-store', async ({ request }) => {
   const answer = await request.get('/api/v1/catalogue/tests?limit=1');
   expect(answer.headers()['cache-control']).toBe('no-store');
 });

@@ -1,10 +1,12 @@
 /**
  * The operator routes whose answers are plain dicts (typed by hand in src/api/admin-types.ts — WD-6's risk) read LIVE
  * with the harness's operator key (plan WEB A23, A24): each answer carries exactly the fields the pages read. With
- * ABDM switched off (the dev default) the ABDM reads still answer. The browser half waits for plan task B6.
+ * ABDM switched off (the dev default) the ABDM reads still answer. The browser half (plan WEB C4, with B6): the run's
+ * operator PERSON opens the critical-alerts, ABDM and text-status pages — each renders and is axe clean.
  */
 import { expect, test } from '@playwright/test';
-import { operator, teardown, type Json } from './support/world';
+import { expectAxeClean } from './support/leaks';
+import { asOperatorPerson, operator, teardown, type Json } from './support/world';
 
 test.afterAll(async () => { await teardown(); });
 
@@ -54,6 +56,13 @@ test('critical alerts and the ABDM reads answer with the fields the pages read',
   process.stdout.write(`operator-reads: rows checked ${JSON.stringify(counts)}\n`);
 });
 
-test('the operator reads them in the browser', async () => {
-  test.fixme(true, 'needs plan task B6 (deactivate-operator-user): a run may not create an operator login it cannot close');
+test('the operator reads them in the browser', async ({ page }) => {
+  await asOperatorPerson(page);
+  for (const [path, heading] of [['/operator/critical-alerts', 'Critical alerts'], ['/operator/abdm', 'ABDM'],
+    ['/operator/texts', 'Texts']] as const) {
+    await page.goto(path);
+    await expect(page.getByRole('heading', { level: 1, name: heading })).toBeVisible();
+    await expect(page.getByText(/We could not reach the service|Something went wrong on our side/)).toHaveCount(0);
+    await expectAxeClean(page);
+  }
 });

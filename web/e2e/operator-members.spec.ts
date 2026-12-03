@@ -3,12 +3,12 @@
  * HELD; the operator's queue (`needs_review=true`, paged by `after`) lists it; the member view carries the approved
  * value and the held one; an approval sent with the version seen applies it — read back through the API.
  *
- * The browser half — the run's operator PERSON signing in and pressing Approve — is PENDING on plan task B6: there is
- * no `deactivate-operator-user` yet, so a run could never close the operator login it made (ledger ruling A7). Until
- * then this journey checks, against the live API with the harness's operator key, every field the pages read.
+ * The browser half (plan WEB C4, with B6): the run's operator PERSON (web-e2e.sh: one per run, deactivated at the end)
+ * finds a second held webhook change on the member's page, old → new, and approves it in the page — read back.
  */
 import { expect, test } from '@playwright/test';
-import { apiAs, makeLab, operator, type Json, type TestLab } from './support/world';
+import { expectAxeClean } from './support/leaks';
+import { apiAs, asOperatorPerson, makeLab, operator, type Json, type TestLab } from './support/world';
 import { teardown } from './support/world';
 
 test.describe.configure({ mode: 'serial' });
@@ -56,6 +56,21 @@ test('a held webhook change: in the queue, shown old → new, applied by an appr
   expect(after.profile.pending_webhook_url ?? null).toBeNull();
 });
 
-test('the operator approves it in the browser', async () => {
-  test.fixme(true, 'needs plan task B6 (deactivate-operator-user): a run may not create an operator login it cannot close');
+test('the operator approves a held change in the browser', async ({ page }) => {
+  const NEWER = 'https://lab-newer.example/hooks';
+  await apiAs(lab).must(200, 'PATCH', '/api/v1/members/me', { webhook_url: NEWER });
+  await asOperatorPerson(page);
+  await page.goto(`/operator/members/${lab.id}`);
+  await expect(page.getByText(NEW_HOOK).first()).toBeVisible();       // approved, in use
+  await expect(page.getByText(NEWER).first()).toBeVisible();          // held, waiting
+  await expectAxeClean(page);
+  await page.getByRole('group', { name: 'Evidence this decision rests on' }).getByRole('checkbox').first().check();
+  await page.getByRole('radio', { name: 'Approve' }).check();
+  await page.getByLabel(/Note for the record/).fill('Web e2e: held webhook checked in the browser');
+  await page.getByRole('button', { name: 'Record the decision' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Yes, record it' }).click();
+  await expect(page.getByRole('status').filter({ hasText: 'Decision recorded.' })).toBeVisible();
+  const after = await operator.must(200, 'GET', `/api/v1/admin/members/${lab.id}`);
+  expect(after.profile.webhook_url).toBe(NEWER);
+  expect(after.profile.pending_webhook_url ?? null).toBeNull();
 });

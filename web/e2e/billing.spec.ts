@@ -7,7 +7,8 @@
  * `deactivate-operator-user` exists, so a run may not create an operator login it cannot close (ledger ruling A7).
  */
 import { expect, test } from '@playwright/test';
-import { makeLab, operator, ownerSql, runId, teardown, type Json, type TestLab } from './support/world';
+import { expectAxeClean } from './support/leaks';
+import { asOperatorPerson, makeLab, operator, ownerSql, runId, teardown, type Json, type TestLab } from './support/world';
 
 test.describe.configure({ mode: 'serial' });
 let lab: TestLab;
@@ -112,6 +113,14 @@ test('A25b: a payment (again → 200, the same payment), an ABHA-shaped referenc
   }
 });
 
-test('the operator does these in the browser', async () => {
-  test.fixme(true, 'needs plan task B6 (deactivate-operator-user): a run may not create an operator login it cannot close');
+test('the operator reads the lab\'s billing in the browser', async ({ page }) => {
+  // Plan WEB C4 (with B6): the run's operator PERSON. The writes above went through the API; here the pages show them.
+  await asOperatorPerson(page);
+  await page.goto(`/operator/billing/labs/${lab.id}`);
+  await expect(page.getByRole('heading', { level: 1, name: 'Lab billing' })).toBeVisible();
+  await expect(page.getByText(lab.id).first()).toBeVisible();
+  await expectAxeClean(page);
+  await page.goto('/operator/billing');
+  await expect(page.getByRole('heading', { level: 1, name: 'Billing documents' })).toBeVisible();
+  await expectAxeClean(page);
 });

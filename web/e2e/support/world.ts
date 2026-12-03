@@ -356,6 +356,27 @@ export async function rememberPatientSession(page: Page): Promise<void> {
   if (token) remember(token);
 }
 
+// ------------------------------------------------------------------------------------------------- operator person
+/**
+ * The run's ONE operator person (plan WEB C4; web-e2e.sh creates it, signs it in once through the API and deactivates
+ * it at the end — B6). Its session reaches the page through `sessionStorage` before any script of the app runs, as if
+ * it had signed in in this tab; it is NOT in `sessions` (this worker's teardown never signs it out — later spec files
+ * still need it; web-e2e.sh ends it). A journey must not press "Sign out" or idle it out.
+ */
+export async function asOperatorPerson(page: Page): Promise<void> {
+  const file = process.env.E2E_OPERATOR_SESSION_FILE;
+  if (!file) throw new Error('E2E_OPERATOR_SESSION_FILE is not set (run through scripts/verify/web-e2e.sh)');
+  const s = JSON.parse(readFileSync(file, 'utf8')) as { token: string; expiresAt: string; membershipId: string };
+  remember(s.token);
+  await page.addInitScript((stored) => {
+    if (window.location.origin !== 'http://127.0.0.1:5173') return;
+    const now = Date.now();
+    const kept = sessionStorage.getItem('ons.session');
+    if (kept && (JSON.parse(kept) as { token?: string }).token === stored.token) return;
+    sessionStorage.setItem('ons.session', JSON.stringify({ ...stored, lastActivityAt: now }));
+  }, s);
+}
+
 // ------------------------------------------------------------------------------------------------------- database
 function ownerUrl(): URL {
   const text = readFileSync(resolve(BACKEND, 'alembic/.env'), 'utf8');
@@ -380,8 +401,7 @@ export function ownerSql(sql: string): Promise<string> {
 // ------------------------------------------------------------------------------------------------------- teardown
 /**
  * Every session this worker made is signed out (then refused: 401) and every key revoked (200, then 401 — NB-032).
- * PENDING (plan B6): the run's operator user is not deactivated — no `deactivate-operator-user` exists yet; the run
- * does not create one (ledger ruling, A7).
+ * The run's operator PERSON is not signed out here: web-e2e.sh deactivates it at the end of the run (plan WEB C4, B6).
  */
 export async function teardown(): Promise<void> {
   for (const token of sessions) {

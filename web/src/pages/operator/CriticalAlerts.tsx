@@ -3,11 +3,13 @@
  * GET /api/v1/admin/critical-alerts — backend/app/results/router.py:critical_alerts_needing_the_operator, ids and times
  * only). Shown prominently (a count in an alert). A NO_DOCTOR row (a family app's order) can be closed by the operator
  * with one of the three reasons the API accepts; a doctor's order is closed only by the doctor or a clinic admin — the
- * page says so and offers no close. Read on open and on Refresh only (never on a timer).
+ * page says so and offers no close. Read on open and on Refresh only (never on a timer). Each order id opens the
+ * order support view (plan WEB C4, B6: ids, states, timeline — no patient detail); any order id can be typed too.
  */
-import { useState } from 'react';
+import { useState, type FormEvent } from 'react';
+import { Link, useNavigate } from 'react-router';
 import { api } from '../../api/client';
-import { apiPath } from '../../api/path';
+import { apiPath, isUuid } from '../../api/path';
 import type { OperatorCriticalAlert, OperatorCriticalAlerts } from '../../api/admin-types';
 import { formatIST } from '../../format/time';
 import { OT, type Op } from '../../text/operator';
@@ -44,7 +46,7 @@ function Row({ alert, onClosed }: { alert: OperatorCriticalAlert; onClosed(): vo
 
   return (
     <tr>
-      <td className="mono">{alert.order_id}</td>
+      <td className="mono"><Link to={`/operator/orders/${alert.order_id}`}>{alert.order_id}</Link></td>
       <td>{L.kinds[alert.kind] ?? alert.kind}</td>
       <td><Icon name="critical" /> {L.reasons[alert.reason] ?? alert.reason}</td>
       <td>{formatIST(alert.since)}</td>
@@ -70,12 +72,37 @@ function Row({ alert, onClosed }: { alert: OperatorCriticalAlert; onClosed(): vo
   );
 }
 
+/** Any order's support view by its id (checked as a UUID before going there). */
+function OpenOrder() {
+  const navigate = useNavigate();
+  const [typed, setTyped] = useState('');
+  const [problem, setProblem] = useState<string | null>(null);
+  function open(e: FormEvent) {
+    e.preventDefault();
+    const id = typed.trim();
+    if (!isUuid(id)) { setProblem(OT.support.openBad); return; }
+    setProblem(null);
+    navigate(`/operator/orders/${id.toLowerCase()}`);
+  }
+  return (
+    <form onSubmit={open} noValidate aria-labelledby="open-order">
+      <h2 id="open-order">{OT.support.openTitle}</h2>
+      <Field label={OT.support.openLabel} error={problem}>
+        {(p) => <input {...p} className="mono" autoComplete="off" spellCheck={false} value={typed}
+          onChange={(e) => setTyped(e.target.value)} />}
+      </Field>
+      <button type="submit">{OT.support.openButton}</button>
+    </form>
+  );
+}
+
 export default function CriticalAlerts({ title }: { title: string }) {
   const list = useApi<OperatorCriticalAlerts>((signal) => api('GET', '/api/v1/admin/critical-alerts', { signal }), []);
   const [closed, setClosed] = useState(false);
   return (
     <PageFrame title={title}>
       <p><button type="button" onClick={() => { setClosed(false); list.reload(); }}>{TEXT.orders.refresh}</button></p>
+      <OpenOrder />
       {closed ? <p role="status" className="notice tone-ok"><Icon name="check" /> {L.recorded}</p> : null}
       <StateView result={list} empty={<p>{L.none}</p>}>
         {(data) => (

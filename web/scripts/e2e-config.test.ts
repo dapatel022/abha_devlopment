@@ -17,4 +17,20 @@ describe('the e2e harness keeps the operator key to itself', () => {
     const config = readFileSync(join(WEB, 'playwright.config.ts'), 'utf8');
     expect(config).toMatch(/command: `env -u OPERATOR_KEY npm run preview/);
   });
+
+  test('the_run_creates_one_operator_person_and_always_deactivates_it', () => {
+    // Plan WEB C4 (backend B6): one operator person per run, its id read as the owner right after creation, its one
+    // session handed over in a private file (never argv), and deactivated in the normal path AND the exit trap.
+    const script = readFileSync(join(WEB, '..', 'scripts', 'verify', 'web-e2e.sh'), 'utf8');
+    expect(script).toMatch(/app\.cli create-operator-user/);
+    expect(script).toMatch(/OP_USER_ID="\$\(owner_sql "SELECT id FROM users WHERE full_name = /);
+    expect(script).toMatch(/app\.cli deactivate-operator-user \\\n\s+--user-id "\$OP_USER_ID"/);
+    expect(script).toMatch(/cleanup\(\) \{ retire_operator_user; stop_backend;/);
+    expect(script).toMatch(/RESULT=\$\?\nretire_operator_user \|\| RESULT=1/);
+    expect(script).toMatch(/E2E_OPERATOR_SESSION_FILE="\$OP_SESSION_FILE"/);
+    // The session token is read by curl from a header FILE, never put on a command line.
+    expect(script).toMatch(/-H @"\$OP_AUTH"/);
+    expect(script).not.toMatch(/Authorization: Bearer \$/);
+  });
 });
+
