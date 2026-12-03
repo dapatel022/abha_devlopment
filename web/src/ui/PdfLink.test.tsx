@@ -1,6 +1,6 @@
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
-import { act, render, screen } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { resetServerClock } from '../api/client';
@@ -42,7 +42,9 @@ describe('PdfLink (WD-7, W-12)', () => {
     expect(link).toHaveAttribute('rel', 'noopener noreferrer');
     expect(screen.getByText('The link works for 5 more minutes.')).toBeInTheDocument();
     await act(async () => { vi.advanceTimersByTime(5 * 60_000 + 2_000); });
-    expect(screen.queryByRole('link', { name: 'Open the PDF' })).toBeNull();
+    // The countdown timer is installed by an effect just after the link appears; on a loaded host it may start after
+    // the jump above, so wait for its first tick rather than assume it ran during the jump.
+    await waitFor(() => expect(screen.queryByRole('link', { name: 'Open the PDF' })).toBeNull());
     expect(screen.getByText(/The link has expired/)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Get the report PDF' })).toBeInTheDocument();
   });
