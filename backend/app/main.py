@@ -67,6 +67,9 @@ def create_app() -> FastAPI:
         redoc_url="/redoc" if interactive_docs else None,
     )
     install_error_handlers(app)
+    # Plan WEB B8 (W-5): no cache may keep an API answer — the outermost layer, so errors and 401s carry it too.
+    from app.no_store import NoStoreMiddleware
+    app.add_middleware(NoStoreMiddleware)
     app.include_router(members_router)
     app.include_router(members_self_router)
     app.include_router(auth_router)
