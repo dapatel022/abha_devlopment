@@ -18,6 +18,9 @@ export interface ApiOptions {
   idempotencyKey?: string;
   signal?: AbortSignal;
   timeoutMs?: number;
+  /** Told the status of a SUCCESSFUL answer, for the few routes whose 200 and 201 mean different things
+   *  (e.g. a payment recorded now vs. already recorded). */
+  onStatus?: (status: number) => void;
 }
 
 export interface CredentialSource {
@@ -156,6 +159,7 @@ export async function api<T>(method: Method, path: ApiPath, opts: ApiOptions = {
     if (patientToken && res.status === 401 && err.code === 'PATIENT_SESSION_INVALID') patientFailed(patientToken);
     throw err;
   }
+  opts.onStatus?.(res.status);
   if (res.status === 204) return undefined as T;
   const text = await res.text();
   if (text === '') return undefined as T;

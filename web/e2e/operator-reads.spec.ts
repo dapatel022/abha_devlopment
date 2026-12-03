@@ -1,0 +1,52 @@
+/**
+ * The operator routes whose answers are plain dicts (typed by hand in src/api/admin-types.ts — WD-6's risk) read LIVE
+ * with the harness's operator key (plan WEB A23, A24): each answer carries exactly the fields the pages read. With
+ * ABDM switched off (the dev default) the ABDM reads still answer. The browser half waits for plan task B6.
+ */
+import { expect, test } from '@playwright/test';
+import { operator, teardown, type Json } from './support/world';
+
+test.afterAll(async () => { await teardown(); });
+
+const keysOf = (o: Json) => Object.keys(o).sort();
+
+test('critical alerts and the ABDM reads answer with the fields the pages read', async () => {
+  const alerts = await operator.must(200, 'GET', '/api/v1/admin/critical-alerts');
+  expect(Array.isArray(alerts.items)).toBe(true);
+  for (const a of alerts.items as Json[]) expect(keysOf(a)).toEqual(['kind', 'order_id', 'reason', 'since']);
+
+  const status = await operator.must(200, 'GET', '/api/v1/admin/abdm/status');
+  expect(keysOf(status)).toEqual(['callback_token_verify', 'clock_skew', 'dropped_last_24h', 'enabled', 'environment',
+    'host_db_clock_gap_seconds', 'hosts', 'requests', 'waiting_publications']);
+
+  for (const st of ['FAILED', 'NO_ANSWER', 'DROPPED_BY_GATE', 'EXPIRED_THROTTLED']) {
+    const page = await operator.must(200, 'GET', `/api/v1/admin/abdm/requests?status=${st}`);
+    expect(keysOf(page)).toEqual(['items', 'total']);
+    for (const r of page.items as Json[]) {
+      expect(keysOf(r)).toEqual(['attempts', 'created_at', 'error_action', 'error_code', 'facility_id', 'http_status', 'id',
+        'last_error', 'op', 'order_id', 'retry_of_request_id', 'sent_at', 'status']);
+    }
+  }
+  for (const st of ['DROPPED', 'FAILED']) {
+    const page = await operator.must(200, 'GET', `/api/v1/admin/abdm/callbacks?status=${st}`);
+    for (const c of page.items as Json[]) {
+      expect(keysOf(c)).toEqual(['attempts', 'drop_reason', 'facility_header', 'id', 'kind', 'last_error', 'received_at',
+        'request_id', 'response_request_id', 'status']);
+    }
+  }
+  const labs = await operator.must(200, 'GET', '/api/v1/admin/abdm/labs');
+  for (const l of (labs.items as Json[]).slice(0, 20)) {
+    expect(keysOf(l)).toEqual(['bridge_checked_at', 'bridge_is_hip', 'dpa_recorded', 'facility_id', 'hfr_id_conflict',
+      'hip_name_set', 'member_id', 'missing', 'ready']);
+  }
+  const withdrawn = await operator.must(200, 'GET', '/api/v1/admin/abdm/linked-then-withdrawn');
+  for (const r of withdrawn.items as Json[]) {
+    expect(keysOf(r)).toEqual(['at', 'care_context_id', 'lab_id', 'order_id', 'root_report_id', 'withdrawal_reason']);
+  }
+  const declined = await operator.must(200, 'GET', '/api/v1/admin/abdm/declined-after-link');
+  for (const r of declined.items as Json[]) expect(keysOf(r)).toEqual(['at', 'care_context_id', 'lab_id', 'order_id']);
+});
+
+test('the operator reads them in the browser', async () => {
+  test.fixme(true, 'needs plan task B6 (deactivate-operator-user): a run may not create an operator login it cannot close');
+});

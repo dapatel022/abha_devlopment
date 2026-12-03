@@ -273,4 +273,15 @@ describe('api client', () => {
     }
     for (const s of spies) expect(s).not.toHaveBeenCalled();
   });
+
+  test('on_status_reports_the_success_status_and_never_a_refusal', async () => {
+    const seen: number[] = [];
+    answer = async () => json(200, { payment_id: 'p1' });
+    await api('POST', '/api/v1/admin/billing/labs/x/payments', { body: {}, onStatus: (s) => seen.push(s) });
+    answer = async () => json(201, { payment_id: 'p2' });
+    await api('POST', '/api/v1/admin/billing/labs/x/payments', { body: {}, onStatus: (s) => seen.push(s) });
+    answer = async () => detail(409, 'PAYMENT_REFERENCE_CONFLICT');
+    await caught(api('POST', '/api/v1/admin/billing/labs/x/payments', { body: {}, onStatus: (s) => seen.push(s) }));
+    expect(seen).toEqual([200, 201]);
+  });
 });

@@ -18,6 +18,7 @@ import { PageFrame } from '../../ui/PageFrame';
 import { StateView } from '../../ui/StateView';
 import { useApi } from '../../ui/useApi';
 import { useWrite } from '../../ui/useWrite';
+import { Dues } from './BillingMoney';
 
 const B = OT.billing;
 const MONTH = /^\d{4}-(0[1-9]|1[0-2])$/;
@@ -320,6 +321,7 @@ export default function BillingDocuments({ title }: { title: string }) {
       <PriceLists />
       <IssueRun onIssued={() => setVersion((v) => v + 1)} />
       <StatementsList version={version} />
+      <Dues />
     </PageFrame>
   );
 }
