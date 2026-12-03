@@ -48,6 +48,9 @@ const CASES: Array<[string, string, string]> = [
   ['raw ${} in an api path', 'pages/x/Page.tsx', 'api("POST", `/api/v1/admin/billing/payments/${id}/reverse`);'],
   ['raw ${} in an api path', 'pages/x/Other.tsx', 'const base = `/api/v1/admin/members/${memberId}/doctors/${d.id}`;'],
   ['href={…} outside PdfLink', 'pages/x/Page.tsx', 'export const X = () => <a href={url}>x</a>;'],
+  // Plan WEB B10 (SEC-2): the invite / claim token only in a POST body.
+  ['invite or claim token in a path', 'pages/x/Join.tsx', 'api("GET", apiPath`/api/v1/public/invites/${token}`);'],
+  ['invite or claim token in a path', 'pages/x/Claim.tsx', 'apiPath`/api/v1/public/api-key-claims/${t}`'],
 ];
 
 // Each test starts a Node process: slow on a loaded host.

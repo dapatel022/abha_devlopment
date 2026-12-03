@@ -20,10 +20,14 @@ const LINE_RULES = [
   ['window.open', /\bwindow\s*\.\s*open\s*\(/],
   ['eval', /(^|[^.\w$])eval\s*\(/],
   ['new Function', /\bnew\s+Function\s*\(/],
+  // Plan WEB B10 (SEC-2): an invite or key-claim token goes only in a POST body (`/public/invites/peek|complete`,
+  // `/public/api-key-claims/peek|collect`), never in a path the proxy would log.
+  ['invite or claim token in a path', /\/api\/v1\/public\/(invites|api-key-claims)\/\$\{/],
 ];
 
-/** Web review r1 (SEC-14): browser storage only in the three token stores (each holds tokens and times only). */
-const STORAGE_FILES = new Set(['auth/session.ts', 'patient/linkTokens.ts', 'pages/public/linkToken.ts']);
+/** Web review r1 (SEC-14): browser storage only in the token stores (each holds tokens and times only). */
+const STORAGE_FILES = new Set(['auth/session.ts', 'patient/linkTokens.ts', 'pages/public/linkToken.ts',
+  'pages/public/linkAddress.ts']);
 const STORAGE_RULE = ['sessionStorage outside the token stores', /\bsessionStorage\b/];
 /** Web review r1 (SEC-1, SEC-14): a value inside an API path only through apiPath`…` (src/api/path.ts). */
 const RAW_PATH_RULE = ['raw ${} in an api path', /(?<!apiPath)`\/api\/v1\/[^`]*\$\{(?!string\})/];

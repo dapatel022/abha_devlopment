@@ -16,7 +16,29 @@ const watches = new WeakMap<Page, Watch>();
 /** A token is allowed in the address only on ARRIVAL by a texted link (scrubbed at once), never anywhere else. */
 function arrivalWithToken(url: URL): boolean {
   return /^\/(join|claim-key)\/oni_[A-Za-z0-9_-]+$/.test(url.pathname)
+    || (/^\/(join|claim-key)$/.test(url.pathname) && /^#oni_[A-Za-z0-9_-]+$/.test(url.hash))
     || (url.pathname === '/o' && /^#onp_[A-Za-z0-9_-]+$/.test(url.hash));
+}
+
+const requestUrls = new WeakMap<Page, Array<{ url: string; document: boolean }>>();
+
+/** Records the URL of every request the page makes from now on (plan WEB B10, SEC-2). */
+export function watchRequests(page: Page): void {
+  const seen: Array<{ url: string; document: boolean }> = [];
+  requestUrls.set(page, seen);
+  page.on('request', (r) => { seen.push({ url: r.url(), document: r.resourceType() === 'document' }); });
+}
+
+/** No request's path or query carried `token` (a fragment is never sent). With `oldPathArrival`, the one document
+ *  request of an old path-form link (`/join/oni_…`, texted before B10) is the only exception — never an API call. */
+export function expectTokenNeverInRequestUrls(page: Page, token: string, opts: { oldPathArrival?: boolean } = {}): void {
+  const seen = requestUrls.get(page);
+  if (!seen) throw new Error('watchRequests(page) was not called');
+  expect(seen.length).toBeGreaterThan(0);
+  const carrying = seen.filter((r) => { const u = new URL(r.url); return `${u.pathname}${u.search}`.includes(token); });
+  const allowed = carrying.filter((r) => opts.oldPathArrival && r.document && !new URL(r.url).pathname.startsWith('/api/'));
+  expect(carrying.length - allowed.length, 'requests carrying the token in a path or query').toBe(0);
+  expect(allowed.length).toBeLessThanOrEqual(1);
 }
 
 /** Starts recording every main-frame address and console line of the page. */

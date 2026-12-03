@@ -9,8 +9,9 @@ import { fakeServer, json, refusal } from '../../test/server';
 afterEach(() => { vi.unstubAllGlobals(); });
 
 const TOKEN = 'oni_ClaimTestToken_abcdefghijklmnop12';
-const PEEK = `GET /api/v1/public/api-key-claims/${TOKEN}`;
-const COLLECT = `POST /api/v1/public/api-key-claims/${TOKEN}`;
+// B10: the token travels only in POST bodies (backend/app/joining/router.py).
+const PEEK = 'POST /api/v1/public/api-key-claims/peek';
+const COLLECT = 'POST /api/v1/public/api-key-claims/collect';
 const KEY = 'onk_live_SecretKeyValue_ZZZ_never_twice';
 
 function server() {
@@ -40,7 +41,7 @@ describe('key claim', () => {
     expect(screen.getByText(/Store it now/)).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /Show the key/ })).toBeNull();
     expect(s.called(COLLECT)).toHaveLength(1);
-    expect(s.called(COLLECT)[0]!.body).toEqual({ claim: true });
+    expect(s.called(COLLECT)[0]!.body).toEqual({ token: TOKEN, claim: true });
     expect(JSON.stringify({ ...sessionStorage })).not.toContain(KEY);
     expect(sessionStorage.getItem('oni.claim')).toBeNull();
   });

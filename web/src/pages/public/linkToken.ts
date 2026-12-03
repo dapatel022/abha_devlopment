@@ -1,17 +1,20 @@
 /**
  * A texted link's token leaves the address bar at once (Global Constraints; security minor): it is kept in this tab's
  * sessionStorage with the time of the last use (so a phone's reload keeps the flow) and the address becomes `/join` or
- * `/claim-key`. Only the tab's own session history is cleaned this way: the browser's global history and address-bar
- * suggestions may still hold the first address (web review r1, SEC-2 — moving the token into the fragment and a POST body
- * is Part B task B10).
+ * `/claim-key`. The entry chunk does this first (`linkAddress.ts`, src/boot.ts); this hook does it again for an address
+ * the router itself was given (an in-app move). The token arrives in the FRAGMENT (`/join#oni_…`, never sent to a
+ * server) or in the old path form of links already texted (`/join/oni_…`), and goes to the API only in POST bodies
+ * (plan WEB B10 web half, SEC-2). `replaceState` cleans the tab's own session history only; the old path form's first
+ * address may stay in the browser's global history.
  *
  * The restore rule (W-2, web review r1 SEC-4) applies as to every stored credential: a stored link is forgotten — before
  * any request — when the tab was restored from history (back/forward), or was not used for 15 minutes. The token is
  * also removed when the link is used up or found dead.
  */
 import { useEffect, useState } from 'react';
-import { useNavigate, useParams } from 'react-router';
+import { useLocation, useNavigate } from 'react-router';
 import { navigationType } from '../../auth/restore';
+import { keepLinkToken, linkInAddress } from './linkAddress';
 
 export const LINK_RESTORE_IDLE_MINUTES = 15;
 
@@ -42,13 +45,16 @@ export function restoredLinkToken(key: string, now: number = Date.now()): string
 export function useLinkToken(storageKey: string, bare: '/join' | '/claim-key'): {
   token: string | null; forget(): void;
 } {
-  const { token: fromPath } = useParams();
+  const location = useLocation();
   const navigate = useNavigate();
-  const [token] = useState(() => fromPath ?? restoredLinkToken(storageKey));
+  const [token] = useState(() => {
+    const found = linkInAddress(location.pathname, location.hash);
+    if (found && found.key === storageKey) { keepLinkToken(found); return found.token; }
+    return restoredLinkToken(storageKey);
+  });
+  const carriesToken = location.pathname !== bare || location.hash.length > 1;
   useEffect(() => {
-    if (!fromPath) return;
-    sessionStorage.setItem(storageKey, JSON.stringify({ token: fromPath, lastActivityAt: Date.now() }));
-    navigate(bare, { replace: true });
-  }, [fromPath, storageKey, bare, navigate]);
+    if (carriesToken) navigate(bare, { replace: true });
+  }, [carriesToken, bare, navigate]);
   return { token, forget: () => sessionStorage.removeItem(storageKey) };
 }

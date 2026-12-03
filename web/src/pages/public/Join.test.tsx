@@ -9,8 +9,11 @@ import { fakeServer, json, refusal, type Seen } from '../../test/server';
 afterEach(() => { vi.unstubAllGlobals(); });
 
 const TOKEN = 'oni_JoinTestToken_abcdefghijklmnop123';
-const PEEK = `GET /api/v1/public/invites/${TOKEN}`;
-const SUBMIT = `POST /api/v1/public/invites/${TOKEN}`;
+// B10: the token travels only in POST bodies (backend/app/joining/router.py).
+const PEEK = 'POST /api/v1/public/invites/peek';
+const SUBMIT = 'POST /api/v1/public/invites/complete';
+/** The form the page sent inside `{token, data}`. */
+const sent = (c: Seen | undefined) => (c?.body as { data?: unknown } | undefined)?.data;
 
 function peek(over: Partial<Schemas['InvitePeek']> = {}): Schemas['InvitePeek'] {
   return { purpose: 'MEMBER_JOIN', member_kind: 'CLINIC', legal_name: 'Sunrise Clinic', destination_mask: '******0101',
@@ -57,7 +60,7 @@ describe('join by invite', () => {
     const server = fakeServer({ [PEEK]: () => json(200, peek()) });
     renderAt(`/join/${TOKEN}`);
     await screen.findByLabelText(/Address line 1/);
-    expect(server.calls.map((c) => c.method)).toEqual(['GET']);
+    expect(server.calls.map((c) => `${c.method} ${c.path}`)).toEqual([PEEK]);
   });
 
   test('clinic_form_needs_one_doctor_with_council_and_registration', async () => {
@@ -78,7 +81,7 @@ describe('join by invite', () => {
     await fillClinic(user);
     await user.click(screen.getByRole('button', { name: 'Send to the network' }));
     await screen.findByRole('heading', { name: /You have joined/ });
-    expect(server.called(SUBMIT)[0]!.body).toEqual({ kind: 'CLINIC', legal_name: 'Sunrise Clinic',
+    expect(sent(server.called(SUBMIT)[0])).toEqual({ kind: 'CLINIC', legal_name: 'Sunrise Clinic',
       address: { line1: '9 Test Lane', city: 'Bengaluru', state: 'KA', pincode: '560034' },
       doctors: [{ full_name: 'Dr. Asha Rao', council: 'SMC-KA', registration_number: 'KA/12345' }],
       admin: { full_name: 'Dr. Asha Rao', phone: '9876500101' } });
@@ -96,7 +99,7 @@ describe('join by invite', () => {
     await user.selectOptions(screen.getByLabelText(/Are you one of these doctors/), '1');
     await user.click(screen.getByRole('button', { name: 'Send to the network' }));
     await screen.findByRole('heading', { name: /You have joined/ });
-    const body = server.called(SUBMIT)[0]!.body as { admin: { doctor_index?: number }; doctors: unknown[] };
+    const body = sent(server.called(SUBMIT)[0]) as { admin: { doctor_index?: number }; doctors: unknown[] };
     expect(body.doctors).toHaveLength(2);
     expect(body.admin.doctor_index).toBe(1);
   });
@@ -115,7 +118,7 @@ describe('join by invite', () => {
     await user.type(screen.getByLabelText(/Webhook address/), 'https://care.example/hooks');
     await user.click(screen.getByRole('button', { name: 'Send to the network' }));
     await screen.findByText(/The network checks your details next/);
-    expect(server.called(SUBMIT)[0]!.body).toEqual({ kind: 'APP', legal_name: 'Care EHR', app_kind: 'EHR',
+    expect(sent(server.called(SUBMIT)[0])).toEqual({ kind: 'APP', legal_name: 'Care EHR', app_kind: 'EHR',
       webhook_url: 'https://care.example/hooks' });
   });
 
@@ -176,7 +179,7 @@ describe('join by invite', () => {
     expect(await screen.findByText(/as Clinic staff/)).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Accept and join' }));
     await screen.findByRole('link', { name: 'Sign in' });
-    expect(server.called(SUBMIT)[0]!.body).toEqual({ accept: true });
+    expect(sent(server.called(SUBMIT)[0])).toEqual({ accept: true });
   });
 
   test('contact_change_is_confirmed_with_one_press', async () => {
@@ -186,7 +189,7 @@ describe('join by invite', () => {
     renderAt(`/join/${TOKEN}`);
     await user.click(await screen.findByRole('button', { name: 'Confirm this contact' }));
     expect(await screen.findByText(/new contact is confirmed/)).toBeInTheDocument();
-    expect(server.called(SUBMIT)[0]!.body).toEqual({ confirm: true });
+    expect(sent(server.called(SUBMIT)[0])).toEqual({ confirm: true });
   });
 
   test('lab_invites_say_the_lab_form_comes_later', async () => {

@@ -160,7 +160,7 @@ export async function inviteStaff(adminToken: string, role: string, phone: strin
   await must(201, 'POST', '/api/v1/members/me/staff-invites', { session: adminToken },
     { role, full_name: freshName('Staff'), phone, ...extra });
   const token = await latestToken(phone, 'STAFF_INVITE', before);
-  await must(200, 'POST', `/api/v1/public/invites/${token}`, 'none', { accept: true });
+  await must(200, 'POST', '/api/v1/public/invites/complete', 'none', { token, data: { accept: true } });
 }
 
 function clinicAddress(): Json {
@@ -181,10 +181,10 @@ export async function makeClinic(): Promise<TestClinic> {
   await must(202, 'POST', '/api/v1/public/sign-up', 'none',
     { kind: 'CLINIC', legal_name: name, channel: 'SMS', destination: adminPhone });
   const link = await latestToken(adminPhone, 'MEMBER_INVITE', before);
-  const joined = await must(200, 'POST', `/api/v1/public/invites/${link}`, 'none', { kind: 'CLINIC', legal_name: name,
-    address: clinicAddress(),
+  const joined = await must(200, 'POST', '/api/v1/public/invites/complete', 'none', { token: link, data: { kind: 'CLINIC',
+    legal_name: name, address: clinicAddress(),
     doctors: [{ full_name: adminName, council: 'SMC-KA', registration_number: registration() }],
-    admin: { full_name: adminName, phone: adminPhone, doctor_index: 0 } });
+    admin: { full_name: adminName, phone: adminPhone, doctor_index: 0 } } });
   const id = String(joined.member_id);
   const { token } = await signInApi(adminPhone);
   memberSessions.set(id, token);
@@ -217,12 +217,12 @@ export async function makeLab(opts: { priced?: boolean; name?: string; hfrId?: s
     { kind: 'LAB', legal_name: name, channel: 'SMS', destination: adminPhone });
   const id = String(invite.member_id);
   const link = await latestToken(adminPhone, 'MEMBER_INVITE', before);
-  await must(200, 'POST', `/api/v1/public/invites/${link}`, 'none', { kind: 'LAB', legal_name: name,
+  await must(200, 'POST', '/api/v1/public/invites/complete', 'none', { token: link, data: { kind: 'LAB', legal_name: name,
     address: { line1: '5 Web Check Road', city: 'Bengaluru', district: 'Bengaluru Urban', state: 'KA',
       pincode: PINCODE },
     ce_registration: { number: `KA/CE/WEB/${RUN}${labCount}`, state: 'KA' }, location: LAB_LOCATION,
     opening_hours: [{ day: 'MON', opens: '07:00', closes: '20:00' }],
-    admin: { full_name: freshName('Lab Admin'), phone: adminPhone } });
+    admin: { full_name: freshName('Lab Admin'), phone: adminPhone } } });
   const { token } = await signInApi(adminPhone);
   memberSessions.set(id, token);
   // Its ABDM facility id, set while PENDING so it applies at once (results-check.sh, plan 02 rule).
@@ -248,8 +248,8 @@ async function makeApp(appKind: 'EHR' | 'PHR'): Promise<{ id: string; name: stri
     { kind: 'APP', legal_name: name, channel: 'SMS', destination: phone });
   const id = String(invite.member_id);
   const link = await latestToken(phone, 'MEMBER_INVITE', before);
-  await must(200, 'POST', `/api/v1/public/invites/${link}`, 'none',
-    { kind: 'APP', legal_name: name, app_kind: appKind, webhook_url: 'https://app.example/hooks' });
+  await must(200, 'POST', '/api/v1/public/invites/complete', 'none',
+    { token: link, data: { kind: 'APP', legal_name: name, app_kind: appKind, webhook_url: 'https://app.example/hooks' } });
   const evidence = await must(201, 'POST', `/api/v1/admin/members/${id}/evidence`, 'op', { kind: 'COMPANY_REGISTRATION',
     document_name: 'mca.pdf', content_type: 'application/pdf', size_bytes: 100 });
   await must(200, 'POST', `/api/v1/admin/members/${id}/verification`, 'op', { decision: 'APPROVE', note: 'Checked',
@@ -258,7 +258,7 @@ async function makeApp(appKind: 'EHR' | 'PHR'): Promise<{ id: string; name: stri
   await must(201, 'POST', `/api/v1/admin/members/${id}/api-keys`, 'op', { name: 'web e2e' },
     { 'Idempotency-Key': `web-e2e-${RUN}-${id}` });
   const claim = await latestToken(phone, 'KEY_CLAIM', before);
-  const issued = await must(201, 'POST', `/api/v1/public/api-key-claims/${claim}`, 'none', { claim: true });
+  const issued = await must(201, 'POST', '/api/v1/public/api-key-claims/collect', 'none', { token: claim, claim: true });
   const key = String(issued.key);
   remember(key);
   keys.set(String(issued.id), key);

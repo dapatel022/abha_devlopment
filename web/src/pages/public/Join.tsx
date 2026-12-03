@@ -1,12 +1,13 @@
 /**
- * An invite link (`/join/<token>`, plan WEB A8): peek (GET, does not use the link up), then the form its purpose needs —
- * MEMBER_JOIN by member kind (CLINIC, APP; LAB arrives with C3), STAFF_JOIN, CONTACT_CHANGE
- * (backend/app/joining/models.py:InvitePurpose) — and one POST that uses it up (backend/app/joining/router.py).
+ * An invite link (`/join#<token>`, or the old `/join/<token>` of links already texted; plan WEB A8, B10): peek (does
+ * not use the link up), then the form its purpose needs — MEMBER_JOIN by member kind (CLINIC, APP; LAB arrives with
+ * C3), STAFF_JOIN, CONTACT_CHANGE (backend/app/joining/models.py:InvitePurpose) — and one POST that uses it up. The
+ * token goes ONLY in POST bodies: `POST /public/invites/peek {token}` and `POST /public/invites/complete {token, data}`
+ * (backend/app/joining/router.py, B10) — never in a path, a query or a header.
  */
 import { useState } from 'react';
 import { Link } from 'react-router';
 import { api } from '../../api/client';
-import { apiPath } from '../../api/path';
 import { ApiError, CLIENT_CODES } from '../../api/errors';
 import type { Schemas } from '../../api/types';
 import { asRole } from '../../auth/roles';
@@ -20,6 +21,7 @@ import { useWrite } from '../../ui/useWrite';
 import { ContactConfirm } from './ContactConfirm';
 import { JoinAppForm } from './JoinAppForm';
 import { JoinClinicForm } from './JoinClinicForm';
+import { INVITE_TOKEN_KEY } from './linkAddress';
 import { useLinkToken } from './linkToken';
 import { LinkDead, PublicFrame } from './PublicFrame';
 import { StaffInviteAccept } from './StaffInviteAccept';
@@ -34,7 +36,7 @@ export interface FormProps {
   submit(body: unknown): void;
 }
 
-const STORAGE_KEY = 'oni.invite';
+const STORAGE_KEY = INVITE_TOKEN_KEY;
 
 function Done({ done }: { done: InviteCompleted }) {
   return (
@@ -78,7 +80,8 @@ export default function Join() {
   const peek = useApi<InvitePeek>(async (signal) => {
     if (!token) throw new ApiError(404, 'INVITE_NOT_FOUND', TEXT.join.deadBody, null);
     try {
-      return await api<InvitePeek>('GET', apiPath`/api/v1/public/invites/${token}`, { auth: 'none', signal });
+      return await api<InvitePeek>('POST', '/api/v1/public/invites/peek',
+        { auth: 'none', signal, body: { token } satisfies Schemas['TokenIn'] });
     } catch (e) {
       if (e instanceof ApiError && e.status === 404) { forget(); setDead(true); }
       throw e;
@@ -88,8 +91,8 @@ export default function Join() {
   const submit = (body: unknown) => {
     void write.run(async () => {
       try {
-        const answer = await api<InviteCompleted>('POST', apiPath`/api/v1/public/invites/${token ?? ''}`,
-          { auth: 'none', body });
+        const answer = await api<InviteCompleted>('POST', '/api/v1/public/invites/complete',
+          { auth: 'none', body: { token: token ?? '', data: body } satisfies Schemas['InviteCompleteIn'] });
         forget();
         setDone(answer);
       } catch (e) {

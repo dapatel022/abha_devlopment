@@ -3,10 +3,14 @@
  * read from the capture inbox → the clinic's form is filled in the browser (the token leaves the address bar) → its
  * admin signs in → the operator approves → Orders opens; then a staff invite is accepted in another browser and the
  * staff member signs in. Stored values are read back as the owner.
+ * Plan WEB B10 (SEC-2): the clinic's link is opened in the FRAGMENT form (`/join#oni_…` — the shape the texts move to;
+ * the backend still texts `/join/oni_…`) and no request's path or query carries its token; the staff link is opened in
+ * the old path form exactly as texted, and only that one document request carries it — no API call does.
  */
 import { expect, test } from '@playwright/test';
 import { markMessages, latestLink } from './support/captured';
-import { expectAxeClean, expectCleanNavigations, expectNoPatientDataInBrowser, watchNavigations } from './support/leaks';
+import { expectAxeClean, expectCleanNavigations, expectNoPatientDataInBrowser, expectTokenNeverInRequestUrls, watchNavigations,
+  watchRequests } from './support/leaks';
 import { remembered } from './support/secrets';
 import { freshName, freshPhone, operator, ownerSql, runId, sessionCaller, signIn, teardown } from './support/world';
 
@@ -24,10 +28,12 @@ test('a clinic joins by its invite link, signs in, is approved and opens Orders;
   const link = await latestLink(adminPhone, 'MEMBER_INVITE', before);
   expect(link).toMatch(/^\/join\/oni_/);
 
+  const inviteToken = link.slice('/join/'.length);
   const admin = await browser.newContext();
   const page = await admin.newPage();
   watchNavigations(page);
-  await page.goto(link);
+  watchRequests(page);
+  await page.goto(`/join#${inviteToken}`);
   await expect(page).toHaveURL(/\/join$/);
   await expect(page.getByText(legalName)).toBeVisible();
   await expect(page.getByLabel(/Address line 1/)).toBeVisible();
@@ -46,6 +52,7 @@ test('a clinic joins by its invite link, signs in, is approved and opens Orders;
   await page.getByRole('button', { name: 'Send to the network' }).click();
   await expect(page.getByRole('heading', { name: 'You have joined' })).toBeVisible();
   expect(await page.evaluate(() => sessionStorage.getItem('oni.invite'))).toBeNull();
+  expectTokenNeverInRequestUrls(page, inviteToken);
 
   const stored = await ownerSql(`SELECT verification_status || '|' || (channel_confirmed_at IS NOT NULL) || '|' || `
     + `legal_name || '|' || address_line1 || '|' || pincode FROM members WHERE id = '${memberId}'`);
@@ -80,11 +87,14 @@ test('a clinic joins by its invite link, signs in, is approved and opens Orders;
   const staff = await browser.newContext();
   const staffPage = await staff.newPage();
   watchNavigations(staffPage);
+  watchRequests(staffPage);
+  expect(staffLink).toMatch(/^\/join\/oni_/);   // the backend still texts the old path form (joining/service.py)
   await staffPage.goto(staffLink);
   await expect(staffPage).toHaveURL(/\/join$/);
   await expect(staffPage.getByText(/as Clinic staff/)).toBeVisible();
   await staffPage.getByRole('button', { name: 'Accept and join' }).click();
   await expect(staffPage.getByRole('link', { name: 'Sign in' })).toBeVisible();
+  expectTokenNeverInRequestUrls(staffPage, staffLink.slice('/join/'.length), { oldPathArrival: true });
   await signIn(staffPage, staffPhone);
   await expect(staffPage).toHaveURL(/\/orders$/);
   await expect(staffPage.getByText('Clinic staff')).toBeVisible();

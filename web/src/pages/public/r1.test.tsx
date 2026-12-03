@@ -15,11 +15,11 @@ const KEY = 'onk_live_SecretKeyValue_ZZZ_never_twice';
 
 function server() {
   return fakeServer({
-    [`GET /api/v1/public/api-key-claims/${TOKEN}`]: () => json(200, { key_name: 'ehr production',
+    ['POST /api/v1/public/api-key-claims/peek']: () => json(200, { key_name: 'ehr production',
       expires_at: '2026-12-05T08:35:00Z', destination_mask: '******0101' } satisfies Schemas['KeyClaimPeek']),
-    [`POST /api/v1/public/api-key-claims/${TOKEN}`]: () => json(201, { id: 'aaaaaaaa-0000-4000-8000-0000000000aa', key: KEY,
+    ['POST /api/v1/public/api-key-claims/collect']: () => json(201, { id: 'aaaaaaaa-0000-4000-8000-0000000000aa', key: KEY,
       key_prefix: 'onk_live_Sec', created_at: '2026-12-03T08:35:00Z' } satisfies Schemas['ApiKeyIssued']),
-    [`GET /api/v1/public/invites/${TOKEN}`]: () => json(200, { purpose: 'CONTACT_CHANGE', member_kind: 'LAB',
+    ['POST /api/v1/public/invites/peek']: () => json(200, { purpose: 'CONTACT_CHANGE', member_kind: 'LAB',
       legal_name: 'Hill Diagnostics', destination_mask: '******0101', expires_at: '2026-12-05T08:35:00Z', role: null } satisfies Schemas['InvitePeek']),
   });
 }
@@ -56,7 +56,7 @@ describe('the restore rule for invite and claim links', () => {
       renderAt(path);
       expect(await screen.findByRole('heading', { name: 'This link cannot be used' })).toBeInTheDocument();
       expect(sessionStorage.getItem(key)).toBeNull();
-      expect(s.calls.filter((c) => c.url.includes(TOKEN))).toHaveLength(0);
+      expect(s.calls.filter((c) => c.url.includes(TOKEN) || JSON.stringify(c.body ?? '').includes(TOKEN))).toHaveLength(0);
     });
 
   test.each([['oni.claim', '/claim-key'], ['oni.invite', '/join']])(
@@ -68,7 +68,7 @@ describe('the restore rule for invite and claim links', () => {
       expect(await screen.findByRole('heading', { name: 'This link cannot be used' })).toBeInTheDocument();
       expect(sessionStorage.getItem(key)).toBeNull();
       // Forgotten BEFORE any request: the token never left the tab.
-      expect(s.calls.filter((c) => c.url.includes(TOKEN))).toHaveLength(0);
+      expect(s.calls.filter((c) => c.url.includes(TOKEN) || JSON.stringify(c.body ?? '').includes(TOKEN))).toHaveLength(0);
     });
 
   test('a_fresh_stored_link_still_works_after_a_reload', async () => {

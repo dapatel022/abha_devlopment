@@ -27,7 +27,7 @@ describe('public links and a stale dashboard session (SEC-10)', () => {
     fakeServer({
       'GET /api/v1/auth/me': () => refusal(401, 'INVALID_SESSION', 'Session missing'),
       'POST /api/v1/auth/sign-out': () => json(200, { status: 'signed_out' } satisfies SignedOut),
-      'GET /api/v1/public/invites/oni_AAAAAAAAAAAAAAAAAAAAAAAA': () => refusal(404, 'INVITE_NOT_FOUND', 'gone'),
+      'POST /api/v1/public/invites/peek': () => refusal(404, 'INVITE_NOT_FOUND', 'gone'),
     });
     const { router } = renderAt('/join/oni_AAAAAAAAAAAAAAAAAAAAAAAA');
     await screen.findByRole('heading', { level: 1 });
