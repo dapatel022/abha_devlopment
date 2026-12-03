@@ -262,10 +262,13 @@ async function makeApp(appKind: 'EHR' | 'PHR'): Promise<{ id: string; name: stri
   return { id, name, key, keyId: String(issued.id) };
 }
 
-/** An approved EHR app with a key, authorised by the clinic. */
-export async function makeEhrApp(clinic: TestClinic): Promise<{ id: string; name: string }> {
+/** An approved EHR app with a key, authorised by the clinic (unless `authorise: false`). */
+export async function makeEhrApp(clinic: TestClinic, opts: { authorise?: boolean } = {}): Promise<{ id: string; name: string }> {
   const app = await makeApp('EHR');
-  await apiAs(clinic).must(201, 'POST', '/api/v1/members/me/app-authorisations', { app_member_id: app.id });
+  if (opts.authorise !== false) {
+    await apiAs(clinic).must(201, 'POST', '/api/v1/members/me/app-authorisations', { app_member_id: app.id },
+      { 'Idempotency-Key': `web-e2e-auth-${app.id}` });
+  }
   return { id: app.id, name: app.name };
 }
 
