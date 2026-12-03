@@ -39,3 +39,16 @@ export function fakeServer(handlers: Record<string, Handler>) {
     },
   };
 }
+
+// ------------------------------------------------------------------ answers with no published schema
+// These routes answer a plain dict (no response model), so `src/api/schema.d.ts` types them as `unknown`. Each shape
+// is copied from the backend handler named, for `satisfies` on test fixtures (web review r1, API-12).
+
+/** POST /api/v1/auth/sign-out — backend/app/people/router.py:sign_out. */
+export interface SignedOut { status: 'signed_out' }
+/** POST /api/v1/auth/pending-memberships/{id}/decline — backend/app/people/router.py:decline_membership. */
+export interface MembershipDeclined { id: string; declined_at: string }
+/** POST /api/v1/members/me/memberships/{id}/revoke — backend/app/members/router_self.py:revoke_membership. */
+export interface MembershipRevoked { id: string; revoked_at: string }
+/** POST /api/v1/members/me/staff-invites/{id}/revoke — backend/app/joining/router.py:revoke_staff_invite. */
+export interface StaffInviteRevoked { id: string; revoked_at: string | null; used_at: string | null }

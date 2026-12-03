@@ -1,8 +1,10 @@
 /** Fixture people and memberships (fictional). */
-export const USER = { id: '11111111-1111-4111-8111-111111111111', full_name: 'Dr Asha Rao', phone_mask: '98xxxxxx01' };
+import type { Schemas } from '../api/types';
+
+export const USER: Schemas['UserOut'] = { id: '11111111-1111-4111-8111-111111111111', full_name: 'Dr Asha Rao', phone_mask: '98xxxxxx01' };
 
 export function membership(id: string, role: string, legal_name: string | null = 'Sunrise Clinic',
-  member_kind: string | null = 'CLINIC') {
+  member_kind: string | null = 'CLINIC'): Schemas['MembershipOut'] {
   return { id, member_id: id.replace(/^.{8}/, 'aaaaaaaa'), member_kind, legal_name, role };
 }
 
@@ -13,7 +15,7 @@ export const LSTAFF_M = membership('1ab50000-0000-4000-8000-000000000004', 'LAB_
 export const LADMIN_M = membership('1aba0000-0000-4000-8000-000000000005', 'LAB_ADMIN', 'City Lab', 'LAB');
 export const OPERATOR_M = membership('0be00000-0000-4000-8000-000000000006', 'OPERATOR', null, null);
 
-export function me(memberships: unknown[], pending: unknown[] = []) {
+export function me(memberships: Schemas['MembershipOut'][], pending: Schemas['MembershipOut'][] = []): Schemas['Me'] {
   return { user: USER, memberships, pending_memberships: pending };
 }
 

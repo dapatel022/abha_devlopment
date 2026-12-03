@@ -35,7 +35,10 @@ export function useApi<T>(load: (signal: AbortSignal) => Promise<T>, deps: Depen
     const controller = new AbortController();
     let current = true;
     setResult((r) => (r.state === 'loading' && !r.data ? r : { state: 'loading' }));
-    loadRef.current(controller.signal).then((data) => {
+    // A loader that throws before its first await (e.g. apiPath refusing a bad id) fails like any read.
+    let loading: Promise<T>;
+    try { loading = loadRef.current(controller.signal); } catch (e) { loading = Promise.reject(e); }
+    loading.then((data) => {
       if (!current) return;
       const empty = (emptyRef.current ?? defaultEmpty)(data);
       setResult({ state: empty ? 'empty' : 'ready', data });

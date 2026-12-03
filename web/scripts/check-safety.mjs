@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Refuses code patterns that would leak patient data, run injected code, or re-order labs on the client.
 // Usage: node scripts/check-safety.mjs <folder>   → exit 0 (clean), 1 (problems listed), 2 (bad usage).
-// Test files (*.test.*) and test helpers (any `test/` folder) are not scanned; `.d.ts` files hold no code.
+// Test files (*.test.*) get one rule only (`untyped API fixture`); test helpers (any `test/` folder) are not scanned;
+// `.d.ts` files hold no code.
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { basename, join, relative, sep } from 'node:path';
 
@@ -21,9 +22,23 @@ const LINE_RULES = [
   ['new Function', /\bnew\s+Function\s*\(/],
 ];
 
+/** Web review r1 (SEC-14): browser storage only in the three token stores (each holds tokens and times only). */
+const STORAGE_FILES = new Set(['auth/session.ts', 'patient/linkTokens.ts', 'pages/public/linkToken.ts']);
+const STORAGE_RULE = ['sessionStorage outside the token stores', /\bsessionStorage\b/];
+/** Web review r1 (SEC-1, SEC-14): a value inside an API path only through apiPath`…` (src/api/path.ts). */
+const RAW_PATH_RULE = ['raw ${} in an api path', /(?<!apiPath)`\/api\/v1\/[^`]*\$\{(?!string\})/];
+/** Web review r1 (SEC-14): a computed link target only in the PDF link (it checks the URL's shape first). */
+const HREF_FILES = new Set(['PdfLink.tsx']);
+const HREF_RULE = ['href={…} outside PdfLink', /\bhref=\{/];
+
 /** Files that render lab rows: the server's order is final (plan W-8, design §5). */
 const LAB_ROW_FILES = new Set(['LabPicker.tsx', 'PatientLabs.tsx']);
 const LAB_ROW_RULE = ['client reorder of lab rows', /\.\s*(sort|toSorted|filter|slice|reverse|toReversed)\s*\(/];
+
+/** Web review r1 (API-12): a fake API answer in a test is typed — `json(2xx, { … } satisfies <Type>)` — so a fixture
+ *  cannot carry a shape the API never sends, or miss a field it always sends, while `tsc` stays green. */
+const FIXTURE_RULE = 'untyped API fixture';
+const FIXTURE_CALL = /\bjson\(\s*2\d\d\s*,\s*\{/g;
 
 const BLANK = /target\s*=\s*(?:"_blank"|'_blank'|\{\s*["'`]_blank["'`]\s*\})/g;
 const SAFE_REL = /\brel\s*=\s*(?:"noopener noreferrer"|\{\s*["'`]noopener noreferrer["'`]\s*\})/;
@@ -45,13 +60,52 @@ function blankTargets(text) {
   return found;
 }
 
+/** Index of the `}` that closes the `{` at `open`, skipping strings, template literals (with their `${…}`) and
+ *  comments; -1 when it never closes. */
+function closingBrace(text, open) {
+  const stack = ['{'];
+  let i = open + 1;
+  while (i < text.length) {
+    const c = text[i];
+    if (stack[stack.length - 1] === '`') {
+      if (c === '\\') i += 2;
+      else if (c === '`') { stack.pop(); i += 1; }
+      else if (c === '$' && text[i + 1] === '{') { stack.push('{'); i += 2; }
+      else i += 1;
+      continue;
+    }
+    if (c === '/' && text[i + 1] === '/') { const nl = text.indexOf('\n', i); i = nl === -1 ? text.length : nl; continue; }
+    if (c === '/' && text[i + 1] === '*') { const end = text.indexOf('*/', i + 2); i = end === -1 ? text.length : end + 2; continue; }
+    if (c === "'" || c === '"') {
+      let j = i + 1;
+      while (j < text.length && text[j] !== c && text[j] !== '\n') j += text[j] === '\\' ? 2 : 1;
+      i = j + 1;
+      continue;
+    }
+    if (c === '`' || c === '{') stack.push(c);
+    else if (c === '}') { stack.pop(); if (stack.length === 0) return i; }
+    i += 1;
+  }
+  return -1;
+}
+
+/** Lines of `json(2xx, {` whose object literal is not followed by `satisfies`. */
+function untypedFixtures(text) {
+  const found = [];
+  for (const m of text.matchAll(FIXTURE_CALL)) {
+    const close = closingBrace(text, m.index + m[0].length - 1);
+    if (close === -1 || !/^\s*satisfies\b/.test(text.slice(close + 1))) found.push(lineOf(text, m.index));
+  }
+  return found;
+}
+
 function* files(dir) {
   for (const name of readdirSync(dir).sort()) {
     const path = join(dir, name);
     if (statSync(path).isDirectory()) {
       if (name === 'test' || name === 'node_modules') continue;
       yield* files(path);
-    } else if (/\.(ts|tsx|js|jsx|mjs)$/.test(name) && !/\.test\.[jt]sx?$/.test(name) && !name.endsWith('.d.ts')) {
+    } else if (/\.(ts|tsx|js|jsx|mjs)$/.test(name) && !name.endsWith('.d.ts')) {
       yield path;
     }
   }
@@ -64,7 +118,15 @@ export function check(root) {
     count += 1;
     const rel = relative(root, path).split(sep).join('/');
     const text = readFileSync(path, 'utf8');
-    const rules = LAB_ROW_FILES.has(basename(path)) ? [...LINE_RULES, LAB_ROW_RULE] : LINE_RULES;
+    if (/\.test\.[jt]sx?$/.test(path)) {
+      // A test file: only its fake API answers are checked (the other rules are about shipped code).
+      for (const line of untypedFixtures(text)) problems.push(`${rel}:${line}: ${FIXTURE_RULE}`);
+      continue;
+    }
+    const rules = [...LINE_RULES, RAW_PATH_RULE];
+    if (LAB_ROW_FILES.has(basename(path))) rules.push(LAB_ROW_RULE);
+    if (!STORAGE_FILES.has(rel)) rules.push(STORAGE_RULE);
+    if (!HREF_FILES.has(basename(path))) rules.push(HREF_RULE);
     text.split('\n').forEach((line, i) => {
       for (const [rule, pattern] of rules) if (pattern.test(line)) problems.push(`${rel}:${i + 1}: ${rule}`);
     });

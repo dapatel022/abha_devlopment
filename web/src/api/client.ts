@@ -30,8 +30,58 @@ export interface CredentialSource {
 
 export const DEFAULT_TIMEOUT_MS = 25_000;
 
+// ------------------------------------------------------------------------------------------------- server time
+// Expiry decisions (a PDF link, the patient's visit) compare the SERVER's `expires_at` with "now": a phone whose clock
+// is wrong by half an hour would end every visit at once (web review r1, Y-5). Each answer's `Date` header gives the
+// server's clock; the median of the last few offsets is used (one odd header changes nothing).
+const OFFSETS: number[] = [];
+const KEEP_OFFSETS = 5;
+
+function noteServerDate(header: string | null, localMs: number): void {
+  if (!header) return;
+  const server = Date.parse(header);
+  if (Number.isNaN(server)) return;
+  OFFSETS.push(server - localMs);
+  if (OFFSETS.length > KEEP_OFFSETS) OFFSETS.shift();
+}
+
+/** The server's clock as best known (the device clock until an answer arrived). */
+export function serverNow(): number {
+  if (OFFSETS.length === 0) return Date.now();
+  const sorted = [...OFFSETS].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  const offset = sorted.length % 2 ? sorted[mid]! : Math.round((sorted[mid - 1]! + sorted[mid]!) / 2);
+  return Date.now() + offset;
+}
+
+/** The current offset of the server's clock from this device's (ms; 0 until an answer arrived). */
+export function serverOffsetMs(): number {
+  return serverNow() - Date.now();
+}
+
+export function resetServerClock(): void {
+  OFFSETS.length = 0;
+}
+
+// ------------------------------------------------------------------------------------------------- path guard
+const ORIGIN = 'https://app.invalid';
+
+/** Defence in depth behind apiPath (web review r1, SEC-1): a path the browser would rewrite is never sent. */
+function pathIsSafe(path: string): boolean {
+  if (/[#\\\u0000-\u001f\u007f]/.test(path)) return false;
+  const pathPart = path.split('?')[0] ?? '';
+  if (/%/.test(pathPart) || pathPart.includes('//')) return false;
+  if (pathPart.split('/').some((seg) => seg === '.' || seg === '..')) return false;
+  try {
+    return new URL(pathPart, ORIGIN).pathname === pathPart;
+  } catch {
+    return false;
+  }
+}
+
 let source: CredentialSource = { session: () => null, patient: () => null };
-const sessionListeners = new Set<() => void>();
+export type SessionFailure = 'INVALID_SESSION' | 'MEMBERSHIP_NOT_YOURS';
+const sessionListeners = new Set<(why: SessionFailure) => void>();
 const patientListeners = new Set<() => void>();
 const notAcceptedListeners = new Set<() => void>();
 // The credential each listener group was last told about: one failed credential → one notification, however many
@@ -46,7 +96,7 @@ export function setCredentialSource(src: CredentialSource): void {
 }
 
 /** 401 INVALID_SESSION and 403 MEMBERSHIP_NOT_YOURS: the session (or the membership it acts for) is gone. */
-export function onSessionInvalid(cb: () => void): () => void {
+export function onSessionInvalid(cb: (why: SessionFailure) => void): () => void {
   sessionListeners.add(cb);
   return () => { sessionListeners.delete(cb); };
 }
@@ -72,10 +122,10 @@ function notify(listeners: Set<() => void>): void {
   for (const cb of [...listeners]) cb();
 }
 
-function sessionFailed(token: string): void {
+function sessionFailed(token: string, why: SessionFailure): void {
   if (reportedSession === token) return;
   reportedSession = token;
-  notify(sessionListeners);
+  for (const cb of [...sessionListeners]) cb(why);
 }
 
 function patientFailed(token: string): void {
@@ -102,6 +152,7 @@ async function readError(res: Response): Promise<ApiError> {
 }
 
 export async function api<T>(method: Method, path: ApiPath, opts: ApiOptions = {}): Promise<T> {
+  if (!pathIsSafe(path)) throw new ApiError(400, CLIENT_CODES.badPath, TEXT.errors.badPath, null);
   const auth = opts.auth ?? 'session';
   const headers = new Headers({ Accept: 'application/json' });
   let sessionToken: string | null = null;
@@ -150,11 +201,14 @@ export async function api<T>(method: Method, path: ApiPath, opts: ApiOptions = {
     clearTimeout(timer);
     opts.signal?.removeEventListener('abort', onCallerAbort);
   }
+  noteServerDate(res.headers.get('Date'), Date.now());
 
   if (!res.ok) {
     const err = await readError(res);
-    if (sessionToken && ((res.status === 401 && err.code === 'INVALID_SESSION')
-      || (res.status === 403 && err.code === 'MEMBERSHIP_NOT_YOURS'))) sessionFailed(sessionToken);
+    if (sessionToken && res.status === 401 && err.code === 'INVALID_SESSION') sessionFailed(sessionToken, 'INVALID_SESSION');
+    if (sessionToken && res.status === 403 && err.code === 'MEMBERSHIP_NOT_YOURS') {
+      sessionFailed(sessionToken, 'MEMBERSHIP_NOT_YOURS');
+    }
     if (sessionToken && res.status === 403 && err.code === 'MEMBERSHIP_NOT_ACCEPTED') notify(notAcceptedListeners);
     if (patientToken && res.status === 401 && err.code === 'PATIENT_SESSION_INVALID') patientFailed(patientToken);
     throw err;

@@ -28,6 +28,8 @@ export const CLIENT_CODES = {
   badResponse: 'BAD_RESPONSE',
   noSession: 'INVALID_SESSION',
   noPatientSession: 'PATIENT_SESSION_INVALID',
+  /** A request path the client refused to send (a value with `..`, `/`, `?`, `#` or `%` — web review r1, SEC-1). */
+  badPath: 'BAD_PATH',
 } as const;
 
 export function kindOf(e: ApiError): ErrorKind {

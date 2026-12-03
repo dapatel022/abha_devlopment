@@ -12,9 +12,10 @@ const detail = (status: number, code: string, message = 'msg', field: string | n
   json(status, { detail: { code, message, field } });
 const headersOf = (c: Call) => new Headers(c.init.headers);
 
+// The answers below are the client's own probes, not a route's answer: each is typed with an inline literal.
 beforeEach(() => {
   calls = [];
-  answer = async () => json(200, { ok: true });
+  answer = async () => json(200, { ok: true } satisfies { ok: boolean });
   vi.stubGlobal('fetch', vi.fn((url: string, init: RequestInit) => {
     const call = { url, init };
     calls.push(call);
@@ -86,7 +87,7 @@ describe('api client', () => {
   });
 
   test('json_body_is_sent_with_its_content_type_and_the_answer_parsed', async () => {
-    answer = async () => json(201, { id: 'x' });
+    answer = async () => json(201, { id: 'x' } satisfies { id: string });
     const out = await api<{ id: string }>('POST', '/api/v1/orders', { body: { a: 1 } });
     expect(out).toEqual({ id: 'x' });
     expect(calls[0]!.init.method).toBe('POST');
@@ -183,7 +184,7 @@ describe('api client', () => {
     const key = newIdempotencyKey();
     answer = async () => { throw new TypeError('Failed to fetch'); };
     await caught(api('POST', '/api/v1/orders', { body: { a: 1 }, idempotencyKey: key }));
-    answer = async () => json(201, { id: 'o1' });
+    answer = async () => json(201, { id: 'o1' } satisfies { id: string });
     await api('POST', '/api/v1/orders', { body: { a: 1 }, idempotencyKey: key });
     expect(calls.map((c) => headersOf(c).get('Idempotency-Key'))).toEqual([key, key]);
     expect(newIdempotencyKey()).not.toBe(key);      // a new intent gets a new key
@@ -276,9 +277,9 @@ describe('api client', () => {
 
   test('on_status_reports_the_success_status_and_never_a_refusal', async () => {
     const seen: number[] = [];
-    answer = async () => json(200, { payment_id: 'p1' });
+    answer = async () => json(200, { payment_id: 'p1' } satisfies { payment_id: string });
     await api('POST', '/api/v1/admin/billing/labs/x/payments', { body: {}, onStatus: (s) => seen.push(s) });
-    answer = async () => json(201, { payment_id: 'p2' });
+    answer = async () => json(201, { payment_id: 'p2' } satisfies { payment_id: string });
     await api('POST', '/api/v1/admin/billing/labs/x/payments', { body: {}, onStatus: (s) => seen.push(s) });
     answer = async () => detail(409, 'PAYMENT_REFERENCE_CONFLICT');
     await caught(api('POST', '/api/v1/admin/billing/labs/x/payments', { body: {}, onStatus: (s) => seen.push(s) }));

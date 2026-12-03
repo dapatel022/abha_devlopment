@@ -104,4 +104,29 @@ describe('security headers', () => {
     expect(html).not.toMatch(/<script(?![^>]*\bsrc=)[^>]*>/);
     expect(html).not.toMatch(/<style|style="/);
   });
+
+  test('a_missing_asset_is_never_cached_for_a_year', () => {
+    // web review r1, SEC-12: an old chunk name after a redeploy must not get index.html marked immutable.
+    const plugin = previewHeadersPlugin({ exists: (p) => p === '/assets/index-abc.js' });
+    let mw: ((req: { url?: string }, res: unknown, next: () => void) => void) | undefined;
+    (plugin.configurePreviewServer as (s: unknown) => void)({ middlewares: { use: (fn: typeof mw) => { mw = fn; } } });
+    const answer = (url: string) => {
+      const headers: Record<string, string> = {};
+      let status = 200;
+      let ended = false;
+      let nexted = false;
+      const res = { setHeader(k: string, v: string) { headers[k.toLowerCase()] = v; },
+        set statusCode(v: number) { status = v; }, get statusCode() { return status; }, end() { ended = true; } };
+      mw!({ url }, res, () => { nexted = true; });
+      return { headers, status, ended, nexted };
+    };
+    const missing = answer('/assets/nope-123.js');
+    expect(missing.headers['cache-control']).toBe('no-store');
+    expect(missing.status).toBe(404);
+    expect(missing.ended).toBe(true);
+    expect(missing.nexted).toBe(false);
+    const present = answer('/assets/index-abc.js');
+    expect(present.headers['cache-control']).toBe('public, max-age=31536000, immutable');
+    expect(present.nexted).toBe(true);
+  });
 });

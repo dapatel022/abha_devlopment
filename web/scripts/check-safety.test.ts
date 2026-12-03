@@ -42,6 +42,12 @@ const CASES: Array<[string, string, string]> = [
   ['client reorder of lab rows', 'pages/clinic/LabPicker.tsx', 'const r = rows.filter((x) => x.ok);'],
   ['client reorder of lab rows', 'pages/patient/PatientLabs.tsx', 'const r = rows.slice(0, 5);'],
   ['client reorder of lab rows', 'pages/patient/PatientLabs.tsx', 'const r = rows.toSorted(cmp);'],
+  // Web review r1 (SEC-14): browser storage only in the three stores; api paths only through apiPath; href={…} only in
+  // the PDF link.
+  ['sessionStorage outside the token stores', 'pages/x/Page.tsx', 'sessionStorage.setItem("k", v);'],
+  ['raw ${} in an api path', 'pages/x/Page.tsx', 'api("POST", `/api/v1/admin/billing/payments/${id}/reverse`);'],
+  ['raw ${} in an api path', 'pages/x/Other.tsx', 'const base = `/api/v1/admin/members/${memberId}/doctors/${d.id}`;'],
+  ['href={…} outside PdfLink', 'pages/x/Page.tsx', 'export const X = () => <a href={url}>x</a>;'],
 ];
 
 // Each test starts a Node process: slow on a loaded host.
@@ -57,7 +63,11 @@ describe('check-safety', { timeout: 60_000 }, () => {
   test('a_clean_tree_passes', () => {
     const { status, out } = runOn({
       'a.tsx': 'export const X = () => <a href="/x" target="_blank" rel="noopener noreferrer">x</a>;\n',
-      'b.ts': 'sessionStorage.setItem("ons.session", "{}");\nconst many = list.filter(Boolean);\n',
+      'auth/session.ts': 'sessionStorage.setItem("ons.session", "{}");\nconst many = list.filter(Boolean);\n',
+      'patient/linkTokens.ts': 'sessionStorage.getItem("onp.link");\n',
+      'pages/public/linkToken.ts': 'sessionStorage.removeItem("oni.claim");\n',
+      'pages/x/Page.tsx': 'api("POST", apiPath`/api/v1/admin/members/${id}/suspend`);\n',
+      'ui/PdfLink.tsx': 'export const X = () => <a href={link.url} target="_blank" rel="noopener noreferrer">x</a>;\n',
       'c.ts': 'const company = 1; const anyway = 2;\n',
     });
     expect(out).toContain('0 problems');
@@ -65,10 +75,42 @@ describe('check-safety', { timeout: 60_000 }, () => {
   });
 
   test('tests_and_test_helpers_are_not_scanned', () => {
-    const { status } = runOn({
-      'a.test.tsx': 'expect(localStorage.length).toBe(0);',
-      'test/helper.ts': 'localStorage.clear();',
+    // Test files get only the fixture rule: the shipped-code rules (here localStorage) do not apply to them.
+    const { status, out } = runOn({
+      'a.test.tsx': 'expect(localStorage.length).toBe(0);\nconst r = json(200, { a: 1 } satisfies X);',
+      'test/helper.ts': 'localStorage.clear();\nexport const r = json(200, { a: 1 });',
     });
+    expect(out).toContain('0 problems');
+    expect(status).toBe(0);
+  });
+
+  // Web review r1 (API-12): a fake API answer in a test file is typed with `satisfies`.
+  test('untyped_api_fixture_in_a_test_file_is_refused_with_its_line', () => {
+    const { status, out } = runOn({
+      'a.test.tsx': "const ok = 1;\nserver.on('GET /x', () => json(200, { a: 1 }));\n",
+      'b.test.ts': "const r = json(201, {\n  a: `x ${'}'}`, b: { c: '}' }, // }\n});\n",
+      'c.test.ts': 'const r = json(200, { a: 1 }) satisfies X;\n',
+    });
+    expect(status).toBe(1);
+    expect(out).toContain('a.test.tsx:2: untyped API fixture');
+    expect(out).toContain('b.test.ts:1: untyped API fixture');
+    expect(out).toContain('c.test.ts:1: untyped API fixture');   // `satisfies` on the Response, not the fixture
+    expect(out).toContain('3 problems');
+  });
+
+  test('typed_or_non_literal_fixtures_and_refusals_pass', () => {
+    const { status, out } = runOn({
+      'a.test.tsx': [
+        "server.on('GET /x', () => json(200, { a: 1 } satisfies X));",
+        'const r = json(201, {',
+        "  a: `x ${'}'}`, b: { c: '}' }, // }",
+        "} satisfies Partial<Y>);",
+        'const s = json(200, fixture());',
+        "const t = json(404, { detail: { code: 'NOT_FOUND' } });",
+        "const u = json(200, { a: 1 }\n  satisfies X);",
+      ].join('\n'),
+    });
+    expect(out).toContain('0 problems');
     expect(status).toBe(0);
   });
 

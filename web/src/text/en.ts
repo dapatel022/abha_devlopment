@@ -4,7 +4,8 @@
  */
 export const TEXT = {
   appName: 'Health Order Network',
-  unsupportedBrowser: 'This service needs JavaScript. Please use an up-to-date Chrome, Safari, Firefox or Edge.',
+  unsupportedBrowser: 'This browser is too old for this service. Please open the link in an up-to-date Chrome, Safari, '
+    + 'Firefox or Edge. If you cannot, the clinic or the lab can help you in person.',
   planned: 'This page is being built in a later step.',
   signIn: {
     title: 'Sign in',
@@ -24,6 +25,8 @@ export const TEXT = {
     signIn: 'Sign in',
     startAgain: 'Use a different number or address',
     rateLimited: 'Too many codes were asked for. Please try again later.',
+    idleEnded: (minutes: number) => `You were signed out after ${minutes} minutes without activity, to protect patient `
+      + 'information. Anything you had typed but not sent was not saved. Sign in again to go back to the same page.',
   },
   choose: {
     title: 'Choose where you are working',
@@ -48,7 +51,8 @@ export const TEXT = {
   },
   idle: {
     title: 'Are you still there?',
-    body: 'You have not used this page for a while. To protect patient information you will be signed out.',
+    body: 'You have not used this page for a while. To protect patient information you will be signed out. Anything '
+      + 'you have typed but not sent will be lost.',
     critical: 'A critical result is still open. If you are signed out, the network keeps escalating it on its own: '
       + 'the ordering doctor is texted, then the clinic\'s admins.',
     countdown: (s: number) => `Signing out in ${s} seconds`,
@@ -86,6 +90,9 @@ export const TEXT = {
     noFlag: 'No flag from the lab',
     noUnit: '(no unit given)',
     noRange: 'No range given',
+    withinRange: "Within the lab's range",
+    correctedMark: 'Corrected — see the newer value',
+    withdrawnMark: 'Withdrawn — ignore this value',
     range: 'Range',
     rangeBoth: (low: string, high: string) => `${low} to ${high}`,
     rangeLowOnly: (low: string) => `${low} or more`,
@@ -187,9 +194,12 @@ export const TEXT = {
     keyTitle: 'Your API key',
     storeNow: 'Store it now in your software\'s secret settings. It is shown only once: when you leave this page it cannot be shown again.',
     prefix: 'Its first characters (shown in your key list later):',
+    clearsAfter: 'It leaves this screen after 10 minutes.',
+    gone: 'The key is no longer shown on this page. If it was not stored, revoke it in your key list and ask for a new one.',
   },
   shownOnce: {
     storeNow: 'Store it now in your software\'s secret settings. It is shown only once and cannot be shown again.',
+    below: 'It is shown below.',
     done: 'I have stored it',
   },
   settings: {
@@ -199,6 +209,8 @@ export const TEXT = {
     keyNameHint: 'What the key is for, for example "lab system". No personal details.',
     createKey: 'Create the key',
     keyCap: 'This member already has 10 active keys, the most allowed. Revoke one before creating another.',
+    keyLost: 'The key was made, but its answer was lost on the way and it can never be shown again. Revoke it in the '
+      + 'list below (the newest key with this name), then create a new one.',
     newKeyTitle: 'Your new API key',
     keyColumns: { name: 'Name', prefix: 'First characters', created: 'Created', lastUsed: 'Last used', status: 'Status' },
     never: 'Never',
@@ -300,6 +312,8 @@ export const TEXT = {
     patientName: "Patient's full name",
     patientPhone: "Patient's mobile number",
     patientPhoneHint: 'The patient\'s links and codes are texted to this number. A 10-digit Indian mobile number.',
+    patientPhoneAgain: 'Type the mobile number again',
+    patientPhoneAgainHint: 'A wrong digit sends the patient\'s order to a stranger, so it is typed twice.',
     sex: 'Sex',
     sexes: { FEMALE: 'Female', MALE: 'Male', OTHER: 'Other' },
     birthOrAge: 'Give the date of birth OR the age in years — exactly one.',
@@ -328,8 +342,27 @@ export const TEXT = {
     },
     agreed: 'The patient agreed to this lab here in the clinic',
     chosenLab: (name: string) => `Chosen lab: ${name}`,
+    review: 'Review order',
     place: 'Place order',
     placing: 'Placing the order…',
+    reviewTitle: 'Check the order before placing it',
+    reviewBack: 'Go back and change',
+    reviewPatient: 'Patient',
+    reviewPhone: 'Mobile number',
+    reviewPhoneCheck: (phone: string) => `The link and codes go to ${phone}. Check the number with the patient.`,
+    reviewAgeSex: 'Age and sex',
+    reviewBorn: (date: string) => `born ${date}`,
+    reviewYears: (n: number) => `${n} ${n === 1 ? 'year' : 'years'}`,
+    reviewTests: 'Tests',
+    reviewUrgency: 'Urgency',
+    reviewDoctor: 'Doctor',
+    reviewYou: 'In your name',
+    reviewLab: 'Lab',
+    reviewNoLab: 'The patient chooses after the text message',
+    errorsAbove: 'Some details are missing or wrong. The first one is highlighted above.',
+    placed: (ref: string) => `Order ${ref} was placed. The order's own page is built in a later step; it is listed on the `
+      + 'Orders page.',
+    backToOrders: 'Go to the orders list',
     notSendable: 'This order cannot be sent now:',
     errors: {
       doctor: 'Choose the doctor the order is in the name of.',
@@ -339,6 +372,10 @@ export const TEXT = {
       both: 'Give the date of birth OR the age, not both.',
       neither: 'Give the date of birth or the age.',
       age: 'Enter the age as a whole number of years from 0 to 130.',
+      phoneAgain: 'The two mobile numbers are not the same. Check the number with the patient.',
+      birthFuture: 'The date of birth cannot be in the future.',
+      birthTooOld: 'The date of birth cannot be more than 130 years ago.',
+      lmpRange: 'The last menstrual period must be within the last 366 days, and not in the future.',
       tests: 'Choose at least one test.',
       mode: 'Choose how the lab is chosen.',
       lab: 'Choose the lab from the list.',
@@ -359,7 +396,8 @@ export const TEXT = {
   labPicker: {
     title: 'Labs that do every chosen test',
     pincode: "Patient's pincode",
-    pincodeHint: 'Labs are listed by distance from this pincode.',
+    pincodeHint: 'Distances are measured from this pincode.',
+    factSeparator: ' · ',
     pincodeInvalid: 'Enter the 6-digit pincode.',
     name: "Part of the lab's name (optional)",
     nameHint: 'If the patient named a lab. It only narrows the list; it never changes the order.',
@@ -387,6 +425,15 @@ export const TEXT = {
     visibility: 'Every doctor of the clinic can see all its orders',
     visibilityOff: 'When this is off, a doctor sees only the orders placed in their own name, whoever entered them.',
     seeingIsNotActing: 'Seeing is not acting: even when every doctor can see all orders, a doctor can cancel or resend only orders in their own name.',
+    visibilityConfirmTitle: 'Change who sees the clinic\'s orders?',
+    visibilityOnBody: 'Every doctor of the clinic will see all its orders, with the patients\' names and results, '
+      + 'whoever the order is in the name of.',
+    visibilityOffBody: 'Each doctor will see only the orders placed in their own name.',
+    visibilityConfirm: 'Yes, change it',
+    visibilitySaved: (on: boolean) => `Saved: ${on ? 'every doctor of the clinic sees all its orders'
+      : 'each doctor sees only the orders in their own name'}.`,
+    visibilityUnconfirmed: (on: boolean) => 'We could not confirm the change. This is what is stored now: '
+      + `${on ? 'every doctor of the clinic sees all its orders' : 'each doctor sees only the orders in their own name'}.`,
     doctorsTitle: 'Doctors',
     columns: { name: 'Name', council: 'Council', registration: 'Registration number', checked: 'Network check',
       login: 'Login', active: 'Active' },
@@ -431,6 +478,8 @@ export const TEXT = {
     addTitle: 'Add a lab',
     findFor: 'Find labs that do',
     add: (name: string) => `Add ${name} to your shortlist`,
+    notADoctor: 'Only a doctor of the clinic keeps a shortlist. If you are one of its doctors, use "I am this doctor" '
+      + 'in Clinic settings first.',
   },
   errors: {
     network: 'We could not reach the service. Check your connection and try again.',
@@ -439,5 +488,18 @@ export const TEXT = {
     badResponse: 'The service sent an answer we could not read. Please try again.',
     signedOut: 'You are signed out. Please sign in again.',
     patientSignedOut: 'This visit has ended. Open the link in your text message again.',
+    badPath: 'This id is not valid. Check it and try again.',
+  },
+  routeError: {
+    title: 'Something went wrong',
+    body: 'This page could not be shown. Try again, or go back to the page you came from.',
+    retry: 'Try again',
+    back: 'Go back',
+  },
+  opening: 'Opening your page…',
+  time: {
+    months: ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'],
+    timeNotKnown: 'time not known',
+    dateNotKnown: 'date not known',
   },
 } as const;
