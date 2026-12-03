@@ -169,5 +169,9 @@ class UserSession(Base):
                                                  server_default=text("now()"))
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    #: Plan WEB B4 (W-4): the last request that passed the session check (DATABASE clock; at most once a minute;
+    #: background count routes never touch it). Idle for SESSION_IDLE_MINUTES → the session is dead.
+    last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False,
+                                                   server_default=text("now()"))
 
     __table_args__ = (Index("ix_user_sessions_user", "user_id"),)

@@ -125,6 +125,28 @@ async def _touch_last_used(key_id: uuid.UUID) -> None:
         logger.debug("last_used_at update skipped: %s", describe_exception(exc))
 
 
+async def touch_session(session_id: uuid.UUID) -> None:
+    """Plan WEB B4 (W-4): the session was used — ``last_seen_at = now()`` (DATABASE clock), at most once a minute (the
+    comparison is in SQL, never the host's clock against the row). AFTER the session check passed, on the bookkeeping
+    connection in its own short transaction (a 409 rollback of the request never loses it); a busy connection or a
+    locked row skips it; a failure never fails the request."""
+    try:
+        async with get_bookkeeping_engine().begin() as conn:
+            await conn.execute(text(
+                "UPDATE user_sessions SET last_seen_at = now() WHERE id = ("
+                "  SELECT id FROM user_sessions WHERE id = :id AND last_seen_at < now() - interval '1 minute'"
+                "  FOR UPDATE SKIP LOCKED)"), {"id": session_id})
+    except Exception as exc:  # usage bookkeeping must never fail a request
+        from app.errors import describe_exception, logger
+        logger.debug("last_seen_at update skipped: %s", describe_exception(exc))
+
+
+async def _touch_unless_background(request: Request, session_id: uuid.UUID) -> None:
+    """Decided by the ROUTE (``@background_read``), never by a header the client sends."""
+    if not is_background_read(request):
+        await touch_session(session_id)
+
+
 def _invalid_session() -> ApiError:
     return ApiError(401, "INVALID_SESSION", "Session missing, expired or signed out", "Authorization")
 
@@ -190,6 +212,7 @@ async def require_caller(
         if caller.verification_status == VerificationStatus.REJECTED:
             raise _rejected()
         raise_if_nul(request)  # after authentication (plan 03 review round 3)
+        await _touch_unless_background(request, caller.session_id)   # plan WEB B4: after every check passed
         return caller
     if not x_api_key:
         raise _unauthorized()
@@ -326,6 +349,7 @@ async def require_session(request: Request, db: DbSession,
     if found is None:
         raise _invalid_session()
     raise_if_nul(request)
+    await _touch_unless_background(request, found[0].id)   # plan WEB B4: /auth/me is the browser's keep-alive
     return found
 
 

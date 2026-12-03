@@ -219,6 +219,9 @@ class Settings(BaseSettings):
     OTP_MAX_PER_DESTINATION_15MIN: int = 3
     OTP_MAX_PER_DESTINATION_DAY: int = 10
     SESSION_TTL_HOURS: int = 12
+    #: Plan WEB B4 (W-4, owner decision OD-W2): a dashboard session with no request for this many minutes is dead (the
+    #: browser signs out after 15; its keep-alive is a normal request at most every 5 minutes of activity).
+    SESSION_IDLE_MINUTES: int = 30
     #: An APP member's one-time link to collect an API key (review round 1, V-I3).
     KEY_CLAIM_TTL_HOURS: int = 48
     #: Staff invites + nominations one member may send per 24 hours (review round 1).

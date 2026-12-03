@@ -51,6 +51,7 @@ CLINIC_CLASH_SQL = ("SELECT count(*) FROM (SELECT 1 FROM phone_text_holds GROUP 
 #: whose downgrade would lose the data. The whole path is checked BEFORE its first step (alembic/env.py), so nothing is
 #: undone and committed before a refusal. The steps keep their own checks as backstops.
 DOWNGRADE_REFUSALS: dict[str, tuple[tuple[str, str], ...]] = {
+    # Plan WEB task B4: 0077 loses nothing (``user_sessions.last_seen_at`` is derived bookkeeping).
     # Plan WEB task B1a (O-5, W-3): below 0076 a self-requested link would count against the clinic's resends and
     # the lab's result texts, and a PATIENT_NEW_LINK text could never be redacted.
     "0076_patient_self_links": (

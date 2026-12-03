@@ -48,3 +48,25 @@ async def test_downgrade_refused_while_self_links_exist(client, make_member_key,
         await _refused_with_version_unchanged(owner_conn, "0075_abdm_r3", "self-requested links")
     finally:
         await _back_to_head()
+
+
+async def test_0077_round_trip_keeps_sessions(client, make_member_key, owner_conn):
+    """0077 down and up with a live session row: the column comes back (filled with now()), the session still signs
+    in. No refusal: the column is derived bookkeeping."""
+    from app.db import dispose_engines
+    from tests.orders_helpers import B, staff_session, world
+    w = await world(client, make_member_key, owner_conn)
+    token = await staff_session(client, w.clinic.member_id)
+    await dispose_engines()
+    try:
+        down = _alembic("downgrade", "0076_patient_self_links")
+        assert down.returncode == 0, down.stderr[-800:]
+        up = _alembic("upgrade", "head")
+        assert up.returncode == 0, up.stderr[-800:]
+        await dispose_engines()
+        assert (await client.get("/api/v1/auth/me", headers=B(token))).status_code == 200
+        idle_ok = (await owner_conn.execute(text("SELECT bool_and(last_seen_at > now() - interval '5 minutes') FROM "
+                                                 "user_sessions"))).scalar_one()
+        assert idle_ok is True
+    finally:
+        await _back_to_head()

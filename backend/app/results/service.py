@@ -1192,6 +1192,7 @@ async def _member_caller_now(db: AsyncSession, link: FileLink) -> Any | None:
     from app.auth.models import ApiKey
     from app.members.models import VerificationStatus
     from app.people.models import Membership, User, UserSession
+    from app.people.service import session_live_clause
     member = await db.get(Member, link.issued_member_id)
     if member is None or member.verification_status == VerificationStatus.REJECTED:
         return None       # final check NEW-D: the same rule as sign-in (a rejected member is refused everywhere)
@@ -1208,8 +1209,7 @@ async def _member_caller_now(db: AsyncSession, link: FileLink) -> Any | None:
         .join(UserSession, UserSession.user_id == User.id)
         .where(Membership.id == link.issued_membership_id, Membership.member_id == member.id,
                Membership.revoked_at.is_(None), Membership.activated_at.is_not(None), User.is_active.is_(True),
-               UserSession.id == link.issued_session_id, UserSession.revoked_at.is_(None),
-               UserSession.expires_at > func.now()))).first()
+               UserSession.id == link.issued_session_id, session_live_clause()))).first()
     if row is None:
         return None
     membership, user = row

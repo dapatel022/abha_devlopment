@@ -485,13 +485,24 @@ async def confirm_email(db: AsyncSession, user: User, challenge_id: uuid.UUID, c
     return user
 
 
+def session_live_clause():
+    """Plan WEB B4 (W-4): THE rule for a live dashboard session — not signed out, not past its 12-hour expiry, and not
+    idle for ``SESSION_IDLE_MINUTES`` — all on the DATABASE clock (DONT-DO #30). Used by every check of a session (sign-
+    in checks and the download re-check, DONT-DO #100); never written out again elsewhere."""
+    from sqlalchemy import and_
+
+    from app.config import get_settings
+    return and_(UserSession.revoked_at.is_(None), UserSession.expires_at > func.now(),
+                UserSession.last_seen_at > func.now() - func.make_interval(
+                    0, 0, 0, 0, 0, get_settings().SESSION_IDLE_MINUTES))
+
+
 async def find_session(db: AsyncSession, raw: str) -> tuple[UserSession, User] | None:
     if not raw.startswith(SESSION_PREFIX):
         return None
     row = (await db.execute(
         select(UserSession, User).join(User, User.id == UserSession.user_id)
-        .where(UserSession.token_hash == hash_session_token(raw), UserSession.revoked_at.is_(None),
-               UserSession.expires_at > func.now(), User.is_active.is_(True))
+        .where(UserSession.token_hash == hash_session_token(raw), session_live_clause(), User.is_active.is_(True))
     )).first()
     return (row[0], row[1]) if row else None
 
