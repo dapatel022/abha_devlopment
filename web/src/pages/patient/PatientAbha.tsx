@@ -6,6 +6,10 @@
  *   chosen (design §8.2, W-9). The latest answer counts; the API's `question` and `message` are shown as sent.
  * ★ "Confirm your own ABHA" is offered only on an order sent WITHOUT one (`reason` NO_ABHA_NUMBER). The confirm step
  *   sends `agree` ONLY when the person chose an answer there; otherwise it is omitted.
+ * ★ Plan WEB D1: "Confirm the ABHA on this order" — while the API waits for it (`publish_status`
+ *   WAITING_FOR_ABHA_CHECK, its message asks for exactly this step), the ABHA the ORDER carries is checked: start sends
+ *   only `{method}` (the number when the order has one, else its address), nothing is typed, and no answer is sent
+ *   with the code (the question above was already answered).
  * ★ ABDM switched off answers 409 ABDM_OFF: the confirm step is hidden for the rest of the visit (no route says ahead).
  */
 import { useState, type FormEvent, type ReactNode } from 'react';
@@ -64,8 +68,14 @@ function YesNo({ name, legend, hint, value, onChange, later = false, before }: {
   );
 }
 
-function ConfirmOwnAbha({ onDone, onOff }: { onDone(a: Abha): void; onOff(): void }) {
-  const [method, setMethod] = useState<'ABHA_NUMBER' | 'ABHA_ADDRESS'>('ABHA_NUMBER');
+type Method = 'ABHA_NUMBER' | 'ABHA_ADDRESS';
+
+function ConfirmOwnAbha({ onDone, onOff, orderMethod = null }: {
+  onDone(a: Abha): void; onOff(): void;
+  /** D1: check the ABHA the order carries by this method (nothing typed, no answer sent) instead of naming one's own. */
+  orderMethod?: Method | null;
+}) {
+  const [method, setMethod] = useState<Method>('ABHA_NUMBER');
   const [abha, setAbha] = useState('');
   const [attempt, setAttempt] = useState<Schemas['VerifyStartOut'] | null>(null);
   const [otp, setOtp] = useState('');
@@ -81,8 +91,9 @@ function ConfirmOwnAbha({ onDone, onOff }: { onDone(a: Abha): void; onOff(): voi
   function start(e: FormEvent) {
     e.preventDefault();
     const value = abha.trim();
-    if (!value) return;
-    const body = method === 'ABHA_NUMBER' ? { method, abha_number: value } : { method, abha_address: value };
+    if (!orderMethod && !value) return;
+    const body = orderMethod ? { method: orderMethod }
+      : method === 'ABHA_NUMBER' ? { method, abha_number: value } : { method, abha_address: value };
     void write.run(async () => {
       try {
         setAttempt(await api<Schemas['VerifyStartOut']>('POST', '/api/v1/patient/order/abha/verify/start',
@@ -100,7 +111,7 @@ function ConfirmOwnAbha({ onDone, onOff }: { onDone(a: Abha): void; onOff(): voi
     setOtpError(null);
     // `agree` only when the person chose here — never a default (W-9).
     const body: Record<string, unknown> = { attempt_id: attempt.attempt_id, otp: otp.trim() };
-    if (choice !== null) body.agree = choice === 'yes';
+    if (!orderMethod && choice !== null) body.agree = choice === 'yes';
     void write.run(async () => {
       try {
         const out = await api<Schemas['VerifyOut']>('POST', '/api/v1/patient/order/abha/verify/confirm',
@@ -112,9 +123,13 @@ function ConfirmOwnAbha({ onDone, onOff }: { onDone(a: Abha): void; onOff(): voi
 
   return (
     <section aria-labelledby="confirm-abha">
-      <h3 id="confirm-abha">{PT.confirmTitle}</h3>
-      <p>{PT.confirmExplain}</p>
-      {!attempt ? (
+      <h3 id="confirm-abha">{orderMethod ? PT.confirmOrderTitle : PT.confirmTitle}</h3>
+      <p>{orderMethod ? PT.confirmOrderExplain : PT.confirmExplain}</p>
+      {!attempt && orderMethod ? (
+        <form onSubmit={start} noValidate>
+          <button type="submit" disabled={write.busy}>{PT.sendAbhaCode}</button>
+        </form>
+      ) : !attempt ? (
         <form onSubmit={start} noValidate>
           <fieldset>
             <legend>{PT.confirmMethod}</legend>
@@ -136,9 +151,13 @@ function ConfirmOwnAbha({ onDone, onOff }: { onDone(a: Abha): void; onOff(): voi
             {(p) => <input {...p} value={otp} inputMode="numeric" autoComplete="one-time-code"
               onChange={(e) => setOtp(e.target.value.replace(/\s/g, '').slice(0, 6))} />}
           </Field>
-          <YesNo name="abha-also" legend={PT.abhaAlsoAdd} hint={PT.abhaAlsoAddHint} value={choice} onChange={setChoice}
-            later />
-          <p className="hint">{PT.confirmAnswerNote}</p>
+          {orderMethod ? null : (
+            <>
+              <YesNo name="abha-also" legend={PT.abhaAlsoAdd} hint={PT.abhaAlsoAddHint} value={choice} onChange={setChoice}
+                later />
+              <p className="hint">{PT.confirmAnswerNote}</p>
+            </>
+          )}
           <button type="submit" className="primary" disabled={write.busy}>{PT.confirmAbha}</button>
           <button type="button" disabled={write.busy} onClick={() => setAttempt(null)}>{PT.sendAbhaCode}</button>
         </form>
@@ -165,6 +184,9 @@ function AbhaView({ abha, onChange }: { abha: Abha; onChange(a: Abha): void }) {
   }
 
   const mask = abha.abha_mask ?? abha.abha_address_mask;
+  // D1: the API waits for the check of the ABHA the order carries — offer exactly that step (never a dead end).
+  const orderMethod: Method | null = abha.publish_status === 'WAITING_FOR_ABHA_CHECK' && !abha.abha_verified
+    ? (abha.abha_mask ? 'ABHA_NUMBER' : abha.abha_address_mask ? 'ABHA_ADDRESS' : null) : null;
   // Results already added (or being added) stay: "no" stops further sending only — said BEFORE the answer (Y-10).
   const alreadyAdded = abha.publish_status === 'ADDING' || abha.publish_status === 'ADDED';
   return (
@@ -191,9 +213,10 @@ function AbhaView({ abha, onChange }: { abha: Abha; onChange(a: Abha): void }) {
       ) : null}
       <p role="status" data-testid="abha-message">{abha.message}</p>
       <Problem error={write.error} />
-      {abha.reason === 'NO_ABHA_NUMBER' ? (
+      {abha.reason === 'NO_ABHA_NUMBER' || orderMethod ? (
         abdmOff ? <p className="muted">{PT.abhaOff}</p>
-          : <ConfirmOwnAbha onOff={() => setAbdmOff(true)} onDone={(a) => { setVerified(true); onChange(a); }} />
+          : <ConfirmOwnAbha key={orderMethod ?? 'own'} orderMethod={orderMethod} onOff={() => setAbdmOff(true)}
+            onDone={(a) => { setVerified(true); onChange(a); }} />
       ) : null}
     </section>
   );

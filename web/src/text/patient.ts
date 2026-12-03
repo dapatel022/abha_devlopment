@@ -177,6 +177,10 @@ export const PT = {
     + 'cannot remove results already added.',
   confirmTitle: 'Confirm your own ABHA',
   confirmExplain: 'This order was sent without an ABHA. If you have one, ABDM sends a code to the mobile number registered with your ABHA.',
+  /** D1: the check of the ABHA the ORDER carries, asked for by WAITING_FOR_ABHA_CHECK (nothing typed). */
+  confirmOrderTitle: 'Confirm the ABHA on this order',
+  confirmOrderExplain: 'ABDM sends a code to the mobile number registered with this ABHA (it may not be this phone). '
+    + 'Enter the code here to confirm the ABHA is yours.',
   confirmMethod: 'What will you enter?',
   methodNumber: 'My 14-digit ABHA number',
   methodAddress: 'My ABHA address (like name@abdm)',
