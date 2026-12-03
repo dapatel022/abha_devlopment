@@ -11,9 +11,10 @@
 from __future__ import annotations
 
 import uuid
-from typing import Any
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Body
+from pydantic import BaseModel, ConfigDict, StringConstraints
 
 from app.auth.deps import (
     AdminRole,
@@ -128,6 +129,55 @@ async def public_sign_up(body: MemberInviteCreate, db: DbSession):
     """Public, unauthenticated. The answer never says whether anything was created."""
     await service.sign_up(db, body)
     return {"status": "accepted"}
+
+
+# ---- Plan WEB B10 (web review SEC-2): the token in a POST BODY — never in a path or query a proxy or the browser's
+# history keeps. Literal routes BEFORE the ``/{token}`` routes. The GET/POST-by-path routes below stay until the web
+# app has moved to these (retiring them is a later step: ledger B10).
+
+
+class TokenIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    token: Annotated[str, StringConstraints(max_length=200)]
+
+
+class InviteCompleteIn(TokenIn):
+    """``data``: exactly what ``POST /public/invites/{token}`` takes (the profile by kind, or ``{"accept": true}``, or
+    the contact-change confirmation)."""
+    data: Any
+
+
+class KeyClaimCollectIn(TokenIn):
+    claim: Literal[True]
+
+
+@router.post("/public/invites/peek", response_model=InvitePeek, tags=["joining"])
+@open_to_every_role
+async def peek_invite(body: TokenIn, db: DbSession):
+    """What an invite link is for (the token in the BODY). The same answer as ``GET /public/invites/{token}``."""
+    return await open_invite(body.token, db)
+
+
+@router.post("/public/invites/complete", response_model=InviteCompleted, tags=["joining"])
+@open_to_every_role
+async def complete_invite_by_body(body: InviteCompleteIn, db: DbSession):
+    """Use an invite link (the token in the BODY, the form in ``data``). The same as ``POST /public/invites/{token}``."""
+    return await complete_invite(body.token, db, body.data)
+
+
+@router.post("/public/api-key-claims/peek", response_model=KeyClaimPeek, tags=["joining"])
+@open_to_every_role
+async def peek_key_claim(body: TokenIn, db: DbSession):
+    """What a key-claim link is for (the token in the BODY). The same as ``GET /public/api-key-claims/{token}``."""
+    return await open_key_claim(body.token, db)
+
+
+@router.post("/public/api-key-claims/collect", status_code=201, response_model=ApiKeyIssued, tags=["joining"])
+@open_to_every_role
+async def collect_key_by_body(body: KeyClaimCollectIn, db: DbSession):
+    """Collect the key (the token in the BODY): shown once, here, and never again. The same as
+    ``POST /public/api-key-claims/{token}``."""
+    return await collect_key(body.token, KeyClaimCollect(claim=body.claim), db)
 
 
 @router.get("/public/invites/{token}", response_model=InvitePeek, tags=["joining"])

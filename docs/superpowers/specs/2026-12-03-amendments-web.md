@@ -58,6 +58,84 @@ this message; your earlier link no longer works." (A family order: "… lab orde
 - Every new link replaces the previous one (one live link per order): a stranger's press means the patient must use
   the newest text.
 
+## 2. The two doors to a new link (tasks B1b, B1c)
+- `POST /api/v1/patient-links/renew {token}` — from an OLD link (expired, or replaced). Nothing is sent when that link
+  (or any newer link of the order) still works: the page simply continues. Otherwise a new link to the order's phone.
+- `POST /api/v1/patient-links/find {phone, short_ref}` — the "Lost your link?" page (`/o/new`): the phone number the
+  order was placed with and its reference (`ABCD-EFGH`, any case or separator). The typed number only FINDS the order;
+  the link always goes to the order's own phone. The order is looked up through the database's primary-key index (no
+  table scan, tested with `EXPLAIN`).
+- Both always answer `202 {"status": "ACCEPTED"}` — byte-for-byte the same for a hit and a miss (status, body and every
+  header except `Date`, tested). **The TIME differs** (a hit writes a link and a text): measured — see §2.1. Accepted
+  in ruling W-3; the proxy's rate limit is the go-live gate.
+
+### 2.1 Measured times (TIMING)
+Measured 2026-12-03 on the developer machine against the local database (`test_renew_timing_measured`,
+`test_find_timing_measured`, 50 hits and 50 misses each, median): **renew** hit 11.3 ms, miss 2.9 ms; **find** hit
+11.3 ms, miss 3.1 ms. So a caller who times the answer can tell (about 8 ms) whether a link was sent — i.e. whether a
+phone number and reference belong to an order that can get a link now. Accepted (W-3); the proxy's per-IP limit keeps
+such probing slow. If the owner wants the answers indistinguishable, the sending can move to the background worker
+(the answer then never waits for it) — not built.
+
+## 3. The morning summary sentence (task B1d) — built, switched OFF
+`PHONE_SUMMARY_NEW_LINK_LINE = false` until OD-W3 and DLT. When on, each order the summary names gets "Lost your link?
+Open <web>/o/new and enter this phone number and the order reference." — only when `find` would send a link for that
+order in its state at summary time (waiting for a lab, at a lab that has not accepted, results within 90 days); never
+for an order at a lab that accepted it, in testing, paused or closed (`test_each_summary_kind_followed_through_find`).
+The per-order limits (2 a day) can still make a press send nothing that day. Measured length: §3.1.
+
+### 3.1 Measured summary segments
+A summary naming three orders (waiting for a lab, at a lab that has not accepted, part results), measured by
+`test_summary_segments_measured`: **504 characters = 4 SMS segments without the sentence; 810 characters = 6 segments
+with it** (the sentence is about 100 characters and is repeated for each order it applies to, as the plan says). If the
+owner prefers, it can be said once at the end of the summary for every order that qualifies — a small change.
+
+## 4. The patient's page names who ordered (task B2; OD-W4)
+`GET /patient/order` gains `ordered_by_text` ("Ordered by Dr. X" / "Ordered through <app>" / "Ordered for you by a
+family member through <app>"), `ask_about_text`, `get_new_link_text` (the "Text me a new link" button first, then the
+clinic or app), `for_adult_relative`, and for family orders `consent_basis_text` — four fixed sentences (one per basis):
+"You placed this order for yourself through <app>." / "A parent or guardian placed this order for a child through
+<app>." / "A family member placed this order for you through <app> and said that you agreed to these tests." / "A
+family member placed this order for you through <app> and said that they are your lawful guardian." **OD-W4: show
+these, re-word them, or hide them (with the lawyer, OD-2).** The texts' "get a new link" wording now names the button
+too (the morning summary: "press "Text me a new link" on your order page, or ask your clinic for a new link").
+**Cost, measured:** the button's words add 50 characters to each summary line that tells the patient how to get a new
+link — a three-order summary (waiting for a lab, not yet accepted, part results; "Near Lab - TEST ONLY") grows from 418
+characters / 3 SMS segments to 568 characters / 4 segments.
+
+## 5. Background reads and the server idle limit (tasks B3, B4, B7)
+- Count-only routes for the pages' background checks (no ids, no names, not audited, never a results read):
+  `GET /orders/alert-counts`, `GET /lab/orders/alert-counts`, and an open order's `GET /orders/{id}/seq`,
+  `GET /lab/orders/{id}/seq`. They NEVER keep a dashboard session alive (decided by the route, not by any header).
+- **OD-W2:** a dashboard session ends after **30 minutes** with no request (`SESSION_IDLE_MINUTES`), on the server
+  (database clock). The browser's own limit is 15 minutes with a keep-alive at most every 5 minutes of activity. Cost:
+  a doctor who leaves a page open and comes back after 30 minutes signs in again (one OTP). The 30-minute critical-result
+  escalation runs on the server whatever the browser does.
+- The order page reads `open_flags` (every outstanding flag, not only the top one) and `viewer_actions` (what this
+  person may do — the same checks the action routes make) without reading the results: opening an order never clears a
+  flag; only "Show results" (a person's review) does.
+
+## 6. The operator's support view (task B6)
+`GET /api/v1/admin/orders/{id}` — ids, states, the sends (which lab, how chosen, when, why it ended) and the events;
+never the patient, tests, notes or prices; every view audited. `GET /admin/texts/phone-status` and
+`GET /admin/texts/cancelled-orders?days=1..90` — the CLI's lists (digest prefixes and counts), audited. New CLI
+`deactivate-operator-user --user-id U --actor A` (the e2e harness closes the operator login it made).
+
+## 7. Small additions (tasks B5, B8, B9, B10)
+- `GET /api/v1/public/pincodes/{pincode}` — a lab's location from its pincode's centre (the same point the lab list
+  uses); a pincode known only approximately is refused for a lab location (WD-8; OD-W5 map pin later).
+- Every `/api/v1` answer says `Cache-Control: no-store` (no browser or proxy keeps a copy).
+- The patient's results name each value's test (a panel's component by its own name: "Haemoglobin", never "HB") and
+  carry a header saying WHOSE results they are: first name and last initial ("Meena T."), the year of birth (or an age
+  band, "40-49", when only an age was given) and the order reference — so a parent holding two children's results on
+  one phone cannot mix them up (web review UX-7). Sex is not in the header (the coordinator's list did not include it).
+- Invite and key-claim tokens can be sent in a POST body (`/public/invites/peek|complete`,
+  `/public/api-key-claims/peek|collect`); the old routes with the token in the path stay until the web app has moved.
+  Go-live gate: the proxy must not log those paths (web review SEC-2).
+
 ## 9. Questions for the owner (added by Part B)
 - **OD-W3:** confirm 2 per order per India day, 10 minutes apart, and the 90-day results window.
-- **DLT:** register the `PATIENT_NEW_LINK` wording above (or give us the registered wording).
+- **DLT:** register the `PATIENT_NEW_LINK` wording above (or give us the registered wording), and the summary's
+  "Lost your link?" sentence (§3) before switching it on.
+- **OD-W2:** 30 minutes on the server (§5).
+- **OD-W4:** the four consent-basis sentences on the patient's page (§4).

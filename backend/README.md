@@ -516,6 +516,17 @@ only. Keep `/ready` off the public proxy. The app's own limits are database-back
 and keyed on the protected destination (3 OTP requests per number per 15 minutes, 10 per day; 3 sign-ups per
 destination per day; 100 public sign-ups per hour overall). No proxy exists yet (no hosting).
 
+**Plan WEB (Part B) adds:** `POST /api/v1/patient-links/renew` and `POST /api/v1/patient-links/find` (the patient's own
+"Text me a new link": always `202 {"status":"ACCEPTED"}`; a link goes only to the order's own phone, at most 2 per order
+per India day, 10 minutes apart — **the proxy limit on these two is a go-live gate**, NB-022: without it anyone can make
+the network text a known phone), `GET /api/v1/public/pincodes/{pincode}` (a lab's location from its pincode's centre),
+and `POST /api/v1/public/invites/peek|complete` and `POST /api/v1/public/api-key-claims/peek|collect` (the token in the
+BODY, web review SEC-2 — the `…/{token}` routes stay until the web app has moved; the proxy must **not log the path** of
+`/join/*`, `/claim-key/*`, `/api/v1/public/invites/*` and `/api/v1/public/api-key-claims/*` — a go-live gate like
+NB-022). Every `/api/v1` answer carries `Cache-Control: no-store` (B8). Dashboard sessions end after
+`SESSION_IDLE_MINUTES` (30) without a request (B4); the count-only routes `GET /api/v1/orders/alert-counts`,
+`GET /api/v1/lab/orders/alert-counts` and the `…/orders/{id}/seq` routes never keep a session alive.
+
 **Plan 06 — ABDM callbacks** `POST /abdm/api/v3/*` (the nine paths in `app/abdm/operations.py` `CALLBACK_PATHS`) are
 public too: ABDM's gateway posts to them. The proxy must rate-limit them per client address and cap their bodies at
 **256 KB** (the app drops anything larger, `TOO_LARGE`). They answer 202 with an empty body to everything — drops and
