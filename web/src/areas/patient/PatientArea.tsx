@@ -1,6 +1,58 @@
+/**
+ * The patient's pages (/o, /o/new) — their own lazy chunk, ≤ 150 KB gzip with the entry (scripts/check-bundle.mjs).
+ * They never read or touch the dashboard session. `/o/new` ("text me a new link") is task C1 (needs B1c).
+ */
+import { useEffect, useState } from 'react';
+import { useLocation } from 'react-router';
+import { formatClockIST } from '../../format/time';
+import { PatientProvider, usePatient } from '../../patient/PatientProvider';
+import { LinkPage } from '../../pages/patient/LinkPage';
+import { PatientOrder } from '../../pages/patient/PatientOrder';
 import { TEXT } from '../../text/en';
+import { PT } from '../../text/patient';
+import { Icon } from '../../ui/Icon';
 
-/** The patient's pages (link → code → order). Built in tasks A20/A21; this is the lazy chunk's shell. */
+const WARN_BEFORE_MS = 2 * 60_000;
+
+/** Two minutes before the 30-minute patient session ends, say when the page will close (it cannot be extended). */
+function SessionEnding() {
+  const { sessionExpiresAt } = usePatient();
+  const [soon, setSoon] = useState(false);
+  useEffect(() => {
+    setSoon(false);
+    if (!sessionExpiresAt) return undefined;
+    const left = Date.parse(sessionExpiresAt) - Date.now() - WARN_BEFORE_MS;
+    const timer = window.setTimeout(() => setSoon(true), Math.max(0, left));
+    return () => window.clearTimeout(timer);
+  }, [sessionExpiresAt]);
+  if (!soon || !sessionExpiresAt) return null;
+  return (
+    <div role="alert" className="notice tone-warning">
+      <Icon name="clock" />
+      <div><strong>{PT.endingTitle}</strong><p>{PT.ending(formatClockIST(sessionExpiresAt))}</p></div>
+    </div>
+  );
+}
+
+function Door() {
+  const { stage } = usePatient();
+  if (stage !== 'order') return <LinkPage />;
+  return (
+    <>
+      <SessionEnding />
+      <PatientOrder />
+    </>
+  );
+}
+
 export default function PatientArea() {
-  return <main id="main"><h1>{TEXT.patient.title}</h1></main>;
+  const { pathname } = useLocation();
+  return (
+    <main id="main" tabIndex={-1} className="patient">
+      <p className="app-name">{TEXT.appName}</p>
+      {pathname === '/o/new' ? (
+        <section aria-labelledby="page-title"><h1 id="page-title">{PT.title}</h1><p className="muted">{TEXT.planned}</p></section>
+      ) : <PatientProvider><Door /></PatientProvider>}
+    </main>
+  );
 }

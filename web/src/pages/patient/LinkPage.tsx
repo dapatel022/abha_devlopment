@@ -1,0 +1,150 @@
+/**
+ * The link and code steps of the patient's door (plan WEB A20). Opening the link shows ONLY where the code will go
+ * (`phone_mask`); nothing about the order before the code. The code step survives a reload (the phone may discard
+ * the tab while the patient reads the SMS): the challenge id and send time are kept with the link in this tab.
+ * "Send a new code" waits 60 s after a code was sent, so a nervous double tap never burns the phone's code allowance.
+ */
+import { useEffect, useState, type FormEvent } from 'react';
+import { api } from '../../api/client';
+import type { Schemas } from '../../api/types';
+import { linkStore } from '../../patient/linkTokens';
+import { usePatient } from '../../patient/PatientProvider';
+import { TEXT } from '../../text/en';
+import { PT } from '../../text/patient';
+import { ErrorNotice } from '../../ui/ErrorNotice';
+import { Field } from '../../ui/Field';
+import { Icon } from '../../ui/Icon';
+import { useWrite } from '../../ui/useWrite';
+
+const RESEND_AFTER_S = 60;
+
+function Message({ title, body, tone = 'info' }: { title: string; body: string; tone?: 'info' | 'warning' }) {
+  return (
+    <>
+      <h1 id="page-title">{title}</h1>
+      <div className={`notice tone-${tone}`}><Icon name={tone === 'warning' ? 'alert' : 'info'} /><p>{body}</p></div>
+    </>
+  );
+}
+
+function useNow(enabled: boolean): number {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!enabled) return undefined;
+    const t = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(t);
+  }, [enabled]);
+  return now;
+}
+
+function CodeStep({ phoneMask }: { phoneMask: string | null }) {
+  const { signedIn, recheck } = usePatient();
+  const [sent, setSent] = useState(() => {
+    const l = linkStore.read();
+    const live = l?.challengeId && l.codeSentAt && Date.now() < l.codeSentAt + (l.codeExpiresInSeconds ?? 300) * 1000;
+    return live && l.challengeId && l.codeSentAt ? { id: l.challengeId, at: l.codeSentAt } : null;
+  });
+  const [code, setCode] = useState('');
+  const [codeError, setCodeError] = useState<string | null>(null);
+  const write = useWrite();
+  const now = useNow(sent !== null);
+  // `now` may be a tick older than the send: never count more than the full wait.
+  const waitS = sent ? Math.max(0, RESEND_AFTER_S - Math.floor(Math.max(0, now - sent.at) / 1000)) : 0;
+  const mask = phoneMask ?? '';
+
+  function failed(status: number) {
+    // The link itself stopped working meanwhile (replaced, expired, order cancelled): look at it again.
+    if (status === 404 || status === 410) recheck();
+  }
+
+  function sendCode() {
+    const link = linkStore.read();
+    if (!link) { recheck(); return; }
+    void write.run(async () => {
+      try {
+        const out = await api<Schemas['CodeSent']>('POST', '/api/v1/patient-links/otp',
+          { auth: 'none', body: { token: link.token } });
+        const at = Date.now();
+        linkStore.save({ ...link, lastActivityAt: at, challengeId: out.challenge_id, codeSentAt: at,
+          codeExpiresInSeconds: out.expires_in_seconds });
+        setSent({ id: out.challenge_id, at });
+        setCode('');
+      } catch (e) {
+        failed((e as { status?: number }).status ?? 0);
+        throw e;
+      }
+    });
+  }
+
+  function verify(e: FormEvent) {
+    e.preventDefault();
+    const link = linkStore.read();
+    if (!link || !sent) { recheck(); return; }
+    if (!/^\d{6}$/.test(code.trim())) { setCodeError(PT.codeInvalid); return; }
+    setCodeError(null);
+    void write.run(async () => {
+      try {
+        const out = await api<Schemas['PatientSessionOut']>('POST', '/api/v1/patient-links/verify',
+          { auth: 'none', body: { token: link.token, challenge_id: sent.id, code: code.trim() } });
+        signedIn(out);
+      } catch (err) {
+        failed((err as { status?: number }).status ?? 0);
+        throw err;
+      }
+    });
+  }
+
+  const rate = write.error?.status === 429;
+  return (
+    <>
+      {!sent ? (
+        <>
+          <p>{PT.codeIntro(mask)}</p>
+          <button type="button" className="primary" disabled={write.busy} onClick={sendCode}>{PT.sendCode}</button>
+        </>
+      ) : (
+        <form onSubmit={verify} noValidate>
+          <p role="status">{PT.codeSent(mask)}</p>
+          <Field label={PT.codeLabel} required error={codeError}>
+            {(p) => <input {...p} value={code} onChange={(e) => setCode(e.target.value)} inputMode="numeric"
+              autoComplete="one-time-code" pattern="[0-9]*" maxLength={6} />}
+          </Field>
+          <button type="submit" className="primary" disabled={write.busy}>{PT.open}</button>
+          <p className="hint">{waitS > 0 ? PT.resendIn(waitS) : null}</p>
+          <button type="button" disabled={write.busy || waitS > 0} onClick={sendCode}>{PT.resend}</button>
+        </form>
+      )}
+      {rate ? <div role="alert" className="notice tone-warning"><Icon name="alert" /><p>{PT.tooMany}</p></div>
+        : <ErrorNotice error={write.error} />}
+    </>
+  );
+}
+
+export function LinkPage() {
+  const { stage, phoneMask, checkError, recheck } = usePatient();
+  return (
+    <section aria-labelledby="page-title" className="patient-page">
+      {stage === 'no_link' ? <Message title={PT.noLinkTitle} body={PT.noLinkBody} /> : null}
+      {stage === 'not_found' ? <Message title={PT.notFoundTitle} body={PT.notFoundBody} tone="warning" /> : null}
+      {stage === 'cancelled' ? <Message title={PT.cancelledTitle} body={PT.cancelledBody} /> : null}
+      {stage === 'checking' ? (
+        <>
+          <h1 id="page-title">{PT.title}</h1>
+          {checkError ? (
+            <div role="alert" className="notice tone-warning">
+              <Icon name="alert" /><p>{checkError.status === 0 ? TEXT.state.network : TEXT.state.server}</p>
+              <button type="button" onClick={recheck}>{TEXT.state.retry}</button>
+            </div>
+          ) : <p role="status" className="muted">{PT.checking}</p>}
+        </>
+      ) : null}
+      {stage === 'code' ? (<><h1 id="page-title">{PT.title}</h1><CodeStep phoneMask={phoneMask} /></>) : null}
+      {stage === 'ended' ? (
+        <>
+          <Message title={PT.endedTitle} body={PT.endedBody} />
+          <button type="button" onClick={recheck}>{PT.sendCode}</button>
+        </>
+      ) : null}
+    </section>
+  );
+}

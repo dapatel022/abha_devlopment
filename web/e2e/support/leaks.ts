@@ -6,7 +6,7 @@ import AxeBuilder from '@axe-core/playwright';
 import { expect, type Page } from '@playwright/test';
 
 /** Session keys the app may keep (each holds a token and a timestamp only). */
-const ALLOWED_SESSION_KEYS = new Set(['ons.session', 'onp.session', 'oni.invite', 'oni.claim']);
+const ALLOWED_SESSION_KEYS = new Set(['ons.session', 'onp.link', 'onp.session', 'oni.invite', 'oni.claim']);
 const TOKEN = /(onp|ons|oni|onk|onf)_[A-Za-z0-9_-]{4,}/;
 
 interface Watch { navigations: string[]; problems: string[]; console: string[] }

@@ -60,6 +60,7 @@ type Auth = 'none' | 'op' | { session: string } | { key: string };
 const sessions = new Set<string>();
 const keys = new Map<string, string>();   // key id → raw key (revoked at teardown)
 const memberSessions = new Map<string, string>();   // member id → its admin's session
+const appKeys = new Map<string, string>();   // app member id → its key (revoked at teardown through `keys`)
 
 export async function call(method: string, path: string, auth: Auth, body?: unknown,
   extra: Record<string, string> = {}): Promise<Answer> {
@@ -259,6 +260,7 @@ async function makeApp(appKind: 'EHR' | 'PHR'): Promise<{ id: string; name: stri
   const key = String(issued.key);
   remember(key);
   keys.set(String(issued.id), key);
+  appKeys.set(id, key);
   return { id, name, key, keyId: String(issued.id) };
 }
 
@@ -276,6 +278,28 @@ export async function makeEhrApp(clinic: TestClinic, opts: { authorise?: boolean
 export async function makePhrApp(): Promise<{ id: string; name: string }> {
   const app = await makeApp('PHR');
   return { id: app.id, name: app.name };
+}
+
+/** An app made by the world, calling with its key and `X-Actor-Id` (a family app names the person acting). */
+export function appAs(app: { id: string }, actor = 'fam:web-e2e-holder'): ApiCaller {
+  const key = appKeys.get(app.id);
+  if (!key) throw new Error('this app was not made by the world');
+  return {
+    call: (method, path, body, extra) => call(method, path, { key }, body, { 'X-Actor-Id': actor, ...extra }),
+    must: (want, method, path, body, extra) => must(want, method, path, { key }, body, { 'X-Actor-Id': actor, ...extra }),
+  };
+}
+
+/** A family order body as family-check.sh's `family_body` (consent recorded an hour ago). */
+export function familyOrderBody(o: { phone: string; name: string; ref: string; account: string; relationship: string;
+  basis: string; age: number; mode: string; labId?: string; tests?: string[] }): Json {
+  return {
+    patient: { ref: o.ref, full_name: o.name, phone: o.phone, age_years: o.age, sex: 'FEMALE' },
+    tests: o.tests ?? ['CBC', 'HBA1C'],
+    lab_choice: { mode: o.mode, ...(o.labId ? { lab_id: o.labId } : {}) },
+    family: { account_ref: o.account, relationship: o.relationship,
+      consent: { basis: o.basis, recorded_at: new Date(Date.now() - 3_600_000).toISOString(), text_version: 'web-e2e-consent-v1' } },
+  };
 }
 
 // ------------------------------------------------------------------------------------------------------- browser
@@ -337,4 +361,5 @@ export async function teardown(): Promise<void> {
     expect((await call('GET', '/api/v1/members/me', { key })).status).toBe(401);
   }
   keys.clear();
+  appKeys.clear();
 }
