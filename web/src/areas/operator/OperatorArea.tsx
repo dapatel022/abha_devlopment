@@ -1,3 +1,4 @@
+import Abdm from '../../pages/operator/Abdm';
 import Catalogue from '../../pages/operator/Catalogue';
 import CriticalAlerts from '../../pages/operator/CriticalAlerts';
 import { MemberActions } from '../../pages/operator/MemberActions';
@@ -15,5 +16,6 @@ export default function OperatorArea({ title, path }: { title: string; path: str
   }
   if (path === '/operator/catalogue') return <Catalogue title={title} />;
   if (path === '/operator/critical-alerts') return <CriticalAlerts title={title} />;
+  if (path === '/operator/abdm') return <Abdm title={title} />;
   return <PlannedPage title={title} />;
 }
