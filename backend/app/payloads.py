@@ -458,6 +458,28 @@ class SelfLinkDetail(Payload):
 
 
 register_audit("order.link_self_requested", SelfLinkDetail)
+register_audit("order.support_viewed", OrderRefDetail)  # plan WEB B6: the operator's support view (ids only)
+
+
+class TextStatusViewedDetail(Payload):
+    """Plan WEB B6: the operator read a text-status list — which one, how many rows (and the window). Counts only."""
+    view: Literal["PHONE_STATUS", "CANCELLED_ORDERS"]
+    rows: Count
+    days: Annotated[int, Field(ge=1, le=90)] | None = None
+
+
+register_audit("texts.status_viewed", TextStatusViewedDetail)
+
+
+class OperatorUserDeactivatedDetail(Payload):
+    """Plan WEB B6 (CLI ``deactivate-operator-user``): an operator person ended."""
+    user_id: uuid.UUID
+    memberships_revoked: Count
+    sessions_ended: Count
+    deactivated: bool
+
+
+register_audit("operator_user.deactivated", OperatorUserDeactivatedDetail)
 
 
 class OrderVisibilityDetail(Payload):

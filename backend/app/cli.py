@@ -5,6 +5,8 @@
     python -m app.cli outbox-requeue [--event-type T]   put FAILED events back in the queue
     python -m app.cli create-operator-user --full-name N --phone P --actor A
                                                         a person who signs in to the operator dashboard
+    python -m app.cli deactivate-operator-user --user-id U --actor A
+                                                        end that operator person (memberships, sessions; audited)
     python -m app.cli messages-list [--to PHONE|EMAIL] [--limit N]   the local capture inbox (masks only)
     python -m app.cli messages-show ID                  one captured message's text (local/test only)
     python -m app.cli clear-unreadable-holds (--id ID ... | --key-fingerprint FP) --actor A
@@ -194,50 +196,24 @@ async def _report_object_check(file_id: str) -> list[tuple[str, str]] | None:
             ("decrypts_to_the_uploaded_file", "yes" if hashlib.sha256(plain).hexdigest() == row.sha256 else "no")]
 
 
-def _hold_state(row) -> str:
-    if row.unreadable_at is not None:
-        return "unreadable"          # review round 1 (G-9): skipped by the summary sweep — look at this row
-    return "summary sent" if row.summary_sent_at is not None else "summary pending"
-
-
 async def _phone_text_status() -> list:
-    """Plan 05 (P5-19): the operator sees COUNTS per (sender, clinic, phone digest) — never a number — held texts and the
-    summary; review round 1 (G-9): rows the sweep could not read are marked "unreadable". Review round 2 (data I-2,
-    DONT-DO #41): EVERY unreadable row is listed FIRST (however old), then the newest 200 others."""
-    from sqlalchemy import select
-
-    from app.messaging.models import PhoneTextHold
+    """Plan 05 (P5-19); plan WEB B6: ``app.messaging.status`` (one implementation with the operator's web route)."""
+    from app.messaging import status
     async with SessionLocal() as session:
-        bad = list((await session.execute(select(PhoneTextHold).where(PhoneTextHold.unreadable_at.is_not(None))
-                                          .order_by(PhoneTextHold.held_on, PhoneTextHold.id))).scalars())
-        rest = list((await session.execute(select(PhoneTextHold).where(PhoneTextHold.unreadable_at.is_(None))
-                                           .order_by(PhoneTextHold.held_on.desc(), PhoneTextHold.phone_digest)
-                                           .limit(200))).scalars())
-        return [(r.phone_digest, r.sender_member_id, r.clinic_member_id, r.held_on, r.held_count, _hold_state(r))
-                for r in bad + rest]
+        return [(r["phone_digest"], r["sender_member_id"], r["clinic_member_id"], r["held_on"], r["held_count"],
+                 r["state"]) for r in await status.phone_text_status(session)]
 
 
 async def _unreadable_hold_count() -> int:
-    """Review round 2 (data I-2): the count the operator sees first — held-text rows the sweep could not read."""
-    from sqlalchemy import func, select
-
-    from app.messaging.models import PhoneTextHold
+    from app.messaging import status
     async with SessionLocal() as session:
-        return (await session.execute(select(func.count()).select_from(PhoneTextHold).where(
-            PhoneTextHold.unreadable_at.is_not(None)))).scalar_one()
+        return await status.unreadable_hold_count(session)
 
 
 async def _key_not_loaded_hold_count() -> int:
-    """Review round 3 (J-8): pending held-text rows on an encryption key THIS process has not loaded — the sweep leaves
-    them alone (never stamps them) until the key is configured."""
-    from sqlalchemy import func, select
-
-    from app.messaging.ceiling import loaded_encryption_fingerprints
-    from app.messaging.models import PhoneTextHold
+    from app.messaging import status
     async with SessionLocal() as session:
-        return (await session.execute(select(func.count()).select_from(PhoneTextHold).where(
-            PhoneTextHold.unreadable_at.is_(None), PhoneTextHold.summary_sent_at.is_(None),
-            PhoneTextHold.enc_key_fp.not_in(sorted(loaded_encryption_fingerprints()))))).scalar_one()
+        return await status.key_not_loaded_hold_count(session)
 
 
 def _owner_engine_for_service_database():
@@ -328,18 +304,46 @@ async def _register_key_fingerprints() -> list[tuple[str, str, str]]:
 
 
 async def _cancelled_order_status(days: int = 7) -> list:
-    """Review round 1 (G-1): orders CANCELLED before any lab acted (never accepted, never declined), per (sender, phone
-    digest), in the last ``days`` days — an app that sprays orders at a phone and cancels them shows up here. Ids,
-    digests and counts only; most first."""
-    from sqlalchemy import text
+    """Review round 1 (G-1); plan WEB B6: ``app.messaging.status`` (one implementation with the web route)."""
+    from app.messaging import status
     async with SessionLocal() as session:
-        return [tuple(r) for r in (await session.execute(text(
-            "SELECT o.sender_member_id, o.phone_digest, count(*) AS cancelled FROM orders o "
-            "WHERE o.status = 'CANCELLED' AND o.created_at > now() - make_interval(days => :d) AND NOT EXISTS ("
-            "  SELECT 1 FROM order_events e WHERE e.order_id = o.id AND (e.to_status = 'ACCEPTED' "
-            "  OR e.reason = 'LAB_DECLINED')) "
-            "GROUP BY o.sender_member_id, o.phone_digest ORDER BY cancelled DESC, o.sender_member_id LIMIT 100"),
-            {"d": days})).all()]
+        return [(r["sender_member_id"], r["phone_digest"], r["cancelled"])
+                for r in await status.cancelled_order_status(session, days)]
+
+
+async def _deactivate_operator_user(user_id: str, actor: str) -> tuple[int, int]:
+    """Plan WEB B6: end an operator PERSON — every OPERATOR membership revoked, every session of the person ended, the
+    person deactivated when no other live membership remains; audited. Returns (memberships revoked, sessions ended).
+    The e2e harness closes the operator login it made with this (a run may not leave one behind)."""
+    import uuid as _uuid
+
+    from sqlalchemy import func, select, update
+
+    from app.people.models import Membership, User, UserRole, UserSession
+    uid = _uuid.UUID(user_id)
+    async with SessionLocal() as session, session.begin():
+        user = (await session.execute(select(User).where(User.id == uid).with_for_update())).scalar_one_or_none()
+        if user is None:
+            raise SystemExit("no such user")
+        revoked = len((await session.execute(update(Membership).where(
+            Membership.user_id == uid, Membership.role == UserRole.OPERATOR, Membership.revoked_at.is_(None))
+            .values(revoked_at=func.now()).returning(Membership.id))).all())
+        if not revoked and not (await session.execute(select(Membership.id).where(
+                Membership.user_id == uid, Membership.role == UserRole.OPERATOR))).first():
+            raise SystemExit("this user is not an operator user")
+        ended = len((await session.execute(update(UserSession).where(
+            UserSession.user_id == uid, UserSession.revoked_at.is_(None)).values(revoked_at=func.now())
+            .returning(UserSession.id))).all())
+        others = (await session.execute(select(Membership.id).where(
+            Membership.user_id == uid, Membership.revoked_at.is_(None)).limit(1))).first()
+        if others is None:
+            user.is_active = False
+        await AuditService(session).record(
+            actor_key_id=None, actor_type="CLI", actor_user_id=actor, action="operator_user.deactivated",
+            subject_type="user", subject_id=str(uid),
+            detail={"user_id": uid, "memberships_revoked": revoked, "sessions_ended": ended,
+                    "deactivated": others is None})
+    return revoked, ended
 
 
 async def _run(coro):
@@ -363,6 +367,10 @@ def main(argv: list[str] | None = None) -> int:
     requeue = sub.add_parser("outbox-requeue", help="put FAILED outbox events back in the queue")
     requeue.add_argument("--event-type", default=None)
     requeue.add_argument("--actor", required=True, help="opaque id of the person requeueing, e.g. ops:asha")
+    deactivate = sub.add_parser("deactivate-operator-user", help="end an operator person: memberships revoked, "
+                                "sessions ended (audited)")
+    deactivate.add_argument("--user-id", required=True)
+    deactivate.add_argument("--actor", required=True, help="opaque id of the person deactivating, e.g. ops:asha")
     op_user = sub.add_parser("create-operator-user", help="a person who signs in to the operator dashboard")
     op_user.add_argument("--full-name", required=True)
     op_user.add_argument("--phone", required=True, help="Indian mobile number; stored protected, never printed")
@@ -429,6 +437,18 @@ def main(argv: list[str] | None = None) -> int:
         raw = asyncio.run(_run(_create_operator_key(name, args.actor)))
         print("Operator key (shown once, store it now):", file=sys.stderr)
         print(raw)
+        return 0
+    if args.command == "deactivate-operator-user":
+        import uuid as _uuid
+        if not _ACTOR.match(args.actor):
+            parser.error("--actor must be 1-128 characters of A-Z a-z 0-9 . _ : / -")
+        try:
+            _uuid.UUID(args.user_id)
+        except ValueError:
+            parser.error("--user-id must be a UUID")
+        revoked, ended = asyncio.run(_run(_deactivate_operator_user(args.user_id, args.actor)))
+        print(f"memberships_revoked\t{revoked}")
+        print(f"sessions_ended\t{ended}")
         return 0
     if args.command == "create-operator-user":
         from app.security import contacts

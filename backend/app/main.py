@@ -21,6 +21,7 @@ from app.members.authorisations import router as authorisations_router
 from app.members.router import router as members_router
 from app.members.router_self import router as members_self_router
 from app.orders.router import router as orders_router
+from app.orders.router_admin import router as orders_admin_router
 from app.orders.router_lab import router as lab_orders_router
 from app.orders.router_patient import router as patient_router
 from app.people.router import router as auth_router
@@ -75,6 +76,7 @@ def create_app() -> FastAPI:
     app.include_router(catalogue_admin_router)
     app.include_router(catalogue_public_router)
     app.include_router(orders_router)
+    app.include_router(orders_admin_router)
     app.include_router(patient_router)
     app.include_router(lab_orders_router)
     app.include_router(webhooks_router)
