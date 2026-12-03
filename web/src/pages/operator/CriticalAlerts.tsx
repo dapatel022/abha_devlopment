@@ -1,0 +1,94 @@
+/**
+ * Critical results nobody acknowledged and whose escalation reached nobody, or keeps failing (plan WEB A23;
+ * GET /api/v1/admin/critical-alerts — backend/app/results/router.py:critical_alerts_needing_the_operator, ids and times
+ * only). Shown prominently (a count in an alert). A NO_DOCTOR row (a family app's order) can be closed by the operator
+ * with one of the three reasons the API accepts; a doctor's order is closed only by the doctor or a clinic admin — the
+ * page says so and offers no close. Read on open and on Refresh only (never on a timer).
+ */
+import { useState } from 'react';
+import { api } from '../../api/client';
+import type { OperatorCriticalAlert, OperatorCriticalAlerts } from '../../api/admin-types';
+import { formatIST } from '../../format/time';
+import { OT, type Op } from '../../text/operator';
+import { ConfirmDialog } from '../../ui/ConfirmDialog';
+import { ErrorNotice } from '../../ui/ErrorNotice';
+import { Field } from '../../ui/Field';
+import { Icon } from '../../ui/Icon';
+import { PageFrame } from '../../ui/PageFrame';
+import { StateView } from '../../ui/StateView';
+import { useApi } from '../../ui/useApi';
+import { useWrite } from '../../ui/useWrite';
+import { TEXT } from '../../text/en';
+
+type Reason = Op['OperatorContactIn']['reason'];
+const L = OT.alerts;
+const REASONS = Object.keys(L.contactReasons) as Reason[];
+
+function Row({ alert, onClosed }: { alert: OperatorCriticalAlert; onClosed(): void }) {
+  const [open, setOpen] = useState(false);
+  const [reason, setReason] = useState<Reason | ''>('');
+  const write = useWrite();
+
+  function record() {
+    if (!reason) return;
+    void write.run(async () => {
+      await api('POST', `/api/v1/admin/critical-alerts/${alert.order_id}/patient-contacted`, { body: { reason } });
+      setOpen(false);
+      onClosed();
+    });
+  }
+
+  return (
+    <tr>
+      <td className="mono">{alert.order_id}</td>
+      <td>{L.kinds[alert.kind] ?? alert.kind}</td>
+      <td><Icon name="critical" /> {L.reasons[alert.reason] ?? alert.reason}</td>
+      <td>{formatIST(alert.since)}</td>
+      <td>
+        {alert.kind === 'NO_DOCTOR' ? (
+          <button type="button" onClick={() => setOpen(true)}>{L.contacted}</button>
+        ) : <p className="hint">{L.doctorClose}</p>}
+        <ErrorNotice error={write.error} />
+        <ConfirmDialog open={open} title={L.contactedTitle} confirmLabel={L.record} busy={write.busy}
+          onConfirm={record} onCancel={() => setOpen(false)}>
+          <fieldset>
+            <legend>{L.contactedReason}</legend>
+            {REASONS.map((r) => (
+              <label key={r} className="block">
+                <input type="radio" name={`reason-${alert.order_id}`} checked={reason === r} onChange={() => setReason(r)} /> {L.contactReasons[r]}
+              </label>
+            ))}
+          </fieldset>
+        </ConfirmDialog>
+      </td>
+    </tr>
+  );
+}
+
+export default function CriticalAlerts({ title }: { title: string }) {
+  const list = useApi<OperatorCriticalAlerts>((signal) => api('GET', '/api/v1/admin/critical-alerts', { signal }), []);
+  const [closed, setClosed] = useState(false);
+  return (
+    <PageFrame title={title}>
+      <p><button type="button" onClick={() => { setClosed(false); list.reload(); }}>{TEXT.orders.refresh}</button></p>
+      {closed ? <p role="status" className="notice tone-ok"><Icon name="check" /> {L.recorded}</p> : null}
+      <StateView result={list} empty={<p>{L.none}</p>}>
+        {(data) => (
+          <>
+            <div role="alert" className="notice tone-critical">
+              <Icon name="critical" />
+              <div><h2>{L.count(data.items.length)}</h2><p>{L.countHint}</p></div>
+            </div>
+            <table>
+              <thead><tr><th scope="col">{L.order}</th><th scope="col">{L.kind}</th><th scope="col">{L.reason}</th>
+                <th scope="col">{L.since}</th><th scope="col"><span className="sr-only">{L.contacted}</span></th></tr></thead>
+              <tbody>
+                {data.items.map((a) => <Row key={a.order_id} alert={a} onClosed={() => { setClosed(true); list.reload(); }} />)}
+              </tbody>
+            </table>
+          </>
+        )}
+      </StateView>
+    </PageFrame>
+  );
+}

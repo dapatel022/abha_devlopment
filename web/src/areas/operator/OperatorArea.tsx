@@ -1,4 +1,5 @@
 import Catalogue from '../../pages/operator/Catalogue';
+import CriticalAlerts from '../../pages/operator/CriticalAlerts';
 import { MemberActions } from '../../pages/operator/MemberActions';
 import MemberDetail from '../../pages/operator/MemberDetail';
 import Members from '../../pages/operator/Members';
@@ -13,5 +14,6 @@ export default function OperatorArea({ title, path }: { title: string; path: str
     return <MemberDetail title={title} actions={(view, id, reload) => <MemberActions view={view} memberId={id} reload={reload} />} />;
   }
   if (path === '/operator/catalogue') return <Catalogue title={title} />;
+  if (path === '/operator/critical-alerts') return <CriticalAlerts title={title} />;
   return <PlannedPage title={title} />;
 }
