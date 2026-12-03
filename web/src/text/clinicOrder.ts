@@ -86,6 +86,7 @@ export const CO = {
   resendSent: 'A new link was texted to the patient.',
   resendLimit: 'The daily limit of links for this order (or this phone) is reached. Try again tomorrow, India time.',
   changedSince: 'This order changed since you opened it. It was read again: check it and try again.',
+  reloadOrder: 'Reload order',
   // --------------------------------------------------------------------------------------------------- A12 ABHA
   abha: {
     title: 'ABHA',
@@ -141,7 +142,7 @@ export const CO = {
     showHint: 'Opening the results tells the network you have reviewed them: the "needs attention" marks for corrections, '
       + 'withdrawals and tests not performed are cleared for everyone at the clinic.',
     reload: 'Reload results (records your review)',
-    asOf: (clock: string) => `Results as of ${clock} IST`,
+    asOf: (clock: string) => `Results as of ${clock}`,
     none: 'No report yet.',
     pending: 'Still waiting for',
     reported: 'Reported',

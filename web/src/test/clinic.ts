@@ -66,3 +66,32 @@ export function clinicServer(handlers: Record<string, Handler>, opts: { m?: Sche
     ...handlers,
   });
 }
+
+export const R1 = 'a0000000-0000-4000-8000-0000000000e1';
+export const R2 = 'a0000000-0000-4000-8000-0000000000e2';
+
+export function clinicValue(over: Partial<Schemas['ValueOut']> = {}): Schemas['ValueOut'] {
+  return { test_code: 'HB', analyte: null, loinc_code: null, value_quantity: '13.50', comparator: null, value_text: null,
+    unit: 'g/dL', reference_low: '12.0', reference_high: '15.5', reference_text: null, flag: 'NORMAL', interpretation: 'N',
+    comment: null, ...over };
+}
+
+export function clinicReport(over: Partial<Schemas['ReportOut']> = {}): Schemas['ReportOut'] {
+  return { id: R1, version: 1, kind: 'ORIGINAL', status: 'CURRENT', tests: ['CBC'], file_id: 'f0000000-0000-4000-8000-0000000000e1',
+    size_bytes: 2048, critical: false, critical_ticked: false, completes_order: false, comment: null,
+    corrects_report_id: null, correction_reason: null, correction_note: null, superseded_at: null,
+    superseded_by_report_id: null, lab: LAB, created_at: '2026-12-03T06:00:00Z', values: [clinicValue()],
+    repeated_tests: [], corrected_later: [], withdrawn_at: null, withdrawal_reason: null, withdrawal_note: null,
+    interpreter: null, conclusion: null, ...over };
+}
+
+export function clinicResults(over: Partial<Schemas['ResultsOut']> = {}): Schemas['ResultsOut'] {
+  return { order_id: ORDER_ID, status: 'REPORT_READY', tests_reported: ['CBC'], tests_pending: ['HBA1C'],
+    tests_not_performed: [], complete: false, reports: [clinicReport()], critical_alerts: [], ...over };
+}
+
+export function clinicAlert(over: Partial<Schemas['CriticalAlertOut']> = {}): Schemas['CriticalAlertOut'] {
+  return { id: 'ca000000-0000-4000-8000-0000000000e1', report_id: R1, raised_at: '2026-12-03T06:00:00Z',
+    escalate_due_at: '2026-12-03T06:30:00Z', escalated_at: null, acknowledged_at: null, acknowledged_role: null,
+    escalated_to: 0, escalation_reached_nobody: false, closed_reason: null, no_doctor: false, ...over };
+}

@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import { formatClockIST } from '../format/time';
 import { TEXT } from '../text/en';
 import { Icon } from './Icon';
@@ -7,14 +8,20 @@ import { Icon } from './Icon';
  * was open (W-6). It has no close button: the only way on is Reload (a fresh read). A polite status region: React
  * leaves its text alone while `since` is unchanged, so it is announced once per change, not on every render.
  */
-export function ChangedBanner({ since, onReload, label = TEXT.changed.thisOrder }: {
+export function ChangedBanner({ since, onReload, label = TEXT.changed.thisOrder, reloadLabel = TEXT.changed.reload,
+  children }: {
   since: string; onReload: () => void; label?: string;
+  /** The reload button's words (default "Reload"). */
+  reloadLabel?: string;
+  /** Further re-read buttons (e.g. "Reload results (records your review)") — never a close. */
+  children?: ReactNode;
 }) {
   return (
     <div className="changed-banner tone-warning" role="status">
       <Icon name="alert" />
       <span>{TEXT.changed.sentence(label, formatClockIST(since))}</span>
-      <button type="button" onClick={onReload}>{TEXT.changed.reload}</button>
+      <button type="button" onClick={onReload}>{reloadLabel}</button>
+      {children}
     </div>
   );
 }

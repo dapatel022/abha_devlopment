@@ -9,11 +9,11 @@
  * sample (states.CANCELLABLE), with a reason, asked first; resend offers a results link when results exist; 429 says
  * the daily limit; 409 ORDER_STATE_CONFLICT re-reads the order.
  */
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Link, useLocation, useParams } from 'react-router';
-import { api } from '../../api/client';
+import { api, serverNow } from '../../api/client';
 import { apiPath, isUuid } from '../../api/path';
-import type { OrderOutB7 } from '../../api/b7-types';
+import type { OrderOutB7, OrderSeq } from '../../api/b7-types';
 import type { CancelReason, Schemas } from '../../api/types';
 import { formatDateOnly } from '../../format/time';
 import { formatPaise } from '../../format/money';
@@ -36,8 +36,12 @@ import { useApi } from '../../ui/useApi';
 import { asApiError, useWrite } from '../../ui/useWrite';
 import type { ApiError } from '../../api/errors';
 import { formatOrderCode } from '../../format/codes';
+import { useReportCriticalOpen } from '../../shell/criticalOpen';
+import { ChangedBanner } from '../../ui/ChangedBanner';
+import { CriticalPanel } from '../../ui/CriticalPanel';
+import { usePoll, type BackgroundRoute } from '../../ui/usePoll';
 import { AbhaPanel } from './AbhaPanel';
-import { ResultsPanel } from './ResultsPanel';
+import { ResultsPanel, useResultsOnPress, type ResultsRead } from './ResultsPanel';
 
 type Order = OrderOutB7;
 const CANCELLABLE = new Set<Schemas['OrderStatus']>(['AWAITING_PATIENT_CHOICE', 'AWAITING_PATIENT_CONFIRMATION', 'SENT', 'ACCEPTED']);
@@ -263,6 +267,52 @@ function Actions({ o, onChanged }: { o: Order; onChanged: () => void }) {
   );
 }
 
+/**
+ * While the order is open and the tab visible, a patient-free, unaudited `GET /orders/{id}/seq` every 30 s (B7, W-6;
+ * usePoll pauses on a hidden tab and stops on 401/403/404). When the order's event sequence or its "critical
+ * unacknowledged" state differs from what the page shows: a non-dismissable banner "This order changed since HH:MM IST"
+ * with "Reload order" and, when results are open, "Reload results (records your review)". The poll never reads results.
+ */
+function Changed({ o, readAt, onReloadOrder, results }: {
+  o: Order; readAt: string; onReloadOrder: () => void; results: ResultsRead;
+}) {
+  const path = apiPath`/api/v1/orders/${o.id}/seq` as BackgroundRoute;
+  const seq = usePoll<OrderSeq>(path, 30_000, { enabled: true }).data;
+  const changed = seq !== undefined && (seq.event_seq !== o.event_seq
+    || seq.critical_unacknowledged !== o.critical_unacknowledged);
+  if (!changed) return null;
+  return (
+    <ChangedBanner since={readAt} onReload={onReloadOrder} reloadLabel={CO.reloadOrder}>
+      {results.shown ? <button type="button" disabled={results.busy} onClick={results.read}>{CO.results.reload}</button> : null}
+    </ChangedBanner>
+  );
+}
+
+function OrderView({ o, readAt, reload }: { o: Order; readAt: string; reload: () => void }) {
+  const results = useResultsOnPress(o.id);
+  const names = Object.fromEntries(o.tests.map((t) => [t.code, t.name]));
+  const alert = o.critical_alert;
+  const open = Boolean(alert && !alert.acknowledged_at && !alert.closed_reason);
+  useReportCriticalOpen(open);
+  return (
+    <>
+      <Changed o={o} readAt={readAt} onReloadOrder={reload} results={results} />
+      <Header o={o} />
+      {alert ? (
+        <CriticalPanel orderId={o.id} alert={alert} results={results.shown?.data ?? null} reading={results.busy}
+          onShow={results.read} mayAcknowledge={o.viewer_actions?.may_acknowledge !== false} onAcknowledged={reload} />
+      ) : null}
+      <Flags flags={o.open_flags ?? []} />
+      <ResultsPanel order={o} results={results} ageSex={ageSex(o.patient)} />
+      <Actions o={o} onChanged={reload} />
+      <Facts o={o} />
+      <Sends sends={o.sends} names={names} />
+      <Timeline events={o.events} />
+      <AbhaPanel orderId={o.id} mayAct={o.viewer_actions?.may_correct_abha !== false} />
+    </>
+  );
+}
+
 export default function OrderDetail({ title }: { title: string }) {
   const { id = '' } = useParams<{ id: string }>();
   const placed = (useLocation().state as { placed?: string } | null)?.placed;
@@ -270,6 +320,9 @@ export default function OrderDetail({ title }: { title: string }) {
   const order = useApi<Order | null>((signal) => (valid
     ? api<Order>('GET', apiPath`/api/v1/orders/${id}`, { signal }) : Promise.resolve(null)), [id],
   { isEmpty: (d) => d === null });
+  // When the page last read the order: the changed banner's "since".
+  const [readAt, setReadAt] = useState(() => new Date(serverNow()).toISOString());
+  useEffect(() => { if (order.data) setReadAt(new Date(serverNow()).toISOString()); }, [order.data]);
   return (
     <PageFrame title={title}>
       {placed ? (
@@ -280,19 +333,7 @@ export default function OrderDetail({ title }: { title: string }) {
       <StateView result={order} errorText={{ not_found: CO.notFound }} empty={<p>{CO.notFound}</p>}>
         {(o) => {
           if (!o) return null;
-          const names = Object.fromEntries(o.tests.map((t) => [t.code, t.name]));
-          return (
-            <>
-              <Header o={o} />
-              <Flags flags={o.open_flags ?? []} />
-              <ResultsPanel orderId={o.id} />
-              <Actions o={o} onChanged={order.reload} />
-              <Facts o={o} />
-              <Sends sends={o.sends} names={names} />
-              <Timeline events={o.events} />
-              <AbhaPanel orderId={o.id} mayAct={o.viewer_actions?.may_correct_abha !== false} />
-            </>
-          );
+          return <OrderView o={o} readAt={readAt} reload={order.reload} />;
         }}
       </StateView>
     </PageFrame>
