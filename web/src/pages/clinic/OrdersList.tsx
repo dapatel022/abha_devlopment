@@ -5,7 +5,7 @@
  * colour + icon + words.
  */
 import { useEffect, useState } from 'react';
-import { Link } from 'react-router';
+import { Link, useSearchParams } from 'react-router';
 import { api } from '../../api/client';
 import { withQuery } from '../../api/path';
 import type { Schemas } from '../../api/types';
@@ -29,8 +29,14 @@ const MAX_OFFSET = 10_000;
 const T = TEXT.orders;
 
 export default function OrdersList({ title }: { title: string }) {
-  const [criticalOnly, setCriticalOnly] = useState(false);
+  // The shell's banner links here with `?critical=1` (plan WEB C2): the list opens on the critical orders.
+  const [params] = useSearchParams();
+  const askedCritical = params.get('critical') === '1';
+  const [criticalOnly, setCriticalOnly] = useState(askedCritical);
   const [offset, setOffset] = useState(0);
+  useEffect(() => {
+    if (askedCritical) { setCriticalOnly(true); setOffset(0); }
+  }, [askedCritical, params]);
   const critical = useApi<OrderPage>((signal) => api<OrderPage>('GET', '/api/v1/orders?critical=true&limit=1',
     { signal }), [], { isEmpty: () => false });
   const list = useApi<OrderPage>((signal) => api<OrderPage>('GET',

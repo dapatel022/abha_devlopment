@@ -27,6 +27,10 @@ export const TEXT = {
     rateLimited: 'Too many codes were asked for. Please try again later.',
     idleEnded: (minutes: number) => `You were signed out after ${minutes} minutes without activity, to protect patient `
       + 'information. Anything you had typed but not sent was not saved. Sign in again to go back to the same page.',
+    // Plan WEB C2 (B4): the server ended the session — 30 minutes without an ordinary request (background counts do not
+    // count), the 12-hour limit, or a sign-out elsewhere. The answer (401 INVALID_SESSION) does not say which.
+    serverEnded: 'Your session ended on the server: after 30 minutes without use, after 12 hours, or because it was signed '
+      + 'out elsewhere. Nothing on the page was kept. Sign in again to go back to the same page.',
   },
   choose: {
     title: 'Choose where you are working',
@@ -48,6 +52,19 @@ export const TEXT = {
     sendEmailCode: 'Send a code to this email',
     confirmEmail: 'Confirm email',
     emailConfirmed: (mask: string) => `Your email ${mask} is confirmed. You can now sign in with it.`,
+  },
+  // Plan WEB C2: the background banner (counts only — B3).
+  alerts: {
+    region: 'Alerts',
+    critical: (n: number) => (n === 1 ? '1 critical result not acknowledged' : `${n} critical results not acknowledged`),
+    attention: (n: number) => (n === 1 ? '1 order needs attention' : `${n} orders need attention`),
+    showCritical: 'Show the orders with a critical result',
+    showOrders: 'Show the orders',
+    newOrders: (n: number) => (n === 1 ? '1 new order waiting for your lab' : `${n} new orders waiting for your lab`),
+    labCritical: (n: number) => (n === 1 ? '1 critical result the clinic has not acknowledged — phone the clinic'
+      : `${n} critical results the clinic has not acknowledged — phone the clinic`),
+    overdue: (n: number) => (n === 1 ? '1 report overdue' : `${n} reports overdue`),
+    showLabOrders: 'Show the lab\'s orders',
   },
   idle: {
     title: 'Are you still there?',

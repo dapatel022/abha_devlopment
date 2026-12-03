@@ -97,7 +97,8 @@ describe('session provider', () => {
     server.on('GET /api/v1/orders', () => refusal(401, 'INVALID_SESSION', 'Session missing, expired or signed out'));
     await user.click(screen.getByRole('button', { name: 'again' }));
     await waitFor(() => expect(router.state.location.pathname).toBe('/sign-in'));
-    expect(router.state.location.search).toBe('?next=%2Fprobe');
+    // Plan WEB C2: a session the server ended says so on the sign-in page.
+    expect(router.state.location.search).toBe('?next=%2Fprobe&why=ended');
     expect(document.body.textContent).not.toContain('Ramesh Kumar');
     expect(sessionStorage.getItem('ons.session')).toBeNull();
   });

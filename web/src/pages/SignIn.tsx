@@ -31,6 +31,7 @@ export default function SignIn() {
   const [params] = useSearchParams();
   const next = safeNext(params.get('next'));
   const idle = params.get('why') === 'idle';
+  const serverEnded = params.get('why') === 'ended';
   const codeRef = useRef<HTMLInputElement>(null);
   usePageTitle(TEXT.signIn.title);
   const [mode, setMode] = useState<'phone' | 'email'>('phone');
@@ -103,6 +104,11 @@ export default function SignIn() {
         {idle ? (
           <div role="status" className="notice tone-info">
             <Icon name="clock" /><p>{TEXT.signIn.idleEnded(IDLE_MINUTES)}</p>
+          </div>
+        ) : null}
+        {serverEnded ? (
+          <div role="status" className="notice tone-info">
+            <Icon name="clock" /><p>{TEXT.signIn.serverEnded}</p>
           </div>
         ) : null}
         {challengeId === null ? (

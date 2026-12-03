@@ -21,8 +21,9 @@ export interface SessionValue {
   /** The membership this tab acts for (sent as X-Membership-Id), or null when none is chosen yet. */
   membership: Membership | null;
   role: Role | null;
-  /** Why this tab was signed out by the app itself (idle, a restored tab): sign-in says so (web review r1, Y-11). */
-  endedBy: 'idle' | null;
+  /** Why this tab was signed out: by the app itself (idle, a restored tab — web review r1, Y-11) or by the SERVER
+   *  (401 INVALID_SESSION: its 30-minute idle limit, B4; 12 hours; a sign-out elsewhere — plan WEB C2). Sign-in says so. */
+  endedBy: 'idle' | 'server' | null;
   signIn(s: SignedIn): void;
   choose(membershipId: string): void;
   signOut(opts?: { reason?: 'idle' }): Promise<void>;
@@ -51,7 +52,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const [me, setMe] = useState<Me | null>(null);
   const [membershipId, setMembershipId] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
-  const [endedBy, setEndedBy] = useState<'idle' | null>(null);
+  const [endedBy, setEndedBy] = useState<'idle' | 'server' | null>(null);
 
   const forget = useCallback(() => {
     sessionStore.clear();
@@ -102,8 +103,12 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   useEffect(() => onSessionInvalid((why) => {
     const here = `${location.pathname}${location.search}`;
     if (why === 'MEMBERSHIP_NOT_YOURS') void api('POST', '/api/v1/auth/sign-out').catch(() => undefined);
+    // B4 (plan WEB C2): a session the SERVER ended (idle 30 minutes, 12 hours, signed out elsewhere) says so — also
+    // through the shell's own redirect, which may run first (useNextParam).
+    setEndedBy(why === 'INVALID_SESSION' ? 'server' : null);
     forget();
-    navigate(`/sign-in?next=${encodeURIComponent(safeNext(here))}`, { replace: true });
+    const ended = why === 'INVALID_SESSION' ? '&why=ended' : '';
+    navigate(`/sign-in?next=${encodeURIComponent(safeNext(here))}${ended}`, { replace: true });
   }), [forget, navigate, location.pathname, location.search]);
 
   // A page restored from the back/forward cache is a back/forward navigation: the restore rule (W-2) applies at once,

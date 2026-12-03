@@ -1,4 +1,4 @@
-import { Fragment, useState } from 'react';
+import { Fragment } from 'react';
 import { Link, Outlet } from 'react-router';
 import { useMembershipRedirect } from '../auth/RequireMembership';
 import { SessionTimers } from '../auth/SessionTimers';
@@ -6,7 +6,8 @@ import { useSession } from '../auth/SessionProvider';
 import { ROLE_TEXT } from '../text/roles';
 import { TEXT } from '../text/en';
 import { useFocusOnNavigate } from '../ui/usePageTitle';
-import { CriticalOpenContext } from './criticalOpen';
+import { AlertBanner } from './AlertBanner';
+import { CriticalOpenContext, useCriticalOpenRegistry } from './criticalOpen';
 import { MemberStatusBanner } from './MemberStatusBanner';
 import { Nav } from './Nav';
 
@@ -14,11 +15,11 @@ import { Nav } from './Nav';
 export function AppShell() {
   const { membership, role, signOut } = useSession();
   const redirect = useMembershipRedirect();
-  const [criticalOpen, setCriticalOpen] = useState(false);
+  const [criticalOpen, reportCriticalOpen] = useCriticalOpenRegistry();
   useFocusOnNavigate();
   if (redirect) return <>{redirect}</>;
   return (
-    <CriticalOpenContext.Provider value={setCriticalOpen}>
+    <CriticalOpenContext.Provider value={reportCriticalOpen}>
       <SessionTimers criticalOpen={criticalOpen} />
       <a className="skip-link" href="#main">{TEXT.shell.skip}</a>
       <header className="app-header">
@@ -34,6 +35,8 @@ export function AppShell() {
       <main id="main" tabIndex={-1}>
         <Fragment key={membership?.id}>
           {membership && role !== 'OPERATOR' ? <MemberStatusBanner kind={membership.member_kind ?? null} /> : null}
+          {/* Plan WEB C2: background counts (B3) for the member acted for — keyed with it, so a switch starts afresh. */}
+          {membership && role !== 'OPERATOR' ? <AlertBanner kind={membership.member_kind ?? null} /> : null}
           <Outlet />
         </Fragment>
       </main>

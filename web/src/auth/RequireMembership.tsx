@@ -20,12 +20,14 @@ export function Unreachable() {
   );
 }
 
-/** `next=<this page>` for the sign-in page, plus `why=idle` when the app itself signed this tab out (Y-11). */
+/** `next=<this page>` for the sign-in page, plus `why=idle` when the app itself signed this tab out (Y-11), or
+ *  `why=ended` when the server ended the session (plan WEB C2, B4). */
 export function useNextParam(): string {
   const location = useLocation();
   const { endedBy } = useSession();
   const next = encodeURIComponent(`${location.pathname}${location.search}`);
-  return endedBy === 'idle' ? `${next}&why=idle` : next;
+  if (endedBy === 'idle') return `${next}&why=idle`;
+  return endedBy === 'server' ? `${next}&why=ended` : next;
 }
 
 /** A signed-in person, whatever membership (the account page, choosing a membership). */
