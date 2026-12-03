@@ -1031,10 +1031,15 @@ async def patient_results_out(db: AsyncSession, order: Order) -> PatientResultsO
     critical; never superseded files, never the clinic's alert timeline."""
     reported, pending = await coverage_codes(db, order.id)
     current = [r for r in await report_outs(db, order.id) if r.status == "CURRENT"]
-    from app.results.schemas import CORRECTION_TEXT
+    from app.results.schemas import CORRECTION_TEXT, PatientValueOut
+    not_done = [t.code for t in await not_performed_out(db, order.id)]
+    names = await _catalogue_names(db, {*reported, *pending, *not_done, *(c for r in current for c in r.tests),
+                                        *(v.test_code for r in current for v in r.values),
+                                        *(m.test for r in current for m in r.corrected_later)})
     reports = [PatientReportOut(
         id=r.id, version=r.version, tests=r.tests, critical=r.critical, created_at=r.created_at,
-        values=[v.model_copy(update={"comment": None}) for v in r.values],      # E-1: no lab free text
+        values=[PatientValueOut(**v.model_dump(), test_name=names.get(v.test_code, v.test_code)).model_copy(
+            update={"comment": None}) for v in r.values],                         # E-1: no lab free text
         correction=PatientCorrectionOut(corrected_on=r.created_at, reason=r.correction_reason,
                                         text=CORRECTION_TEXT.get(getattr(r.correction_reason, "value",
                                                                          r.correction_reason) or "OTHER",
@@ -1044,8 +1049,51 @@ async def patient_results_out(db: AsyncSession, order: Order) -> PatientResultsO
     if any(r.critical for r in current) or await has_open_alert(db, order.id):
         notice = await _critical_notice(db, order)
     return PatientResultsOut(order_id=order.id, status=order.status, tests_reported=reported, tests_pending=pending,
-                             tests_not_performed=[t.code for t in await not_performed_out(db, order.id)],
-                             complete=order.status == OrderStatus.COMPLETED, reports=reports, critical_notice=notice)
+                             tests_not_performed=not_done,
+                             complete=order.status == OrderStatus.COMPLETED, reports=reports, critical_notice=notice,
+                             patient=patient_header(order), test_names=names)
+
+
+async def _catalogue_names(db: AsyncSession, codes: set[str]) -> dict[str, str]:
+    """Plan WEB B9: the catalogue's name for each code (a code the catalogue no longer has keeps its code)."""
+    from app.catalogue.models import CatalogueTest
+    if not codes:
+        return {}
+    found = dict((await db.execute(select(CatalogueTest.code, CatalogueTest.name).where(
+        CatalogueTest.code.in_(sorted(codes))))).all())
+    return {code: found.get(code, code) for code in sorted(codes)}
+
+
+def short_display_name(full_name: str) -> str:
+    """Plan WEB B9 (UX-7): "Meena Rao Test" → "Meena T." — the first name and the LAST name's initial; one word stays
+    as it is. Whitespace of any kind separates words; any script."""
+    words = full_name.split()
+    if not words:
+        return ""
+    if len(words) == 1:
+        return words[0]
+    return f"{words[0]} {words[-1][0]}."
+
+
+def age_band(age_years: int | None) -> str | None:
+    """A ten-year band ("40-49") from the age recorded on the order; under 10: "0-9"; 100 and over: "100+"."""
+    if age_years is None:
+        return None
+    if age_years >= 100:
+        return "100+"
+    low = (age_years // 10) * 10
+    return f"{low}-{low + 9}"
+
+
+def patient_header(order: Order):
+    """Plan WEB B9 (UX-7): from the order's own snapshot of the patient — the year of birth when a birth date was
+    given, else the age band of the age recorded."""
+    from app.orders.service import short_ref
+    from app.results.schemas import PatientHeader
+    return PatientHeader(name=short_display_name(order.patient_name),
+                         birth_year=order.patient_birth_date.year if order.patient_birth_date else None,
+                         age_band=None if order.patient_birth_date else age_band(order.patient_age_years),
+                         short_ref=short_ref(order.id))
 
 
 async def results_summary(db: AsyncSession, order: Order) -> ResultsSummary:

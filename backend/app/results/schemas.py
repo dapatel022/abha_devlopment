@@ -243,6 +243,22 @@ class PatientCorrectionOut(BaseModel):
     text: str
 
 
+class PatientValueOut(ValueOut):
+    """Plan WEB B9 (API-4): the patient's value carries the NAME of its test — a panel component's own catalogue name
+    ("Haemoglobin" for HB under CBC), never just its code."""
+    test_name: str
+
+
+class PatientHeader(BaseModel):
+    """Plan WEB B9 (UX-7): WHOSE results these are — a family sharing one phone must not read one child's results as
+    another's. The least that tells them apart: the first name and the last name's initial, the year of birth (or an
+    age band when only an age was recorded), and the order's short reference."""
+    name: str
+    birth_year: int | None
+    age_band: str | None
+    short_ref: str
+
+
 class PatientReportOut(BaseModel):
     """Round 3 (ruling E-1): no lab free text — no comment, no correction note, no value comment."""
     id: uuid.UUID
@@ -250,7 +266,7 @@ class PatientReportOut(BaseModel):
     tests: list[str]
     critical: bool
     created_at: datetime
-    values: list[ValueOut]
+    values: list[PatientValueOut]
     #: "corrected on <date>: <reason>" when this report replaced an earlier one (ruling O-2).
     correction: PatientCorrectionOut | None
     #: Round 2 (data N-2): a value this report repeated was corrected later — see the correction.
@@ -267,6 +283,11 @@ class PatientResultsOut(BaseModel):
     complete: bool
     reports: list[PatientReportOut]
     critical_notice: str | None
+    #: Plan WEB B9 (UX-7): whose results these are (a fixed header on the page).
+    patient: PatientHeader
+    #: Plan WEB B9 (API-4, API-6): the catalogue NAME of every test code this answer mentions (ordered tests, panel
+    #: components, pending, not performed, the tests of a corrected/withdrawn mark).
+    test_names: dict[str, str]
 
 
 class DownloadLink(BaseModel):
