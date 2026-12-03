@@ -51,6 +51,14 @@ CLINIC_CLASH_SQL = ("SELECT count(*) FROM (SELECT 1 FROM phone_text_holds GROUP 
 #: whose downgrade would lose the data. The whole path is checked BEFORE its first step (alembic/env.py), so nothing is
 #: undone and committed before a refusal. The steps keep their own checks as backstops.
 DOWNGRADE_REFUSALS: dict[str, tuple[tuple[str, str], ...]] = {
+    # Plan WEB task B1a (O-5, W-3): below 0076 a self-requested link would count against the clinic's resends and
+    # the lab's result texts, and a PATIENT_NEW_LINK text could never be redacted.
+    "0076_patient_self_links": (
+        ("SELECT count(*) FROM patient_links WHERE requested_by_patient",
+         "patients asked for new links themselves (self-requested links)"),
+        ("SELECT count(*) FROM outgoing_messages WHERE template::text = 'PATIENT_NEW_LINK'",
+         "PATIENT_NEW_LINK texts were sent"),
+    ),
     # Plan 06 review round 3 (data M-1; DONT-DO #72 — every migration has its entry or a stated "loses nothing").
     "0075_abdm_r3": (
         ("SELECT count(*) FROM abha_binding_releases", "ABHA bindings were released (a sender's correction or the "

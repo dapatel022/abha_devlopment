@@ -325,6 +325,14 @@ class Settings(BaseSettings):
     RESULT_TEXT_MERGE_MINUTES: float = 10
     #: A patient's RESULT link lives this long (each opening still needs an OTP); the clinic can resend it.
     RESULT_LINK_TTL_HOURS: int = 720
+    #: Plan WEB task B1a (O-5, ruling W-3; owner decision OD-W3): links the PATIENT asks for themselves ("Text me a new
+    #: link", always to the ORDER's own phone) — at most this many per ORDER per India day (database clock) …
+    PATIENT_SELF_LINKS_PER_ORDER_PER_INDIA_DAY: int = 2
+    #: … and none within this many minutes of the order's last self-requested link. Never counted per phone across
+    #: senders (DONT-DO #62); never the clinic's resends, the lab's result texts or the routine-text ceiling.
+    PATIENT_SELF_LINK_MIN_MINUTES: int = 10
+    #: A RESULT link is sent to a patient who asks only while the order's latest report is younger than this (W-14).
+    PATIENT_SELF_LINK_RESULTS_WINDOW_DAYS: int = 90
     #: Design §4.2a: an unacknowledged critical result goes to the clinic's admins after this long.
     CRITICAL_ESCALATE_AFTER_MINUTES: float = 30
     #: SAMPLE_COLLECTED / IN_TESTING / REPORT_READY unchanged this long → clinic flag, patient and lab told (R4B-12).

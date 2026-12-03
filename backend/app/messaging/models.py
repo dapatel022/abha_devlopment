@@ -77,6 +77,9 @@ class MessageTemplate(enum.StrEnum):
     BILLING_PAST_GRACE = "BILLING_PAST_GRACE"
     #: Plan 06 (P6-24): the code to link an order's report from the patient's ABHA app (to the ORDER's phone).
     ABDM_LINK_OTP = "ABDM_LINK_OTP"
+    #: Plan WEB task B1a (O-5, W-3): a new link the PATIENT asked for ("Text me a new link"), to the ORDER's phone only —
+    #: essential (never held, merged or throttled), its own per-order limits, never the clinic's or the app's budget.
+    PATIENT_NEW_LINK = "PATIENT_NEW_LINK"
 
 
 class MessageStatus(enum.StrEnum):

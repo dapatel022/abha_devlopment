@@ -449,6 +449,17 @@ register_audit("orders.listed", OrdersListedDetail)
 register_audit("order.link_resent", OrderRefDetail)  # round 2: the clinic sent the patient a new link
 
 
+class SelfLinkDetail(Payload):
+    """Plan WEB task B1a (O-5, W-3): the PATIENT asked for a new link on the web page and one was texted to the order's
+    own phone. Ids and codes only: never the phone, the reference typed or the token."""
+    order_id: uuid.UUID
+    purpose: Literal["CHOICE", "RESULT"]
+    via: Literal["RENEW", "FIND"]
+
+
+register_audit("order.link_self_requested", SelfLinkDetail)
+
+
 class OrderVisibilityDetail(Payload):
     """Round 2 (ruling R2-6): the clinic switched "doctors see all the clinic's orders" on or off."""
     doctors_see_all_clinic_orders: bool

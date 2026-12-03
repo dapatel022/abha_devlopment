@@ -1091,18 +1091,21 @@ async def _merge_result_text(db: AsyncSession, order: Order) -> bool:
 
 def _counts_for_resend():
     """Links that use up the clinic's resend allowance: all except AUTOMATIC result links (round 1, M-5 — a busy lab's
-    corrections must never stop the clinic resending)."""
+    corrections must never stop the clinic resending) and links the PATIENT asked for (plan WEB B1a, W-3 — they have
+    their own per-order limits)."""
     from sqlalchemy import and_, not_
 
     from app.orders.models import LinkPurpose, PatientLink
-    return not_(and_(PatientLink.purpose == LinkPurpose.RESULT, PatientLink.requested_by_clinic.is_(False)))
+    return and_(not_(and_(PatientLink.purpose == LinkPurpose.RESULT, PatientLink.requested_by_clinic.is_(False))),
+                PatientLink.requested_by_patient.is_(False))
 
 
 async def _automatic_result_links_today(db: AsyncSession, order: Order) -> int:
+    """The lab's AUTOMATIC result links (never the clinic's, never the patient's own — plan WEB B1a, W-3)."""
     from app.orders.models import LinkPurpose, PatientLink
     return (await db.execute(select(func.count()).select_from(PatientLink).where(
         PatientLink.order_id == order.id, PatientLink.purpose == LinkPurpose.RESULT,
-        PatientLink.requested_by_clinic.is_(False),
+        PatientLink.requested_by_clinic.is_(False), PatientLink.requested_by_patient.is_(False),
         PatientLink.created_at > func.now() - func.make_interval(0, 0, 0, 1)))).scalar_one()
 
 

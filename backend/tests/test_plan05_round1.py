@@ -839,12 +839,13 @@ async def test_a_held_reminder_is_recorded_as_held_not_sent(client, make_member_
 
 
 def test_every_patient_template_needs_a_sender_in_the_database_check():
-    """G-1: the migration's frozen list equals the code's — a new patient template must join the trigger (0048)."""
+    """G-1: the migration's frozen list equals the code's — a new patient template must join the trigger (0048; since
+    plan WEB B1a the latest list is 0076's, which adds PATIENT_NEW_LINK)."""
     import importlib.util
     from pathlib import Path
 
     from app.messaging.ceiling import PATIENT_TEMPLATES
-    path = Path(__file__).resolve().parents[1] / "alembic" / "versions" / "0048_new_texts_name_sender.py"
+    path = Path(__file__).resolve().parents[1] / "alembic" / "versions" / "0076_patient_self_links.py"
     spec = importlib.util.spec_from_file_location("m0047", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)

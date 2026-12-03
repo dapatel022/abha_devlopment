@@ -460,13 +460,19 @@ class PatientLink(Base):
     #: never use it up).
     requested_by_clinic: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False,
                                                       server_default=text("false"))
+    #: Plan WEB task B1a (O-5, W-3): the PATIENT asked for this link ("Text me a new link"). Such links have their own
+    #: per-order limits (``app.orders.self_link``) and never use up the clinic's resends or the automatic result texts.
+    requested_by_patient: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False,
+                                                       server_default=text("false"))
     token_hash: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     last_opened_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = _created()
 
-    __table_args__ = (Index("ix_patient_links_order", "order_id"),)
+    __table_args__ = (Index("ix_patient_links_order", "order_id"),
+                      CheckConstraint("NOT (requested_by_patient AND requested_by_clinic)",
+                                      name="ck_patient_links_one_requester"))
 
 
 class PatientSession(Base):

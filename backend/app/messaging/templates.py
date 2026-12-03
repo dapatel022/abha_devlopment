@@ -24,6 +24,7 @@ SECRET_TEMPLATES = frozenset({
     MessageTemplate.RESULT_READY, MessageTemplate.RESULT_CORRECTED,
     MessageTemplate.CRITICAL_RESULT_PATIENT,      # plan 05 review round 1 (G-5): carries the order's results link
     MessageTemplate.ABDM_LINK_OTP,                # plan 06: the code that links a lab report to an ABHA app
+    MessageTemplate.PATIENT_NEW_LINK,             # plan WEB B1a: the new link the patient asked for
 })
 REDACTED_BODY = "[redacted: this message held a one-time link or code]"
 
@@ -205,6 +206,19 @@ def order_paused(o: Orderer) -> str:
 def paused_notice(o: Orderer) -> str:
     """Round 1 (O-3), plan 05 (P5-21): the patient page's notice while the sender cannot send."""
     return f"This order can't be sent right now. Please contact {ask_about(o)}."
+
+
+def patient_new_link(o: Orderer, url: str, ref: str) -> str:
+    """Plan WEB task B1a (O-5, W-3): the new link the patient asked for on the web page ("Text me a new link"), to the
+    ORDER's phone only. Names the order's short reference (a family sharing one phone can tell which order) and who
+    ordered it — never a test, a value, a name or a lab. Says what to do if the reader did not ask (DLT wording,
+    owner decision OD-W3)."""
+    if o.app is not None:
+        whose = f"lab order {ref} placed through {o.app}"
+    else:
+        whose = f"lab order {ref} from {ordered_by(o)}"
+    return (f"Here is the new link you asked for to your {whose}: {url} If you did not ask for it, ignore this "
+            "message; your earlier link no longer works.")
 
 
 def order_access_otp(code: str, minutes: int) -> str:

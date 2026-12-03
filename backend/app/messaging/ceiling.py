@@ -61,8 +61,12 @@ PATIENT_TEMPLATES: frozenset[MessageTemplate] = frozenset({
     M.ORDER_LINK, M.ORDER_SENT, M.ORDER_REMINDER, M.ORDER_CHOOSE_AGAIN, M.ORDER_CODE, M.ORDER_CANCELLED,
     M.ORDER_EXPIRED, M.ORDER_RECOLLECTION, M.ORDER_STALLED, M.ORDER_PAUSED, M.RESULT_READY, M.RESULT_CORRECTED,
     M.RESULT_OVERDUE, M.RESULT_WITHDRAWN, M.RESULT_NOT_PERFORMED, M.RESULT_UPDATED, M.CRITICAL_RESULT_PATIENT,
-    M.PHONE_DAILY_SUMMARY,
+    M.PHONE_DAILY_SUMMARY, M.PATIENT_NEW_LINK,
 })
+#: Plan WEB task B1a (W-3): patient texts the PATIENT asked for — they name their sender (the database requires it) but
+#: never count toward the sender's routine-text ceiling (``texts_today``): a patient asking for their own link must
+#: never hold back the clinic's or the app's texts to that phone. They have their own per-order limits (self_link).
+PATIENT_REQUESTED: frozenset[MessageTemplate] = frozenset({M.PATIENT_NEW_LINK})
 #: Final review (Important 1): RESULT_UPDATED is NOT routine — it is the merged completion/correction notice (E-5), and on
 #: an order with no doctor the patient is its only reader; holding it overnight would lose a correction.
 _ALWAYS_ROUTINE = frozenset({M.ORDER_REMINDER, M.ORDER_STALLED, M.RESULT_OVERDUE})
@@ -102,9 +106,9 @@ def _day_ago():
 
 async def texts_today(db: AsyncSession, phone: str, sender_id, clinic_id=None) -> int:
     """Patient order/result texts this SENDER's orders (for this CLINIC, H-1) caused to this phone in the last 24 hours
-    (database clock; current + previous key)."""
+    (database clock; current + previous key) — never the texts the patient asked for (``PATIENT_REQUESTED``, W-3)."""
     return (await db.execute(select(func.count()).select_from(OutgoingMessage).where(
-        OutgoingMessage.template.in_(sorted(PATIENT_TEMPLATES)),
+        OutgoingMessage.template.in_(sorted(PATIENT_TEMPLATES - PATIENT_REQUESTED)),
         OutgoingMessage.destination_digest.in_(contacts.phone_digests(phone)),
         OutgoingMessage.sender_member_id == sender_id,
         OutgoingMessage.clinic_member_id.is_not_distinct_from(clinic_id),
