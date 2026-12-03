@@ -8,7 +8,8 @@
  *   _hold_reviewed_fields): the value in use and the one waiting are shown side by side.
  * - "Accredited" only when the network checked the NABL number (`nabl_verified`), never from the number alone.
  * - Opening hours through OpeningHoursEditor (overnight ranges split at midnight, W-10).
- * - The location is shown read-only: never typed coordinates; the pincode way is task C3 (needs B5).
+ * - The location comes from a pincode (plan WEB C3, B5: `LabLocation`) — never typed coordinates; it is an identity
+ *   field (profile.py IDENTITY_FIELDS), so changing it on an APPROVED lab is asked first, naming the effect.
  */
 import { useEffect, useState, type FormEvent } from 'react';
 import { api } from '../../api/client';
@@ -21,6 +22,8 @@ import { ErrorNotice } from '../../ui/ErrorNotice';
 import { Field, useDirtyGuard } from '../../ui/Field';
 import { Icon } from '../../ui/Icon';
 import { checkRows, joinOvernight, OpeningHoursEditor, splitOvernight, type HoursRow } from '../../ui/OpeningHoursEditor';
+import { LOCATION } from '../../text/location';
+import { LabLocation, type PincodePoint } from './LabLocation';
 import { PageFrame } from '../../ui/PageFrame';
 import { StateView } from '../../ui/StateView';
 import { useApi } from '../../ui/useApi';
@@ -259,6 +262,45 @@ function Details({ profile, onSaved }: { profile: Profile; onSaved: () => void }
   );
 }
 
+/** The lab's location from a pincode (C3): looked up, then "Use this location" — asked first on an APPROVED lab. */
+function LocationSection({ profile, onSaved }: { profile: Profile; onSaved: () => void }) {
+  const [point, setPoint] = useState<PincodePoint | null>(null);
+  const [asking, setAsking] = useState(false);
+  const [saved, setSaved] = useState(false);
+  const write = useWrite();
+  function save() {
+    if (!point) return;
+    void write.run(async () => {
+      await api<Profile>('PATCH', '/api/v1/members/me',
+        { body: { location: { latitude: point.latitude, longitude: point.longitude } } satisfies Update });
+      setAsking(false);
+      setSaved(true);
+      onSaved();
+    });
+  }
+  function use() {
+    setSaved(false);
+    write.setError(null);
+    if (profile.verification_status === 'APPROVED') setAsking(true);
+    else save();
+  }
+  return (
+    <section aria-labelledby="location">
+      <h2 id="location">{LOCATION.title}</h2>
+      <p>{profile.location ? LOCATION.current(String(profile.location.latitude), String(profile.location.longitude))
+        : LOCATION.none}</p>
+      <LabLocation initialPincode={profile.address?.pincode ?? ''} onPoint={(next) => { setSaved(false); setPoint(next); }} />
+      {point ? <button type="button" className="primary" disabled={write.busy} onClick={use}>{LOCATION.use}</button> : null}
+      {asking ? null : <ErrorNotice error={write.error} />}
+      {saved ? <p role="status" className="notice tone-ok"><Icon name="check" /> {LOCATION.saved}</p> : null}
+      <ConfirmDialog open={asking} title={LOCATION.askTitle} confirmLabel={LOCATION.askConfirm} busy={write.busy}
+        onConfirm={save} onCancel={() => setAsking(false)} error={write.error}>
+        <p>{LOCATION.askBody}</p>
+      </ConfirmDialog>
+    </section>
+  );
+}
+
 export default function LabProfile({ title }: { title: string }) {
   const profile = useApi<Profile>((signal) => api('GET', '/api/v1/members/me', { signal }), [], { isEmpty: () => false });
   return (
@@ -269,11 +311,7 @@ export default function LabProfile({ title }: { title: string }) {
             <Accepting profile={p} onChanged={profile.reload} />
             <Held profile={p} />
             <Accreditation profile={p} />
-            <section aria-labelledby="location">
-              <h2 id="location">{T.locationTitle}</h2>
-              <p>{p.location ? T.location(String(p.location.latitude), String(p.location.longitude)) : T.noLocation}</p>
-              <p className="hint">{T.locationExplain}</p>
-            </section>
+            <LocationSection profile={p} onSaved={profile.reload} />
             <Details profile={p} onSaved={profile.reload} />
           </>
         )}

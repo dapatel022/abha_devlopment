@@ -1,7 +1,7 @@
 /**
  * An invite link (`/join#<token>`, or the old `/join/<token>` of links already texted; plan WEB A8, B10): peek (does
- * not use the link up), then the form its purpose needs — MEMBER_JOIN by member kind (CLINIC, APP; LAB arrives with
- * C3), STAFF_JOIN, CONTACT_CHANGE (backend/app/joining/models.py:InvitePurpose) — and one POST that uses it up. The
+ * not use the link up), then the form its purpose needs — MEMBER_JOIN by member kind (CLINIC, APP, and
+ * LAB — C3), STAFF_JOIN, CONTACT_CHANGE (backend/app/joining/models.py:InvitePurpose) — and one POST that uses it up. The
  * token goes ONLY in POST bodies: `POST /public/invites/peek {token}` and `POST /public/invites/complete {token, data}`
  * (backend/app/joining/router.py, B10) — never in a path, a query or a header.
  */
@@ -21,6 +21,7 @@ import { useWrite } from '../../ui/useWrite';
 import { ContactConfirm } from './ContactConfirm';
 import { JoinAppForm } from './JoinAppForm';
 import { JoinClinicForm } from './JoinClinicForm';
+import { JoinLabForm } from './JoinLabForm';
 import { INVITE_TOKEN_KEY } from './linkAddress';
 import { useLinkToken } from './linkToken';
 import { LinkDead, PublicFrame } from './PublicFrame';
@@ -69,6 +70,7 @@ function FormFor(props: FormProps) {
   if (peek.purpose === 'CONTACT_CHANGE') return <ContactConfirm {...props} />;
   if (peek.member_kind === 'CLINIC') return <JoinClinicForm {...props} />;
   if (peek.member_kind === 'APP') return <JoinAppForm {...props} />;
+  if (peek.member_kind === 'LAB') return <JoinLabForm {...props} />;
   return <p className="notice tone-info">{TEXT.join.labLater}</p>;
 }
 

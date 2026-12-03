@@ -192,10 +192,12 @@ describe('join by invite', () => {
     expect(sent(server.called(SUBMIT)[0])).toEqual({ confirm: true });
   });
 
-  test('lab_invites_say_the_lab_form_comes_later', async () => {
+  test('lab_invites_open_the_lab_form', async () => {
+    // C3: the lab's own form (its location from the pincode — c3.test.tsx).
     fakeServer({ [PEEK]: () => json(200, peek({ member_kind: 'LAB', legal_name: 'City Lab' })) });
     renderAt(`/join/${TOKEN}`);
-    expect(await screen.findByText(/lab joining form is not available on this page yet/)).toBeInTheDocument();
+    expect(await screen.findByLabelText(/Pincode for the lab's location/)).toBeInTheDocument();
+    expect(screen.getByLabelText(/^Registration number/)).toBeInTheDocument();
   });
 
   test('token_goes_only_to_the_invite_route', async () => {

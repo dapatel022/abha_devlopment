@@ -136,12 +136,13 @@ describe('lab profile', () => {
     expect(await screen.findByText('NABL accredited — checked by the network')).toBeInTheDocument();
   });
 
-  test('location_shown_read_only_with_change_in_c3', async () => {
+  test('location_shown_and_changed_only_from_a_pincode', async () => {
     labServer({});
     renderAt('/lab/profile');
     expect(await screen.findByText('Location on record: latitude 12.9352, longitude 77.6245.')).toBeInTheDocument();
-    expect(screen.getByText(/Changing it from a pincode is added in a later step/)).toBeInTheDocument();
-    expect(screen.queryByLabelText(/latitude/i)).toBeNull();   // never typed coordinates (carry-forward l.105)
+    // C3: the change goes through a pincode look-up (c3.test.tsx), never typed coordinates (carry-forward l.105).
+    expect(screen.getByRole('button', { name: 'Find this pincode\'s location' })).toBeInTheDocument();
+    expect(screen.queryByLabelText(/latitude/i)).toBeNull();
   });
 
   test('profile_page_is_axe_clean', async () => {

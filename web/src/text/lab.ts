@@ -117,11 +117,6 @@ export const LT = {
     accreditedNo: (n: string) => `NABL number ${n} is on record but the network has not checked it yet, so your lab is `
       + 'not shown as accredited.',
     accreditedNone: 'No NABL number on record: your lab is not shown as accredited.',
-    locationTitle: 'Location',
-    location: (lat: string, lon: string) => `Location on record: latitude ${lat}, longitude ${lon}.`,
-    noLocation: 'No location is on record.',
-    locationExplain: 'Distances in the lab list are measured from this point. Changing it from a pincode is added in a '
-      + 'later step; until then the network team can change it for you.',
     errors: {
       legalName: 'Enter the lab\'s legal name (at least 2 characters).',
       line1: 'Enter the first address line.',
