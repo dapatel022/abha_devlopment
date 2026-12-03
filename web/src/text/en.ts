@@ -360,9 +360,6 @@ export const TEXT = {
     reviewLab: 'Lab',
     reviewNoLab: 'The patient chooses after the text message',
     errorsAbove: 'Some details are missing or wrong. The first one is highlighted above.',
-    placed: (ref: string) => `Order ${ref} was placed. The order's own page is built in a later step; it is listed on the `
-      + 'Orders page.',
-    backToOrders: 'Go to the orders list',
     notSendable: 'This order cannot be sent now:',
     errors: {
       doctor: 'Choose the doctor the order is in the name of.',
