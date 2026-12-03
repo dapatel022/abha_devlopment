@@ -8,6 +8,7 @@ import { formatClockIST } from '../../format/time';
 import { PatientProvider, usePatient } from '../../patient/PatientProvider';
 import { LinkPage } from '../../pages/patient/LinkPage';
 import { PatientOrder } from '../../pages/patient/PatientOrder';
+import { PatientResults } from '../../pages/patient/PatientResults';
 import { TEXT } from '../../text/en';
 import { PT } from '../../text/patient';
 import { Icon } from '../../ui/Icon';
@@ -40,7 +41,7 @@ function Door() {
   return (
     <>
       <SessionEnding />
-      <PatientOrder />
+      <PatientOrder results={(order) => <PatientResults order={order} />} />
     </>
   );
 }

@@ -135,6 +135,12 @@ export const PT = {
   abhaWrongCode: 'The code did not work. Check it and try again, or ask for a new code.',
   abhaTooManyCodes: 'Too many ABHA codes were asked for this order. Please try again later.',
   abhaUnavailable: 'The ABHA service is not answering right now. Please try again later.',
-  abhaNeedsKyc: 'This ABHA cannot be used here: it must be a KYC-verified ABHA. Use your ABHA number.',
-  abhaNeedsDob: 'This order has no date of birth, so your ABHA cannot be matched to it. Ask the person who ordered the tests.',
+  abhaNeedsKyc: 'Only an ABHA whose details ABDM has checked against an ID can be added by naming it here. Use your '
+    + '14-digit ABHA number instead, or ask whoever ordered the tests to add your ABHA to the order.',
+  abhaNeedsDob: 'This order has no date of birth, so the network cannot check that this ABHA is yours. Ask whoever '
+    + 'ordered the tests to add your ABHA to the order, then confirm it here.',
+  abhaOff: 'Confirming an ABHA is not available right now.',
+  abhaAlsoAdd: 'Also add these results to my ABHA record?',
+  abhaAlsoAddHint: 'Choose only if you want to answer now. You can answer later on this page.',
+  abhaOnOrder: (mask: string) => `ABHA on this order: ${mask}`,
 } as const;

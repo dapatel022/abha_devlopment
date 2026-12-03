@@ -9,6 +9,9 @@ const PREVIEW_LOG = process.env.PREVIEW_LOG ?? 'preview.log';
 
 export default defineConfig({
   testDir: 'e2e',
+  // A failure writes a page snapshot (error-context.md) that can hold patient data: web-e2e.sh points this at its
+  // private folder, deleted on exit.
+  outputDir: process.env.PW_OUTPUT_DIR ?? 'test-results',
   fullyParallel: false,
   workers: 1,
   retries: 0,

@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { Outlet, type RouteObject } from 'react-router';
-import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, test, vi } from 'vitest';
 import { expectNoAxeViolations } from '../test/axe';
 import { DOCTOR_M, me, storeSession } from '../test/people';
 import { renderAt } from '../test/render';
@@ -13,6 +13,9 @@ const MIN = 60_000;
 const tick = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
 const poke = () => act(() => { fireEvent.pointerDown(document.body); });
 
+// The Orders page's lazy chunk is loaded once with REAL timers: under host load its first import takes longer than the
+// fake-time loop below allows (found on a loaded host, load average 11–17).
+beforeAll(async () => { await import('../areas/clinic/ClinicArea'); }, 120_000);
 beforeEach(() => { vi.useFakeTimers({ shouldAdvanceTime: false }); });
 afterEach(() => { vi.unstubAllGlobals(); });
 

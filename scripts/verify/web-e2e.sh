@@ -81,7 +81,8 @@ echo "== building the web app"
 (cd "$WEB" && npm run build >/dev/null) || { echo "build failed" >&2; exit 1; }
 
 echo "== Playwright journeys (installed Chrome)"
-(cd "$WEB" && E2E_SECRETS_FILE="$SECRETS" PREVIEW_LOG="$PREVIEW_LOG" npx playwright test --project=main "$@")
+# Playwright writes an error-context page snapshot on a failure: keep it in the private folder deleted on exit.
+(cd "$WEB" && E2E_SECRETS_FILE="$SECRETS" PREVIEW_LOG="$PREVIEW_LOG" PW_OUTPUT_DIR="$WORK/test-results" npx playwright test --project=main "$@")
 RESULT=$?
 
 echo

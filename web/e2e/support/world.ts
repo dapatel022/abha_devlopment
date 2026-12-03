@@ -208,7 +208,7 @@ export async function makeClinic(): Promise<TestClinic> {
 let labCount = 0;
 
 /** An approved lab near 560034, accepting orders, with CBC/HBA1C/LIPID priced (unless `priced: false`), and staff. */
-export async function makeLab(opts: { priced?: boolean; name?: string } = {}): Promise<TestLab> {
+export async function makeLab(opts: { priced?: boolean; name?: string; hfrId?: string } = {}): Promise<TestLab> {
   labCount += 1;
   const adminPhone = freshPhone();
   const name = opts.name ?? `Web E2E Lab ${RUN}${letters(3)} - TEST ONLY`;
@@ -225,6 +225,8 @@ export async function makeLab(opts: { priced?: boolean; name?: string } = {}): P
     admin: { full_name: freshName('Lab Admin'), phone: adminPhone } });
   const { token } = await signInApi(adminPhone);
   memberSessions.set(id, token);
+  // Its ABDM facility id, set while PENDING so it applies at once (results-check.sh, plan 02 rule).
+  if (opts.hfrId) await must(200, 'PATCH', '/api/v1/members/me', { session: token }, { hfr_id: opts.hfrId });
   await approve(id, token, 'CE_REGISTRATION');
   await must(200, 'PUT', '/api/v1/members/me/accepting-orders', { session: token }, { accepting: true });
   const codes = Object.keys(LAB_PRICES);
@@ -300,6 +302,30 @@ export function familyOrderBody(o: { phone: string; name: string; ref: string; a
     family: { account_ref: o.account, relationship: o.relationship,
       consent: { basis: o.basis, recorded_at: new Date(Date.now() - 3_600_000).toISOString(), text_version: 'web-e2e-consent-v1' } },
   };
+}
+
+/** A fresh ABDM facility id (one approved lab per HFR id): IN29 + 8 digits. */
+export function freshHfrId(): string {
+  return `IN29${String(Math.floor(Math.random() * 1e8)).padStart(8, '0')}`;
+}
+
+/** A test report PDF (as results-check.sh makes them): a PDF header, random bytes, a trailer. */
+export function testPdf(): Buffer {
+  const random = Buffer.alloc(60_000);
+  for (let i = 0; i < random.length; i += 1) random[i] = Math.floor(Math.random() * 256);
+  return Buffer.concat([Buffer.from('%PDF-1.7\n%\xe2\xe3\xcf\xd3\n1 0 obj\n<< /Type /Catalog >>\nendobj\nstream\n', 'latin1'),
+    random, Buffer.from('\nendstream\ntrailer\n%%EOF\n', 'latin1')]);
+}
+
+/** The lab's raw upload (`POST /lab/orders/{id}/report-files`, application/pdf) as its first admin → the file id. */
+export async function uploadReportFile(lab: { id: string }, orderId: string, pdf: Buffer): Promise<string> {
+  const token = memberSessions.get(lab.id);
+  if (!token) throw new Error('this lab was not made by the world');
+  const res = await fetch(`${API_BASE}/api/v1/lab/orders/${orderId}/report-files`, { method: 'POST',
+    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/pdf' }, body: new Uint8Array(pdf) });
+  const body = await res.json() as Json;
+  if (res.status !== 201) throw new Error(`report upload → ${res.status} ${String(body.detail?.code ?? '')}`);
+  return String(body.file_id);
 }
 
 // ------------------------------------------------------------------------------------------------------- browser
