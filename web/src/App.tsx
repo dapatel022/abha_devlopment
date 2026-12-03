@@ -52,10 +52,9 @@ export const routes: RouteObject[] = [
       { path: '/sign-in', element: <SignIn /> },
       { path: '/choose', element: <RequireSession><PlainShell><ChooseMembership /></PlainShell></RequireSession> },
       { path: '/account', element: <RequireSession><PlainShell><Account /></PlainShell></RequireSession> },
-      ...(['/join', '/join/:token'] as const).map((path) => ({
-        path, element: <Suspense fallback={null}><PublicArea kind="join" /></Suspense> })),
-      ...(['/claim-key', '/claim-key/:token'] as const).map((path) => ({
-        path, element: <Suspense fallback={null}><PublicArea kind="claim-key" /></Suspense> })),
+      // One route each (optional token): moving the token out of the address re-renders, never remounts, the page.
+      { path: '/join/:token?', element: <Suspense fallback={null}><PublicArea kind="join" /></Suspense> },
+      { path: '/claim-key/:token?', element: <Suspense fallback={null}><PublicArea kind="claim-key" /></Suspense> },
       {
         element: <AppShell />,
         children: PAGES.map((page) => {

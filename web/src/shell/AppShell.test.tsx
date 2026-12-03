@@ -1,4 +1,4 @@
-import { screen, within } from '@testing-library/react';
+import { screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { expectNoAxeViolations } from '../test/axe';
 import { CADMIN_M, DOCTOR_M, LADMIN_M, LSTAFF_M, OPERATOR_M, STAFF_M, me, storeSession } from '../test/people';
@@ -78,10 +78,11 @@ describe('shell and roles', () => {
   });
 
   test('a_token_in_an_invite_address_is_removed_at_once', async () => {
+    // Since A8 the page moves the token to sessionStorage and replaces the address through the router (a real
+    // browser's history.replaceState; proved in e2e/join.spec.ts) — the memory router's location is the address here.
     fakeServer({});
-    window.history.replaceState(null, '', '/join/oni_secret_token_x');
-    renderAt('/join/oni_secret_token_x');
+    const { router } = renderAt('/join/oni_secret_token_x');
     await screen.findByRole('heading', { name: 'Join the network' });
-    expect(window.location.pathname).toBe('/join');
+    await waitFor(() => expect(router.state.location.pathname).toBe('/join'));
   });
 });
