@@ -37,6 +37,8 @@ export const PAGES: readonly PageDef[] = [
   { path: '/lab/orders', title: 'Lab orders', area: 'lab', roles: LAB, nav: 'Lab orders' },
   { path: '/lab/orders/:id', title: 'Lab order', area: 'lab', roles: LAB },
   { path: '/lab/counter', title: 'Counter', area: 'lab', roles: LAB, nav: 'Counter' },
+  // A report the lab sent, by its id — also after the order moved (ruling F-4; plan WEB A17).
+  { path: '/lab/reports/:id', title: 'Your report', area: 'lab', roles: LAB },
   { path: '/lab/tests', title: 'Tests and prices', area: 'lab', roles: ['LAB_ADMIN'], nav: 'Tests and prices' },
   { path: '/lab/profile', title: 'Profile', area: 'lab', roles: ['LAB_ADMIN'], nav: 'Profile' },
   { path: '/lab/abha', title: 'ABHA', area: 'lab', roles: ['LAB_ADMIN'], nav: 'ABHA' },
