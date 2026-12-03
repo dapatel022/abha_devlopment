@@ -41,7 +41,8 @@ describe('the patient order', () => {
     expect(await screen.findByText('Order reference:')).toBeInTheDocument();
     expect(screen.getByText('0A0A-0A0A')).toBeInTheDocument();
     expect(screen.getByTestId('patient-status')).toHaveTextContent('Waiting for you to choose a lab');
-    expect(screen.getByText('Dr Asha Rao, Sunrise Clinic')).toBeInTheDocument();
+    // B2: who ordered, in the API's words, then the clinic.
+    expect(screen.getByTestId('ordered-by')).toHaveTextContent('Ordered by Dr Asha Rao · Sunrise Clinic');
   });
 
   test('suggestion_text_shown_verbatim', async () => {
@@ -80,7 +81,8 @@ describe('the patient order', () => {
   });
 
   test('ordered_through_shown_instead_of_a_doctor', async () => {
-    open(patientOrder({ doctor_name: null, clinic_name: null, ordered_through: 'Health Sathi' }));
+    open(patientOrder({ doctor_name: null, clinic_name: null, ordered_through: 'Health Sathi',
+      ordered_by_text: 'Ordered through Health Sathi', ask_about_text: 'the app you ordered through' }));
     expect(await screen.findByText('Ordered through Health Sathi')).toBeInTheDocument();
     expect(screen.queryByText(/Dr Asha Rao/)).toBeNull();
   });

@@ -1,7 +1,8 @@
 /**
  * The patient's one order (plan WEB A20; GET /api/v1/patient/order — backend/app/orders/router_patient.py:_view).
- * The page renders the API's own sentences as sent (`notice`, `suggestion.text`, `ordered_through`) and offers only
- * what the `can_*` flags allow. "Order reference" (short_ref) and "Code to show at the lab" are labelled apart.
+ * The page renders the API's own sentences as sent (`notice`, `suggestion.text`, and B2's `ordered_by_text`,
+ * `consent_basis_text`, `get_new_link_text`; `ask_about_text` — "whom to ask", a phrase — inside "Questions about this
+ * order? Ask ….") and offers only what the `can_*` flags allow. "Order reference" (short_ref) and "Code to show at the lab" are labelled apart.
  */
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { api } from '../../api/client';
@@ -72,8 +73,6 @@ export function OrderView({ order, onChanged, refresh, results }: {
   const [stale, setStale] = useState(false);
   const write = useWrite();
   const cancelled = order.status === 'CANCELLED';
-  const orderer = order.ordered_through ? PT.orderedThrough(order.ordered_through)
-    : PT.clinic(order.doctor_name, order.clinic_name);
   // Results first when there are results: the critical notice must not sit several screens down (UX-22).
   const resultsFirst = order.results_available;
 
@@ -122,14 +121,20 @@ export function OrderView({ order, onChanged, refresh, results }: {
     <>
       <h1 id="page-title" tabIndex={-1}>{PT.title}</h1>
       <p><OrderReference value={order.short_ref} /></p>
+      {/* Who ordered, in the API's words (B2): never "you ordered" to an adult relative who ordered nothing. */}
+      <p data-testid="ordered-by"><span dir="auto">{order.ordered_by_text}</span>
+        {order.clinic_name ? <span className="muted" dir="auto"> · {order.clinic_name}</span> : null}</p>
+      {order.consent_basis_text ? (
+        <p className="muted" dir="auto" data-testid="consent-basis-order">{order.consent_basis_text}</p>
+      ) : null}
       {stale ? <p role="status" className="notice tone-info"><Icon name="info" /> {PT.staleRead}</p> : null}
       {resultsFirst ? results : null}
       <dl className="facts">
         <dt>{PT.status}</dt><dd data-testid="patient-status">{STATUS[order.status]}</dd>
-        {orderer ? <><dt>{PT.orderedBy}</dt><dd dir="auto">{orderer}</dd></> : null}
         <dt>{PT.tests}</dt>
         <dd><ul className="plain-list">{order.tests.map((t) => <li key={t.code} dir="auto">{t.name}</li>)}</ul></dd>
       </dl>
+      <p dir="auto">{PT.askAbout(order.ask_about_text)}</p>
       {order.notice ? (
         <div role="status" className="notice tone-warning"><Icon name="alert" /><p>{order.notice}</p></div>
       ) : null}
@@ -222,6 +227,7 @@ export function PatientOrder({ results }: { results?: (order: Order) => ReactNod
         }}
       </StateView>
       <p><button type="button" onClick={endVisit}>{PT.endVisit}</button></p>
+      {read.data ? <p className="hint" dir="auto">{(changed ?? read.data).get_new_link_text}</p> : null}
     </section>
   );
 }

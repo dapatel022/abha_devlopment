@@ -11,6 +11,30 @@ export const PT = {
   checking: 'Opening your link…',
   notFoundTitle: 'This link cannot be opened',
   notFoundBody: 'The link may have expired or been replaced by a newer text message. Open the newest message about this order.',
+  // Plan WEB C1 (coordinator ruling on B1c "find can revoke a live link"): the API answers a replaced, expired or unknown
+  // link the same way, so the sentence says "may have".
+  notFoundNewer: 'A newer link may have been sent to your phone — use the latest text.',
+  // ------------------------------------------------------------------------------------------- new link (C1)
+  newLinkButton: 'Text me a new link',
+  newLinkExplain: 'We text a new link only to the phone number the order was made for.',
+  newLinkSentTitle: 'Check your text messages',
+  newLinkSentBody: 'If we can send a new link for this order, it is on its way by text message to the phone number the '
+    + 'order was made for. It can take a few minutes. Use the newest text: older links stop working. A new link can be '
+    + 'sent at most twice a day for one order, at least 10 minutes apart.',
+  findLink: 'Lost the text? Find your order with your phone number and order reference',
+  newLinkTitle: 'Get a new link to your order',
+  newLinkIntro: 'Type the mobile number the order was made for and the order reference. The reference is in the text '
+    + 'message about your order and on the slip from your clinic.',
+  phoneLabel: 'Mobile number the order was made for',
+  phoneHint: '10 digits, for example 98123 40401',
+  phoneInvalid: 'Type the 10-digit mobile number the order was made for.',
+  refLabel: 'Order reference',
+  refHint: 'It looks like 0A1B-2C3D (letters A to F and digits).',
+  refInvalid: 'The order reference has 8 letters and digits, like 0A1B-2C3D. Check the text message or the slip.',
+  resultLinkNew: 'No results link any more? We can text a new one. Your page here then closes: open the new link from '
+    + 'your text messages.',
+  // ------------------------------------------------------------------------------------------- who ordered (B2)
+  askAbout: (whom: string) => `Questions about this order? Ask ${whom}.`,
   cancelledTitle: 'This order was cancelled',
   cancelledBody: 'This lab order was cancelled. Nothing more will happen with it.',
   codeIntro: (mask: string) => `To protect your details, we send a 6-digit code to ${mask}.`,
@@ -32,9 +56,6 @@ export const PT = {
   // ------------------------------------------------------------------------------------------- the order
   status: 'Status',
   tests: 'Tests',
-  orderedBy: 'Ordered by',
-  orderedThrough: (app: string) => `Ordered through ${app}`,
-  clinic: (doctor: string | null, clinic: string | null) => [doctor, clinic].filter(Boolean).join(', '),
   yourLab: 'Your lab',
   total: 'Total at this lab',
   agree: 'Yes, use this lab',

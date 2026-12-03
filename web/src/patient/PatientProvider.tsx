@@ -5,6 +5,8 @@
  *
  * Stages: no_link · checking · code · not_found · cancelled · ended · order. A 401 PATIENT_SESSION_INVALID (the session
  * ended, or the order changed under it) checks the LINK again: 410 → "cancelled", 404 → "not found", else the code step.
+ * On "not found" the dead token is forgotten in the tab but kept in MEMORY (`renewToken`) for one "Text me a new link"
+ * press (plan WEB C1, B1b: `renew` finds an expired or replaced link by its token).
  */
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { api, onPatientSessionInvalid, serverNow, serverOffsetMs, setCredentialSource } from '../api/client';
@@ -30,6 +32,8 @@ export interface PatientContext {
   signedIn(s: Schemas['PatientSessionOut']): void;
   /** End this visit on this phone (idle on a shared phone, session over, or the person's own press). */
   endVisit(): void;
+  /** On "not found": the link that no longer opens (memory only — never stored), for "Text me a new link" (C1). */
+  renewToken: string | null;
 }
 
 /** What counts as the patient using the page — for the restore rule and the shared-phone idle end alike. */
@@ -64,6 +68,7 @@ export function PatientProvider({ children }: { children: ReactNode }) {
   const [checkError, setCheckError] = useState<ApiError | null>(null);
   const [expiresAt, setExpiresAt] = useState<string | null>(() => patientSessionStore.read()?.expiresAt ?? null);
   const [checks, setChecks] = useState(0);
+  const [renewToken, setRenewToken] = useState<string | null>(null);
   const sendRequested = useRef(false);
   const stageRef = useRef(stage);
   stageRef.current = stage;
@@ -97,7 +102,12 @@ export function PatientProvider({ children }: { children: ReactNode }) {
         if (!current) return;
         const err = asApiError(e);
         if (err.status === 410) { linkStore.clear(); setStage('cancelled'); return; }
-        if (err.status === 404 || err.status === 422) { linkStore.clear(); setStage('not_found'); return; }
+        if (err.status === 404 || err.status === 422) {
+          linkStore.clear();
+          setRenewToken(err.status === 404 ? link.token : null);
+          setStage('not_found');
+          return;
+        }
         setCheckError(err);
       });
     return () => { current = false; };
@@ -160,7 +170,7 @@ export function PatientProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const value = useMemo<PatientContext>(() => ({ stage, phoneMask, sessionExpiresAt: expiresAt, checkError, recheck,
-    takeSendRequest, signedIn, endVisit }), [stage, phoneMask, expiresAt, checkError, recheck, takeSendRequest, signedIn,
-    endVisit]);
+    takeSendRequest, signedIn, endVisit, renewToken: stage === 'not_found' ? renewToken : null }), [stage, phoneMask,
+    expiresAt, checkError, recheck, takeSendRequest, signedIn, endVisit, renewToken]);
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }

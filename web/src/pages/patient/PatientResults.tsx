@@ -83,6 +83,9 @@ function ResultsView({ data, order }: { data: Results; order: Order }) {
       <PatientHeader label={PT.resultsForLabel} lead={PT.resultsFor} name={who.name} shortRef={who.short_ref}
         ageSex={who.birth_year !== null ? PT.bornIn(who.birth_year) : who.age_band !== null ? PT.ageBand(who.age_band) : ''} />
       <h2 id="results-title">{PT.resultsTitle}</h2>
+      {order.consent_basis_text ? (
+        <p className="muted" dir="auto" data-testid="consent-basis-results">{order.consent_basis_text}</p>
+      ) : null}
       <p className="muted">{PT.resultsAsOf} {formatIST(asOf)} · {PT.resultsVisitEnds(minutes)}</p>
       {data.critical_notice ? (
         <div role="alert" className="notice tone-critical"><Icon name="critical" /><p>{data.critical_notice}</p></div>
@@ -110,7 +113,7 @@ export function PatientResults({ order }: { order: Order }) {
   if (!wanted) return null;
   if (read.state === 'error' && read.error?.code === 'RESULT_LINK_REQUIRED') {
     // A choice link: say where results open only when there ARE results (an order in testing has none to show).
-    return order.results_available ? <ResultLinkNeeded /> : null;
+    return order.results_available ? <ResultLinkNeeded shortRef={order.short_ref} /> : null;
   }
   return <StateView result={read}>{(data) => (data ? <ResultsView data={data} order={order} /> : null)}</StateView>;
 }

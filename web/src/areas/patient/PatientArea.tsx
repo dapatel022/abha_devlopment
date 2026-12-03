@@ -1,6 +1,7 @@
 /**
  * The patient's pages (/o, /o/new) — their own lazy chunk, ≤ 150 KB gzip with the entry (scripts/check-bundle.mjs).
- * They never read or touch the dashboard session. `/o/new` ("text me a new link") is task C1 (needs B1c).
+ * They never read or touch the dashboard session. `/o/new` ("text me a new link" by phone and reference, plan WEB C1)
+ * needs no link and no session: it sits outside the patient provider.
  */
 import { useEffect, useState } from 'react';
 import { useLocation } from 'react-router';
@@ -8,6 +9,7 @@ import { serverNow } from '../../api/client';
 import { formatClockIST } from '../../format/time';
 import { PatientProvider, usePatient } from '../../patient/PatientProvider';
 import { LinkPage } from '../../pages/patient/LinkPage';
+import { NewLinkPage } from '../../pages/patient/NewLink';
 import { PatientOrder } from '../../pages/patient/PatientOrder';
 import { PatientResults } from '../../pages/patient/PatientResults';
 import { TEXT } from '../../text/en';
@@ -54,9 +56,7 @@ export default function PatientArea() {
   return (
     <main id="main" tabIndex={-1} className="patient">
       <p className="app-name">{TEXT.appName}</p>
-      {pathname === '/o/new' ? (
-        <section aria-labelledby="page-title"><h1 id="page-title">{PT.title}</h1><p className="muted">{TEXT.planned}</p></section>
-      ) : <PatientProvider><Door /></PatientProvider>}
+      {pathname === '/o/new' ? <NewLinkPage /> : <PatientProvider><Door /></PatientProvider>}
     </main>
   );
 }

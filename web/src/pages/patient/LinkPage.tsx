@@ -3,8 +3,10 @@
  * (`phone_mask`); nothing about the order before the code. The code step survives a reload (the phone may discard
  * the tab while the patient reads the SMS): the challenge id and send time are kept with the link in this tab.
  * "Send a new code" waits 60 s after a code was sent, so a nervous double tap never burns the phone's code allowance.
+ * A link that no longer opens offers "Text me a new link" and the find page (plan WEB C1).
  */
 import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { Link } from 'react-router';
 import { api } from '../../api/client';
 import type { Schemas } from '../../api/types';
 import { linkStore } from '../../patient/linkTokens';
@@ -15,6 +17,7 @@ import { ErrorNotice } from '../../ui/ErrorNotice';
 import { Field } from '../../ui/Field';
 import { Icon } from '../../ui/Icon';
 import { useWrite } from '../../ui/useWrite';
+import { RenewLink } from './NewLink';
 
 const RESEND_AFTER_S = 60;
 
@@ -132,12 +135,25 @@ function CodeStep({ phoneMask }: { phoneMask: string | null }) {
   );
 }
 
+/** "Lost the text?" — the find page (`/o/new`, plan WEB C1), which needs no link. */
+function FindLinkPointer() {
+  return <p><Link to="/o/new">{PT.findLink}</Link></p>;
+}
+
 export function LinkPage() {
-  const { stage, phoneMask, checkError, recheck } = usePatient();
+  const { stage, phoneMask, checkError, recheck, renewToken } = usePatient();
   return (
     <section aria-labelledby="page-title" className="patient-page">
-      {stage === 'no_link' ? <Message title={PT.noLinkTitle} body={PT.noLinkBody} /> : null}
-      {stage === 'not_found' ? <Message title={PT.notFoundTitle} body={PT.notFoundBody} tone="warning" /> : null}
+      {stage === 'no_link' ? <><Message title={PT.noLinkTitle} body={PT.noLinkBody} /><FindLinkPointer /></> : null}
+      {stage === 'not_found' ? (
+        <>
+          <Message title={PT.notFoundTitle} body={PT.notFoundBody} tone="warning" />
+          {/* A replaced link — or a visit it ended — looks the same as an expired one to the page (C1 ruling). */}
+          <p><strong>{PT.notFoundNewer}</strong></p>
+          {renewToken ? <RenewLink token={renewToken} /> : null}
+          <FindLinkPointer />
+        </>
+      ) : null}
       {stage === 'cancelled' ? <Message title={PT.cancelledTitle} body={PT.cancelledBody} /> : null}
       {stage === 'checking' ? (
         <>

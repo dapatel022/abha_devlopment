@@ -18,7 +18,7 @@ export function patientOrder(over: Partial<Schemas['PatientOrderOut']> = {}): Sc
     ordered_through: null, results_available: false,
     // B2: the API's own sentences (`backend/app/orders/router_patient.py:_view`), rendered as sent.
     ordered_by_text: 'Ordered by Dr Asha Rao', for_adult_relative: false,
-    ask_about_text: 'Questions about this order? Ask Dr Asha Rao at Sunrise Clinic.',
+    ask_about_text: 'your clinic',
     get_new_link_text: 'To get a new link, press "Text me a new link" on your order page, or ask your clinic for a new link.',
     consent_basis_text: null, ...over,
   };
