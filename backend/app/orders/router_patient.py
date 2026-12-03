@@ -135,6 +135,17 @@ class PatientOrderOut(BaseModel):
     ordered_through: str | None = None
     #: Plan 04B: results exist (see ``/patient/order/results`` with a RESULT link).
     results_available: bool = False
+    #: Plan WEB B2 (J-4, family note §12 (a)): wording the page shows AS SENT (one source with the texts).
+    #: Who ordered ("Ordered by Dr. X" / "Ordered through <app>" / "Ordered for you by a family member through <app>").
+    ordered_by_text: str
+    #: Whom to ask about the order ("your clinic", "the app you ordered through", "the family member who …").
+    ask_about_text: str
+    #: How to get a new link — the self-service button first (B1b), then whoever can resend.
+    get_new_link_text: str
+    #: A family order for an ADULT relative: the person reading may have ordered nothing (J-4).
+    for_adult_relative: bool
+    #: Family orders only: on what basis the order was placed (four fixed sentences, OD-W4); null for a clinic's order.
+    consent_basis_text: str | None = None
 
 
 class PatientListItem(BaseModel):
@@ -250,6 +261,11 @@ async def _view(db, order: Order) -> PatientOrderOut:
     orderer = await service.orderer_for(db, order)
     return PatientOrderOut(
         notice=service.paused_notice(orderer) if paused else None, ordered_through=orderer.app,
+        ordered_by_text=templates.ordered_by_line(orderer), ask_about_text=templates.ask_about(orderer),
+        get_new_link_text=f"To get a new link, {templates.get_new_link(orderer)}.",
+        for_adult_relative=orderer.relative,
+        consent_basis_text=templates.consent_basis_plain(
+            order.consent_basis.value if order.consent_basis is not None else None, orderer),
         id=order.id, short_ref=service.short_ref(order.id), status=order.status,
         tests=await service.tests_of(db, order.id), doctor_name=doctor_text,
         clinic_name=clinic.legal_name if clinic else None, choice_mode=order.choice_mode, chosen_by=order.chosen_by,

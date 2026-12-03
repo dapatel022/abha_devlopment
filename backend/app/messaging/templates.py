@@ -105,14 +105,51 @@ def ask_about(o: Orderer) -> str:
     return "the app you ordered through"
 
 
+#: Plan WEB B1b/B2: the button on the patient's own page that texts a new link to the order's phone
+#: (``POST /api/v1/patient-links/renew``; a test checks the route exists while this wording names it).
+SELF_SERVICE_BUTTON = "Text me a new link"
+
+
 def get_new_link(o: Orderer, what: str = "link") -> str:
     """Review round 3 (J-3): who sends THIS person a new link — an instruction the API honours (the clinic's or the app's
-    resend). "Open <app>" only for the account holder (J-3); an adult relative asks the family member who ordered."""
+    resend). "Open <app>" only for the account holder (J-3); an adult relative asks the family member who ordered.
+    Plan WEB B2: first the patient's own self-service (B1b: the button on the page their earlier link opens — it works
+    for an expired link too), then whoever can resend. ONE function for the page and the texts."""
     if o.app is None:
-        return f"ask your clinic for a new {what}"
+        other = f"ask your clinic for a new {what}"
+    elif o.relative:
+        other = f"ask {ask_about(o)} for a new {what}"
+    else:
+        other = f"open {o.app} to get a new {what}"
+    return f'press "{SELF_SERVICE_BUTTON}" on your order page, or {other}'
+
+
+def ordered_by_line(o: Orderer) -> str:
+    """Plan WEB B2 (J-4): who ordered, as the patient's page says it — never "you ordered" to an adult relative."""
+    if o.app is None:
+        return f"Ordered by {ordered_by(o)}"
     if o.relative:
-        return f"ask {ask_about(o)} for a new {what}"
-    return f"open {o.app} to get a new {what}"
+        return f"Ordered for you by a family member through {o.app}"
+    return f"Ordered through {o.app}"
+
+
+#: Plan WEB B2 (family note §12 (a); owner decision OD-W4 — with the lawyer, OD-2): the four fixed sentences that say on
+#: what basis a family order was placed. ``{app}`` is the app's safe display name.
+CONSENT_BASIS_PLAIN = {
+    "SELF": "You placed this order for yourself through {app}.",
+    "PARENT_OR_GUARDIAN_OF_MINOR": "A parent or guardian placed this order for a child through {app}.",
+    "ADULT_PATIENT_AGREED": "A family member placed this order for you through {app} and said that you agreed to these "
+                            "tests.",
+    "LAWFUL_GUARDIAN_OF_ADULT": "A family member placed this order for you through {app} and said that they are your "
+                                "lawful guardian.",
+}
+
+
+def consent_basis_plain(basis: str | None, o: Orderer) -> str | None:
+    """None for a clinic's order (no consent basis is recorded for it)."""
+    if basis is None or o.app is None:
+        return None
+    return CONSENT_BASIS_PLAIN[basis].format(app=o.app)
 
 
 def order_link_choose(o: Orderer, url: str) -> str:
