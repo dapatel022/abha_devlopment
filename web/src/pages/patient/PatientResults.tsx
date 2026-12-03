@@ -3,7 +3,9 @@
  * The API sends CURRENT reports only (never a superseded or withdrawn one) and no lab free text; this page renders each
  * value with `PatientResultValue` only (no comment, interpretation, conclusion or interpreter can reach the patient),
  * the API's own sentences as sent (`critical_notice`, `correction.text`), and the tests still pending or not done by
- * name. Once results are on screen, the visit ends after VITE_PATIENT_IDLE_MINUTES idle minutes (OD-W9, shared phones).
+ * name. Every name comes from the answer itself (plan WEB B9, API-4): each value's `test_name` and the `test_names` map
+ * (a panel component such as HB under CBC is not one of the order's tests); the header says whose results these are
+ * (B9, UX-7: the API's short name, birth year or age band, and the order reference) — a family sharing one phone. Once results are on screen, the visit ends after VITE_PATIENT_IDLE_MINUTES idle minutes (OD-W9, shared phones).
  */
 import { useState } from 'react';
 import { api } from '../../api/client';
@@ -14,6 +16,7 @@ import { patientIdleMinutes, usePatientIdle } from '../../patient/patientIdle';
 import { usePatient } from '../../patient/PatientProvider';
 import { PT } from '../../text/patient';
 import { Icon } from '../../ui/Icon';
+import { PatientHeader } from '../../ui/PatientHeader';
 import { PatientResultValue, type ValueMark } from '../../ui/PatientResultValue';
 import { valueText } from '../../ui/range';
 import { PatientIdleWarning } from './PatientIdleWarning';
@@ -56,7 +59,7 @@ function Report({ report, all, names }: {
       ) : null}
       <div className="values">
         {report.values.map((v, i) => (
-          <PatientResultValue key={`${v.test_code}-${i}`} value={v} name={name(v.test_code)} mark={marks.get(v.test_code)}
+          <PatientResultValue key={`${v.test_code}-${i}`} value={v} name={v.test_name} mark={marks.get(v.test_code)}
             testId={`value-${report.id}-${v.test_code}`} />
         ))}
       </div>
@@ -71,10 +74,14 @@ function ResultsView({ data, order }: { data: Results; order: Order }) {
   const minutes = patientIdleMinutes();
   const idle = usePatientIdle(true, minutes, endVisit);
   const [asOf] = useState(() => new Date().toISOString());
-  const names = new Map(order.tests.map((t) => [t.code, t.name]));
+  // The answer's own names first (B9); the order's names only for a code the answer did not name.
+  const names = new Map([...order.tests.map((t) => [t.code, t.name] as const), ...Object.entries(data.test_names)]);
   const name = (code: string) => names.get(code) ?? code;
+  const who = data.patient;
   return (
     <section aria-labelledby="results-title">
+      <PatientHeader label={PT.resultsForLabel} lead={PT.resultsFor} name={who.name} shortRef={who.short_ref}
+        ageSex={who.birth_year !== null ? PT.bornIn(who.birth_year) : who.age_band !== null ? PT.ageBand(who.age_band) : ''} />
       <h2 id="results-title">{PT.resultsTitle}</h2>
       <p className="muted">{PT.resultsAsOf} {formatIST(asOf)} · {PT.resultsVisitEnds(minutes)}</p>
       {data.critical_notice ? (

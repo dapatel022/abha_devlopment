@@ -35,8 +35,9 @@ async function latestAnswer(orderId: string): Promise<string> {
 test('RESULT link → code → results → the same PDF → yes, then no, to ABHA', async ({ page }) => {
   watchNavigations(page);
   const phone = freshPhone();
+  const fullName = freshName('Patient Results');
   const order = await apiAs(clinic).must(201, 'POST', '/api/v1/orders', {
-    patient: { full_name: freshName('Patient Results'), phone, age_years: 51, sex: 'FEMALE', abha_number: ABHA_NUMBER },
+    patient: { full_name: fullName, phone, age_years: 51, sex: 'FEMALE', abha_number: ABHA_NUMBER },
     tests: ['CBC', 'HBA1C'], urgency: 'ROUTINE', doctor_id: clinic.adminDoctorId,
     lab_choice: { mode: 'PATIENT_CHOSE_IN_CLINIC', lab_id: lab.id },
   }, { 'Idempotency-Key': `web-e2e-pr-${runId()}` });
@@ -60,6 +61,13 @@ test('RESULT link → code → results → the same PDF → yes, then no, to ABH
   await expect(page.getByRole('heading', { name: 'Your results' })).toBeVisible();
   await rememberPatientSession(page);
   await expect(page.getByText('13.5791 g/dL')).toBeVisible();
+  // B9 (API-4): HB under CBC is named by the API ("Haemoglobin" in every seed), never the bare code.
+  await expect(page.locator('.result-value', { hasText: '13.5791 g/dL' })).toContainText('Haemoglobin');
+  // B9 (UX-7): whose results — the first name and the last name's initial, the age band (age 51), the reference.
+  const words = fullName.split(/\s+/);
+  const header = page.getByRole('region', { name: 'Whose results these are' });
+  await expect(header).toContainText(`${words[0]} ${words[words.length - 1]![0]}.`);
+  await expect(header).toContainText('age 50-59');
   await expect(page.locator('p', { hasText: 'Still waiting for:' })).toContainText('HbA1c');
   await expect(page.getByText(/closes after 10 minutes without use/)).toBeVisible();
   await expectAxeClean(page);

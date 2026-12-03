@@ -113,6 +113,11 @@ export const PT = {
   // ------------------------------------------------------------------------------------------- results (A21)
   resultsTitle: 'Your results',
   resultsAsOf: 'Results as of',
+  // Plan WEB B9 (UX-7): whose results these are — the API's header (short name, birth year or age band, reference).
+  resultsForLabel: 'Whose results these are',
+  resultsFor: 'Results for',
+  bornIn: (year: number) => `born ${year}`,
+  ageBand: (band: string) => `age ${band}`,
   waitingFor: 'Still waiting for',
   notPerformed: 'The lab could not do',
   closedNotPerformed: 'The lab could not do any of the tests, so this order is closed. Ask the person who ordered them what to do next.',

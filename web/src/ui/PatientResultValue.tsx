@@ -8,8 +8,8 @@ import { numericRange, valueText } from './range';
 export type ValueMark = { kind: 'corrected'; newer: string | null } | { kind: 'withdrawn' };
 
 /**
- * One result on the PATIENT's pages. It renders ONLY: the test (its name from the order, and a panel component's
- * name), the value with comparator and unit, the range, the flag as icon + colour + plain words (critical set apart),
+ * One result on the PATIENT's pages. It renders ONLY: the test (its NAME as the API sends it — `test_name`, plan WEB
+ * B9 — and a panel component's analyte), the value with comparator and unit, the range, the flag as icon + colour + plain words (critical set apart),
  * and the value's own mark when it was corrected or withdrawn later. There is deliberately no prop or branch for the
  * lab's comment, interpretation, conclusion or interpreter (design: the patient never sees lab free text) — do not add
  * one.
@@ -18,7 +18,10 @@ export function PatientResultValue({ value, name, mark, testId }: {
   value: ValueOut; name: string; mark?: ValueMark | null; testId?: string;
 }) {
   const range = numericRange(value);
-  const test = value.analyte ? `${name} — ${value.analyte}` : name;
+  // A component's analyte adds to the test's name ("Complete blood count — Neutrophils"); one equal to the name (HB
+  // named "Haemoglobin" by the API, analyte "Haemoglobin") is not said twice.
+  const analyte = value.analyte?.trim();
+  const test = analyte && analyte.toLocaleLowerCase() !== name.trim().toLocaleLowerCase() ? `${name} — ${analyte}` : name;
   const flag = value.flag ? FLAG_TEXT[value.flag] : null;
   const critical = flag?.tone === 'critical';
   return (
