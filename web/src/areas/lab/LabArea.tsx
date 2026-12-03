@@ -1,4 +1,5 @@
 import AbhaReadiness from '../../pages/lab/AbhaReadiness';
+import LabBilling from '../../pages/lab/LabBilling';
 import LabProfile from '../../pages/lab/LabProfile';
 import LabTests from '../../pages/lab/LabTests';
 import { PlannedPage } from '../../ui/PlannedPage';
@@ -8,5 +9,6 @@ export default function LabArea({ title, path }: { title: string; path: string }
   if (path === '/lab/tests') return <LabTests title={title} />;
   if (path === '/lab/profile') return <LabProfile title={title} />;
   if (path === '/lab/abha') return <AbhaReadiness title={title} />;
+  if (path === '/lab/billing') return <LabBilling title={title} />;
   return <PlannedPage title={title} />;
 }
