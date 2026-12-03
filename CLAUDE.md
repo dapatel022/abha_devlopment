@@ -334,7 +334,7 @@ doctor and the patient, and — if the patient agrees — into the patient's ABH
   Fidelius against `fidelius-cli`, FHIR through the HL7 validator (the owner's permission is needed to download them);
   the web pages for Q-5; more than one worker process. **Before round 3 read** the owner note §9, the "Added by plan 06
   review round 2" section of `plan-01-carry-forward.md` and KNOWN-BUGS NB-031 (h)–(p).
-- **2026-12-02: Plan 06 Part A BUILT, round-3 fixes done, awaiting the coordinator's final check** (NOT marked DONE).
+- **2026-12-02: Plan 06 Part A BUILT, round-3 fixes done** (then: awaiting the coordinator's final check — DONE, see the 2026-12-03 entry).
   Review round 3 (3 reviewers: 0 Critical, 11 Important, 23 Minor) fixed test-first under the coordinator's rulings
   S-1..S-4, T-1..T-4, D-1, D-2 and every minor (fix list `.superpowers/sdd/2026-11-28-plan-06-abdm/fix-r3.md`; builder
   rulings R3-1..R3-27 in the ledger; owner note §10 with ONE new owner question, Q-R3-1). **Every ABHA binding now checks
@@ -358,6 +358,25 @@ doctor and the patient, and — if the patient agrees — into the patient's ABH
   more than one worker; the web pages; Fidelius / HL7 validator (not downloaded). **Before the final check / Part B
   read** the owner note §10, the "Added by plan 06 review round 3" carry-forward section and KNOWN-BUGS NB-031 (q)–(v),
   NB-033.
+- **2026-12-03: Plan 06 Part A (ABDM connector, against a FAKE gateway) DONE — 3 review rounds (3 reviewers each), all
+  fixed; confirmed by the coordinator's final check.** Two full runs at 1d15be8 + the coordinator's pins: **2289 passed,
+  1 skipped, both** (J1 09:18–09:43, J2 09:46–10:11 UTC; host, database and MinIO clocks equal at each start and end),
+  ruff clean. Round-3 mutations ALL run, clocks in step: **130 — 121 killed by the suite, 4 killed by new pins
+  (`tests/test_r3_late_pins.py`, `tests/test_r3_mutant_pins.py`), 5 proven equivalent, 0 open** (builder 38, security
+  reviewer 41, data reviewer 51; rulings in the ledger). Coordinator fixes found by its own full runs: the inbox loads
+  every handler itself (DONT-DO #124), the outbox lease measured on the database clock, a retry-wait test's deadline.
+  **Still NOT tested:** any call to real ABDM (Part B, needs sandbox access); Fidelius against `fidelius-cli` and FHIR
+  through the HL7 validator (need the owner's permission to download them); more than one worker; ABDM's real KYC field,
+  one-token-per-callback, signed bodies (B8 e–g); un-linking at ABDM (B12).
+- **2026-12-03: Web app (plan `docs/superpowers/plans/2026-12-03-plan-web-dashboards.md`, 43 tasks, plan reviewed by 3
+  reviewers, rulings W-1..W-15) IN PROGRESS** — `web/` (React + TypeScript + Vite). Built: A1–A11, A14, A20–A25b
+  (scaffold + security headers, API client, display primitives, sign-in/roles/idle sign-out, Playwright harness
+  `scripts/verify/web-e2e.sh` with the installed Chrome, join/claim, member settings, clinic orders/new order/settings,
+  patient link/results/ABHA, operator queue/members/catalogue/critical/ABDM/billing). At 1d15be8: 397 unit tests,
+  `web-e2e.sh` 17 journeys passed (4 waiting on Part B), 0 ERROR lines, 0 leaks. Code review round 1 (1 Critical, 25
+  Important, 54 Minor) — fixes in progress under rulings Y-1..Y-14
+  (`.superpowers/sdd/2026-12-03-plan-web-dashboards/fix-r1-code.md`). **NOT built:** lab pages (A12, A13, A15–A19),
+  backend additions B1–B10, C1–C4, D1; review rounds 2–3.
 - **No ABDM sandbox access yet** — the owner's company applies for it. Part B (B1–B11) waits for it.
 - Copying from `../online-clinic/abha-identity-service` and `pharmacy-network-service` is now allowed **as the
   approved design lists** (read only there; copy, never link).

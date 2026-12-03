@@ -1054,3 +1054,11 @@ of the generated SQL, before it shipped)
 - **Instead:** the code that DISPATCHES to a registry loads the registry itself (`inbox.load_handlers()` at the start
   of every pass); a test that a fresh process has every handler (`test_the_inbox_loads_every_handler_itself_in_a_fresh_process`).
   Look for the same shape in every import-time registry (gates, texts, outbox handlers).
+
+## 125. A typed or URL value put into an authenticated request path unchecked (2026-12-03, web review round 1, SEC-1)
+**What happened:** the operator's payment-reversal form built `/api/v1/admin/payments/${typedId}/reverse`. A value like
+`../../members/<id>/unsuspend#` made the browser send a DIFFERENT operator request with the operator's session.
+**Why:** `fetch` normalises `..` and drops `#…`; the client did not check what went into the path.
+**Do instead:** build every path with a helper that `encodeURIComponent`s each value and checks the shape the route
+expects (UUID, `onf_…`); validate typed ids before the request; a lint rule refuses raw `${}` inside `api()` paths.
+**Check elsewhere:** any page that puts a route param or a typed value into a path (operator, lab, clinic pages).

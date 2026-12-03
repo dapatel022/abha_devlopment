@@ -452,7 +452,7 @@ is off.
   replayed deliveries, ABHA publications, re-presented payments, round-off notes, TDS holds, shared references, TDS
   cancel rows or certificates with a quarter exist.
 
-## What exists (plan 06 Part A, ABDM connector — BUILT against a FAKE gateway, round-3 fixes done, awaiting the coordinator's final check)
+## What exists (plan 06 Part A, ABDM connector — DONE against a FAKE gateway: 3 review rounds, final check 2026-12-03 — 2289 passed ×2, 130 mutations all killed or proven equivalent)
 Plan `docs/superpowers/plans/2026-11-28-plan-06-abdm.md`; ledger `.superpowers/sdd/2026-11-28-plan-06-abdm/progress.md`;
 owner note `docs/superpowers/specs/2026-11-28-amendments-abdm.md` (§6 tested / NOT tested, §7 as built, §8–§10 the
 three review rounds). All code in `app/abdm/` (FHIR builders in `app/fhir/`, which never import `app/abdm`); migrations
