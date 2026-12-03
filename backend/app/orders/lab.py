@@ -433,8 +433,8 @@ async def lab_view(db: AsyncSession, order: Order) -> dict:
     sends = await service.sends_of(db, order.id, lab_id=order.lab_member_id) if order.lab_member_id else []
     send = sends[-1] if sends else None
     return {
-        "id": order.id, "order_kind": order.order_kind, "status": order.status,
-        "status_changed_at": order.status_changed_at, "urgency": order.urgency,
+        "id": order.id, "short_ref": service.short_ref(order.id), "order_kind": order.order_kind,
+        "status": order.status, "status_changed_at": order.status_changed_at, "urgency": order.urgency,
         "tests": await service.tests_of(db, order.id), "clinical_note": order.clinical_note,
         "fasting": order.fasting,
         # Round 2 (R2-1): pregnancy and LMP follow the phone rule — only once the lab has accepted, never after.

@@ -100,6 +100,8 @@ class LabReportSummary(BaseModel):
 
 class LabOrderOut(BaseModel):
     id: uuid.UUID
+    #: Plan WEB B7: the order's short reference (the one the clinic, the patient's texts and the app show).
+    short_ref: str
     order_kind: OrderKind
     status: OrderStatus
     status_changed_at: datetime
@@ -210,6 +212,20 @@ async def code_redeem(body: RedeemIn, caller: MemberCaller, db: DbSession):
 async def one(order_id: uuid.UUID, caller: MemberCaller, db: DbSession):
     lab.require_lab(caller)
     return await _out(db, await lab.lab_order(db, caller.member_id, order_id), caller)
+
+
+class LabOrderSeq(BaseModel):
+    """Plan WEB B7 (W-6): has the order changed? Patient-free."""
+    event_seq: int
+
+
+@router.get("/orders/{order_id}/seq", response_model=LabOrderSeq)
+@background_read
+async def order_seq(order_id: uuid.UUID, caller: MemberCaller, db: DbSession):
+    """For an open order page's background check: the order's event sequence. 404 once the order is no longer at
+    your lab. Patient-free, not audited, and it does not keep a dashboard session alive."""
+    lab.require_lab(caller)
+    return LabOrderSeq(event_seq=(await lab.lab_order(db, caller.member_id, order_id)).event_seq)
 
 
 @router.post("/orders/{order_id}/accept", response_model=LabOrderOut)

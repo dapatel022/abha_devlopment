@@ -70,9 +70,31 @@ async def alert_counts(caller: MemberCaller, db: DbSession):
 
 @router.get("/orders/{order_id}", response_model=OrderOut)
 async def get_order(order_id: uuid.UUID, caller: MemberCaller, db: DbSession):
+    """The order (audited as a read). Plan WEB B7: ``open_flags`` lists every outstanding attention kind and
+    ``viewer_actions`` what YOU may do with it; reading the order never reads its results (E-7)."""
+    from app.orders.viewer import viewer_actions
     order = await service.visible_order(db, caller, order_id)
     await service.record_view(db, caller, order)
-    return await service.order_out(db, order)
+    out = await service.order_out(db, order)
+    out.viewer_actions = await viewer_actions(db, caller, order)
+    return out
+
+
+class OrderSeq(BaseModel):
+    """Plan WEB B7 (W-6): has the order changed? Patient-free."""
+    event_seq: int
+    critical_unacknowledged: bool
+
+
+@router.get("/orders/{order_id}/seq", response_model=OrderSeq)
+@background_read
+async def order_seq(order_id: uuid.UUID, caller: MemberCaller, db: DbSession):
+    """For an open order page's background check (every 30 s): the order's event sequence (it grows with every event)
+    and whether a critical result is unacknowledged. Your visibility as for ``GET /orders/{id}``; patient-free, not
+    audited, never a results read, and it does not keep a dashboard session alive."""
+    from app.results.service import has_open_alert
+    order = await service.visible_order(db, caller, order_id)
+    return OrderSeq(event_seq=order.event_seq, critical_unacknowledged=await has_open_alert(db, order.id))
 
 
 @router.post("/orders/{order_id}/cancel", response_model=OrderOut)

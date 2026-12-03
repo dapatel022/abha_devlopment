@@ -311,32 +311,45 @@ async def operator_patient_contacted(db: AsyncSession, caller: Any, order_id: uu
 # =========================================================================== acknowledging
 
 
+async def acknowledge_role(db: AsyncSession, caller: Any, order: Order) -> str:
+    """WHO may acknowledge this (visible) order's critical result, as what — or the refusal (403; 422 for a key that
+    names no person). ONE rule for the acknowledge route and the order page's ``viewer_actions`` (plan WEB B7)."""
+    from app.members.service import doctor_for_caller
+    if caller.user_id is not None:
+        own = await doctor_for_caller(db, caller)   # a DOCTOR session, or an admin linked to their own record (R3-3)
+        if own is not None and own.id == order.doctor_id:
+            return "DOCTOR"
+        if caller.user_role == "CLINIC_ADMIN":
+            return "CLINIC_ADMIN"
+        if caller.user_role == "DOCTOR":
+            raise ApiError(403, "NOT_THE_ORDERING_DOCTOR", "Only the ordering doctor or a clinic admin can "
+                           "acknowledge this result", None)
+        raise ApiError(403, "ROLE_NOT_ALLOWED", "Your role cannot acknowledge a critical result", None)
+    if caller.actor_user_id is None:
+        raise ApiError(422, "ACTOR_REQUIRED", "Send X-Actor-Id naming the person who acknowledged the result",
+                       "X-Actor-Id")
+    # Plan 05: the family app that placed an order with no doctor, naming its user.
+    return "APP_USER" if order.family_account_ref is not None else "API_KEY"
+
+
+async def may_acknowledge(db: AsyncSession, caller: Any, order: Order) -> bool:
+    """Plan WEB B7: the order page offers "Acknowledge" only when the route would not refuse this caller."""
+    try:
+        await acknowledge_role(db, caller, order)
+    except ApiError:
+        return False
+    return True
+
+
 async def acknowledge(db: AsyncSession, caller: Any, order_id: uuid.UUID) -> tuple[int, datetime | None, str]:
     """Acknowledge every open alert of the order. Returns (how many, when, recorded as). Visibility first (404 like
     every order read), then the RIGHT to acknowledge (403), then locks in the global order. Round 2 (ruling D-7): an
     acknowledgement is also a review of the results (the "corrected" / "withdrawn" / "not performed" flags clear).
     Review round 1 (G-6): the FAMILY app's acknowledgement is "seen in the app" — recorded (who, when) on the open
     alerts, and it closes nothing: the lab reminder still goes and the operator still sees the order."""
-    from app.members.service import doctor_for_caller
     from app.results.service import mark_reviewed
     order = await orders.visible_order(db, caller, order_id)
-    if caller.user_id is not None:
-        own = await doctor_for_caller(db, caller)   # a DOCTOR session, or an admin linked to their own record (R3-3)
-        if own is not None and own.id == order.doctor_id:
-            role = "DOCTOR"
-        elif caller.user_role == "CLINIC_ADMIN":
-            role = "CLINIC_ADMIN"
-        elif caller.user_role == "DOCTOR":
-            raise ApiError(403, "NOT_THE_ORDERING_DOCTOR", "Only the ordering doctor or a clinic admin can "
-                           "acknowledge this result", None)
-        else:
-            raise ApiError(403, "ROLE_NOT_ALLOWED", "Your role cannot acknowledge a critical result", None)
-    else:
-        if caller.actor_user_id is None:
-            raise ApiError(422, "ACTOR_REQUIRED", "Send X-Actor-Id naming the person who acknowledged the result",
-                           "X-Actor-Id")
-        # Plan 05: the family app that placed an order with no doctor, naming its user.
-        role = "APP_USER" if order.family_account_ref is not None else "API_KEY"
+    role = await acknowledge_role(db, caller, order)
     await orders.lock_parties(db, order)
     order = await orders.lock_order(db, order.id)
     from app.results.service import open_alert_conditions

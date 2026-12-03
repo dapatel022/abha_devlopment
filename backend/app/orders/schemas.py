@@ -333,6 +333,15 @@ class FamilyOut(BaseModel):
     consent_text_version: str
 
 
+class ViewerActions(BaseModel):
+    """Plan WEB B7 (W-9, "seeing is not acting"): what THIS caller may do with the order — each computed by the check
+    its action route uses (``app.orders.viewer``), so a page never offers a button the API would refuse."""
+    may_cancel: bool
+    may_resend: bool
+    may_acknowledge: bool
+    may_correct_abha: bool
+
+
 class OrderOut(OrderSummary):
     sender_id: uuid.UUID
     door: Door
@@ -355,6 +364,11 @@ class OrderOut(OrderSummary):
     critical_alert: CriticalAlertOut | None = None
     #: Plan 05: the family facts of a family order (null for clinic orders).
     family: FamilyOut | None = None
+    #: Plan WEB B7 (W-1): EVERY outstanding attention kind, highest priority first (``attention`` is the first) — read
+    #: without reading the results, so opening the order never clears a flag (E-7).
+    open_flags: list[Attention] = []
+    #: Plan WEB B7: what the caller may do (only on ``GET /orders/{id}``; null in the answers of actions).
+    viewer_actions: ViewerActions | None = None
 
 
 class OrderPage(BaseModel):

@@ -1491,7 +1491,13 @@ async def order_out(db: AsyncSession, order: Order) -> OrderOut:
                     critical_alert=None if family else await _latest_alert(db, order),
                     family=FamilyOut(relationship=order.family_relationship,
                                      patient_is_minor=order.patient_is_minor, consent_basis=order.consent_basis,
-                                     consent_text_version=order.consent_text_version) if family else None)
+                                     consent_text_version=order.consent_text_version) if family else None,
+                    open_flags=await _open_flags(db, order))
+
+
+async def _open_flags(db: AsyncSession, order: Order):
+    from app.results.service import open_attention
+    return await open_attention(db, order)
 
 
 async def _results_summary(db: AsyncSession, order: Order):

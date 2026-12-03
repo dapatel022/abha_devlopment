@@ -420,21 +420,20 @@ RESULT_FLAGS = frozenset({Attention.CRITICAL_RESULT, Attention.REPORT_CORRECTED,
                           Attention.TEST_NOT_PERFORMED})
 
 
-async def recompute_attention(db: AsyncSession, order: Order) -> None:
-    """Ruling D-7, refined by E-6 / E-8 / data I-4 (round 3): ONE attention slot, recomputed from the order's state.
-    Priority: CRITICAL (an open alert) → CORRECTED / WITHDRAWN / LATE_RESULT (the latest; until a person reviews the
-    results or acknowledges) → TIMER_FAILED (while poisoned) → OVERDUE (stall alerted, status reportable) →
-    RECOLLECTION (until the new sample is collected, or the order completes or closes) / NOT_PERFORMED (until reviewed,
-    while a mark of the current lab stands) → whatever flag from before the sample was there (04A owns those) → none.
+async def open_attention(db: AsyncSession, order: Order) -> list[Attention]:
+    """Plan WEB B7 (W-1): EVERY outstanding attention kind of the order, in the priority order of ruling D-7 (refined by
+    E-6 / E-8 / data I-4, round 3) — the FIRST is the order's one attention slot (``recompute_attention``):
+    CRITICAL (an open alert) → CORRECTED / WITHDRAWN / LATE_RESULT (newest first; until a person reviews the results or
+    acknowledges) → TIMER_FAILED (while poisoned) → OVERDUE (stall alerted, status reportable) → RECOLLECTION (until the
+    new sample is collected, or the order completes or closes) / NOT_PERFORMED (until reviewed, while a mark of the
+    current lab stands; newest first) → the flag from before the sample that is stored on the order (04A owns those).
     New-sample and not-performed events of an EARLIER lab's send never count (E-8); an unreviewed correction or
-    withdrawal by an earlier lab still does."""
-    await db.flush()
-    await db.refresh(order, attribute_names=["stall_alerted_at", "timer_failures", "status", "results_reviewed_seq",
-                                             "current_send_id"])
+    withdrawal by an earlier lab still does. Reads only (never flushes, never clears anything): the order page calls it
+    on every read."""
     reviewed = order.results_reviewed_seq or 0
+    flags: list[Attention] = []
     if await has_open_alert(db, order.id):
-        order.attention = Attention.CRITICAL_RESULT
-        return
+        flags.append(Attention.CRITICAL_RESULT)
     rows = (await db.execute(select(OrderEvent.kind, OrderEvent.reason, OrderEvent.to_status, OrderEvent.send_id,
                                     func.max(OrderEvent.seq)).where(OrderEvent.order_id == order.id)
                              .group_by(OrderEvent.kind, OrderEvent.reason, OrderEvent.to_status,
@@ -457,25 +456,30 @@ async def recompute_attention(db: AsyncSession, order: Order) -> None:
                                                   (EventKind.REPORT_WITHDRAWN, Attention.REPORT_WITHDRAWN),
                                                   ("LATE", Attention.LATE_RESULT))
                   if last.get(k, 0) > reviewed]
-    if reviewable:
-        order.attention = max(reviewable)[1]
-        return
+    flags += [flag for _seq, flag in sorted(reviewable, reverse=True)]
     if order.timer_failures >= get_settings().TIMER_MAX_FAILURES:
-        order.attention = Attention.TIMER_FAILED
-        return
+        flags.append(Attention.TIMER_FAILED)
     if order.stall_alerted_at is not None and order.status in REPORTABLE:
-        order.attention = Attention.REPORT_OVERDUE
-        return
+        flags.append(Attention.REPORT_OVERDUE)
     low = []
     finished = order.status in (OrderStatus.COMPLETED, OrderStatus.CLOSED_NOT_PERFORMED)
     if last.get("RECOLLECTION", 0) > last.get("SAMPLE", 0) and not finished:
         low.append((last["RECOLLECTION"], Attention.RECOLLECTION_NEEDED))
     if last.get(EventKind.TEST_NOT_PERFORMED, 0) > reviewed and await not_performed(db, order.id):
         low.append((last[EventKind.TEST_NOT_PERFORMED], Attention.TEST_NOT_PERFORMED))
-    if low:
-        order.attention = max(low)[1]
-    elif order.attention in RESULT_FLAGS:
-        order.attention = None
+    flags += [flag for _seq, flag in sorted(low, reverse=True)]
+    if order.attention is not None and order.attention not in RESULT_FLAGS:
+        flags.append(order.attention)
+    return list(dict.fromkeys(flags))
+
+
+async def recompute_attention(db: AsyncSession, order: Order) -> None:
+    """Ruling D-7: ONE attention slot, recomputed from the order's state — the first of ``open_attention`` (plan WEB
+    B7: one rule, two outputs — the slot and the order page's ``open_flags``)."""
+    await db.flush()
+    await db.refresh(order, attribute_names=["stall_alerted_at", "timer_failures", "status", "results_reviewed_seq",
+                                             "current_send_id"])
+    order.attention = (await open_attention(db, order) or [None])[0]
 
 
 async def mark_reviewed(db: AsyncSession, order_id: uuid.UUID) -> bool:
