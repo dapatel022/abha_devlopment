@@ -1,0 +1,40 @@
+import { defineConfig, devices } from '@playwright/test';
+
+/**
+ * Journeys against the real API and worker (scripts/verify/web-e2e.sh starts them and the build). Traces, videos and
+ * screenshots are OFF: they would store patient data on disk. The INSTALLED Google Chrome is used (`channel:
+ * 'chrome'`); no browser is downloaded (ruling W-15). One worker: the journeys share one live world.
+ */
+const PREVIEW_LOG = process.env.PREVIEW_LOG ?? 'preview.log';
+
+export default defineConfig({
+  testDir: 'e2e',
+  fullyParallel: false,
+  workers: 1,
+  retries: 0,
+  timeout: 240_000,
+  expect: { timeout: 15_000 },
+  reporter: [['list']],
+  use: {
+    baseURL: 'http://127.0.0.1:5173',
+    channel: 'chrome',
+    headless: true,
+    trace: 'off',
+    video: 'off',
+    screenshot: 'off',
+    serviceWorkers: 'block',
+  },
+  projects: [
+    { name: 'main', testIgnore: /\.mobile\.spec\.ts$/, use: { ...devices['Desktop Chrome'], channel: 'chrome' } },
+    // Phones (plan D1): 360×640 journeys live in *.mobile.spec.ts.
+    { name: 'mobile', testMatch: /\.mobile\.spec\.ts$/,
+      use: { ...devices['Pixel 5'], viewport: { width: 360, height: 640 }, channel: 'chrome' } },
+  ],
+  webServer: {
+    // The built app (npm run build first), its output kept for the leak scan of web-e2e.sh.
+    command: `npm run preview >> "${PREVIEW_LOG}" 2>&1`,
+    url: 'http://127.0.0.1:5173/sign-in',
+    reuseExistingServer: false,
+    timeout: 60_000,
+  },
+});

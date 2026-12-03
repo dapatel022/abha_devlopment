@@ -1,0 +1,337 @@
+/**
+ * The live world of the Playwright journeys (plan WEB A7): members made through the PUBLIC API exactly as the live
+ * checks in scripts/verify do (members-join-check.sh, catalogue-check.sh, orders-check.sh) — invite → link from the
+ * local capture inbox → join → sign in by phone OTP → evidence → the operator approves. Fresh fictional phones per run.
+ *
+ * The harness (not the web app) uses the operator key from OPERATOR_KEY for operator steps; the web app itself never
+ * sends an API key. Every session and key made here is signed out / revoked by `teardown()` (NB-032).
+ */
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { execFile } from 'node:child_process';
+import { expect, type Page } from '@playwright/test';
+import { BACKEND, latestCode, latestToken, markMessages } from './captured';
+import { remember } from './secrets';
+
+export const API_BASE = 'http://127.0.0.1:8300';
+const ACTOR = 'ops:web-e2e';
+export const PINCODE = '560034' as const;
+/** Koramangala, Bengaluru: the committed pincode seed's centroid area (catalogue-check.sh). */
+const LAB_LOCATION = { latitude: 12.9352, longitude: 77.6245 };
+export const LAB_PRICES: Readonly<Record<string, number>> = { CBC: 30000, HBA1C: 50000, LIPID: 60000 };
+
+/** Harness code reads API bodies loosely and checks them with expect(). */
+export type Json = { [key: string]: any };
+
+export interface Answer { status: number; body: Json; headers: Headers }
+
+export interface TestClinic {
+  id: string; name: string; adminPhone: string; adminDoctorId: string;
+  /** A second doctor of the clinic with their own DOCTOR login. */
+  doctorId: string; doctorName: string; doctorPhone: string; staffPhone: string;
+}
+export interface TestLab { id: string; name: string; adminPhone: string; staffPhone: string; pincode: typeof PINCODE;
+  codes: string[] }
+
+/** Letters only: names never carry digit runs (the API refuses identifier-shaped text in names). */
+function letters(n: number): string {
+  return Array.from({ length: n }, () => String.fromCharCode(65 + Math.floor(Math.random() * 26))).join('');
+}
+const RUN = letters(6);
+export function runId(): string { return RUN; }
+
+/** A fictional Indian mobile number, new every call (OTP limits are per number). Recorded as a run secret. */
+export function freshPhone(): string {
+  const digits = `99${String(Math.floor(Math.random() * 1e8)).padStart(8, '0')}`;
+  remember(digits);
+  return `+91${digits}`;
+}
+
+/** A fictional person's name unique to this run (scanned for in the logs). */
+export function freshName(prefix: string): string {
+  const name = `${prefix} ${RUN}${letters(3)}`;
+  remember(name);
+  return name;
+}
+
+// ----------------------------------------------------------------------------------------------------------- calls
+type Auth = 'none' | 'op' | { session: string } | { key: string };
+
+const sessions = new Set<string>();
+const keys = new Map<string, string>();   // key id → raw key (revoked at teardown)
+const memberSessions = new Map<string, string>();   // member id → its admin's session
+
+export async function call(method: string, path: string, auth: Auth, body?: unknown,
+  extra: Record<string, string> = {}): Promise<Answer> {
+  const headers = new Headers({ Accept: 'application/json', ...extra });
+  if (auth === 'op') {
+    const key = process.env.OPERATOR_KEY;
+    if (!key) throw new Error('OPERATOR_KEY is not set (run through scripts/verify/web-e2e.sh)');
+    headers.set('X-API-Key', key);
+    headers.set('X-Actor-Id', ACTOR);
+  } else if (auth !== 'none' && 'session' in auth) {
+    headers.set('Authorization', `Bearer ${auth.session}`);
+  } else if (auth !== 'none' && 'key' in auth) {
+    headers.set('X-API-Key', auth.key);
+  }
+  if (body !== undefined) headers.set('Content-Type', 'application/json');
+  const res = await fetch(`${API_BASE}${path}`, { method, headers,
+    body: body === undefined ? undefined : JSON.stringify(body) });
+  const text = await res.text();
+  let parsed: Json = {};
+  try { parsed = text ? JSON.parse(text) as Json : {}; } catch { parsed = { raw: text }; }
+  return { status: res.status, body: parsed, headers: res.headers };
+}
+
+/** `call`, failing the test (with the API's refusal code, never the body) unless the status is `want`. */
+export async function must(want: number, method: string, path: string, auth: Auth, body?: unknown,
+  extra?: Record<string, string>): Promise<Json> {
+  const answer = await call(method, path, auth, body, extra);
+  if (answer.status !== want) {
+    const code = (answer.body.detail as Json | undefined)?.code ?? '';
+    throw new Error(`${method} ${path.replace(/(oni|onp|ons|onk)_[A-Za-z0-9_-]+/g, '$1_…')} → ${answer.status} ${code}`
+      + ` (expected ${want})`);
+  }
+  return answer.body;
+}
+
+export interface ApiCaller {
+  call(method: string, path: string, body?: unknown, extra?: Record<string, string>): Promise<Answer>;
+  must(want: number, method: string, path: string, body?: unknown, extra?: Record<string, string>): Promise<Json>;
+}
+
+function callerFor(auth: Auth): ApiCaller {
+  return {
+    call: (method, path, body, extra) => call(method, path, auth, body, extra),
+    must: (want, method, path, body, extra) => must(want, method, path, auth, body, extra),
+  };
+}
+
+/** The operator, through the harness's operator key. */
+export const operator: ApiCaller = callerFor('op');
+
+/** A member's first admin (its session from when the world made it). */
+export function apiAs(member: { id: string }): ApiCaller {
+  const token = memberSessions.get(member.id);
+  if (!token) throw new Error('this member was not made by the world');
+  return callerFor({ session: token });
+}
+
+/** A person's own API session (phone OTP read from the capture inbox). */
+export async function signInApi(phone: string): Promise<{ token: string; signed: Json }> {
+  const before = await markMessages(phone);
+  const requested = await must(202, 'POST', '/api/v1/auth/otp/request', 'none', { phone });
+  const code = await latestCode(phone, 'OTP', before);
+  const signed = await must(200, 'POST', '/api/v1/auth/otp/verify', 'none',
+    { challenge_id: requested.challenge_id, code });
+  const token = String(signed.session_token);
+  remember(token);
+  sessions.add(token);
+  return { token, signed };
+}
+
+export function sessionCaller(token: string): ApiCaller { return callerFor({ session: token }); }
+
+async function versionOf(memberId: string): Promise<number> {
+  return Number((await must(200, 'GET', `/api/v1/admin/members/${memberId}`, 'op')).profile_version);
+}
+
+/** The member's admin adds evidence; the operator approves the member with it, naming the version it saw. */
+export async function approve(memberId: string, adminToken: string, kind: string): Promise<void> {
+  const evidence = await must(201, 'POST', '/api/v1/members/me/evidence', { session: adminToken },
+    { kind, document_name: 'doc.pdf', content_type: 'application/pdf', size_bytes: 1000 });
+  await must(200, 'POST', `/api/v1/admin/members/${memberId}/verification`, 'op', { decision: 'APPROVE',
+    note: 'Checked', evidence_ids: [evidence.id], profile_version: await versionOf(memberId) });
+}
+
+/** The operator verifies one doctor of a clinic (its own council-register lookup). */
+export async function approveDoctor(clinicId: string, doctorId: string): Promise<void> {
+  const lookup = await must(201, 'POST', `/api/v1/admin/members/${clinicId}/evidence`, 'op', { kind: 'HPR_LOOKUP',
+    doctor_id: doctorId, document_name: 'council-lookup.pdf', content_type: 'application/pdf', size_bytes: 100 });
+  await must(200, 'POST', `/api/v1/admin/members/${clinicId}/doctors/${doctorId}/verification`, 'op', {
+    decision: 'APPROVE', note: 'Council register checked', evidence_ids: [lookup.id],
+    profile_version: await versionOf(clinicId) });
+}
+
+/** An admin invites a person; the person accepts through the texted link (the link proves the phone). */
+export async function inviteStaff(adminToken: string, role: string, phone: string, extra: Json = {}): Promise<void> {
+  const before = await markMessages(phone);
+  await must(201, 'POST', '/api/v1/members/me/staff-invites', { session: adminToken },
+    { role, full_name: freshName('Staff'), phone, ...extra });
+  const token = await latestToken(phone, 'STAFF_INVITE', before);
+  await must(200, 'POST', `/api/v1/public/invites/${token}`, 'none', { accept: true });
+}
+
+function clinicAddress(): Json {
+  return { line1: '9 Test Lane', city: 'Bengaluru', state: 'KA', pincode: PINCODE };
+}
+
+function registration(): string {
+  return `KA/WEB/${RUN}${Math.floor(Math.random() * 1e4)}`;
+}
+
+// ---------------------------------------------------------------------------------------------------------- makers
+/** An approved clinic: its admin is doctor 1; doctor 2 has a DOCTOR login; one CLINIC_STAFF person. */
+export async function makeClinic(): Promise<TestClinic> {
+  const adminPhone = freshPhone();
+  const name = `Web E2E Clinic ${RUN}${letters(3)} - TEST ONLY`;
+  const adminName = freshName('Dr. Admin');
+  const before = await markMessages(adminPhone);
+  await must(202, 'POST', '/api/v1/public/sign-up', 'none',
+    { kind: 'CLINIC', legal_name: name, channel: 'SMS', destination: adminPhone });
+  const link = await latestToken(adminPhone, 'MEMBER_INVITE', before);
+  const joined = await must(200, 'POST', `/api/v1/public/invites/${link}`, 'none', { kind: 'CLINIC', legal_name: name,
+    address: clinicAddress(),
+    doctors: [{ full_name: adminName, council: 'SMC-KA', registration_number: registration() }],
+    admin: { full_name: adminName, phone: adminPhone, doctor_index: 0 } });
+  const id = String(joined.member_id);
+  const { token } = await signInApi(adminPhone);
+  memberSessions.set(id, token);
+  await approve(id, token, 'OTHER');
+  const doctors = await must(200, 'GET', '/api/v1/members/me/doctors', { session: token });
+  const adminDoctorId = String(doctors.items[0].id);
+  await approveDoctor(id, adminDoctorId);
+
+  const doctorName = freshName('Dr. Second');
+  const doctor = await must(201, 'POST', '/api/v1/members/me/doctors', { session: token },
+    { full_name: doctorName, council: 'SMC-KA', registration_number: registration() });
+  const doctorId = String(doctor.id);
+  await approveDoctor(id, doctorId);
+  const doctorPhone = freshPhone();
+  await inviteStaff(token, 'DOCTOR', doctorPhone, { full_name: doctorName, doctor_id: doctorId });
+  const staffPhone = freshPhone();
+  await inviteStaff(token, 'CLINIC_STAFF', staffPhone);
+  return { id, name, adminPhone, adminDoctorId, doctorId, doctorName, doctorPhone, staffPhone };
+}
+
+let labCount = 0;
+
+/** An approved lab near 560034, accepting orders, with CBC/HBA1C/LIPID priced (unless `priced: false`), and staff. */
+export async function makeLab(opts: { priced?: boolean; name?: string } = {}): Promise<TestLab> {
+  labCount += 1;
+  const adminPhone = freshPhone();
+  const name = opts.name ?? `Web E2E Lab ${RUN}${letters(3)} - TEST ONLY`;
+  const before = await markMessages(adminPhone);
+  const invite = await must(201, 'POST', '/api/v1/admin/invites', 'op',
+    { kind: 'LAB', legal_name: name, channel: 'SMS', destination: adminPhone });
+  const id = String(invite.member_id);
+  const link = await latestToken(adminPhone, 'MEMBER_INVITE', before);
+  await must(200, 'POST', `/api/v1/public/invites/${link}`, 'none', { kind: 'LAB', legal_name: name,
+    address: { line1: '5 Web Check Road', city: 'Bengaluru', district: 'Bengaluru Urban', state: 'KA',
+      pincode: PINCODE },
+    ce_registration: { number: `KA/CE/WEB/${RUN}${labCount}`, state: 'KA' }, location: LAB_LOCATION,
+    opening_hours: [{ day: 'MON', opens: '07:00', closes: '20:00' }],
+    admin: { full_name: freshName('Lab Admin'), phone: adminPhone } });
+  const { token } = await signInApi(adminPhone);
+  memberSessions.set(id, token);
+  await approve(id, token, 'CE_REGISTRATION');
+  await must(200, 'PUT', '/api/v1/members/me/accepting-orders', { session: token }, { accepting: true });
+  const codes = Object.keys(LAB_PRICES);
+  if (opts.priced !== false) {
+    for (const code of codes) {
+      await must(200, 'PUT', `/api/v1/members/me/tests/${code}`, { session: token }, { price_paise: LAB_PRICES[code] });
+    }
+  }
+  const staffPhone = freshPhone();
+  await inviteStaff(token, 'LAB_STAFF', staffPhone);
+  return { id, name, adminPhone, staffPhone, pincode: PINCODE, codes };
+}
+
+async function makeApp(appKind: 'EHR' | 'PHR'): Promise<{ id: string; name: string; key: string; keyId: string }> {
+  const phone = freshPhone();
+  const name = `Web E2E ${appKind} ${RUN} - TEST ONLY`;
+  let before = await markMessages(phone);
+  const invite = await must(201, 'POST', '/api/v1/admin/invites', 'op',
+    { kind: 'APP', legal_name: name, channel: 'SMS', destination: phone });
+  const id = String(invite.member_id);
+  const link = await latestToken(phone, 'MEMBER_INVITE', before);
+  await must(200, 'POST', `/api/v1/public/invites/${link}`, 'none',
+    { kind: 'APP', legal_name: name, app_kind: appKind, webhook_url: 'https://app.example/hooks' });
+  const evidence = await must(201, 'POST', `/api/v1/admin/members/${id}/evidence`, 'op', { kind: 'COMPANY_REGISTRATION',
+    document_name: 'mca.pdf', content_type: 'application/pdf', size_bytes: 100 });
+  await must(200, 'POST', `/api/v1/admin/members/${id}/verification`, 'op', { decision: 'APPROVE', note: 'Checked',
+    evidence_ids: [evidence.id], profile_version: await versionOf(id) });
+  before = await markMessages(phone);
+  await must(201, 'POST', `/api/v1/admin/members/${id}/api-keys`, 'op', { name: 'web e2e' },
+    { 'Idempotency-Key': `web-e2e-${RUN}-${id}` });
+  const claim = await latestToken(phone, 'KEY_CLAIM', before);
+  const issued = await must(201, 'POST', `/api/v1/public/api-key-claims/${claim}`, 'none', { claim: true });
+  const key = String(issued.key);
+  remember(key);
+  keys.set(String(issued.id), key);
+  return { id, name, key, keyId: String(issued.id) };
+}
+
+/** An approved EHR app with a key, authorised by the clinic. */
+export async function makeEhrApp(clinic: TestClinic): Promise<{ id: string; name: string }> {
+  const app = await makeApp('EHR');
+  await apiAs(clinic).must(201, 'POST', '/api/v1/members/me/app-authorisations', { app_member_id: app.id });
+  return { id: app.id, name: app.name };
+}
+
+/** An approved family (PHR) app with a key. */
+export async function makePhrApp(): Promise<{ id: string; name: string }> {
+  const app = await makeApp('PHR');
+  return { id: app.id, name: app.name };
+}
+
+// ------------------------------------------------------------------------------------------------------- browser
+/** Signs in on the real sign-in page by phone and code; the session is signed out again at teardown. */
+export async function signIn(page: Page, phone: string): Promise<void> {
+  await page.goto('/sign-in');
+  const before = await markMessages(phone);
+  await page.getByLabel(/Mobile number/).fill(phone.slice(3));
+  await page.getByRole('button', { name: 'Send code' }).click();
+  await expect(page.getByLabel(/6-digit code/)).toBeVisible();
+  const code = await latestCode(phone, 'OTP', before);
+  await page.getByLabel(/6-digit code/).fill(code);
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+  await page.waitForURL((url) => !url.pathname.startsWith('/sign-in'));
+  const token = await page.evaluate(() => {
+    const raw = sessionStorage.getItem('ons.session');
+    return raw ? String((JSON.parse(raw) as { token?: unknown }).token ?? '') : '';
+  });
+  if (token) { remember(token); sessions.add(token); }
+}
+
+// ------------------------------------------------------------------------------------------------------- database
+function ownerUrl(): URL {
+  const text = readFileSync(resolve(BACKEND, 'alembic/.env'), 'utf8');
+  const line = text.split('\n').find((l) => l.startsWith('MIGRATION_DATABASE_URL='));
+  if (!line) throw new Error('MIGRATION_DATABASE_URL missing from backend/alembic/.env');
+  return new URL(line.slice('MIGRATION_DATABASE_URL='.length).trim().replace('+asyncpg', ''));
+}
+
+/** One SQL statement as the database owner (read-back checks). Credentials go in PG* variables, never argv. */
+export function ownerSql(sql: string): Promise<string> {
+  const url = ownerUrl();
+  const env: NodeJS.ProcessEnv = { PATH: process.env.PATH, PGUSER: decodeURIComponent(url.username),
+    PGPASSWORD: decodeURIComponent(url.password), PGHOST: url.hostname, PGPORT: url.port || '5432',
+    PGDATABASE: url.pathname.replace(/^\//, '') };
+  return new Promise((ok, fail) => {
+    execFile('psql', ['-tA', '-v', 'ON_ERROR_STOP=1', '-c', sql], { env, timeout: 30_000 }, (err, stdout) => {
+      if (err) fail(new Error('owner SQL failed')); else ok(stdout.trim());
+    });
+  });
+}
+
+// ------------------------------------------------------------------------------------------------------- teardown
+/**
+ * Every session this worker made is signed out (then refused: 401) and every key revoked (200, then 401 — NB-032).
+ * PENDING (plan B6): the run's operator user is not deactivated — no `deactivate-operator-user` exists yet; the run
+ * does not create one (ledger ruling, A7).
+ */
+export async function teardown(): Promise<void> {
+  for (const token of sessions) {
+    const out = await call('POST', '/api/v1/auth/sign-out', { session: token });
+    expect([200, 401]).toContain(out.status);
+    expect((await call('GET', '/api/v1/auth/me', { session: token })).status).toBe(401);
+  }
+  sessions.clear();
+  memberSessions.clear();
+  for (const [id, key] of keys) {
+    await must(200, 'POST', `/api/v1/admin/api-keys/${id}/revoke`, 'op');
+    expect((await call('GET', '/api/v1/members/me', { key })).status).toBe(401);
+  }
+  keys.clear();
+}
