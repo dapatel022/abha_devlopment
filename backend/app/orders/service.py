@@ -1380,8 +1380,10 @@ async def record_list(db: AsyncSession, caller: Any, order_ids: list[uuid.UUID])
             member_id=caller.member_id, detail={"order_ids": order_ids[:100], "count": len(order_ids)})
 
 
-async def list_orders(db: AsyncSession, caller: Any, *, statuses: list[OrderStatus] | None, attention: bool | None,
-                      limit: int, offset: int, critical: bool | None = None) -> tuple[list[OrderSummary], int]:
+async def list_clauses(db: AsyncSession, caller: Any, *, statuses: list[OrderStatus] | None = None,
+                       attention: bool | None = None, critical: bool | None = None) -> list:
+    """The orders list's filter — the caller's visibility plus the list's own filters. ONE rule for the list and its
+    count-only routes (plan WEB B3: ``alert_counts``)."""
     from sqlalchemy import and_, not_, or_
 
     from app.results.critical import open_clause
@@ -1394,7 +1396,17 @@ async def list_orders(db: AsyncSession, caller: Any, *, statuses: list[OrderStat
         clauses.append(needs if attention else not_(needs))
     if critical is not None:
         clauses.append(open_clause() if critical else and_(not_(open_clause())))
-    total = (await db.execute(select(func.count()).select_from(Order).where(*clauses))).scalar_one()
+    return clauses
+
+
+async def count_where(db: AsyncSession, clauses: list) -> int:
+    return (await db.execute(select(func.count()).select_from(Order).where(*clauses))).scalar_one()
+
+
+async def list_orders(db: AsyncSession, caller: Any, *, statuses: list[OrderStatus] | None, attention: bool | None,
+                      limit: int, offset: int, critical: bool | None = None) -> tuple[list[OrderSummary], int]:
+    clauses = await list_clauses(db, caller, statuses=statuses, attention=attention, critical=critical)
+    total = await count_where(db, clauses)
     rows = list((await db.execute(select(Order).where(*clauses).order_by(Order.created_at.desc(), Order.id)
                                   .limit(limit).offset(offset))).scalars())
     await record_list(db, caller, [o.id for o in rows])

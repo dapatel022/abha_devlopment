@@ -9,8 +9,9 @@ from typing import Annotated
 from fastapi import APIRouter, Query
 from pydantic import BaseModel, ConfigDict, StringConstraints
 
-from app.auth.deps import MemberCaller, write_roles
+from app.auth.deps import MemberCaller, background_read, write_roles
 from app.db import DbSession
+from app.orders import alert_counts as alert_counts_service
 from app.orders import lab
 from app.orders.schemas import CriticalAlertOut, Note, PriceOut, TestRef
 from app.orders.states import (
@@ -169,6 +170,23 @@ async def incoming(caller: MemberCaller, db: DbSession, status: list[OrderStatus
     from app.orders.service import record_list
     await record_list(db, caller, [o.id for o in rows])
     return LabOrderPage(items=await lab.lab_summaries(db, rows), total=total, limit=limit, offset=offset)
+
+
+class LabAlertCounts(BaseModel):
+    """Plan WEB B3: counts only — no ids, no names."""
+    new_orders: int
+    critical_open: int
+    overdue: int
+
+
+@router.get("/orders/alert-counts", response_model=LabAlertCounts)
+@background_read
+async def alert_counts(caller: MemberCaller, db: DbSession):
+    """For a page's background check (every 60 s): new orders waiting (SENT), orders with an open critical alert on
+    your reports, and orders whose result is overdue — the same rules as your list and order views. Patient-free, not
+    audited, and it does not keep a dashboard session alive."""
+    lab.require_lab(caller)
+    return LabAlertCounts(**await alert_counts_service.lab_counts(db, caller.member_id))
 
 
 @router.post("/order-codes/otp", status_code=202, response_model=CodeOtpSent)

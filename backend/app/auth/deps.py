@@ -283,6 +283,17 @@ def open_to_every_role(endpoint):
     return endpoint
 
 
+def background_read(endpoint):
+    """Decorator (UNDER the route decorator): a patient-free, count-only read a page polls in the background (plan WEB
+    B3/B7). Decided by the ROUTE, never by a header: such a request never keeps a dashboard session alive (B4)."""
+    endpoint.__background_read__ = True
+    return endpoint
+
+
+def is_background_read(request: Request) -> bool:
+    return bool(getattr(request.scope.get("endpoint"), "__background_read__", False))
+
+
 def write_roles_of(endpoint) -> frozenset[str]:
     return getattr(endpoint, "__write_roles__", DEFAULT_WRITE_ROLES)
 

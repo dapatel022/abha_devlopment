@@ -25,7 +25,7 @@ import hmac
 import uuid
 from typing import Any
 
-from sqlalchemy import func, select, text, update
+from sqlalchemy import and_, func, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.audit.service import actor_handle
@@ -64,11 +64,23 @@ def _lab_clauses(lab_id: uuid.UUID) -> list:
     return [Order.lab_member_id == lab_id, Order.status.in_(sorted(AT_LAB | {OrderStatus.CANCELLED}))]
 
 
-async def lab_orders(db: AsyncSession, lab_id: uuid.UUID, *, statuses: list[OrderStatus] | None, limit: int,
-                     offset: int) -> tuple[list[Order], int]:
+def lab_list_clauses(lab_id: uuid.UUID, statuses: list[OrderStatus] | None = None) -> list:
+    """The lab's list filter — ONE rule for the list and its count-only route (plan WEB B3)."""
     clauses = _lab_clauses(lab_id)
     if statuses:
         clauses.append(Order.status.in_(statuses))
+    return clauses
+
+
+def overdue_clause():
+    """The lab view's ``overdue`` (``_result_view``): reportable and the result-stall alert went out."""
+    from app.orders.states import REPORTABLE
+    return and_(Order.status.in_(sorted(REPORTABLE)), Order.stall_alerted_at.is_not(None))
+
+
+async def lab_orders(db: AsyncSession, lab_id: uuid.UUID, *, statuses: list[OrderStatus] | None, limit: int,
+                     offset: int) -> tuple[list[Order], int]:
+    clauses = lab_list_clauses(lab_id, statuses)
     total = (await db.execute(select(func.count()).select_from(Order).where(*clauses))).scalar_one()
     rows = list((await db.execute(select(Order).where(*clauses).order_by(Order.status_changed_at.desc(), Order.id)
                                   .limit(limit).offset(offset))).scalars())

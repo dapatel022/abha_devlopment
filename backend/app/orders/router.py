@@ -14,10 +14,11 @@ import uuid
 from fastapi import APIRouter, Query
 from pydantic import BaseModel
 
-from app.auth.deps import MemberCaller, NewBusinessCaller, write_roles
+from app.auth.deps import MemberCaller, NewBusinessCaller, background_read, write_roles
 from app.db import DbSession
 from app.errors import ApiError
 from app.idempotency import IdempotencyDep
+from app.orders import alert_counts as alert_counts_service
 from app.orders import service
 from app.orders.schemas import CancelIn, LabChoiceLaterIn, OrderCreate, OrderCreated, OrderOut, OrderPage
 from app.orders.states import Attention, OrderStatus  # noqa: F401 — documented in OpenAPI
@@ -50,6 +51,21 @@ async def list_orders(caller: MemberCaller, db: DbSession,
     items, total = await service.list_orders(db, caller, statuses=status, attention=attention, limit=limit,
                                              offset=offset, critical=critical)
     return OrderPage(items=items, total=total, limit=limit, offset=offset)
+
+
+class AlertCounts(BaseModel):
+    """Plan WEB B3: counts only — no ids, no names."""
+    critical_unacknowledged: int
+    attention: int
+
+
+@router.get("/orders/alert-counts", response_model=AlertCounts)
+@background_read
+async def alert_counts(caller: MemberCaller, db: DbSession):
+    """For a page's background check (every 60 s): how many of the orders you can see have an unacknowledged critical
+    result, and how many need attention — the totals of ``GET /orders?critical=true`` and ``?attention=true``. Patient-
+    free, not audited, never a results read, and it does not keep a dashboard session alive."""
+    return AlertCounts(**await alert_counts_service.clinic_counts(db, caller))
 
 
 @router.get("/orders/{order_id}", response_model=OrderOut)
