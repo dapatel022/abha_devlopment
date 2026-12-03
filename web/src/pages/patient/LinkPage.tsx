@@ -4,7 +4,7 @@
  * the tab while the patient reads the SMS): the challenge id and send time are kept with the link in this tab.
  * "Send a new code" waits 60 s after a code was sent, so a nervous double tap never burns the phone's code allowance.
  */
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { api } from '../../api/client';
 import type { Schemas } from '../../api/types';
 import { linkStore } from '../../patient/linkTokens';
@@ -38,12 +38,14 @@ function useNow(enabled: boolean): number {
 }
 
 function CodeStep({ phoneMask }: { phoneMask: string | null }) {
-  const { signedIn, recheck } = usePatient();
+  const { signedIn, recheck, takeSendRequest } = usePatient();
   const [sent, setSent] = useState(() => {
     const l = linkStore.read();
     const live = l?.challengeId && l.codeSentAt && Date.now() < l.codeSentAt + (l.codeExpiresInSeconds ?? 300) * 1000;
-    return live && l.challengeId && l.codeSentAt ? { id: l.challengeId, at: l.codeSentAt } : null;
+    return live && l.challengeId && l.codeSentAt
+      ? { id: l.challengeId, at: l.codeSentAt, life: l.codeExpiresInSeconds ?? 300 } : null;
   });
+  const codeRef = useRef<HTMLInputElement>(null);
   const [code, setCode] = useState('');
   const [codeError, setCodeError] = useState<string | null>(null);
   const write = useWrite();
@@ -57,6 +59,9 @@ function CodeStep({ phoneMask }: { phoneMask: string | null }) {
     if (status === 404 || status === 410) recheck();
   }
 
+  // The code field appears after "Send me the code": focus goes to it, so a screen reader says it is there (UX-15).
+  useEffect(() => { if (sent) codeRef.current?.focus(); }, [sent]);
+
   function sendCode() {
     const link = linkStore.read();
     if (!link) { recheck(); return; }
@@ -67,7 +72,7 @@ function CodeStep({ phoneMask }: { phoneMask: string | null }) {
         const at = Date.now();
         linkStore.save({ ...link, lastActivityAt: at, challengeId: out.challenge_id, codeSentAt: at,
           codeExpiresInSeconds: out.expires_in_seconds });
-        setSent({ id: out.challenge_id, at });
+        setSent({ id: out.challenge_id, at, life: out.expires_in_seconds });
         setCode('');
       } catch (e) {
         failed((e as { status?: number }).status ?? 0);
@@ -94,6 +99,12 @@ function CodeStep({ phoneMask }: { phoneMask: string | null }) {
     });
   }
 
+  // "Send me the code" pressed on "Your visit has ended": the code goes as soon as the link is found good (UX-20).
+  useEffect(() => {
+    if (!sent && takeSendRequest()) sendCode();
+    // Once, when the code step opens.
+  }, []);
+
   const rate = write.error?.status === 429;
   return (
     <>
@@ -104,10 +115,11 @@ function CodeStep({ phoneMask }: { phoneMask: string | null }) {
         </>
       ) : (
         <form onSubmit={verify} noValidate>
-          <p role="status">{PT.codeSent(mask)}</p>
+          <p role="status">{PT.codeSent(mask, Math.max(1, Math.round(sent.life / 60)))}</p>
           <Field label={PT.codeLabel} required error={codeError}>
-            {(p) => <input {...p} value={code} onChange={(e) => setCode(e.target.value)} inputMode="numeric"
-              autoComplete="one-time-code" pattern="[0-9]*" maxLength={6} />}
+            {/* Digits only, so a pasted "123 456" keeps its six digits (UX-19). */}
+            {(p) => <input {...p} ref={codeRef} value={code} inputMode="numeric" autoComplete="one-time-code"
+              onChange={(e) => setCode(e.target.value.replace(/\D/g, '').slice(0, 6))} />}
           </Field>
           <button type="submit" className="primary" disabled={write.busy}>{PT.open}</button>
           <p className="hint">{waitS > 0 ? PT.resendIn(waitS) : null}</p>
@@ -133,7 +145,7 @@ export function LinkPage() {
           {checkError ? (
             <div role="alert" className="notice tone-warning">
               <Icon name="alert" /><p>{checkError.status === 0 ? TEXT.state.network : TEXT.state.server}</p>
-              <button type="button" onClick={recheck}>{TEXT.state.retry}</button>
+              <button type="button" onClick={() => recheck()}>{TEXT.state.retry}</button>
             </div>
           ) : <p role="status" className="muted">{PT.checking}</p>}
         </>
@@ -142,7 +154,7 @@ export function LinkPage() {
       {stage === 'ended' ? (
         <>
           <Message title={PT.endedTitle} body={PT.endedBody} />
-          <button type="button" onClick={recheck}>{PT.sendCode}</button>
+          <button type="button" className="primary" onClick={() => recheck({ thenSend: true })}>{PT.sendCode}</button>
         </>
       ) : null}
     </section>

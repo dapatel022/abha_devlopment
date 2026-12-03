@@ -24,8 +24,11 @@ export interface StoredLink {
 
 export interface StoredPatientSession {
   token: string;
+  /** The SERVER's end of the session (its own clock). */
   expiresAt: string;
   lastActivityAt: number;
+  /** The server's clock minus this phone's when the session began (ms; web review r1, Y-5). */
+  offsetMs?: number;
 }
 
 function read<T>(key: string, ok: (v: T) => boolean): T | null {
@@ -83,7 +86,9 @@ export function restorePatient(now: number, navType: NavType): void {
   const session = patientSessionStore.read();
   if (session) {
     const expires = Date.parse(session.expiresAt);
-    const live = !Number.isNaN(expires) && now < expires && now - session.lastActivityAt <= limit
+    // The end is the server's time: compared with the server's clock as known when the session began (Y-5).
+    const serverTime = now + (session.offsetMs ?? 0);
+    const live = !Number.isNaN(expires) && serverTime < expires && now - session.lastActivityAt <= limit
       && navType !== 'back_forward';
     if (!live) patientSessionStore.clear();
   }

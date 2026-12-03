@@ -52,7 +52,8 @@ describe('the patient order', () => {
       can_confirm_suggestion: true, suggestion: { text: 'Dr. Asha Rao suggests Hill Lab', lab: suggested } });
     const { server } = open(order, { 'POST /api/v1/patient/order/confirm': () => json(200, { ...order, status: 'SENT',
       suggestion: null, lab: suggested, can_confirm_suggestion: false, can_choose_lab: true, can_decide_later: false,
-      prices: [{ code: 'CBC', price_paise: 30000, price_rupees: '300.00' }], total_price_rupees: '300.00' }) });
+      prices: [{ code: 'CBC', price_paise: 30000, price_rupees: '300.00' }],
+      total_price_rupees: '300.00' } satisfies Schemas['PatientOrderOut']) });
     expect(await screen.findByRole('heading', { name: 'Dr. Asha Rao suggests Hill Lab' })).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Yes, use this lab' }));
     await waitFor(() => expect(server.called('POST /api/v1/patient/order/confirm')).toHaveLength(1));
@@ -139,8 +140,9 @@ describe('the patient order', () => {
     await user.click(await screen.findByRole('button', { name: 'Use my location instead' }));
     await screen.findByText('Zeta Labs');
     const url = new URL(server.called('GET /api/v1/patient/order/labs')[0]!.url, 'http://x');
-    expect(url.searchParams.get('lat')).toBe('12.93521');
-    expect(url.searchParams.get('lon')).toBe('77.62449');
+    // Rounded to about 1 km before it leaves the phone (web review r1, Y-14 / SEC-3).
+    expect(url.searchParams.get('lat')).toBe('12.94');
+    expect(url.searchParams.get('lon')).toBe('77.62');
     expect(url.searchParams.get('pincode')).toBeNull();
   });
 
@@ -163,13 +165,16 @@ describe('the patient order', () => {
 
   test('decide_later_shows_the_lab_code_labelled_distinctly', async () => {
     const user = userEvent.setup();
-    open(patientOrder(), { 'POST /api/v1/patient/order/decide-later': () => json(200, { order_code: 'K7M2Q9TX',
-      status: 'AWAITING_PATIENT_CHOICE' }) });
-    await user.click(await screen.findByRole('button', { name: 'Decide at the lab instead' }));
+    const { server } = open(patientOrder(), { 'POST /api/v1/patient/order/decide-later': () => json(200, {
+      order_code: 'K7M2Q9TX', status: 'AWAITING_PATIENT_CHOICE' } satisfies Schemas['CodeOut']) });
+    await screen.findByRole('button', { name: 'Decide at the lab instead' });
+    // The page reads the order again after the code (API-25): the stored order now has its code.
+    server.on('GET /api/v1/patient/order', () => json(200, patientOrder({ code_active: true })));
+    await user.click(screen.getByRole('button', { name: 'Decide at the lab instead' }));
     expect(await screen.findByText('Code to show at the lab:')).toBeInTheDocument();
     expect(screen.getByText('K7M2-Q9TX')).toBeInTheDocument();
     expect(screen.getByText('Order reference:')).toBeInTheDocument();   // the reference keeps its own label
-    expect(screen.getByRole('button', { name: 'Give me a new code' })).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: 'Give me a new code' })).toBeInTheDocument();
   });
 
   test('cancel_confirms', async () => {

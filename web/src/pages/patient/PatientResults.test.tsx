@@ -47,7 +47,8 @@ function open(r: unknown = results(), a: unknown = abha(), extra: Record<string,
 
 describe('the patient results', () => {
   test('current_reports_only_with_the_correction_sentence', async () => {
-    const text = 'Corrected on 2 Dec 2026: a value was entered wrongly.';
+    // The API sends a FIXED sentence per reason (backend/app/results/schemas.py:CORRECTION_TEXT), never a date (API-30).
+    const text = 'A value was corrected.';
     open(results({ reports: [report({ version: 2, correction: { corrected_on: '2026-12-02T05:00:00Z', reason: 'VALUE_ERROR',
       text } })] }));
     expect(await screen.findByText(text)).toBeInTheDocument();
@@ -84,7 +85,7 @@ describe('the patient results', () => {
   test('all_withdrawn_shows_no_results_yet', async () => {
     open(results({ status: 'IN_TESTING', reports: [], tests_reported: [], tests_pending: ['CBC', 'HBA1C'] }), abha(), {},
       { ...ORDER, status: 'IN_TESTING', results_available: false });
-    expect(await screen.findByText('There are no results to show yet.')).toBeInTheDocument();
+    expect(await screen.findByText(/There are no results to show yet\./)).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Get the report PDF' })).toBeNull();
   });
 
@@ -100,7 +101,8 @@ describe('the patient results', () => {
   test('download_two_step', async () => {
     const user = userEvent.setup();
     const { server } = open(results(), abha(), { 'POST /api/v1/patient/order/results/aaaaaaaa-0000-4000-8000-000000000001/download-link':
-      () => json(200, { url: `/api/v1/files/onf_${'x'.repeat(40)}`, expires_at: new Date(Date.now() + 5 * 60_000).toISOString() }) });
+      () => json(200, { url: `/api/v1/files/onf_${'x'.repeat(40)}`,
+        expires_at: new Date(Date.now() + 5 * 60_000).toISOString() } satisfies Schemas['DownloadLink']) });
     const get = await screen.findByRole('button', { name: 'Get the report PDF' });
     expect(server.calls.filter((c) => c.path.endsWith('/download-link'))).toHaveLength(0);
     await user.click(get);
@@ -115,7 +117,8 @@ describe('the patient results', () => {
   test('pdf_link_refuses_other_urls', async () => {
     const user = userEvent.setup();
     open(results(), abha(), { 'POST /api/v1/patient/order/results/aaaaaaaa-0000-4000-8000-000000000001/download-link':
-      () => json(200, { url: 'https://evil.example/onf_abcdefghijklmnopqrstuvwxyz', expires_at: '2026-12-03T09:00:00Z' }) });
+      () => json(200, { url: 'https://evil.example/onf_abcdefghijklmnopqrstuvwxyz',
+        expires_at: '2026-12-03T09:00:00Z' } satisfies Schemas['DownloadLink']) });
     await user.click(await screen.findByRole('button', { name: 'Get the report PDF' }));
     expect(await screen.findByText('The report link could not be used. Please try again.')).toBeInTheDocument();
     expect(screen.queryByRole('link', { name: 'Open the PDF' })).toBeNull();
@@ -164,7 +167,7 @@ describe('the ABHA question', () => {
     expect(save).toBeDisabled();
     await user.click(save);
     expect(server.called('POST /api/v1/patient/order/abha')).toHaveLength(0);
-    await user.click(within(form).getByRole('radio', { name: 'No' }));
+    await user.click(within(form).getByRole('radio', { name: 'No, do not add them' }));
     expect(save).toBeEnabled();
   });
 
@@ -183,7 +186,7 @@ describe('the ABHA question', () => {
     await user.click(screen.getByRole('button', { name: 'Save my answer' }));
     expect(await screen.findByText(/will be added to your ABHA record when the connection is available/)).toBeInTheDocument();
     expect(screen.getByText(/You said yes on 3 Dec 2026, 14:30 IST/)).toBeInTheDocument();
-    await user.click(screen.getByRole('radio', { name: 'No' }));
+    await user.click(screen.getByRole('radio', { name: 'No, do not add them' }));
     await user.click(screen.getByRole('button', { name: 'Save my answer' }));
     expect(await screen.findByText('The results of this order will not be added to your ABHA record.')).toBeInTheDocument();
     expect(answers).toEqual([{ agree: true }, { agree: false }]);
@@ -227,8 +230,8 @@ describe('the ABHA question', () => {
     await user.click(screen.getByRole('button', { name: 'Ask ABDM for the code' }));
     await user.type(await screen.findByLabelText(/Code from ABDM/), '654321');
   }
-  const START = { attempt_id: 'a77e0000-0000-4000-8000-000000000001', expires_in_seconds: 600, sent_to: '******9012' };
-  const VERIFIED = { verified: true, kyc_verified: true, abha_mask: 'xx-xxxx-xxxx-9012', abha_address_mask: 'xx@abdm',
+  const START: Schemas['VerifyStartOut'] = { attempt_id: 'a77e0000-0000-4000-8000-000000000001', expires_in_seconds: 600, sent_to: '******9012' };
+  const VERIFIED: Schemas['VerifyOut'] = { verified: true, kyc_verified: true, abha_mask: 'xx-xxxx-xxxx-9012', abha_address_mask: 'xx@abdm',
     abha: abha({ abha_mask: 'xx-xxxx-xxxx-9012', abha_verified: true, abha_binding: 'CONFIRMED' }) };
 
   test('confirm_never_sends_agree_without_the_explicit_choice', async () => {
@@ -257,7 +260,7 @@ describe('the ABHA question', () => {
       'POST /api/v1/patient/order/abha/verify/confirm': () => json(200, VERIFIED),
     });
     await startConfirm(user);
-    await user.click(screen.getByRole('radio', { name: 'No' }));
+    await user.click(screen.getByRole('radio', { name: 'No, do not add them' }));
     await user.click(screen.getByRole('button', { name: 'Confirm my ABHA' }));
     await screen.findByText('Your ABHA is confirmed for this order.');
     expect(server.called('POST /api/v1/patient/order/abha/verify/confirm')[0]?.body)

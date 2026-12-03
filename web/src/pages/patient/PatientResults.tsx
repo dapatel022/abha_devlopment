@@ -7,13 +7,16 @@
  */
 import { useState } from 'react';
 import { api } from '../../api/client';
+import { apiPath } from '../../api/path';
 import type { Schemas } from '../../api/types';
 import { formatIST } from '../../format/time';
 import { patientIdleMinutes, usePatientIdle } from '../../patient/patientIdle';
 import { usePatient } from '../../patient/PatientProvider';
 import { PT } from '../../text/patient';
 import { Icon } from '../../ui/Icon';
-import { PatientResultValue } from '../../ui/PatientResultValue';
+import { PatientResultValue, type ValueMark } from '../../ui/PatientResultValue';
+import { valueText } from '../../ui/range';
+import { PatientIdleWarning } from './PatientIdleWarning';
 import { PdfLink } from '../../ui/PdfLink';
 import { StateView } from '../../ui/StateView';
 import { useApi } from '../../ui/useApi';
@@ -27,8 +30,23 @@ const RESULT_STATES: ReadonlyArray<Order['status']> = ['REPORT_READY', 'COMPLETE
 
 const PDF_TEXT = { get: PT.getPdf, open: PT.openPdf, minutes: PT.pdfMinutes, expired: PT.pdfExpired, bad: PT.pdfBadLink };
 
-function Report({ report, names }: { report: Schemas['PatientReportOut']; names: ReadonlyMap<string, string> }) {
+/** Each value's own mark from the report's `corrected_later` (by test code), with the newer value when there is one. */
+function marksFor(report: Schemas['PatientReportOut'], all: ReadonlyArray<Schemas['PatientReportOut']>):
+  Map<string, ValueMark> {
+  const marks = new Map<string, ValueMark>();
+  for (const m of report.corrected_later) {
+    if (m.change === 'WITHDRAWN') { marks.set(m.test, { kind: 'withdrawn' }); continue; }
+    const newer = all.find((r) => r.id === m.correction_report_id)?.values.find((v) => v.test_code === m.test);
+    marks.set(m.test, { kind: 'corrected', newer: newer ? valueText(newer) : null });
+  }
+  return marks;
+}
+
+function Report({ report, all, names }: {
+  report: Schemas['PatientReportOut']; all: ReadonlyArray<Schemas['PatientReportOut']>; names: ReadonlyMap<string, string>;
+}) {
   const name = (code: string) => names.get(code) ?? code;
+  const marks = marksFor(report, all);
   return (
     <article className="report" aria-labelledby={`r-${report.id}`}>
       <h3 id={`r-${report.id}`}>{report.tests.map(name).join(', ')}</h3>
@@ -36,14 +54,14 @@ function Report({ report, names }: { report: Schemas['PatientReportOut']; names:
       {report.correction ? (
         <p className="notice tone-info"><Icon name="info" />{' '}{report.correction.text}</p>
       ) : null}
-      {report.corrected_later.length > 0 ? (
-        <p className="notice tone-warning"><Icon name="alert" />{' '}{PT.correctedLater}</p>
-      ) : null}
       <div className="values">
-        {report.values.map((v, i) => <PatientResultValue key={`${v.test_code}-${i}`} value={v} name={name(v.test_code)} />)}
+        {report.values.map((v, i) => (
+          <PatientResultValue key={`${v.test_code}-${i}`} value={v} name={name(v.test_code)} mark={marks.get(v.test_code)}
+            testId={`value-${report.id}-${v.test_code}`} />
+        ))}
       </div>
       <PdfLink text={PDF_TEXT} request={() => api<Schemas['DownloadLink']>('POST',
-        `/api/v1/patient/order/results/${report.id}/download-link`, { auth: 'patient' })} />
+        apiPath`/api/v1/patient/order/results/${report.id}/download-link`, { auth: 'patient' })} />
     </article>
   );
 }
@@ -51,7 +69,7 @@ function Report({ report, names }: { report: Schemas['PatientReportOut']; names:
 function ResultsView({ data, order }: { data: Results; order: Order }) {
   const { endVisit } = usePatient();
   const minutes = patientIdleMinutes();
-  usePatientIdle(true, minutes, endVisit);
+  const idle = usePatientIdle(true, minutes, endVisit);
   const [asOf] = useState(() => new Date().toISOString());
   const names = new Map(order.tests.map((t) => [t.code, t.name]));
   const name = (code: string) => names.get(code) ?? code;
@@ -64,7 +82,7 @@ function ResultsView({ data, order }: { data: Results; order: Order }) {
       ) : null}
       {data.status === 'CLOSED_NOT_PERFORMED' ? <p className="notice tone-warning">{PT.closedNotPerformed}</p> : null}
       {data.reports.length === 0 ? <p>{PT.noResultsYet}</p> : null}
-      {data.reports.map((r) => <Report key={r.id} report={r} names={names} />)}
+      {data.reports.map((r) => <Report key={r.id} report={r} all={data.reports} names={names} />)}
       {data.tests_pending.length > 0 ? (
         <p><strong>{PT.waitingFor}:</strong> {data.tests_pending.map(name).join(', ')}</p>
       ) : null}
@@ -72,6 +90,7 @@ function ResultsView({ data, order }: { data: Results; order: Order }) {
         <p><strong>{PT.notPerformed}:</strong> {data.tests_not_performed.map(name).join(', ')}</p>
       ) : null}
       {data.reports.length > 0 ? <PatientAbha /> : null}
+      {idle.warning ? <PatientIdleWarning secondsLeft={idle.secondsLeft} onStay={idle.stay} /> : null}
     </section>
   );
 }

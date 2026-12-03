@@ -1,6 +1,7 @@
 import { act, cleanup, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, test, vi } from 'vitest';
+import type { Schemas } from '../../api/types';
 import { expectNoAxeViolations } from '../../test/axe';
 import { CHALLENGE, LINK, LINK2, MASK, PSESSION, arriveWithLink, patientOrder, storePatientSession } from '../../test/patient';
 import { renderAt } from '../../test/render';
@@ -10,10 +11,12 @@ afterEach(() => { vi.unstubAllGlobals(); window.history.replaceState(null, '', '
 
 function door(over: Record<string, Parameters<typeof fakeServer>[0][string]> = {}) {
   return fakeServer({
-    'POST /api/v1/patient-links/peek': () => json(200, { phone_mask: MASK, expires_at: '2026-12-05T08:35:00Z' }),
-    'POST /api/v1/patient-links/otp': () => json(202, { challenge_id: CHALLENGE, expires_in_seconds: 300 }),
+    'POST /api/v1/patient-links/peek': () => json(200, { phone_mask: MASK,
+      expires_at: '2026-12-05T08:35:00Z' } satisfies Schemas['LinkPeek']),
+    'POST /api/v1/patient-links/otp': () => json(202, { challenge_id: CHALLENGE,
+      expires_in_seconds: 300 } satisfies Schemas['CodeSent']),
     'POST /api/v1/patient-links/verify': () => json(200, { access_token: PSESSION,
-      expires_at: new Date(Date.now() + 30 * 60_000).toISOString() }),
+      expires_at: new Date(Date.now() + 30 * 60_000).toISOString() } satisfies Schemas['PatientSessionOut']),
     'GET /api/v1/patient/order': () => json(200, patientOrder()),
     ...over,
   });
@@ -127,7 +130,7 @@ describe('the patient door', () => {
     const input = await screen.findByLabelText(/6-digit code/);
     expect(input).toHaveAttribute('autocomplete', 'one-time-code');
     expect(input).toHaveAttribute('inputmode', 'numeric');
-    expect(input).toHaveAttribute('maxlength', '6');
+    // No maxlength: it would cut a pasted "123 456" to "123 45" before the digits are kept (web review r1, UX-19).
     await user.type(input, '12a4');
     await user.click(screen.getByRole('button', { name: 'Open my order' }));
     expect(await screen.findByText('Enter the 6 digits of the code.')).toBeInTheDocument();

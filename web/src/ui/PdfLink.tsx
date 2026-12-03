@@ -2,9 +2,11 @@
  * A report PDF in two presses (WD-7): "Get the PDF" asks the API for a 5-minute link; "Open the PDF" opens it in a NEW
  * tab (`noopener noreferrer`), never an iframe or embed. Only a URL of the form `/api/v1/files/onf_…` is ever opened
  * (the API answers PDFs with `CSP: sandbox`); anything else is refused as an error. The link leaves the page when it
- * expires.
+ * expires — judged on the SERVER's clock (a phone whose clock runs fast would otherwise never see the link: web review
+ * r1, Y-5); the server's own 404/410 at download stays the real limit.
  */
 import { useEffect, useState } from 'react';
+import { serverNow } from '../api/client';
 import type { Schemas } from '../api/types';
 import { ErrorNotice } from './ErrorNotice';
 import { useWrite } from './useWrite';
@@ -41,8 +43,10 @@ export function PdfLink({ request, text }: { request: () => Promise<Schemas['Dow
     setExpired(false);
     void write.run(async () => {
       const out = await request();
-      const expires = Date.parse(out.expires_at);
-      if (!FILE_URL.test(out.url) || Number.isNaN(expires)) { setBad(true); return; }
+      const serverExpires = Date.parse(out.expires_at);
+      if (!FILE_URL.test(out.url) || Number.isNaN(serverExpires)) { setBad(true); return; }
+      // Time left on the server's clock, counted down on this device's clock.
+      const expires = Date.now() + (serverExpires - serverNow());
       setNow(Date.now());
       setLink({ url: out.url, expires });
     });

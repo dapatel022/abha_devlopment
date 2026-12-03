@@ -8,7 +8,7 @@
  *   sends `agree` ONLY when the person chose an answer there; otherwise it is omitted.
  * ★ ABDM switched off answers 409 ABDM_OFF: the confirm step is hidden for the rest of the visit (no route says ahead).
  */
-import { useState, type FormEvent } from 'react';
+import { useState, type FormEvent, type ReactNode } from 'react';
 import { api } from '../../api/client';
 import type { Schemas } from '../../api/types';
 import { formatIST } from '../../format/time';
@@ -44,15 +44,22 @@ function Problem({ error }: { error: ApiError | null }) {
   return <div role="alert" className="notice tone-warning"><Icon name="alert" /><p>{abhaMessage(error)}</p></div>;
 }
 
-function YesNo({ name, legend, hint, value, onChange }: {
+function YesNo({ name, legend, hint, value, onChange, later = false, before }: {
   name: string; legend: string; hint?: string; value: Choice; onChange(c: Choice): void;
+  /** Offer "Answer later" (the optional answer in the confirm step can be cleared again — UX-35). */
+  later?: boolean;
+  /** Said before the choices (what "no" can and cannot do once results were added — Y-10). */
+  before?: ReactNode;
 }) {
   return (
     <fieldset>
       <legend>{legend}</legend>
       {hint ? <p className="hint">{hint}</p> : null}
-      <label><input type="radio" name={name} checked={value === 'yes'} onChange={() => onChange('yes')} /> {PT.abhaYes}</label>
-      <label><input type="radio" name={name} checked={value === 'no'} onChange={() => onChange('no')} /> {PT.abhaNo}</label>
+      {before}
+      <label className="block"><input type="radio" name={name} checked={value === 'yes'} onChange={() => onChange('yes')} /> {PT.abhaYes}</label>
+      <label className="block"><input type="radio" name={name} checked={value === 'no'} onChange={() => onChange('no')} /> {PT.abhaNo}</label>
+      {later ? <label className="block"><input type="radio" name={name} checked={value === null}
+        onChange={() => onChange(null)} /> {PT.abhaLater}</label> : null}
     </fieldset>
   );
 }
@@ -63,6 +70,7 @@ function ConfirmOwnAbha({ onDone, onOff }: { onDone(a: Abha): void; onOff(): voi
   const [attempt, setAttempt] = useState<Schemas['VerifyStartOut'] | null>(null);
   const [otp, setOtp] = useState('');
   const [choice, setChoice] = useState<Choice>(null);
+  const [otpError, setOtpError] = useState<string | null>(null);
   const write = useWrite();
 
   function failed(e: unknown) {
@@ -86,7 +94,10 @@ function ConfirmOwnAbha({ onDone, onOff }: { onDone(a: Abha): void; onOff(): voi
 
   function confirm(e: FormEvent) {
     e.preventDefault();
-    if (!attempt || !otp.trim()) return;
+    if (!attempt) return;
+    // The server wants exactly 6 digits (API-27): said here, not as "Request is not valid".
+    if (!/^\d{6}$/.test(otp.trim())) { setOtpError(PT.codeInvalid); return; }
+    setOtpError(null);
     // `agree` only when the person chose here — never a default (W-9).
     const body: Record<string, unknown> = { attempt_id: attempt.attempt_id, otp: otp.trim() };
     if (choice !== null) body.agree = choice === 'yes';
@@ -113,7 +124,7 @@ function ConfirmOwnAbha({ onDone, onOff }: { onDone(a: Abha): void; onOff(): voi
               onChange={() => setMethod('ABHA_ADDRESS')} /> {PT.methodAddress}</label>
           </fieldset>
           <Field label={method === 'ABHA_NUMBER' ? PT.abhaNumber : PT.abhaAddress} required>
-            {(p) => <input {...p} value={abha} autoComplete="off" maxLength={100}
+            {(p) => <input {...p} value={abha} autoComplete="off" maxLength={method === 'ABHA_NUMBER' ? 17 : 64}
               inputMode={method === 'ABHA_NUMBER' ? 'numeric' : 'email'} onChange={(e) => setAbha(e.target.value)} />}
           </Field>
           <button type="submit" disabled={write.busy || !abha.trim()}>{PT.sendAbhaCode}</button>
@@ -121,13 +132,14 @@ function ConfirmOwnAbha({ onDone, onOff }: { onDone(a: Abha): void; onOff(): voi
       ) : (
         <form onSubmit={confirm} noValidate>
           <p role="status">{PT.abhaCodeSent(attempt.sent_to)}</p>
-          <Field label={PT.abhaCode} required>
-            {(p) => <input {...p} value={otp} inputMode="numeric" autoComplete="one-time-code" maxLength={8}
-              onChange={(e) => setOtp(e.target.value)} />}
+          <Field label={PT.abhaCode} required error={otpError}>
+            {(p) => <input {...p} value={otp} inputMode="numeric" autoComplete="one-time-code"
+              onChange={(e) => setOtp(e.target.value.replace(/\s/g, '').slice(0, 6))} />}
           </Field>
-          <YesNo name="abha-also" legend={PT.abhaAlsoAdd} hint={PT.abhaAlsoAddHint} value={choice} onChange={setChoice} />
+          <YesNo name="abha-also" legend={PT.abhaAlsoAdd} hint={PT.abhaAlsoAddHint} value={choice} onChange={setChoice}
+            later />
           <p className="hint">{PT.confirmAnswerNote}</p>
-          <button type="submit" className="primary" disabled={write.busy || !otp.trim()}>{PT.confirmAbha}</button>
+          <button type="submit" className="primary" disabled={write.busy}>{PT.confirmAbha}</button>
           <button type="button" disabled={write.busy} onClick={() => setAttempt(null)}>{PT.sendAbhaCode}</button>
         </form>
       )}
@@ -153,6 +165,8 @@ function AbhaView({ abha, onChange }: { abha: Abha; onChange(a: Abha): void }) {
   }
 
   const mask = abha.abha_mask ?? abha.abha_address_mask;
+  // Results already added (or being added) stay: "no" stops further sending only — said BEFORE the answer (Y-10).
+  const alreadyAdded = abha.publish_status === 'ADDING' || abha.publish_status === 'ADDED';
   return (
     <section aria-labelledby="abha-title" className="abha">
       <h2 id="abha-title">{PT.abhaTitle}</h2>
@@ -161,7 +175,13 @@ function AbhaView({ abha, onChange }: { abha: Abha; onChange(a: Abha): void }) {
       {abha.can_add && abha.question ? (
         <form onSubmit={save} className={waiting ? 'notice tone-warning' : undefined} data-testid="abha-question">
           {waiting ? <p><Icon name="alert" /> <strong>{PT.abhaWaiting}</strong></p> : null}
-          <YesNo name="abha-answer" legend={abha.question} value={choice} onChange={setChoice} />
+          <div className="abha-explain">
+            <p>{PT.abhaWhat}</p>
+            <p>{PT.abhaYesMeans}</p>
+            <p>{PT.abhaNoMeans}</p>
+          </div>
+          <YesNo name="abha-answer" legend={abha.question} value={choice} onChange={setChoice}
+            before={alreadyAdded ? <p className="notice tone-warning"><Icon name="alert" /> {PT.abhaAlreadyAdded}</p> : null} />
           <button type="submit" className="primary" disabled={write.busy || choice === null}>{PT.abhaSave}</button>
           {abha.decision && abha.recorded_at ? (
             <p className="hint">{PT.abhaAnswered(abha.decision === 'AGREED', formatIST(abha.recorded_at))}</p>

@@ -1,20 +1,37 @@
 import type { ValueOut } from '../api/types';
 import { TEXT } from '../text/en';
-import { FLAG_PLAIN } from '../text/flags';
+import { FLAG_PLAIN, FLAG_TEXT } from '../text/flags';
+import { Icon } from './Icon';
 import { numericRange, valueText } from './range';
+
+/** A mark on ONE value (web review r1, Y-6): corrected later (with the newer value), or withdrawn by the lab. */
+export type ValueMark = { kind: 'corrected'; newer: string | null } | { kind: 'withdrawn' };
 
 /**
  * One result on the PATIENT's pages. It renders ONLY: the test (its name from the order, and a panel component's
- * name), the value with comparator and unit, the range, and the flag in plain words. There is deliberately no prop or
- * branch for the lab's comment, interpretation, conclusion or interpreter (design: the patient never sees lab free
- * text) — do not add one.
+ * name), the value with comparator and unit, the range, the flag as icon + colour + plain words (critical set apart),
+ * and the value's own mark when it was corrected or withdrawn later. There is deliberately no prop or branch for the
+ * lab's comment, interpretation, conclusion or interpreter (design: the patient never sees lab free text) — do not add
+ * one.
  */
-export function PatientResultValue({ value, name }: { value: ValueOut; name: string }) {
+export function PatientResultValue({ value, name, mark, testId }: {
+  value: ValueOut; name: string; mark?: ValueMark | null; testId?: string;
+}) {
   const range = numericRange(value);
   const test = value.analyte ? `${name} — ${value.analyte}` : name;
+  const flag = value.flag ? FLAG_TEXT[value.flag] : null;
+  const critical = flag?.tone === 'critical';
   return (
-    <div className="result-value">
+    <div className={`result-value${mark ? ' value-superseded' : ''}${critical ? ' value-critical' : ''}`}
+      data-testid={testId}>
       <div className="result-test"><span dir="auto">{test}</span></div>
+      {mark ? (
+        <p className="notice tone-warning value-mark">
+          <Icon name="alert" />
+          {mark.kind === 'withdrawn' ? TEXT.results.withdrawnMark
+            : <span>{TEXT.results.correctedMark}{mark.newer ? <>: <strong className="mono">{mark.newer}</strong></> : null}</span>}
+        </p>
+      ) : null}
       <div className="result-number mono">{valueText(value)}</div>
       <div className="result-range">
         <span className="muted">{TEXT.results.range}: </span>
@@ -22,7 +39,11 @@ export function PatientResultValue({ value, name }: { value: ValueOut; name: str
         {value.reference_text ? <span className="mono" dir="auto">{range ? ' · ' : ''}{value.reference_text}</span> : null}
         {!range && !value.reference_text ? <span>{TEXT.results.noRange}</span> : null}
       </div>
-      {value.flag ? <div className="result-flag">{FLAG_PLAIN[value.flag]}</div> : null}
+      {value.flag && flag ? (
+        <div className={`result-flag badge tone-${flag.tone}`}><Icon name={flag.icon} />{FLAG_PLAIN[value.flag]}</div>
+      ) : range || value.reference_text ? (
+        <div className="result-flag badge tone-neutral"><Icon name="info" />{TEXT.results.withinRange}</div>
+      ) : null}
     </div>
   );
 }
