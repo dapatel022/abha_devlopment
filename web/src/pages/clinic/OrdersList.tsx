@@ -1,0 +1,108 @@
+/**
+ * The clinic's orders (plan WEB A10; GET /api/v1/orders, backend/app/orders/router.py:list_orders). Read on open and
+ * on "Refresh" only — never on focus or a timer (WD-5). On open, one `?critical=true&limit=1` read gives the number of
+ * unacknowledged critical results at once (a heading inside an alert). Status, urgency and the critical mark are
+ * colour + icon + words.
+ */
+import { useState } from 'react';
+import { Link } from 'react-router';
+import { api } from '../../api/client';
+import type { Schemas } from '../../api/types';
+import { formatOrderCode } from '../../format/codes';
+import { ATTENTION_TEXT } from '../../text/attention';
+import { TEXT } from '../../text/en';
+import { Badge } from '../../ui/Badge';
+import { IndiaTime } from '../../ui/IndiaTime';
+import { PageFrame } from '../../ui/PageFrame';
+import { PersonName } from '../../ui/PersonName';
+import { StateView } from '../../ui/StateView';
+import { StatusBadge } from '../../ui/StatusBadge';
+import { UrgencyBadge } from '../../ui/UrgencyBadge';
+import { useApi } from '../../ui/useApi';
+
+type OrderPage = Schemas['OrderPage'];
+const PAGE = 50;
+const T = TEXT.orders;
+
+export default function OrdersList({ title }: { title: string }) {
+  const [criticalOnly, setCriticalOnly] = useState(false);
+  const [offset, setOffset] = useState(0);
+  const critical = useApi<OrderPage>((signal) => api<OrderPage>('GET', '/api/v1/orders?critical=true&limit=1',
+    { signal }), [], { isEmpty: () => false });
+  const list = useApi<OrderPage>((signal) => api<OrderPage>('GET',
+    `/api/v1/orders?${criticalOnly ? 'critical=true&' : ''}limit=${PAGE}&offset=${offset}`, { signal }),
+  [criticalOnly, offset]);
+  const criticalTotal = critical.data?.total ?? 0;
+
+  const refresh = () => { critical.reload(); list.reload(); };
+
+  return (
+    <PageFrame title={title}>
+      {criticalTotal > 0 ? (
+        <div role="alert" className="notice tone-critical critical-count">
+          <h2><Badge text={{ label: T.criticalCount(criticalTotal), icon: 'critical', tone: 'critical' }} /></h2>
+          <p>{T.criticalCountHint}</p>
+        </div>
+      ) : null}
+      <div className="toolbar">
+        <Link className="button primary" to="/orders/new">{T.newOrder}</Link>
+        <label>
+          <input type="checkbox" checked={criticalOnly}
+            onChange={(e) => { setCriticalOnly(e.target.checked); setOffset(0); }} /> {T.criticalOnly}
+        </label>
+        <button type="button" onClick={refresh}>{T.refresh}</button>
+      </div>
+      <StateView result={list} empty={(
+        <p>{criticalOnly ? T.emptyCritical : T.empty} {criticalOnly ? null : <Link to="/orders/new">{T.newOrder}</Link>}</p>
+      )}>
+        {(page) => {
+          const pages = Math.max(1, Math.ceil(page.total / PAGE));
+          const current = Math.floor(page.offset / PAGE) + 1;
+          return (
+            <>
+              <table className="orders">
+                <caption className="sr-only">{T.listCaption}</caption>
+                <thead>
+                  <tr>
+                    <th scope="col">{T.columns.ref}</th><th scope="col">{T.columns.patient}</th>
+                    <th scope="col">{T.columns.doctor}</th><th scope="col">{T.columns.status}</th>
+                    <th scope="col">{T.columns.urgency}</th><th scope="col">{T.columns.lab}</th>
+                    <th scope="col">{T.columns.created}</th><th scope="col">{T.columns.attention}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {page.items.map((o) => (
+                    <tr key={o.id} className={o.critical_unacknowledged ? 'row-critical' : undefined}>
+                      <td><Link to={`/orders/${o.id}`}><span className="mono">{formatOrderCode(o.short_ref)}</span></Link></td>
+                      <td><PersonName name={o.patient_name} /></td>
+                      <td>{o.doctor ? <PersonName name={o.doctor.full_name} /> : '—'}</td>
+                      <td><StatusBadge status={o.status} /></td>
+                      <td><UrgencyBadge urgency={o.urgency} /></td>
+                      <td>{o.lab ? <span dir="auto">{o.lab.name}</span> : <span className="muted">{T.noLab}</span>}</td>
+                      <td><IndiaTime iso={o.created_at} /></td>
+                      <td>
+                        {o.critical_unacknowledged
+                          ? <Badge text={{ label: T.criticalMark, icon: 'critical', tone: 'critical' }} /> : null}
+                        {o.attention && !(o.attention === 'CRITICAL_RESULT' && o.critical_unacknowledged)
+                          ? <span>{ATTENTION_TEXT[o.attention]}</span> : null}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+              <nav aria-label={T.listCaption} className="pager">
+                <p>{T.pages(page.total, current, pages)}</p>
+                <button type="button" disabled={current <= 1} onClick={() => setOffset(Math.max(0, offset - PAGE))}>
+                  {T.previous}
+                </button>
+                <button type="button" disabled={current >= pages} onClick={() => setOffset(offset + PAGE)}>
+                  {T.next}
+                </button>
+              </nav>
+            </>
+          );
+        }}
+      </StateView>
+    </PageFrame>
+  );
+}

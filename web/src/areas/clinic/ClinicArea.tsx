@@ -1,6 +1,8 @@
+import OrdersList from '../../pages/clinic/OrdersList';
 import { PlannedPage } from '../../ui/PlannedPage';
 
-/** The clinic pages (one lazy chunk). Each page is built by its own task of the plan; until then its frame shows. */
-export default function ClinicArea({ title }: { title: string; path: string }) {
+/** The clinic pages (one lazy chunk), dispatched by the page table's path. */
+export default function ClinicArea({ title, path }: { title: string; path: string }) {
+  if (path === '/orders') return <OrdersList title={title} />;
   return <PlannedPage title={title} />;
 }
