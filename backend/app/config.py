@@ -333,6 +333,9 @@ class Settings(BaseSettings):
     PATIENT_SELF_LINK_MIN_MINUTES: int = 10
     #: A RESULT link is sent to a patient who asks only while the order's latest report is younger than this (W-14).
     PATIENT_SELF_LINK_RESULTS_WINDOW_DAYS: int = 90
+    #: Plan WEB B1d: the morning summary adds "Lost your link? Open <web>/o/new …" to each order the patient's own
+    #: ``find`` would serve. OFF until the owner answers OD-W3 and the wording is DLT-registered.
+    PHONE_SUMMARY_NEW_LINK_LINE: bool = False
     #: Design §4.2a: an unacknowledged critical result goes to the clinic's admins after this long.
     CRITICAL_ESCALATE_AFTER_MINUTES: float = 30
     #: SAMPLE_COLLECTED / IN_TESTING / REPORT_READY unchanged this long → clinic flag, patient and lab told (R4B-12).

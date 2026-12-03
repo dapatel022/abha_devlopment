@@ -361,6 +361,12 @@ def summary_line(kind: str, ref: str, o: Orderer, lab: str | None = None, *, liv
     return f"{head}: please contact {ask_about(o)}."
 
 
+def summary_new_link(web_base_url: str) -> str:
+    """Plan WEB B1d (behind ``PHONE_SUMMARY_NEW_LINK_LINE``, off until OD-W3 and DLT): the patient's own way to a new
+    link for an order the summary names — ``/o/new`` takes this phone number and the order's reference (B1c)."""
+    return f"Lost your link? Open {web_base_url}/o/new and enter this phone number and the order reference."
+
+
 def summary_more(n: int, o: Orderer) -> str:
     """Orders past the ones listed by name (the text stays short)."""
     orders = f"{n} more lab order{'s' if n != 1 else ''}"

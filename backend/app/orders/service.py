@@ -565,6 +565,13 @@ async def summary_kind(db: AsyncSession, order: Order) -> tuple[str, bool]:
     return "ask", False
 
 
+async def _find_would_serve(db: AsyncSession, order: Order) -> bool:
+    """Plan WEB B1d (DONT-DO #70): the "Lost your link?" sentence only for an order the patient's own ``find`` would
+    send a link for in its state NOW — the one purpose rule, called (``self_link.self_link_purpose``), never copied."""
+    from app.orders.self_link import self_link_purpose
+    return await self_link_purpose(db, order) is not None
+
+
 async def summary_lines(db: AsyncSession, order_ids: list[uuid.UUID]) -> tuple[list[str], str | None]:
     """Review round 3 (J-3): one line per order the held texts were about (open orders first, oldest first), at most
     ``SUMMARY_ORDERS_LISTED``; the rest counted in one sentence. Short references and safe lab names only."""
@@ -577,10 +584,14 @@ async def summary_lines(db: AsyncSession, order_ids: list[uuid.UUID]) -> tuple[l
         described.append((kind == "closed", order.created_at, order.id, order, kind, live))
     described.sort(key=lambda d: d[:3])
     lines = []
+    new_link_line = get_settings().PHONE_SUMMARY_NEW_LINK_LINE
     for _closed, _at, _id, order, kind, live in described[:SUMMARY_ORDERS_LISTED]:
         lab = await db.get(Member, order.lab_member_id) if order.lab_member_id else None
-        lines.append(templates.summary_line(kind, short_ref(order.id), await orderer_for(db, order),
-                                            templates.lab_name(lab.legal_name if lab else None), live_link=live))
+        line = templates.summary_line(kind, short_ref(order.id), await orderer_for(db, order),
+                                      templates.lab_name(lab.legal_name if lab else None), live_link=live)
+        if new_link_line and await _find_would_serve(db, order):
+            line = f"{line} {templates.summary_new_link(get_settings().PUBLIC_WEB_BASE_URL)}"
+        lines.append(line)
     rest = [d[3] for d in described[SUMMARY_ORDERS_LISTED:]]
     more = None
     if rest:
