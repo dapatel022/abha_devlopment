@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import uuid
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, Query, Request
 from pydantic import BaseModel
 
 from app.auth.deps import MemberCaller, NewBusinessCaller, background_read, write_roles
@@ -69,14 +69,14 @@ async def alert_counts(caller: MemberCaller, db: DbSession):
 
 
 @router.get("/orders/{order_id}", response_model=OrderOut)
-async def get_order(order_id: uuid.UUID, caller: MemberCaller, db: DbSession):
+async def get_order(order_id: uuid.UUID, caller: MemberCaller, db: DbSession, request: Request):
     """The order (audited as a read). Plan WEB B7: ``open_flags`` lists every outstanding attention kind and
     ``viewer_actions`` what YOU may do with it; reading the order never reads its results (E-7)."""
     from app.orders.viewer import viewer_actions
     order = await service.visible_order(db, caller, order_id)
     await service.record_view(db, caller, order)
     out = await service.order_out(db, order)
-    out.viewer_actions = await viewer_actions(db, caller, order)
+    out.viewer_actions = await viewer_actions(db, caller, order, request.app)
     return out
 
 
