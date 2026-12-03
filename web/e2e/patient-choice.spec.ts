@@ -9,7 +9,7 @@ import { latestCode, latestLink, markMessages } from './support/captured';
 import { expectAxeClean, expectCleanNavigations, expectNoPatientDataInBrowser, watchNavigations } from './support/leaks';
 import { remember, remembered } from './support/secrets';
 import { apiAs, appAs, familyOrderBody, freshName, freshPhone, makeClinic, makeLab, makePhrApp, runId, teardown,
-  type TestClinic, type TestLab } from './support/world';
+  rememberPatientSession, type TestClinic, type TestLab } from './support/world';
 
 const PIXEL = devices['Pixel 7'];
 test.use({ viewport: PIXEL.viewport, userAgent: PIXEL.userAgent, deviceScaleFactor: PIXEL.deviceScaleFactor,
@@ -51,6 +51,7 @@ async function openByCode(page: Page, link: string, phone: string) {
   await page.getByLabel(/6-digit code/).fill(code);
   await page.getByRole('button', { name: 'Open my order' }).click();
   await expect(page.getByText('Order reference:')).toBeVisible();
+  await rememberPatientSession(page);
 }
 
 test('③ asked to choose: the patient chooses a lab by link and code, on a phone', async ({ page }) => {
@@ -68,6 +69,9 @@ test('③ asked to choose: the patient chooses a lab by link and code, on a phon
   await page.getByRole('button', { name: `Choose ${lab.name}` }).click();
   await page.getByRole('dialog').getByRole('button', { name: 'Yes, send it' }).click();
   await expect(page.getByTestId('patient-status')).toHaveText(/Sent to the lab/);
+  // Said where the patient is looking; the list is gone until "Choose another lab" (web review r1, Y-8).
+  await expect(page.getByText(`Your test will be done at ${lab.name}.`)).toBeVisible();
+  await expect(page.getByRole('button', { name: `Choose ${lab.name}` })).toHaveCount(0);
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(PIXEL.viewport.width);
 
   const order = await apiAs(clinic).must(200, 'GET', `/api/v1/orders/${orderId}`);

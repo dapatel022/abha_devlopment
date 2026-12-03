@@ -35,7 +35,9 @@ export default defineConfig({
   ],
   webServer: {
     // The built app (npm run build first), its output kept for the leak scan of web-e2e.sh.
-    command: `npm run preview >> "${PREVIEW_LOG}" 2>&1`,
+    // The operator key (in this runner's environment for the journeys' API calls) never reaches the preview server
+    // (web review r1, SEC-8).
+    command: `env -u OPERATOR_KEY npm run preview >> "${PREVIEW_LOG}" 2>&1`,
     url: 'http://127.0.0.1:5173/sign-in',
     reuseExistingServer: false,
     timeout: 60_000,

@@ -45,6 +45,13 @@ test('critical alerts and the ABDM reads answer with the fields the pages read',
   }
   const declined = await operator.must(200, 'GET', '/api/v1/admin/abdm/declined-after-link');
   for (const r of declined.items as Json[]) expect(keysOf(r)).toEqual(['at', 'care_context_id', 'lab_id', 'order_id']);
+  // An exact-keys check over an empty list checks nothing: say how many rows each list had (web review r1, API-22).
+  // With ABDM off on the dev database these lists are usually empty — the shapes are then checked by the unit tests'
+  // typed fixtures only.
+  const counts = { withdrawn: (withdrawn.items as Json[]).length, declined: (declined.items as Json[]).length,
+    labs: (labs.items as Json[]).length };
+  test.info().annotations.push({ type: 'rows checked', description: JSON.stringify(counts) });
+  process.stdout.write(`operator-reads: rows checked ${JSON.stringify(counts)}\n`);
 });
 
 test('the operator reads them in the browser', async () => {

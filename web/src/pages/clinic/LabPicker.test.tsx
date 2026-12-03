@@ -2,6 +2,7 @@ import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { setCredentialSource } from '../../api/client';
+import type { Schemas } from '../../api/types';
 import { expectNoAxeViolations } from '../../test/axe';
 import { fakeServer, json, refusal, type Seen } from '../../test/server';
 import { LabPicker } from './LabPicker';
@@ -11,7 +12,8 @@ beforeEach(() => {
   setCredentialSource({ session: () => ({ token: 'ons_t', membershipId: 'm1' }), patient: () => null });
 });
 
-function lab(id: string, name: string, km: number, total: number, over: Record<string, unknown> = {}) {
+function lab(id: string, name: string, km: number, total: number,
+  over: Partial<Schemas['LabListItem']> = {}): Schemas['LabListItem'] {
   return { lab_id: id, name, distance_km: km, total_price_paise: total, total_price_rupees: (total / 100).toFixed(2),
     accredited: false, doctor_shortlisted: false,
     address: { line1: '5 Road', line2: null, city: 'Bengaluru', pincode: '560034' },
@@ -23,7 +25,7 @@ function lab(id: string, name: string, km: number, total: number, over: Record<s
 const ROWS = [lab('l3', 'Zeta Labs', 0.44, 90000), lab('l1', 'Alpha Diagnostics', 1.26, 30000),
   lab('l2', 'Mid Lab', 2.05, 150000)];
 
-function page(items: unknown[], over: Record<string, unknown> = {}) {
+function page(items: Schemas['LabListItem'][], over: Partial<Schemas['LabListOut']> = {}): Schemas['LabListOut'] {
   return { items, total: items.length, limit: 20, offset: 0, sort: 'distance', radius_km: 10, tests: ['CBC'],
     location_approximate: false, ...over };
 }
@@ -48,7 +50,7 @@ describe('lab picker', () => {
     const user = userEvent.setup();
     const server = fakeServer({ 'GET /api/v1/lab-list': (c: Seen) => {
       const sort = new URL(c.url, 'http://x').searchParams.get('sort');
-      return json(200, page(sort === 'price' ? [ROWS[1], ROWS[0], ROWS[2]] : ROWS, { sort }));
+      return json(200, page(sort === 'price' ? [ROWS[1]!, ROWS[0]!, ROWS[2]!] : ROWS, { sort: sort ?? 'distance' }));
     } });
     render(<LabPicker tests={['CBC', 'HBA1C']} showDoctorMarks={false} value={null} onChange={() => undefined} />);
     await search(user);
@@ -80,7 +82,7 @@ describe('lab picker', () => {
 
   test('shortlist_mark_never_reorders', async () => {
     const user = userEvent.setup();
-    const rows = [ROWS[0], { ...ROWS[1], doctor_shortlisted: true }, ROWS[2]];
+    const rows = [ROWS[0]!, { ...ROWS[1]!, doctor_shortlisted: true }, ROWS[2]!];
     const server = fakeServer({ 'GET /api/v1/lab-list': () => json(200, page(rows)) });
     render(<LabPicker tests={['CBC']} doctorId="d0000000-0000-4000-8000-000000000001" showDoctorMarks value={null}
       onChange={() => undefined} />);
@@ -94,7 +96,7 @@ describe('lab picker', () => {
 
   test('name_search_says_within_radius', async () => {
     const user = userEvent.setup();
-    const server = fakeServer({ 'GET /api/v1/lab-list': () => json(200, page([ROWS[1]], { radius_km: 10 })) });
+    const server = fakeServer({ 'GET /api/v1/lab-list': () => json(200, page([ROWS[1]!], { radius_km: 10 })) });
     render(<LabPicker tests={['CBC']} showDoctorMarks={false} value={null} onChange={() => undefined} />);
     await user.type(screen.getByLabelText(/Part of the lab's name/), 'alpha');
     await search(user);

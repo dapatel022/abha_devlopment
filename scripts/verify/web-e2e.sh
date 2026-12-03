@@ -78,7 +78,12 @@ echo "== catalogue and pincode seeds (idempotent CLI, as catalogue-check.sh)"
   || { echo "seed load failed" >&2; exit 1; }
 
 echo "== building the web app"
-(cd "$WEB" && npm run build >/dev/null) || { echo "build failed" >&2; exit 1; }
+# The operator key never reaches the build or the preview server (web review r1, SEC-8): a plugin or a define that
+# printed or embedded its environment could not leak it. The built files are then checked for it (read from a here-
+# string by grep -f: the key never goes on a command line).
+(cd "$WEB" && env -u OPERATOR_KEY npm run build >/dev/null) || { echo "build failed" >&2; exit 1; }
+if grep -rqFf <(printf '%s\n' "$OPERATOR_KEY") "$WEB/dist"; then echo "the operator key is in the built files" >&2; exit 1; fi
+echo "→ the operator key is not in the built files"
 
 echo "== Playwright journeys (installed Chrome)"
 # Playwright writes an error-context page snapshot on a failure: keep it in the private folder deleted on exit.
@@ -97,20 +102,13 @@ echo "$ERRORS ERROR lines (api.log, worker.log)"
 
 # A scan of nothing proves nothing: the journeys must have recorded their phones, names, codes and tokens.
 if [[ "$(grep -c . "$SECRETS")" == "0" ]]; then echo "no run secrets were recorded — the leak scan would be empty" >&2; RESULT=1; fi
-LEAKS=0
-for log in "$API_LOG" "$WORKER_LOG" "$PREVIEW_LOG"; do
-  while IFS= read -r secret; do
-    [[ -z "$secret" ]] && continue
-    if grep -qF -- "$secret" "$log"; then
-      echo "  leak: a run secret of length ${#secret} is in $(basename "$log")" >&2; LEAKS=$((LEAKS + 1))
-    fi
-  done < "$SECRETS"
-  if grep -qE '(oni|ons|onk|onp|onf)_[A-Za-z0-9_-]{8,}' "$log"; then
-    echo "  leak: a token-shaped string is in $(basename "$log")" >&2; LEAKS=$((LEAKS + 1))
-  fi
-done
-echo "$LEAKS leaks in api.log, worker.log, preview.log ($(grep -c . "$SECRETS") run secrets checked; $(cat "$API_LOG" "$WORKER_LOG" | wc -l | tr -d ' ') API+worker log lines)"
-[[ "$LEAKS" == "0" ]] || RESULT=1
+# The scan reads the secrets from the 0600 file (never from a command line — web review r1, SEC-7) and also looks for
+# every token shape of the network, the patient session (onps_) and webhook secrets (whsec_) included (SEC-6).
+SCAN_OUT=$("$ROOT/scripts/verify/web-leak-scan.sh" "$SECRETS" "$API_LOG" "$WORKER_LOG" "$PREVIEW_LOG" 2>&1)
+SCAN_STATUS=$?
+printf '%s\n' "$SCAN_OUT" | sed '$d' >&2
+echo "$(printf '%s\n' "$SCAN_OUT" | tail -1) in api.log, worker.log, preview.log ($(grep -c . "$SECRETS") run secrets checked; $(cat "$API_LOG" "$WORKER_LOG" | wc -l | tr -d ' ') API+worker log lines)"
+[[ "$SCAN_STATUS" == "0" ]] || RESULT=1
 
 if [[ "$RESULT" == "0" ]]; then echo "WEB E2E PASSED"; else echo "WEB E2E FAILED"; fi
 exit "$RESULT"

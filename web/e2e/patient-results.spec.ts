@@ -10,7 +10,7 @@ import { latestCode, latestLink, markMessages } from './support/captured';
 import { expectAxeClean, expectCleanNavigations, expectNoPatientDataInBrowser, watchNavigations } from './support/leaks';
 import { remember, remembered } from './support/secrets';
 import { apiAs, freshHfrId, freshName, freshPhone, makeClinic, makeLab, ownerSql, runId, teardown, testPdf,
-  uploadReportFile, type TestClinic, type TestLab } from './support/world';
+  uploadReportFile, rememberPatientSession, type TestClinic, type TestLab } from './support/world';
 
 const PIXEL = devices['Pixel 7'];
 test.use({ viewport: PIXEL.viewport, userAgent: PIXEL.userAgent, deviceScaleFactor: PIXEL.deviceScaleFactor,
@@ -58,6 +58,7 @@ test('RESULT link → code → results → the same PDF → yes, then no, to ABH
   await page.getByRole('button', { name: 'Open my order' }).click();
 
   await expect(page.getByRole('heading', { name: 'Your results' })).toBeVisible();
+  await rememberPatientSession(page);
   await expect(page.getByText('13.5791 g/dL')).toBeVisible();
   await expect(page.locator('p', { hasText: 'Still waiting for:' })).toContainText('HbA1c');
   await expect(page.getByText(/closes after 10 minutes without use/)).toBeVisible();
@@ -81,7 +82,7 @@ test('RESULT link → code → results → the same PDF → yes, then no, to ABH
   await expect(page.getByTestId('abha-message')).toContainText('when the connection is available');
   expect(await latestAnswer(orderId)).toBe('AGREED|ORDER_PHONE_LINK');
 
-  await question.getByRole('radio', { name: 'No' }).check();
+  await question.getByRole('radio', { name: 'No, do not add them' }).check();
   await question.getByRole('button', { name: 'Save my answer' }).click();
   await expect(page.getByTestId('abha-message')).toContainText('will not be added');
   expect(await latestAnswer(orderId)).toBe('DECLINED|ORDER_PHONE_LINK');

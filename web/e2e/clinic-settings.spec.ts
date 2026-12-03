@@ -30,7 +30,12 @@ test('a clinic admin changes visibility, adds a doctor and authorises then withd
   await expect(page.getByText(/Seeing is not acting/)).toBeVisible();
   await expectAxeClean(page);
 
-  await page.getByLabel(/Every doctor of the clinic can see all its orders/).check();
+  // A click, not check(): the box changes only after the confirmation (web review r1, Y-4).
+  await page.getByLabel(/Every doctor of the clinic can see all its orders/).click();
+  // Asked first, naming the effect (web review r1, Y-4 / UX-34); then said saved.
+  await expect(page.getByRole('dialog')).toContainText('Every doctor of the clinic will see all its orders');
+  await page.getByRole('dialog').getByRole('button', { name: 'Yes, change it' }).click();
+  await expect(page.getByRole('status').filter({ hasText: 'Saved: every doctor of the clinic sees all its orders' })).toBeVisible();
   await expect.poll(async () => (await apiAs(clinic).must(200, 'GET', '/api/v1/members/me')).doctors_see_all_clinic_orders)
     .toBe(true);
 

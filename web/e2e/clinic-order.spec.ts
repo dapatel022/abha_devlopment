@@ -23,6 +23,7 @@ test.afterAll(async () => { await teardown(); });
 async function fillPatientAndTests(page: Page, name: string, phone: string) {
   await page.getByLabel(/Patient's full name/).fill(name);
   await page.getByLabel(/Patient's mobile number/).fill(phone.slice(3));
+  await page.getByLabel(/Type the mobile number again/).fill(phone.slice(3));
   await page.getByRole('radio', { name: 'Female' }).check();
   await page.getByLabel(/Age in years/).fill('38');
   await page.getByRole('checkbox', { name: /\sCBC$/ }).check();
@@ -39,9 +40,14 @@ async function pickOurLab(page: Page) {
   await row.check();
 }
 
-async function placeAndOpen(page: Page): Promise<string> {
-  await page.getByRole('button', { name: 'Place order' }).click();
+/** "Review order" shows the summary (the mobile read back in groups); only "Place order" there sends (Y-1). */
+async function placeAndOpen(page: Page, phone?: string): Promise<string> {
+  await page.getByRole('button', { name: 'Review order' }).click();
+  const review = page.getByRole('dialog', { name: 'Check the order before placing it' });
+  if (phone) await expect(review).toContainText(`+91 ${phone.slice(3, 8)} ${phone.slice(8)}`);
+  await review.getByRole('button', { name: 'Place order' }).click();
   await page.waitForURL(/\/orders\/[0-9a-f-]{36}$/);
+  await expect(page.getByText(/^Order [0-9A-Z]{4}-[0-9A-Z]{4} was placed/)).toBeVisible();
   return page.url().split('/').pop()!;
 }
 
@@ -53,12 +59,14 @@ test('① a doctor records the lab the patient chose, marked urgent', async ({ p
   await page.getByRole('link', { name: 'New order' }).first().click();
   await expect(page).toHaveURL(/\/orders\/new$/);
   await expect(page.getByLabel(/Doctor the order is in the name of/)).toHaveCount(0);
-  await fillPatientAndTests(page, freshName('Patient One'), freshPhone());
+  const patientName = freshName('Patient One');
+  const patientPhone = freshPhone();
+  await fillPatientAndTests(page, patientName, patientPhone);
   await page.getByRole('radio', { name: /Urgent/ }).check();
   await page.getByRole('radio', { name: /The patient chose a lab here/ }).check();
   await pickOurLab(page);
   await expectAxeClean(page);
-  const id = await placeAndOpen(page);
+  const id = await placeAndOpen(page, patientPhone);
 
   const order = await apiAs(clinic).must(200, 'GET', `/api/v1/orders/${id}`);
   expect(order.status).toBe('SENT');
@@ -72,6 +80,11 @@ test('① a doctor records the lab the patient chose, marked urgent', async ({ p
   expect(Object.fromEntries(order.sends[0].prices.map((p: { code: string; price_paise: number }) => [p.code, p.price_paise])))
     .toEqual({ CBC: LAB_PRICES.CBC, HBA1C: LAB_PRICES.HBA1C });
   expect(order.tests.map((t: { code: string }) => t.code)).toEqual(['CBC', 'HBA1C']);
+  // What the person TYPED is what was stored (fill → save → read back; web review r1, API-14).
+  expect(order.patient.full_name).toBe(patientName);
+  expect(order.patient.sex).toBe('FEMALE');
+  expect(order.patient.age_years).toBe(38);
+  expect(String(order.patient.phone_mask).slice(-2)).toBe(patientPhone.slice(-2));
   await expectNoPatientDataInBrowser(page, remembered().filter((s) => !s.startsWith('ons_')));
   expectCleanNavigations(page);
 });

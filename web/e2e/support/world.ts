@@ -347,6 +347,15 @@ export async function signIn(page: Page, phone: string): Promise<void> {
   if (token) { remember(token); sessions.add(token); }
 }
 
+/** The patient session token this page holds (onp.session) is a run secret too: the logs are scanned for it (SEC-6). */
+export async function rememberPatientSession(page: Page): Promise<void> {
+  const token = await page.evaluate(() => {
+    const raw = sessionStorage.getItem('onp.session');
+    return raw ? String((JSON.parse(raw) as { token?: unknown }).token ?? '') : '';
+  });
+  if (token) remember(token);
+}
+
 // ------------------------------------------------------------------------------------------------------- database
 function ownerUrl(): URL {
   const text = readFileSync(resolve(BACKEND, 'alembic/.env'), 'utf8');
