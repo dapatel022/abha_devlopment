@@ -17,7 +17,6 @@ import { useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router';
 import { api, serverNow } from '../../api/client';
 import { apiPath, isUuid } from '../../api/path';
-import type { LabOrderOutB7, LabOrderSeq } from '../../api/b7-types';
 import type { DeclineReason, RecollectionReason, ReleaseReason, Schemas } from '../../api/types';
 import type { ApiError } from '../../api/errors';
 import { kindOf } from '../../api/errors';
@@ -58,7 +57,7 @@ const RECOLLECT_STATES = new Set<Schemas['OrderStatus']>(['SAMPLE_COLLECTED', 'I
 const REPORTABLE = new Set<Schemas['OrderStatus']>(['SAMPLE_COLLECTED', 'IN_TESTING', 'REPORT_READY']);
 
 export function LabResults({ order, results, ownLabId, onChanged }: {
-  order: LabOrderOutB7; results: Schemas['ResultsOut']; ownLabId: string; onChanged: () => void;
+  order: Schemas['LabOrderOut']; results: Schemas['ResultsOut']; ownLabId: string; onChanged: () => void;
 }) {
   const names = Object.fromEntries(order.tests.map((t) => [t.code, t.name]));
   return (
@@ -89,7 +88,7 @@ function ageSex(p: Schemas['LabPatient']): string {
   return O.ageSex(age, O.sexes[p.sex] ?? p.sex);
 }
 
-function Header({ o }: { o: LabOrderOutB7 }) {
+function Header({ o }: { o: Schemas['LabOrderOut'] }) {
   return (
     <section className="patient-header" data-testid="lab-order-header" aria-label={LT.orders.cols.patient}>
       <h2><PersonName name={o.patient.full_name} /></h2>
@@ -101,7 +100,7 @@ function Header({ o }: { o: LabOrderOutB7 }) {
   );
 }
 
-function Facts({ o }: { o: LabOrderOutB7 }) {
+function Facts({ o }: { o: Schemas['LabOrderOut'] }) {
   const F = O.facts;
   const atLimit = o.recollections >= MAX_RECOLLECTIONS;
   return (
@@ -143,7 +142,7 @@ function Facts({ o }: { o: LabOrderOutB7 }) {
 
 type Asking = 'decline' | 'release' | 'recollect' | null;
 
-function Actions({ o, onChanged }: { o: LabOrderOutB7; onChanged: () => void }) {
+function Actions({ o, onChanged }: { o: Schemas['LabOrderOut']; onChanged: () => void }) {
   const [asking, setAsking] = useState<Asking>(null);
   const [reason, setReason] = useState('');
   const [note, setNote] = useState('');
@@ -239,7 +238,7 @@ function Actions({ o, onChanged }: { o: LabOrderOutB7; onChanged: () => void }) 
 
 /** The lab's `/seq` (no event_seq is on the lab's order answer, so the first poll after a read is the baseline). */
 function Changed({ id, readAt, onReload }: { id: string; readAt: string; onReload: () => void }) {
-  const poll = usePoll<LabOrderSeq>(apiPath`/api/v1/lab/orders/${id}/seq` as BackgroundRoute, 30_000, { enabled: true });
+  const poll = usePoll<Schemas['LabOrderSeq']>(apiPath`/api/v1/lab/orders/${id}/seq` as BackgroundRoute, 30_000, { enabled: true });
   const [baseline, setBaseline] = useState<number | null>(null);
   const now = poll.data?.event_seq;
   useEffect(() => { if (baseline === null && now !== undefined) setBaseline(now); }, [baseline, now]);
@@ -254,8 +253,8 @@ export default function LabOrder({ title }: { title: string }) {
   const { membership } = useSession();
   const ownLabId = membership?.member_id ?? '';
   const [round, setRound] = useState(0);
-  const order = useApi<LabOrderOutB7 | null>((signal) => (valid
-    ? api<LabOrderOutB7>('GET', apiPath`/api/v1/lab/orders/${id}`, { signal }) : Promise.resolve(null)), [id, round],
+  const order = useApi<Schemas['LabOrderOut'] | null>((signal) => (valid
+    ? api<Schemas['LabOrderOut']>('GET', apiPath`/api/v1/lab/orders/${id}`, { signal }) : Promise.resolve(null)), [id, round],
   { isEmpty: (d) => d === null });
   const results = useApi<Schemas['ResultsOut'] | null>((signal) => (valid
     ? api<Schemas['ResultsOut']>('GET', apiPath`/api/v1/lab/orders/${id}/results`, { signal }) : Promise.resolve(null)),

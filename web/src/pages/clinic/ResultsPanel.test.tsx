@@ -1,7 +1,6 @@
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, test, vi } from 'vitest';
-import type { OrderSeq } from '../../api/b7-types';
 import type { Schemas } from '../../api/types';
 import { expectNoAxeViolations } from '../../test/axe';
 import { clinicAlert, clinicOrder, clinicReport, clinicResults, clinicServer, clinicValue, ORDER_ID, R1, R2 } from '../../test/clinic';
@@ -183,7 +182,7 @@ describe('results on the clinic order page', () => {
     let reads = 0;
     const server = setup(clinicResults(), {
       [`GET ${API}`]: () => { reads += 1; return json(200, clinicOrder({ event_seq: reads > 1 ? 3 : 2, status: 'REPORT_READY' })); },
-    }, { seq: () => ({ event_seq: seq, critical_unacknowledged: false } satisfies OrderSeq) });
+    }, { seq: () => ({ event_seq: seq, critical_unacknowledged: false } satisfies Schemas['OrderSeq']) });
     renderAt(PATH);
     await show(user);
     expect(screen.queryByText(/This order changed since/)).toBeNull();

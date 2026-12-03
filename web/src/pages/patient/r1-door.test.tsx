@@ -4,7 +4,7 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, beforeAll, describe, expect, test, vi } from 'vitest';
 import { resetServerClock } from '../../api/client';
 import type { Schemas } from '../../api/types';
-import { CHALLENGE, LINK, MASK, PSESSION, arriveWithLink, patientOrder, storePatientSession } from '../../test/patient';
+import { CHALLENGE, LINK, MASK, PSESSION, PATIENT_HEADER, arriveWithLink, patientOrder, storePatientSession } from '../../test/patient';
 import { renderAt } from '../../test/render';
 import { fakeServer, json, refusal, type Handler } from '../../test/server';
 
@@ -144,7 +144,7 @@ describe('the shared-phone idle end', () => {
     door({
       'GET /api/v1/patient/order': () => json(200, order),
       'GET /api/v1/patient/order/results': () => json(200, { order_id: order.id, status: 'COMPLETED', tests_reported: [],
-        tests_pending: [], tests_not_performed: [], complete: true, reports: [], critical_notice: null } satisfies Schemas['PatientResultsOut']),
+        tests_pending: [], tests_not_performed: [], complete: true, reports: [], critical_notice: null, patient: PATIENT_HEADER, test_names: {} } satisfies Schemas['PatientResultsOut']),
     });
     storePatientSession({ expiresAt: new Date(Date.now() + 60 * 60_000).toISOString() });
     renderAt('/o');

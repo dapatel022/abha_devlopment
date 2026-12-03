@@ -4,9 +4,8 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { resetServerClock } from '../../api/client';
 import type { Schemas } from '../../api/types';
-import { patientLab, patientOrder, storePatientSession } from '../../test/patient';
+import { PATIENT_HEADER, PATIENT_TEST_NAMES, patientLab, patientOrder, patientValue, storePatientSession } from '../../test/patient';
 import { renderAt } from '../../test/render';
-import { value } from '../../test/sentinels';
 import { fakeServer, json, refusal, type Handler } from '../../test/server';
 
 afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); vi.restoreAllMocks(); resetServerClock(); });
@@ -19,13 +18,14 @@ const B = 'bbbbbbbb-0000-4000-8000-000000000002';
 
 function report(over: Partial<Schemas['PatientReportOut']> = {}): Schemas['PatientReportOut'] {
   return { id: A, version: 1, tests: ['CBC'], critical: false, created_at: '2026-12-02T08:35:00Z',
-    values: [value({ test_code: 'CBC', value_quantity: '6.9', unit: 'mmol/L', reference_low: '3.5', reference_high: '5.0',
+    values: [patientValue({ test_code: 'CBC', value_quantity: '6.9', unit: 'mmol/L', reference_low: '3.5', reference_high: '5.0',
       flag: 'CRITICAL_HIGH' })], correction: null, corrected_later: [], ...over };
 }
 
 function results(reports: Schemas['PatientReportOut'][], over: Partial<Schemas['PatientResultsOut']> = {}) {
   return { order_id: RESULTS_ORDER.id, status: 'COMPLETED', tests_reported: ['CBC'], tests_pending: [],
-    tests_not_performed: [], complete: true, reports, critical_notice: null, ...over } satisfies Schemas['PatientResultsOut'];
+    tests_not_performed: [], complete: true, reports, critical_notice: null, patient: PATIENT_HEADER,
+    test_names: PATIENT_TEST_NAMES, ...over } satisfies Schemas['PatientResultsOut'];
 }
 
 function abha(over: Partial<Schemas['AbhaOut']> = {}): Schemas['AbhaOut'] {
@@ -50,7 +50,7 @@ describe('result values carry their own marks (Y-6)', () => {
     const older = report({ corrected_later: [{ test: 'CBC', change: 'CORRECTED', corrected_on: '2026-12-03T05:00:00Z',
       correction_report_id: B }] });
     const newer = report({ id: B, version: 2, created_at: '2026-12-03T05:00:00Z',
-      values: [value({ test_code: 'CBC', value_quantity: '4.1', unit: 'mmol/L', flag: 'NORMAL' })],
+      values: [patientValue({ test_code: 'CBC', value_quantity: '4.1', unit: 'mmol/L', flag: 'NORMAL' })],
       correction: { corrected_on: '2026-12-03T05:00:00Z', reason: 'VALUE_ERROR', text: 'A value was corrected.' } });
     openResults(results([older, newer]));
     const old = await screen.findByTestId(`value-${A}-CBC`);
@@ -75,7 +75,7 @@ describe('result values carry their own marks (Y-6)', () => {
     ['CRITICAL_HIGH', 'tone-critical'], ['CRITICAL_LOW', 'tone-critical'], ['CRITICAL', 'tone-critical'],
     ['HIGH', 'tone-warning'], ['LOW', 'tone-warning'], ['ABNORMAL', 'tone-warning'], ['NORMAL', 'tone-ok'],
   ] as const)('patient_flag_has_icon_tone_and_words %s', async (flag, tone) => {
-    openResults(results([report({ values: [value({ test_code: 'CBC', flag })] })]));
+    openResults(results([report({ values: [patientValue({ test_code: 'CBC', flag })] })]));
     const v = await screen.findByTestId(`value-${A}-CBC`);
     const badge = v.querySelector('.result-flag');
     expect(badge).not.toBeNull();
@@ -85,8 +85,8 @@ describe('result values carry their own marks (Y-6)', () => {
   });
 
   test('patient_unflagged_value_says_within_range_only_when_a_range_exists', async () => {
-    openResults(results([report({ values: [value({ test_code: 'CBC', flag: null }),
-      value({ test_code: 'HBA1C', flag: null, reference_low: null, reference_high: null, reference_text: null })] })]));
+    openResults(results([report({ values: [patientValue({ test_code: 'CBC', flag: null }),
+      patientValue({ test_code: 'HBA1C', flag: null, reference_low: null, reference_high: null, reference_text: null })] })]));
     expect(await screen.findByTestId(`value-${A}-CBC`)).toHaveTextContent("Within the lab's range");
     expect(screen.getByTestId(`value-${A}-HBA1C`)).not.toHaveTextContent(/Within the lab's range/);
   });

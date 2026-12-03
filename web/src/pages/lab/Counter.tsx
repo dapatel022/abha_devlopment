@@ -8,7 +8,6 @@
 import { useState, type FormEvent } from 'react';
 import { useNavigate } from 'react-router';
 import { api } from '../../api/client';
-import type { LabOrderOutB7 } from '../../api/b7-types';
 import type { Schemas } from '../../api/types';
 import { normaliseOrderCode } from '../../format/codes';
 import { LT } from '../../text/lab';
@@ -62,7 +61,7 @@ export default function Counter({ title }: { title: string }) {
     setOtpError(null);
     void write.run(async () => {
       try {
-        const order = await api<LabOrderOutB7>('POST', '/api/v1/lab/order-codes/redeem',
+        const order = await api<Schemas['LabOrderOut']>('POST', '/api/v1/lab/order-codes/redeem',
           { body: { code: sent.code, challenge_id: sent.challenge_id, otp: digits } });
         navigate(`/lab/orders/${order.id}`);
       } catch (err) { setProblem(said(err)); }

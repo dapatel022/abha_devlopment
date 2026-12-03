@@ -1,5 +1,4 @@
 /** Fixtures for the clinic's order page and results (fictional). */
-import type { OrderOutB7, OrderSeq } from '../api/b7-types';
 import type { Schemas } from '../api/types';
 import { fakeServer, json, type Handler } from './server';
 import { DOCTOR_M, me, storeSession } from './people';
@@ -22,7 +21,7 @@ export function event(seq: number, over: Partial<Schemas['EventOut']> = {}): Sch
     note: null, lab_id: null, door: 'DASHBOARD', actor_type: 'DASHBOARD_USER', at: '2026-12-03T04:00:00Z', ...over };
 }
 
-export function clinicOrder(over: Partial<OrderOutB7> = {}): OrderOutB7 {
+export function clinicOrder(over: Partial<Schemas['OrderOut']> = {}): Schemas['OrderOut'] {
   return {
     id: ORDER_ID, short_ref: 'ABCD1234', order_kind: 'LAB', status: 'SENT', status_changed_at: '2026-12-03T04:00:00Z',
     urgency: 'URGENT', attention: null, choice_mode: 'PATIENT_CHOSE_IN_CLINIC', chosen_by: 'PATIENT',
@@ -49,8 +48,8 @@ export function abhaView(over: Partial<Schemas['AbhaOut']> = {}): Schemas['AbhaO
 }
 
 /** A clinic person signed in (a doctor unless `m`), the order page's reads answered, plus `handlers`. */
-export function clinicServer(handlers: Record<string, Handler>, opts: { m?: Schemas['MembershipOut']; order?: OrderOutB7;
-  seq?: () => OrderSeq } = {}) {
+export function clinicServer(handlers: Record<string, Handler>, opts: { m?: Schemas['MembershipOut']; order?: Schemas['OrderOut'];
+  seq?: () => Schemas['OrderSeq'] } = {}) {
   const m = opts.m ?? DOCTOR_M;
   storeSession({ membershipId: m.id });
   const order = opts.order ?? clinicOrder();
@@ -61,7 +60,7 @@ export function clinicServer(handlers: Record<string, Handler>, opts: { m?: Sche
     'GET /api/v1/catalogue/tests': () => json(200, { items: [], total: 0 } satisfies Schemas['CataloguePage']),
     [`GET /api/v1/orders/${ORDER_ID}`]: () => json(200, order),
     [`GET /api/v1/orders/${ORDER_ID}/seq`]: () => json(200, opts.seq ? opts.seq()
-      : { event_seq: order.event_seq, critical_unacknowledged: order.critical_unacknowledged } satisfies OrderSeq),
+      : { event_seq: order.event_seq, critical_unacknowledged: order.critical_unacknowledged } satisfies Schemas['OrderSeq']),
     [`GET /api/v1/orders/${ORDER_ID}/abha`]: () => json(200, abhaView()),
     ...handlers,
   });

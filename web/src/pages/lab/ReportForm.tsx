@@ -12,7 +12,6 @@
 import { useState, type FormEvent } from 'react';
 import { api } from '../../api/client';
 import { apiPath } from '../../api/path';
-import type { LabOrderOutB7 } from '../../api/b7-types';
 import type { Schemas } from '../../api/types';
 import { formatOrderCode } from '../../format/codes';
 import { LT } from '../../text/lab';
@@ -28,7 +27,7 @@ import { checkValue, toValueIn, ValuesEditor, type ValueDraft } from './ValuesEd
 const T = LT.report;
 
 export function ReportForm({ order, ageSex, onSent, onConflict }: {
-  order: LabOrderOutB7; ageSex: string; onSent: (report: Schemas['ReportOut']) => void; onConflict: () => void;
+  order: Schemas['LabOrderOut']; ageSex: string; onSent: (report: Schemas['ReportOut']) => void; onConflict: () => void;
 }) {
   const catalogue = useApi<Schemas['CataloguePage']>((signal) => api('GET', '/api/v1/catalogue/tests', { signal }), [],
     { isEmpty: () => false });

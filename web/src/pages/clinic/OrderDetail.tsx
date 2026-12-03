@@ -13,7 +13,6 @@ import { useEffect, useState } from 'react';
 import { Link, useLocation, useParams } from 'react-router';
 import { api, serverNow } from '../../api/client';
 import { apiPath, isUuid } from '../../api/path';
-import type { OrderOutB7, OrderSeq } from '../../api/b7-types';
 import type { CancelReason, Schemas } from '../../api/types';
 import { formatDateOnly } from '../../format/time';
 import { formatPaise } from '../../format/money';
@@ -43,7 +42,7 @@ import { usePoll, type BackgroundRoute } from '../../ui/usePoll';
 import { AbhaPanel } from './AbhaPanel';
 import { ResultsPanel, useResultsOnPress, type ResultsRead } from './ResultsPanel';
 
-type Order = OrderOutB7;
+type Order = Schemas['OrderOut'];
 const CANCELLABLE = new Set<Schemas['OrderStatus']>(['AWAITING_PATIENT_CHOICE', 'AWAITING_PATIENT_CONFIRMATION', 'SENT', 'ACCEPTED']);
 const ENDED = new Set<Schemas['OrderStatus']>(['CANCELLED', 'EXPIRED', 'CLOSED_NOT_PERFORMED']);
 const CANCEL_REASONS = Object.keys(CANCEL_REASON_TEXT) as CancelReason[];
@@ -277,7 +276,7 @@ function Changed({ o, readAt, onReloadOrder, results }: {
   o: Order; readAt: string; onReloadOrder: () => void; results: ResultsRead;
 }) {
   const path = apiPath`/api/v1/orders/${o.id}/seq` as BackgroundRoute;
-  const seq = usePoll<OrderSeq>(path, 30_000, { enabled: true }).data;
+  const seq = usePoll<Schemas['OrderSeq']>(path, 30_000, { enabled: true }).data;
   const changed = seq !== undefined && (seq.event_seq !== o.event_seq
     || seq.critical_unacknowledged !== o.critical_unacknowledged);
   if (!changed) return null;

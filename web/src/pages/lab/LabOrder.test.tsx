@@ -1,7 +1,6 @@
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, test, vi } from 'vitest';
-import type { LabOrderOutB7, LabOrderSeq } from '../../api/b7-types';
 import type { Schemas } from '../../api/types';
 import { expectNoAxeViolations } from '../../test/axe';
 import { LAB_ORDER_ID, labOrder, labResults, labServer } from '../../test/lab';
@@ -13,12 +12,12 @@ afterEach(() => { vi.unstubAllGlobals(); });
 const PATH = `/lab/orders/${LAB_ORDER_ID}`;
 const BASE = `/api/v1/lab/orders/${LAB_ORDER_ID}`;
 
-function setup(order: LabOrderOutB7 = labOrder({ status: 'SENT', patient: { ...labOrder().patient, phone: null } }),
+function setup(order: Schemas['LabOrderOut'] = labOrder({ status: 'SENT', patient: { ...labOrder().patient, phone: null } }),
   over: Record<string, Handler> = {}, opts: { staff?: boolean } = {}) {
   return labServer({
     [`GET ${BASE}`]: () => json(200, order),
     [`GET ${BASE}/results`]: () => json(200, labResults({ status: order.status })),
-    [`GET ${BASE}/seq`]: () => json(200, { event_seq: 4 } satisfies LabOrderSeq),
+    [`GET ${BASE}/seq`]: () => json(200, { event_seq: 4 } satisfies Schemas['LabOrderSeq']),
     'GET /api/v1/catalogue/tests': () => json(200, { items: [], total: 0 } satisfies Schemas['CataloguePage']),
     ...over,
   }, opts);
@@ -175,7 +174,7 @@ describe('one order at the lab', () => {
   test('changed_banner_from_the_lab_seq_poll', async () => {
     let seq = 4;
     const server = setup(labOrder({ status: 'ACCEPTED' }), {
-      [`GET ${BASE}/seq`]: () => json(200, { event_seq: seq } satisfies LabOrderSeq),
+      [`GET ${BASE}/seq`]: () => json(200, { event_seq: seq } satisfies Schemas['LabOrderSeq']),
     });
     renderAt(PATH);
     await waitFor(() => expect(server.called(`GET ${BASE}/seq`).length).toBeGreaterThanOrEqual(1));

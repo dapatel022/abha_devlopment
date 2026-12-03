@@ -1,7 +1,6 @@
 import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, test, vi } from 'vitest';
-import type { LabOrderSeq } from '../../api/b7-types';
 import type { Schemas } from '../../api/types';
 import { expectNoAxeViolations } from '../../test/axe';
 import { LAB_ORDER_ID, labOrder, labReport, labResults, labServer } from '../../test/lab';
@@ -28,7 +27,7 @@ function setup(over: Record<string, Handler> = {}, opts: { profile?: Partial<Sch
     [`GET ${BASE}`]: () => json(200, order),
     [`GET ${BASE}/results`]: () => json(200, labResults({ status: order.status, tests_pending: order.tests_pending,
       tests_reported: order.tests_reported })),
-    [`GET ${BASE}/seq`]: () => json(200, { event_seq: 4 } satisfies LabOrderSeq),
+    [`GET ${BASE}/seq`]: () => json(200, { event_seq: 4 } satisfies Schemas['LabOrderSeq']),
     'GET /api/v1/catalogue/tests': () => json(200, { items: CATALOGUE, total: CATALOGUE.length } satisfies Schemas['CataloguePage']),
     [`POST ${BASE}/report-files`]: () => json(201, { file_id: FILE_ID, size_bytes: 2048, sha256: 'ab' } satisfies Schemas['FileUploaded']),
     [`POST ${BASE}/reports`]: () => json(201, labReport({ id: 'a0000000-0000-4000-8000-0000000000a9' })),

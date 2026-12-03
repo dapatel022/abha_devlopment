@@ -719,6 +719,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/lab/orders/{order_id}/seq": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Order Seq
+         * @description For an open order page's background check: the order's event sequence. 404 once the order is no longer at
+         *     your lab. Patient-free, not audited, and it does not keep a dashboard session alive.
+         */
+        get: operations["order_seq_api_v1_lab_orders__order_id__seq_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/lab/orders/{order_id}/tests/{code}/not-performed": {
         parameters: {
             query?: never;
@@ -734,6 +755,28 @@ export interface paths {
          *     reported or not performed; the doctor is told.
          */
         post: operations["test_not_performed_api_v1_lab_orders__order_id__tests__code__not_performed_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/lab/orders/alert-counts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Alert Counts
+         * @description For a page's background check (every 60 s): new orders waiting (SENT), orders with an open critical alert on
+         *     your reports, and orders whose result is overdue — the same rules as your list and order views. Patient-free, not
+         *     audited, and it does not keep a dashboard session alive.
+         */
+        get: operations["alert_counts_api_v1_lab_orders_alert_counts_get"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -1381,7 +1424,11 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Get Order */
+        /**
+         * Get Order
+         * @description The order (audited as a read). Plan WEB B7: ``open_flags`` lists every outstanding attention kind and
+         *     ``viewer_actions`` what YOU may do with it; reading the order never reads its results (E-7).
+         */
         get: operations["get_order_api_v1_orders__order_id__get"];
         put?: never;
         post?: never;
@@ -1643,6 +1690,72 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/orders/{order_id}/seq": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Order Seq
+         * @description For an open order page's background check (every 30 s): the order's event sequence (it grows with every event)
+         *     and whether a critical result is unacknowledged. Your visibility as for ``GET /orders/{id}``; patient-free, not
+         *     audited, never a results read, and it does not keep a dashboard session alive.
+         */
+        get: operations["order_seq_api_v1_orders__order_id__seq_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/orders/alert-counts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Alert Counts
+         * @description For a page's background check (every 60 s): how many of the orders you can see have an unacknowledged critical
+         *     result, and how many need attention — the totals of ``GET /orders?critical=true`` and ``?attention=true``. Patient-
+         *     free, not audited, never a results read, and it does not keep a dashboard session alive.
+         */
+        get: operations["alert_counts_api_v1_orders_alert_counts_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/patient-links/find": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Find Link
+         * @description Plan WEB B1c (O-5, W-3): "Lost your link?" — the order's phone number and its reference (``ABCD-EFGH``). A new
+         *     link goes ONLY to the phone the order was placed with (the typed number only finds the order), under the same
+         *     limits. Always ``202 {"status": "ACCEPTED"}``. PUBLIC: proxy rate limit is a go-live gate (NB-022).
+         */
+        post: operations["find_link_api_v1_patient_links_find_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/patient-links/otp": {
         parameters: {
             query?: never;
@@ -1675,6 +1788,29 @@ export interface paths {
          *     token travels in the BODY (round 1): never in a path or query a proxy might log.
          */
         post: operations["open_link_api_v1_patient_links_peek_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/patient-links/renew": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Renew Link
+         * @description Plan WEB B1b (O-5, W-3): "Text me a new link" from an old link (its token in the BODY). A new link goes ONLY to
+         *     the order's own phone, and only when no link of the order still works; at most 2 per order per India day, 10
+         *     minutes apart. Always ``202 {"status": "ACCEPTED"}`` — the same answer whether or not anything was sent. PUBLIC: the
+         *     hosting proxy MUST rate-limit it (go-live gate, NB-022).
+         */
+        post: operations["renew_link_api_v1_patient_links_renew_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1932,6 +2068,47 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/public/api-key-claims/collect": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Collect Key By Body
+         * @description Collect the key (the token in the BODY): shown once, here, and never again. The same as
+         *     ``POST /public/api-key-claims/{token}``.
+         */
+        post: operations["collect_key_by_body_api_v1_public_api_key_claims_collect_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/public/api-key-claims/peek": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Peek Key Claim
+         * @description What a key-claim link is for (the token in the BODY). The same as ``GET /public/api-key-claims/{token}``.
+         */
+        post: operations["peek_key_claim_api_v1_public_api_key_claims_peek_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/public/invites/{token}": {
         parameters: {
             query?: never;
@@ -1947,6 +2124,68 @@ export interface paths {
          * @description MEMBER_JOIN: the profile (by kind) — confirms the contact channel. STAFF_JOIN: ``{"accept": true}``.
          */
         post: operations["complete_invite_api_v1_public_invites__token__post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/public/invites/complete": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Complete Invite By Body
+         * @description Use an invite link (the token in the BODY, the form in ``data``). The same as ``POST /public/invites/{token}``.
+         */
+        post: operations["complete_invite_by_body_api_v1_public_invites_complete_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/public/invites/peek": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Peek Invite
+         * @description What an invite link is for (the token in the BODY). The same answer as ``GET /public/invites/{token}``.
+         */
+        post: operations["peek_invite_api_v1_public_invites_peek_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/public/pincodes/{pincode}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Pincode Point
+         * @description The centre of an Indian pincode (India Post's offices), for a lab's location. 422 ``PINCODE_UNKNOWN`` when the
+         *     network has no location for it (or it was withdrawn); 422 ``PINCODE_APPROXIMATE`` when its location is only
+         *     approximate — a lab must use the pincode of its street.
+         */
+        get: operations["pincode_point_api_v1_public_pincodes__pincode__get"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -2026,6 +2265,18 @@ export interface components {
             /** Recorded At */
             recorded_at: string | null;
         };
+        /**
+         * Accepted
+         * @description B1b/B1c: the one answer, whether or not anything was sent (no oracle about orders, phones or links).
+         */
+        Accepted: {
+            /**
+             * Status
+             * @default ACCEPTED
+             * @constant
+             */
+            status: "ACCEPTED";
+        };
         /** AcceptingOrders */
         AcceptingOrders: {
             /** Accepting */
@@ -2057,6 +2308,16 @@ export interface components {
             /** Pincode */
             pincode: string;
             state: components["schemas"]["IndianState"];
+        };
+        /**
+         * AlertCounts
+         * @description Plan WEB B3: counts only — no ids, no names.
+         */
+        AlertCounts: {
+            /** Attention */
+            attention: number;
+            /** Critical Unacknowledged */
+            critical_unacknowledged: number;
         };
         /** ApiKeyCreate */
         ApiKeyCreate: {
@@ -2835,6 +3096,16 @@ export interface components {
             /** Size Bytes */
             size_bytes: number;
         };
+        /**
+         * FindIn
+         * @description B1c: what the patient types on the "lost your link?" page.
+         */
+        FindIn: {
+            /** Phone */
+            phone: string;
+            /** Short Ref */
+            short_ref: string;
+        };
         /** HTTPValidationError */
         HTTPValidationError: {
             /** Detail */
@@ -2884,6 +3155,17 @@ export interface components {
             /** Purpose */
             purpose: string;
         };
+        /**
+         * InviteCompleteIn
+         * @description ``data``: exactly what ``POST /public/invites/{token}`` takes (the profile by kind, or ``{"accept": true}``, or
+         *     the contact-change confirmation).
+         */
+        InviteCompleteIn: {
+            /** Data */
+            data: unknown;
+            /** Token */
+            token: string;
+        };
         /** InviteIssued */
         InviteIssued: {
             /** Destination Mask */
@@ -2929,6 +3211,16 @@ export interface components {
              */
             claim: true;
         };
+        /** KeyClaimCollectIn */
+        KeyClaimCollectIn: {
+            /**
+             * Claim
+             * @constant
+             */
+            claim: true;
+            /** Token */
+            token: string;
+        };
         /** KeyClaimPeek */
         KeyClaimPeek: {
             /** Destination Mask */
@@ -2951,6 +3243,18 @@ export interface components {
             line2: string | null;
             /** Pincode */
             pincode: string | null;
+        };
+        /**
+         * LabAlertCounts
+         * @description Plan WEB B3: counts only — no ids, no names.
+         */
+        LabAlertCounts: {
+            /** Critical Open */
+            critical_open: number;
+            /** New Orders */
+            new_orders: number;
+            /** Overdue */
+            overdue: number;
         };
         /** LabChoiceIn */
         LabChoiceIn: {
@@ -3100,6 +3404,8 @@ export interface components {
             reports: components["schemas"]["LabReportSummary"][];
             /** Sent At */
             sent_at: string | null;
+            /** Short Ref */
+            short_ref: string;
             status: components["schemas"]["OrderStatus"];
             /**
              * Status Changed At
@@ -3137,6 +3443,14 @@ export interface components {
             offset: number;
             /** Total */
             total: number;
+        };
+        /**
+         * LabOrderSeq
+         * @description Plan WEB B7 (W-6): has the order changed? Patient-free.
+         */
+        LabOrderSeq: {
+            /** Event Seq */
+            event_seq: number;
         };
         /** LabOrderSummary */
         LabOrderSummary: {
@@ -3652,6 +3966,11 @@ export interface components {
             lab: components["schemas"]["LabRef"] | null;
             /** Lmp Date */
             lmp_date: string | null;
+            /**
+             * Open Flags
+             * @default []
+             */
+            open_flags: components["schemas"]["Attention"][];
             order_kind: components["schemas"]["OrderKind"];
             patient: components["schemas"]["PatientOut"];
             /** Patient Name */
@@ -3677,6 +3996,7 @@ export interface components {
             /** Tests */
             tests: components["schemas"]["TestRef"][];
             urgency: components["schemas"]["Urgency"];
+            viewer_actions?: components["schemas"]["ViewerActions"] | null;
         };
         /** OrderPage */
         OrderPage: {
@@ -3688,6 +4008,16 @@ export interface components {
             offset: number;
             /** Total */
             total: number;
+        };
+        /**
+         * OrderSeq
+         * @description Plan WEB B7 (W-6): has the order changed? Patient-free.
+         */
+        OrderSeq: {
+            /** Critical Unacknowledged */
+            critical_unacknowledged: boolean;
+            /** Event Seq */
+            event_seq: number;
         };
         /**
          * OrderStatus
@@ -3788,6 +4118,22 @@ export interface components {
             /** Text */
             text: string;
         };
+        /**
+         * PatientHeader
+         * @description Plan WEB B9 (UX-7): WHOSE results these are — a family sharing one phone must not read one child's results as
+         *     another's. The least that tells them apart: the first name and the last name's initial, the year of birth (or an
+         *     age band when only an age was recorded), and the order's short reference.
+         */
+        PatientHeader: {
+            /** Age Band */
+            age_band: string | null;
+            /** Birth Year */
+            birth_year: number | null;
+            /** Name */
+            name: string;
+            /** Short Ref */
+            short_ref: string;
+        };
         /** PatientIn */
         PatientIn: {
             /** Abha Address */
@@ -3869,6 +4215,8 @@ export interface components {
         };
         /** PatientOrderOut */
         PatientOrderOut: {
+            /** Ask About Text */
+            ask_about_text: string;
             /** Can Cancel */
             can_cancel: boolean;
             /** Can Choose Lab */
@@ -3883,8 +4231,14 @@ export interface components {
             clinic_name: string | null;
             /** Code Active */
             code_active: boolean;
+            /** Consent Basis Text */
+            consent_basis_text?: string | null;
             /** Doctor Name */
             doctor_name: string | null;
+            /** For Adult Relative */
+            for_adult_relative: boolean;
+            /** Get New Link Text */
+            get_new_link_text: string;
             /**
              * Id
              * Format: uuid
@@ -3893,6 +4247,8 @@ export interface components {
             lab: components["schemas"]["PatientLabOut"] | null;
             /** Notice */
             notice?: string | null;
+            /** Ordered By Text */
+            ordered_by_text: string;
             /** Ordered Through */
             ordered_through?: string | null;
             /** Prices */
@@ -3959,7 +4315,7 @@ export interface components {
             /** Tests */
             tests: string[];
             /** Values */
-            values: components["schemas"]["ValueOut"][];
+            values: components["schemas"]["PatientValueOut"][];
             /** Version */
             version: number;
         };
@@ -3977,9 +4333,14 @@ export interface components {
              * Format: uuid
              */
             order_id: string;
+            patient: components["schemas"]["PatientHeader"];
             /** Reports */
             reports: components["schemas"]["PatientReportOut"][];
             status: components["schemas"]["OrderStatus"];
+            /** Test Names */
+            test_names: {
+                [key: string]: string;
+            };
             /** Tests Not Performed */
             tests_not_performed: string[];
             /** Tests Pending */
@@ -3996,6 +4357,40 @@ export interface components {
              * Format: date-time
              */
             expires_at: string;
+        };
+        /**
+         * PatientValueOut
+         * @description Plan WEB B9 (API-4): the patient's value carries the NAME of its test — a panel component's own catalogue name
+         *     ("Haemoglobin" for HB under CBC), never just its code.
+         */
+        PatientValueOut: {
+            /** Analyte */
+            analyte: string | null;
+            /** Comment */
+            comment: string | null;
+            /** Comparator */
+            comparator: string | null;
+            flag: components["schemas"]["ResultFlag"] | null;
+            /** Interpretation */
+            interpretation: string | null;
+            /** Loinc Code */
+            loinc_code: string | null;
+            /** Reference High */
+            reference_high: string | null;
+            /** Reference Low */
+            reference_low: string | null;
+            /** Reference Text */
+            reference_text: string | null;
+            /** Test Code */
+            test_code: string;
+            /** Test Name */
+            test_name: string;
+            /** Unit */
+            unit: string | null;
+            /** Value Quantity */
+            value_quantity: string | null;
+            /** Value Text */
+            value_text: string | null;
         };
         /**
          * PaymentKind
@@ -4071,6 +4466,15 @@ export interface components {
         PendingStaffInvites: {
             /** Items */
             items: components["schemas"]["PendingStaffInvite"][];
+        };
+        /** PincodePoint */
+        PincodePoint: {
+            /** Latitude */
+            latitude: number;
+            /** Longitude */
+            longitude: number;
+            /** Pincode */
+            pincode: string;
         };
         /**
          * Pregnancy
@@ -4633,6 +5037,11 @@ export interface components {
             /** Name */
             name: string;
         };
+        /** TokenIn */
+        TokenIn: {
+            /** Token */
+            token: string;
+        };
         /**
          * TriState
          * @enum {string}
@@ -4855,6 +5264,21 @@ export interface components {
             expires_in_seconds: number;
             /** Sent To */
             sent_to: string;
+        };
+        /**
+         * ViewerActions
+         * @description Plan WEB B7 (W-9, "seeing is not acting"): what THIS caller may do with the order — each computed by the check
+         *     its action route uses (``app.orders.viewer``), so a page never offers a button the API would refuse.
+         */
+        ViewerActions: {
+            /** May Acknowledge */
+            may_acknowledge: boolean;
+            /** May Cancel */
+            may_cancel: boolean;
+            /** May Correct Abha */
+            may_correct_abha: boolean;
+            /** May Resend */
+            may_resend: boolean;
         };
         /**
          * WithdrawalReason
@@ -6364,6 +6788,42 @@ export interface operations {
             };
         };
     };
+    order_seq_api_v1_lab_orders__order_id__seq_get: {
+        parameters: {
+            query?: never;
+            header?: {
+                Authorization?: string | null;
+                "X-Actor-Id"?: string | null;
+                "X-API-Key"?: string | null;
+                "X-Membership-Id"?: string | null;
+            };
+            path: {
+                order_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LabOrderSeq"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     test_not_performed_api_v1_lab_orders__order_id__tests__code__not_performed_post: {
         parameters: {
             query?: never;
@@ -6392,6 +6852,40 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["LabOrderOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    alert_counts_api_v1_lab_orders_alert_counts_get: {
+        parameters: {
+            query?: never;
+            header?: {
+                Authorization?: string | null;
+                "X-Actor-Id"?: string | null;
+                "X-API-Key"?: string | null;
+                "X-Membership-Id"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LabAlertCounts"];
                 };
             };
             /** @description Validation Error */
@@ -8365,6 +8859,112 @@ export interface operations {
             };
         };
     };
+    order_seq_api_v1_orders__order_id__seq_get: {
+        parameters: {
+            query?: never;
+            header?: {
+                Authorization?: string | null;
+                "X-Actor-Id"?: string | null;
+                "X-API-Key"?: string | null;
+                "X-Membership-Id"?: string | null;
+            };
+            path: {
+                order_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OrderSeq"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    alert_counts_api_v1_orders_alert_counts_get: {
+        parameters: {
+            query?: never;
+            header?: {
+                Authorization?: string | null;
+                "X-Actor-Id"?: string | null;
+                "X-API-Key"?: string | null;
+                "X-Membership-Id"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AlertCounts"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    find_link_api_v1_patient_links_find_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                Authorization?: string | null;
+                "X-Membership-Id"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FindIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Accepted"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     send_code_api_v1_patient_links_otp_post: {
         parameters: {
             query?: never;
@@ -8424,6 +9024,42 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["LinkPeek"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    renew_link_api_v1_patient_links_renew_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                Authorization?: string | null;
+                "X-Membership-Id"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LinkIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Accepted"];
                 };
             };
             /** @description Validation Error */
@@ -8968,6 +9604,78 @@ export interface operations {
             };
         };
     };
+    collect_key_by_body_api_v1_public_api_key_claims_collect_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                Authorization?: string | null;
+                "X-Membership-Id"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["KeyClaimCollectIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiKeyIssued"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    peek_key_claim_api_v1_public_api_key_claims_peek_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                Authorization?: string | null;
+                "X-Membership-Id"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TokenIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KeyClaimPeek"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     open_invite_api_v1_public_invites__token__get: {
         parameters: {
             query?: never;
@@ -9027,6 +9735,112 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["InviteCompleted"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    complete_invite_by_body_api_v1_public_invites_complete_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                Authorization?: string | null;
+                "X-Membership-Id"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["InviteCompleteIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InviteCompleted"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    peek_invite_api_v1_public_invites_peek_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                Authorization?: string | null;
+                "X-Membership-Id"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TokenIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InvitePeek"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    pincode_point_api_v1_public_pincodes__pincode__get: {
+        parameters: {
+            query?: never;
+            header?: {
+                Authorization?: string | null;
+                "X-Membership-Id"?: string | null;
+            };
+            path: {
+                pincode: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PincodePoint"];
                 };
             };
             /** @description Validation Error */

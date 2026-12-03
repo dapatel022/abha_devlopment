@@ -912,6 +912,69 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/admin/orders/{order_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Support View
+         * @description One order for the operator's support work: ids, states and the timeline — never the patient, the tests, notes
+         *     or prices. Audited (``order.support_viewed``).
+         */
+        get: operations["support_view_api_v1_admin_orders__order_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/texts/cancelled-orders": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Cancelled Orders
+         * @description The CLI's ``cancelled-order-status``: orders cancelled before any lab acted, per (sender, phone digest prefix),
+         *     in the last ``days`` days (1–90). Audited (``texts.status_viewed``).
+         */
+        get: operations["cancelled_orders_api_v1_admin_texts_cancelled_orders_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/texts/phone-status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Phone Text Status
+         * @description The CLI's ``phone-text-status``: routine texts held per (sender, clinic, phone digest prefix), unreadable rows
+         *     first. Digest prefixes, ids, dates and counts only. Audited (``texts.status_viewed``).
+         */
+        get: operations["phone_text_status_api_v1_admin_texts_phone_status_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -965,6 +1028,18 @@ export interface components {
             /** Recorded At */
             recorded_at: string | null;
         };
+        /**
+         * Accepted
+         * @description B1b/B1c: the one answer, whether or not anything was sent (no oracle about orders, phones or links).
+         */
+        Accepted: {
+            /**
+             * Status
+             * @default ACCEPTED
+             * @constant
+             */
+            status: "ACCEPTED";
+        };
         /** AcceptingOrders */
         AcceptingOrders: {
             /** Accepting */
@@ -1014,6 +1089,16 @@ export interface components {
             profile_version: number;
             /** Verification Note */
             verification_note: string | null;
+        };
+        /**
+         * AlertCounts
+         * @description Plan WEB B3: counts only — no ids, no names.
+         */
+        AlertCounts: {
+            /** Attention */
+            attention: number;
+            /** Critical Unacknowledged */
+            critical_unacknowledged: number;
         };
         /** ApiKeyCreate */
         ApiKeyCreate: {
@@ -1210,6 +1295,25 @@ export interface components {
         CancelIn: {
             /** @default OTHER */
             reason: components["schemas"]["CancelReason"];
+        };
+        /** CancelledOrderStatus */
+        CancelledOrderStatus: {
+            /** Days */
+            days: number;
+            /** Rows */
+            rows: components["schemas"]["CancelledRow"][];
+        };
+        /** CancelledRow */
+        CancelledRow: {
+            /** Cancelled */
+            cancelled: number;
+            /** Phone Digest */
+            phone_digest: string;
+            /**
+             * Sender Member Id
+             * Format: uuid
+             */
+            sender_member_id: string;
         };
         /**
          * CancelReason
@@ -1934,6 +2038,34 @@ export interface components {
             /** Size Bytes */
             size_bytes: number;
         };
+        /**
+         * FindIn
+         * @description B1c: what the patient types on the "lost your link?" page.
+         */
+        FindIn: {
+            /** Phone */
+            phone: string;
+            /** Short Ref */
+            short_ref: string;
+        };
+        /** HeldTextRow */
+        HeldTextRow: {
+            /** Clinic Member Id */
+            clinic_member_id: string | null;
+            /** Held Count */
+            held_count: number;
+            /**
+             * Held On
+             * Format: date
+             */
+            held_on: string;
+            /** Phone Digest */
+            phone_digest: string;
+            /** Sender Member Id */
+            sender_member_id: string | null;
+            /** State */
+            state: string;
+        };
         /** HTTPValidationError */
         HTTPValidationError: {
             /** Detail */
@@ -1982,6 +2114,17 @@ export interface components {
             next_step: "SIGN_IN" | "AWAIT_VERIFICATION" | "NONE";
             /** Purpose */
             purpose: string;
+        };
+        /**
+         * InviteCompleteIn
+         * @description ``data``: exactly what ``POST /public/invites/{token}`` takes (the profile by kind, or ``{"accept": true}``, or
+         *     the contact-change confirmation).
+         */
+        InviteCompleteIn: {
+            /** Data */
+            data: unknown;
+            /** Token */
+            token: string;
         };
         /** InviteIssued */
         InviteIssued: {
@@ -2076,6 +2219,16 @@ export interface components {
              */
             claim: true;
         };
+        /** KeyClaimCollectIn */
+        KeyClaimCollectIn: {
+            /**
+             * Claim
+             * @constant
+             */
+            claim: true;
+            /** Token */
+            token: string;
+        };
         /** KeyClaimCreate */
         KeyClaimCreate: {
             /** Name */
@@ -2123,6 +2276,18 @@ export interface components {
             line2: string | null;
             /** Pincode */
             pincode: string | null;
+        };
+        /**
+         * LabAlertCounts
+         * @description Plan WEB B3: counts only — no ids, no names.
+         */
+        LabAlertCounts: {
+            /** Critical Open */
+            critical_open: number;
+            /** New Orders */
+            new_orders: number;
+            /** Overdue */
+            overdue: number;
         };
         /** LabChoiceIn */
         LabChoiceIn: {
@@ -2272,6 +2437,8 @@ export interface components {
             reports: components["schemas"]["LabReportSummary"][];
             /** Sent At */
             sent_at: string | null;
+            /** Short Ref */
+            short_ref: string;
             status: components["schemas"]["OrderStatus"];
             /**
              * Status Changed At
@@ -2309,6 +2476,14 @@ export interface components {
             offset: number;
             /** Total */
             total: number;
+        };
+        /**
+         * LabOrderSeq
+         * @description Plan WEB B7 (W-6): has the order changed? Patient-free.
+         */
+        LabOrderSeq: {
+            /** Event Seq */
+            event_seq: number;
         };
         /** LabOrderSummary */
         LabOrderSummary: {
@@ -2899,6 +3074,11 @@ export interface components {
             lab: components["schemas"]["LabRef"] | null;
             /** Lmp Date */
             lmp_date: string | null;
+            /**
+             * Open Flags
+             * @default []
+             */
+            open_flags: components["schemas"]["Attention"][];
             order_kind: components["schemas"]["OrderKind"];
             patient: components["schemas"]["PatientOut"];
             /** Patient Name */
@@ -2924,6 +3104,7 @@ export interface components {
             /** Tests */
             tests: components["schemas"]["TestRef"][];
             urgency: components["schemas"]["Urgency"];
+            viewer_actions?: components["schemas"]["ViewerActions"] | null;
         };
         /** OrderPage */
         OrderPage: {
@@ -2935,6 +3116,16 @@ export interface components {
             offset: number;
             /** Total */
             total: number;
+        };
+        /**
+         * OrderSeq
+         * @description Plan WEB B7 (W-6): has the order changed? Patient-free.
+         */
+        OrderSeq: {
+            /** Critical Unacknowledged */
+            critical_unacknowledged: boolean;
+            /** Event Seq */
+            event_seq: number;
         };
         /**
          * OrderStatus
@@ -3035,6 +3226,22 @@ export interface components {
             /** Text */
             text: string;
         };
+        /**
+         * PatientHeader
+         * @description Plan WEB B9 (UX-7): WHOSE results these are — a family sharing one phone must not read one child's results as
+         *     another's. The least that tells them apart: the first name and the last name's initial, the year of birth (or an
+         *     age band when only an age was recorded), and the order's short reference.
+         */
+        PatientHeader: {
+            /** Age Band */
+            age_band: string | null;
+            /** Birth Year */
+            birth_year: number | null;
+            /** Name */
+            name: string;
+            /** Short Ref */
+            short_ref: string;
+        };
         /** PatientIn */
         PatientIn: {
             /** Abha Address */
@@ -3116,6 +3323,8 @@ export interface components {
         };
         /** PatientOrderOut */
         PatientOrderOut: {
+            /** Ask About Text */
+            ask_about_text: string;
             /** Can Cancel */
             can_cancel: boolean;
             /** Can Choose Lab */
@@ -3130,8 +3339,14 @@ export interface components {
             clinic_name: string | null;
             /** Code Active */
             code_active: boolean;
+            /** Consent Basis Text */
+            consent_basis_text?: string | null;
             /** Doctor Name */
             doctor_name: string | null;
+            /** For Adult Relative */
+            for_adult_relative: boolean;
+            /** Get New Link Text */
+            get_new_link_text: string;
             /**
              * Id
              * Format: uuid
@@ -3140,6 +3355,8 @@ export interface components {
             lab: components["schemas"]["PatientLabOut"] | null;
             /** Notice */
             notice?: string | null;
+            /** Ordered By Text */
+            ordered_by_text: string;
             /** Ordered Through */
             ordered_through?: string | null;
             /** Prices */
@@ -3206,7 +3423,7 @@ export interface components {
             /** Tests */
             tests: string[];
             /** Values */
-            values: components["schemas"]["ValueOut"][];
+            values: components["schemas"]["PatientValueOut"][];
             /** Version */
             version: number;
         };
@@ -3224,9 +3441,14 @@ export interface components {
              * Format: uuid
              */
             order_id: string;
+            patient: components["schemas"]["PatientHeader"];
             /** Reports */
             reports: components["schemas"]["PatientReportOut"][];
             status: components["schemas"]["OrderStatus"];
+            /** Test Names */
+            test_names: {
+                [key: string]: string;
+            };
             /** Tests Not Performed */
             tests_not_performed: string[];
             /** Tests Pending */
@@ -3243,6 +3465,40 @@ export interface components {
              * Format: date-time
              */
             expires_at: string;
+        };
+        /**
+         * PatientValueOut
+         * @description Plan WEB B9 (API-4): the patient's value carries the NAME of its test — a panel component's own catalogue name
+         *     ("Haemoglobin" for HB under CBC), never just its code.
+         */
+        PatientValueOut: {
+            /** Analyte */
+            analyte: string | null;
+            /** Comment */
+            comment: string | null;
+            /** Comparator */
+            comparator: string | null;
+            flag: components["schemas"]["ResultFlag"] | null;
+            /** Interpretation */
+            interpretation: string | null;
+            /** Loinc Code */
+            loinc_code: string | null;
+            /** Reference High */
+            reference_high: string | null;
+            /** Reference Low */
+            reference_low: string | null;
+            /** Reference Text */
+            reference_text: string | null;
+            /** Test Code */
+            test_code: string;
+            /** Test Name */
+            test_name: string;
+            /** Unit */
+            unit: string | null;
+            /** Value Quantity */
+            value_quantity: string | null;
+            /** Value Text */
+            value_text: string | null;
         };
         /** PaymentIn */
         PaymentIn: {
@@ -3340,6 +3596,24 @@ export interface components {
         PendingStaffInvites: {
             /** Items */
             items: components["schemas"]["PendingStaffInvite"][];
+        };
+        /** PhoneTextStatus */
+        PhoneTextStatus: {
+            /** Key Not Available */
+            key_not_available: number;
+            /** Rows */
+            rows: components["schemas"]["HeldTextRow"][];
+            /** Unreadable */
+            unreadable: number;
+        };
+        /** PincodePoint */
+        PincodePoint: {
+            /** Latitude */
+            latitude: number;
+            /** Longitude */
+            longitude: number;
+            /** Pincode */
+            pincode: string;
         };
         /** PlanAssignIn */
         PlanAssignIn: {
@@ -3970,6 +4244,89 @@ export interface components {
             /** Text */
             text: string;
         };
+        /** SupportEvent */
+        SupportEvent: {
+            /** Actor Type */
+            actor_type: string;
+            /**
+             * At
+             * Format: date-time
+             */
+            at: string;
+            door: components["schemas"]["Door"];
+            from_status: components["schemas"]["OrderStatus"] | null;
+            kind: components["schemas"]["EventKind"];
+            /** Lab Id */
+            lab_id: string | null;
+            reason: components["schemas"]["EventReason"] | null;
+            /** Seq */
+            seq: number;
+            to_status: components["schemas"]["OrderStatus"];
+        };
+        /** SupportOrder */
+        SupportOrder: {
+            attention: components["schemas"]["Attention"] | null;
+            /** Clinic Member Id */
+            clinic_member_id: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            critical_alert: components["schemas"]["CriticalAlertOut"] | null;
+            door: components["schemas"]["Door"];
+            /** Events */
+            events: components["schemas"]["SupportEvent"][];
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Lab Member Id */
+            lab_member_id: string | null;
+            order_kind: components["schemas"]["OrderKind"];
+            /**
+             * Sender Member Id
+             * Format: uuid
+             */
+            sender_member_id: string;
+            /** Sends */
+            sends: components["schemas"]["SupportSend"][];
+            /** Short Ref */
+            short_ref: string;
+            status: components["schemas"]["OrderStatus"];
+            /**
+             * Status Changed At
+             * Format: date-time
+             */
+            status_changed_at: string;
+        };
+        /** SupportSend */
+        SupportSend: {
+            choice_mode: components["schemas"]["ChoiceMode"];
+            chosen_by: components["schemas"]["ChosenBy"];
+            decline_reason: components["schemas"]["DeclineReason"] | null;
+            end_reason: components["schemas"]["SendEnd"] | null;
+            /** Ended At */
+            ended_at: string | null;
+            evidence: components["schemas"]["ChoiceEvidence"];
+            /**
+             * Lab Member Id
+             * Format: uuid
+             */
+            lab_member_id: string;
+            recollection_reason: components["schemas"]["RecollectionReason"] | null;
+            /** Recollections */
+            recollections: number;
+            release_reason: components["schemas"]["ReleaseReason"] | null;
+            /**
+             * Sent At
+             * Format: date-time
+             */
+            sent_at: string;
+            /** Seq No */
+            seq_no: number;
+        };
         /** SuspendRequest */
         SuspendRequest: {
             /**
@@ -4047,6 +4404,11 @@ export interface components {
             code: string;
             /** Name */
             name: string;
+        };
+        /** TokenIn */
+        TokenIn: {
+            /** Token */
+            token: string;
         };
         /**
          * TriState
@@ -4287,6 +4649,21 @@ export interface components {
             expires_in_seconds: number;
             /** Sent To */
             sent_to: string;
+        };
+        /**
+         * ViewerActions
+         * @description Plan WEB B7 (W-9, "seeing is not acting"): what THIS caller may do with the order — each computed by the check
+         *     its action route uses (``app.orders.viewer``), so a page never offers a button the API would refuse.
+         */
+        ViewerActions: {
+            /** May Acknowledge */
+            may_acknowledge: boolean;
+            /** May Cancel */
+            may_cancel: boolean;
+            /** May Correct Abha */
+            may_correct_abha: boolean;
+            /** May Resend */
+            may_resend: boolean;
         };
         /** WaiveIn */
         WaiveIn: {
@@ -6260,6 +6637,112 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["MemberOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    support_view_api_v1_admin_orders__order_id__get: {
+        parameters: {
+            query?: never;
+            header?: {
+                Authorization?: string | null;
+                "X-Actor-Id"?: string | null;
+                "X-API-Key"?: string | null;
+                "X-Membership-Id"?: string | null;
+            };
+            path: {
+                order_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SupportOrder"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    cancelled_orders_api_v1_admin_texts_cancelled_orders_get: {
+        parameters: {
+            query?: {
+                days?: number;
+            };
+            header?: {
+                Authorization?: string | null;
+                "X-Actor-Id"?: string | null;
+                "X-API-Key"?: string | null;
+                "X-Membership-Id"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CancelledOrderStatus"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    phone_text_status_api_v1_admin_texts_phone_status_get: {
+        parameters: {
+            query?: never;
+            header?: {
+                Authorization?: string | null;
+                "X-Actor-Id"?: string | null;
+                "X-API-Key"?: string | null;
+                "X-Membership-Id"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PhoneTextStatus"];
                 };
             };
             /** @description Validation Error */

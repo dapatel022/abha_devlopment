@@ -1,5 +1,6 @@
 /** Fixtures for the patient's pages (fictional). */
-import type { Schemas } from '../api/types';
+import type { Schemas, ValueOut } from '../api/types';
+import { value } from './sentinels';
 
 export const LINK = `onp_${'A'.repeat(43)}`;
 export const LINK2 = `onp_${'B'.repeat(43)}`;
@@ -14,8 +15,29 @@ export function patientOrder(over: Partial<Schemas['PatientOrderOut']> = {}): Sc
     doctor_name: 'Dr Asha Rao', clinic_name: 'Sunrise Clinic', choice_mode: 'ASK_PATIENT', chosen_by: null,
     suggestion: null, lab: null, total_price_rupees: null, prices: [], can_choose_lab: true,
     can_confirm_suggestion: false, can_decide_later: true, can_cancel: true, code_active: false, notice: null,
-    ordered_through: null, results_available: false, ...over,
+    ordered_through: null, results_available: false,
+    // B2: the API's own sentences (`backend/app/orders/router_patient.py:_view`), rendered as sent.
+    ordered_by_text: 'Ordered by Dr Asha Rao', for_adult_relative: false,
+    ask_about_text: 'Questions about this order? Ask Dr Asha Rao at Sunrise Clinic.',
+    get_new_link_text: 'To get a new link, press "Text me a new link" on your order page, or ask your clinic for a new link.',
+    consent_basis_text: null, ...over,
   };
+}
+
+/** The display names the API sends with the patient's results (B9: `test_names`, `PatientValueOut.test_name`). */
+export const PATIENT_TEST_NAMES: Record<string, string> = {
+  CBC: 'Complete blood count', HBA1C: 'HbA1c', HB: 'Haemoglobin', WBC: 'White blood cell count', K: 'Potassium',
+};
+
+/** The results answer's patient header (B9: from the ORDER's snapshot — first name + initial, birth year or age band). */
+export const PATIENT_HEADER = { name: 'Meena T.', birth_year: 1988, age_band: null, short_ref: '0A0A0A0A' } satisfies
+  Schemas['PatientHeader'];
+
+/** A patient's value: a lab value plus the test's NAME the API sends with it (never derived on the client). */
+export function patientValue(over: Partial<Schemas['PatientValueOut']> = {}): Schemas['PatientValueOut'] {
+  const { test_name: name, ...rest } = over;
+  const v: ValueOut = value(rest);
+  return { ...v, test_name: name ?? PATIENT_TEST_NAMES[v.test_code] ?? `Test named by the API (${v.test_code})` };
 }
 
 export function patientLab(id: string, name: string, km: number, paise: number): Schemas['PatientListItem'] {

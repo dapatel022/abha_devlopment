@@ -14,7 +14,6 @@
 import { useState } from 'react';
 import { api, serverNow } from '../../api/client';
 import { apiPath } from '../../api/path';
-import type { OrderOutB7 } from '../../api/b7-types';
 import type { Schemas } from '../../api/types';
 import { formatClockIST, formatDateOnly } from '../../format/time';
 import { CO } from '../../text/clinicOrder';
@@ -137,7 +136,7 @@ function Version({ orderId, r, all, names }: { orderId: string; r: Report; all: 
   );
 }
 
-export function ResultsPanel({ order, results, ageSex }: { order: OrderOutB7; results: ResultsRead; ageSex: string }) {
+export function ResultsPanel({ order, results, ageSex }: { order: Schemas['OrderOut']; results: ResultsRead; ageSex: string }) {
   const names = Object.fromEntries(order.tests.map((t) => [t.code, t.name]));
   const shown = results.shown;
   return (

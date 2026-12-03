@@ -1,5 +1,4 @@
 /** Fixtures for the lab pages (fictional). */
-import type { LabOrderOutB7 } from '../api/b7-types';
 import type { Schemas } from '../api/types';
 import { fakeServer, json, type Handler } from './server';
 import { LADMIN_M, LSTAFF_M, me, storeSession } from './people';
@@ -43,7 +42,7 @@ export const LAB_ORDER_ID = '0d000000-0000-4000-8000-0000000000b1';
 export const OWN_LAB = { id: String(LADMIN_M.member_id), name: 'City Lab' };
 export const OTHER_LAB = { id: '0a000000-0000-4000-8000-0000000000ff', name: 'Other Lab' };
 
-export function labOrder(over: Partial<LabOrderOutB7> = {}): LabOrderOutB7 {
+export function labOrder(over: Partial<Schemas['LabOrderOut']> = {}): Schemas['LabOrderOut'] {
   return {
     id: LAB_ORDER_ID, short_ref: 'ABCD1234', order_kind: 'LAB', status: 'SAMPLE_COLLECTED',
     status_changed_at: '2026-12-03T05:00:00Z', urgency: 'ROUTINE',

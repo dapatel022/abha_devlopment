@@ -3,9 +3,9 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import type { Schemas } from '../../api/types';
 import { expectNoAxeViolations } from '../../test/axe';
-import { patientOrder, storePatientSession } from '../../test/patient';
+import { PATIENT_HEADER, PATIENT_TEST_NAMES, patientOrder, patientValue, storePatientSession } from '../../test/patient';
 import { renderAt } from '../../test/render';
-import { SENTINEL, sentinelValue, value } from '../../test/sentinels';
+import { SENTINEL, sentinelValue } from '../../test/sentinels';
 import { fakeServer, json, refusal, type Handler } from '../../test/server';
 
 afterEach(() => { vi.unstubAllGlobals(); });
@@ -16,13 +16,14 @@ const ORDER = patientOrder({ status: 'REPORT_READY', results_available: true, ca
 
 function report(over: Partial<Schemas['PatientReportOut']> = {}): Schemas['PatientReportOut'] {
   return { id: 'aaaaaaaa-0000-4000-8000-000000000001', version: 1, tests: ['CBC'], critical: false,
-    created_at: '2026-12-03T08:35:00Z', values: [value({ test_code: 'CBC', value_quantity: '13.1', unit: 'g/dL',
+    created_at: '2026-12-03T08:35:00Z', values: [patientValue({ test_code: 'CBC', value_quantity: '13.1', unit: 'g/dL',
       reference_low: '12.0', reference_high: '15.0', flag: 'NORMAL' })], correction: null, corrected_later: [], ...over };
 }
 
 function results(over: Partial<Schemas['PatientResultsOut']> = {}): Schemas['PatientResultsOut'] {
   return { order_id: ORDER.id, status: 'REPORT_READY', tests_reported: ['CBC'], tests_pending: ['HBA1C'],
-    tests_not_performed: [], complete: false, reports: [report()], critical_notice: null, ...over };
+    tests_not_performed: [], complete: false, reports: [report()], critical_notice: null, patient: PATIENT_HEADER,
+    test_names: PATIENT_TEST_NAMES, ...over };
 }
 
 const QUESTION = 'Add the results of this order to your ABHA record?';
@@ -91,7 +92,7 @@ describe('the patient results', () => {
 
   test('no_free_text_reaches_the_patient', async () => {
     // Fields the patient's answer does not carry today; if a future API sent them, none may reach the screen.
-    const leaky = { ...report({ values: [sentinelValue({ test_code: 'CBC' })] }), comment: SENTINEL,
+    const leaky = { ...report({ values: [patientValue(sentinelValue({ test_code: 'CBC' }))] }), comment: SENTINEL,
       correction_note: SENTINEL, withdrawal_note: SENTINEL, conclusion: SENTINEL, interpreter: { name: SENTINEL } };
     open(results({ reports: [leaky as Schemas['PatientReportOut']] }));
     await screen.findByRole('heading', { name: 'Complete blood count' });
