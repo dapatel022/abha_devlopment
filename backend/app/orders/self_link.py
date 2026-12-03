@@ -20,6 +20,7 @@
 
 from __future__ import annotations
 
+import re
 import uuid
 from typing import Literal
 
@@ -74,14 +75,24 @@ async def _within_limits(db: AsyncSession, order: Order) -> bool:
     return used < s.PATIENT_SELF_LINKS_PER_ORDER_PER_INDIA_DAY and recent == 0
 
 
-async def send_fresh_link(db: AsyncSession, order_id: uuid.UUID, *, via: Via) -> bool:
+async def _has_live_link(db: AsyncSession, order_id: uuid.UUID) -> bool:
+    """A link of this order that would open it NOW (not revoked, not expired, its purpose fits the state)."""
+    return (await db.execute(select(PatientLink.id).join(Order, Order.id == PatientLink.order_id).where(
+        PatientLink.order_id == order_id, PatientLink.revoked_at.is_(None), PatientLink.expires_at > func.now(),
+        patients.link_opens()).limit(1))).first() is not None
+
+
+async def send_fresh_link(db: AsyncSession, order_id: uuid.UUID, *, via: Via, unless_live: bool = False) -> bool:
     """Text a new link the patient asked for to the ORDER's phone. Returns whether a link was sent (the routes never
-    tell the caller). Audited (ids and codes only)."""
+    tell the caller). Audited (ids and codes only). ``unless_live`` (renew): nothing when the order already has a link
+    that opens it — checked under the order lock, so a resend that just landed is never replaced."""
     order = await db.get(Order, order_id)
     if order is None:
         return False
     await service.lock_parties(db, order)
     order = await service.lock_order(db, order.id)
+    if unless_live and await _has_live_link(db, order.id):
+        return False
     purpose = await self_link_purpose(db, order)
     if purpose is None or not await _within_limits(db, order):
         return False
@@ -99,3 +110,57 @@ async def send_fresh_link(db: AsyncSession, order_id: uuid.UUID, *, via: Via) ->
                                   action="order.link_self_requested", subject_type="order", subject_id=str(order.id),
                                   detail={"order_id": order.id, "purpose": purpose.value, "via": via})
     return True
+
+
+# =========================================================================== the two doors (routes in router_patient)
+
+
+async def renew(db: AsyncSession, raw: str) -> bool:
+    """B1b: the holder of an OLD link asks for a new one. The link is found by its hash WITHOUT the expiry/revocation
+    filter. Nothing when the token's own link still opens the order (the page simply continues) or when ANY link of the
+    order still does (a revoked old token never replaces the newest link); otherwise ``send_fresh_link``."""
+    if not (raw.startswith(patients.LINK_PREFIX) and len(raw) == patients._LINK_LENGTH):
+        return False
+    order_id = (await db.execute(select(PatientLink.order_id).where(
+        PatientLink.token_hash == patients.hash_token(raw)))).scalar_one_or_none()
+    if order_id is None:
+        return False
+    return await send_fresh_link(db, order_id, via="RENEW", unless_live=True)
+
+
+_SEPARATORS = re.compile(r"[\s\-_./:]+")
+_HEX8 = re.compile(r"[0-9a-f]{8}")
+
+
+def normalise_short_ref(typed: str) -> str | None:
+    """``ABCD-EFGH`` in any case, with any spaces, hyphens, dots, slashes or underscores → 8 lower-case hex digits (the
+    first 8 of the order id, ``service.short_ref``); anything else → None."""
+    value = _SEPARATORS.sub("", (typed or "").strip()).lower()
+    return value if _HEX8.fullmatch(value) else None
+
+
+def candidates_query(head: str, digests: list[str]):
+    """B1c: orders whose id starts with ``head`` (8 hex digits) — a PRIMARY-KEY RANGE (``orders_pkey``), never a text
+    match that scans the table — and whose phone is the typed one (any key in use). Newest first."""
+    low = uuid.UUID(f"{head}-0000-0000-0000-000000000000")
+    high = uuid.UUID(f"{head}-ffff-ffff-ffff-ffffffffffff")
+    return (select(Order).where(Order.id.between(low, high), Order.phone_digest.in_(digests))
+            .order_by(Order.created_at.desc(), Order.id.desc()))
+
+
+async def find(db: AsyncSession, phone: str, ref: str) -> bool:
+    """B1c: someone types a phone number and an order reference. The newest order on that phone with that reference
+    whose purpose rule gives a link gets one — texted to the ORDER's phone (the typed number only ever selects; it is
+    never a destination). Nothing otherwise; the caller never learns which."""
+    from app.security import contacts
+    head = normalise_short_ref(ref)
+    if head is None:
+        return False
+    try:
+        normalised = contacts.normalise_phone(phone)
+    except ValueError:
+        return False
+    for order in (await db.execute(candidates_query(head, contacts.phone_digests(normalised)))).scalars():
+        if await self_link_purpose(db, order) is not None:
+            return await send_fresh_link(db, order.id, via="FIND")
+    return False

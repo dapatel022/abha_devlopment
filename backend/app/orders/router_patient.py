@@ -28,7 +28,7 @@ from app.errors import ApiError, raise_if_nul
 from app.india import LATITUDE_RANGE, LONGITUDE_RANGE
 from app.members.models import Doctor, Member
 from app.messaging import templates
-from app.orders import patients, service
+from app.orders import patients, self_link, service
 from app.orders.models import Order, OrderItem
 from app.orders.schemas import PriceOut, TestRef
 from app.orders.states import (
@@ -69,6 +69,17 @@ class LinkIn(_In):
 class VerifyIn(LinkIn):
     challenge_id: uuid.UUID
     code: Annotated[str, StringConstraints(pattern=r"^[0-9]{6}$")]
+
+
+class FindIn(_In):
+    """B1c: what the patient types on the "lost your link?" page."""
+    phone: Annotated[str, StringConstraints(max_length=40)]
+    short_ref: Annotated[str, StringConstraints(max_length=40)]
+
+
+class Accepted(BaseModel):
+    """B1b/B1c: the one answer, whether or not anything was sent (no oracle about orders, phones or links)."""
+    status: Literal["ACCEPTED"] = "ACCEPTED"
 
 
 class PatientSessionOut(BaseModel):
@@ -189,6 +200,27 @@ async def send_code(body: LinkIn, db: DbSession):
 async def verify_code(body: VerifyIn, db: DbSession):
     access, expires, _order = await patients.verify_access_code(db, body.token, body.challenge_id, body.code)
     return PatientSessionOut(access_token=access, expires_at=expires)
+
+
+@router.post("/patient-links/renew", status_code=202, response_model=Accepted)
+@open_to_every_role
+async def renew_link(body: LinkIn, db: DbSession):
+    """Plan WEB B1b (O-5, W-3): "Text me a new link" from an old link (its token in the BODY). A new link goes ONLY to
+    the order's own phone, and only when no link of the order still works; at most 2 per order per India day, 10
+    minutes apart. Always ``202 {"status": "ACCEPTED"}`` — the same answer whether or not anything was sent. PUBLIC: the
+    hosting proxy MUST rate-limit it (go-live gate, NB-022)."""
+    await self_link.renew(db, body.token)
+    return Accepted()
+
+
+@router.post("/patient-links/find", status_code=202, response_model=Accepted)
+@open_to_every_role
+async def find_link(body: FindIn, db: DbSession):
+    """Plan WEB B1c (O-5, W-3): "Lost your link?" — the order's phone number and its reference (``ABCD-EFGH``). A new
+    link goes ONLY to the phone the order was placed with (the typed number only finds the order), under the same
+    limits. Always ``202 {"status": "ACCEPTED"}``. PUBLIC: proxy rate limit is a go-live gate (NB-022)."""
+    await self_link.find(db, body.phone, body.short_ref)
+    return Accepted()
 
 
 # =========================================================================== the one order
