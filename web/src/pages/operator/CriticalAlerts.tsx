@@ -7,6 +7,7 @@
  */
 import { useState } from 'react';
 import { api } from '../../api/client';
+import { apiPath } from '../../api/path';
 import type { OperatorCriticalAlert, OperatorCriticalAlerts } from '../../api/admin-types';
 import { formatIST } from '../../format/time';
 import { OT, type Op } from '../../text/operator';
@@ -27,12 +28,15 @@ const REASONS = Object.keys(L.contactReasons) as Reason[];
 function Row({ alert, onClosed }: { alert: OperatorCriticalAlert; onClosed(): void }) {
   const [open, setOpen] = useState(false);
   const [reason, setReason] = useState<Reason | ''>('');
+  const [problem, setProblem] = useState<string | null>(null);
   const write = useWrite();
 
   function record() {
-    if (!reason) return;
+    // Never a silent no-op: a press without a reason says so in the dialog (UX-25).
+    if (!reason) { setProblem(L.needReason); return; }
+    setProblem(null);
     void write.run(async () => {
-      await api('POST', `/api/v1/admin/critical-alerts/${alert.order_id}/patient-contacted`, { body: { reason } });
+      await api('POST', apiPath`/api/v1/admin/critical-alerts/${alert.order_id}/patient-contacted`, { body: { reason } });
       setOpen(false);
       onClosed();
     });
@@ -46,11 +50,12 @@ function Row({ alert, onClosed }: { alert: OperatorCriticalAlert; onClosed(): vo
       <td>{formatIST(alert.since)}</td>
       <td>
         {alert.kind === 'NO_DOCTOR' ? (
-          <button type="button" onClick={() => setOpen(true)}>{L.contacted}</button>
+          <button type="button" onClick={() => { write.setError(null); setProblem(null); setOpen(true); }}>{L.contacted}</button>
         ) : <p className="hint">{L.doctorClose}</p>}
-        <ErrorNotice error={write.error} />
+        {open ? null : <ErrorNotice error={write.error} />}
         <ConfirmDialog open={open} title={L.contactedTitle} confirmLabel={L.record} busy={write.busy}
-          onConfirm={record} onCancel={() => setOpen(false)}>
+          onConfirm={record} onCancel={() => setOpen(false)} error={problem ?? write.error}>
+          <p className="mono">{L.contactedFor(alert.order_id)}</p>
           <fieldset>
             <legend>{L.contactedReason}</legend>
             {REASONS.map((r) => (
@@ -79,13 +84,13 @@ export default function CriticalAlerts({ title }: { title: string }) {
               <Icon name="critical" />
               <div><h2>{L.count(data.items.length)}</h2><p>{L.countHint}</p></div>
             </div>
-            <table>
+            <div className="table-wrap"><table>
               <thead><tr><th scope="col">{L.order}</th><th scope="col">{L.kind}</th><th scope="col">{L.reason}</th>
                 <th scope="col">{L.since}</th><th scope="col"><span className="sr-only">{L.contacted}</span></th></tr></thead>
               <tbody>
                 {data.items.map((a) => <Row key={a.order_id} alert={a} onClosed={() => { setClosed(true); list.reload(); }} />)}
               </tbody>
-            </table>
+            </table></div>
           </>
         )}
       </StateView>

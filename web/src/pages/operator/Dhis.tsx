@@ -6,6 +6,7 @@
 import { useState, type FormEvent } from 'react';
 import { Link } from 'react-router';
 import { api } from '../../api/client';
+import { withQuery } from '../../api/path';
 import { formatPaise } from '../../format/money';
 import { OT, type Op } from '../../text/operator';
 import { Field } from '../../ui/Field';
@@ -19,7 +20,7 @@ const D = OT.dhis;
 const MONTH = /^\d{4}-(0[1-9]|1[0-2])$/;
 
 function Report({ month }: { month: string }) {
-  const read = useApi<Op['DhisOut']>((signal) => api('GET', `/api/v1/admin/billing/dhis?month=${month}`, { signal }), [month],
+  const read = useApi<Op['DhisOut']>((signal) => api('GET', withQuery('/api/v1/admin/billing/dhis', { month }), { signal }), [month],
     { isEmpty: () => false });
   return (
     <StateView result={read}>
@@ -38,7 +39,7 @@ function Report({ month }: { month: string }) {
           <h3>{D.conditions}</h3>
           <ul data-testid="conditions">{d.network_conditions.map((c) => <li key={c}>{c}</li>)}</ul>
           <h3>{D.labs}</h3>
-          <table>
+          <div className="table-wrap"><table>
             <thead><tr>{[D.lCols.lab, D.lCols.hfr, D.lCols.published, D.lCols.counted, D.lCols.eligible, D.lCols.amount]
               .map((h) => <th key={h} scope="col">{h}</th>)}</tr></thead>
             <tbody>{d.labs.map((l) => (
@@ -46,7 +47,7 @@ function Report({ month }: { month: string }) {
                 <td className="mono">{l.hfr_id ?? '—'}</td><td>{l.published}</td><td>{l.counted}</td>
                 <td>{l.eligible ? D.eligible : D.notEligible}</td><td>{l.amount_paise === null ? D.noAmount : formatPaise(l.amount_paise)}</td></tr>
             ))}</tbody>
-          </table>
+          </table></div>
         </section>
       )}
     </StateView>

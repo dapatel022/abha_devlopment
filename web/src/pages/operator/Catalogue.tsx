@@ -3,8 +3,9 @@
  * with an Idempotency-Key, POST /admin/catalogue/tests/{code}/retire — backend/app/catalogue/router*.py). Retiring asks
  * first: the test can no longer be ordered; orders that have it keep it.
  */
-import { useRef, useState, type FormEvent } from 'react';
-import { api, newIdempotencyKey } from '../../api/client';
+import { useState, type FormEvent } from 'react';
+import { api } from '../../api/client';
+import { apiPath } from '../../api/path';
 import type { Schemas } from '../../api/types';
 import { FAMILY_RULE_TEXT, OT, SPECIMEN_TEXT, type Op } from '../../text/operator';
 import { ConfirmDialog } from '../../ui/ConfirmDialog';
@@ -14,6 +15,7 @@ import { Icon } from '../../ui/Icon';
 import { PageFrame } from '../../ui/PageFrame';
 import { StateView } from '../../ui/StateView';
 import { useApi } from '../../ui/useApi';
+import { useIntentKey } from '../../ui/intent';
 import { useWrite } from '../../ui/useWrite';
 
 const C = OT.catalogue;
@@ -29,7 +31,8 @@ export default function Catalogue({ title }: { title: string }) {
   const [components, setComponents] = useState('');
   const [added, setAdded] = useState<string | null>(null);
   const [retiring, setRetiring] = useState<string | null>(null);
-  const intent = useRef<{ body: string; key: string } | null>(null);
+  const [componentsError, setComponentsError] = useState<string | null>(null);
+  const intent = useIntentKey();
   const write = useWrite();
   const retire = useWrite();
 
@@ -39,13 +42,13 @@ export default function Catalogue({ title }: { title: string }) {
     const body = { code: code.trim().toUpperCase(), name: name.trim(), specimen,
       ...(loinc.trim() ? { loinc_code: loinc.trim() } : {}), ...(parts.length ? { components: parts } : {}) };
     if (!body.code || !body.name) return;
-    const text = JSON.stringify(body);
-    if (intent.current?.body !== text) intent.current = { body: text, key: newIdempotencyKey() };
-    const idempotencyKey = intent.current.key;
+    // A panel has at least two components (catalogue/schemas.py) — said here, not as "Request is not valid" (API-21).
+    if (parts.length === 1) { setComponentsError(C.panelTooSmall); return; }
+    setComponentsError(null);
     setAdded(null);
     void write.run(async () => {
-      const out = await api<Op['CatalogueTestOut']>('POST', '/api/v1/admin/catalogue/tests', { body, idempotencyKey });
-      intent.current = null;
+      const out = await intent.run(body, (idempotencyKey) => api<Op['CatalogueTestOut']>('POST',
+        '/api/v1/admin/catalogue/tests', { body, idempotencyKey }));
       setAdded(C.added(out.code));
       setCode(''); setName(''); setLoinc(''); setComponents('');
       list.reload();
@@ -56,7 +59,7 @@ export default function Catalogue({ title }: { title: string }) {
     const target = retiring;
     if (!target) return;
     void retire.run(async () => {
-      await api('POST', `/api/v1/admin/catalogue/tests/${encodeURIComponent(target)}/retire`);
+      await api('POST', apiPath`/api/v1/admin/catalogue/tests/${target}/retire`);
       setRetiring(null);
       list.reload();
     });
@@ -81,7 +84,7 @@ export default function Catalogue({ title }: { title: string }) {
           <Field label={C.loinc}>
             {(p) => <input {...p} value={loinc} className="mono" maxLength={20} onChange={(e) => setLoinc(e.target.value)} />}
           </Field>
-          <Field label={C.components}>
+          <Field label={C.components} error={componentsError}>
             {(p) => <input {...p} value={components} className="mono" onChange={(e) => setComponents(e.target.value)} />}
           </Field>
           <button type="submit" className="primary" disabled={write.busy || !code.trim() || !name.trim()}>{C.add}</button>
@@ -91,10 +94,10 @@ export default function Catalogue({ title }: { title: string }) {
       </section>
       <section aria-labelledby="tests">
         <h2 id="tests">{C.list}</h2>
-        <ErrorNotice error={retire.error} />
+        {retiring ? null : <ErrorNotice error={retire.error} />}
         <StateView result={list}>
           {(data) => (
-            <table>
+            <div className="table-wrap"><table>
               <thead><tr><th scope="col">{C.code}</th><th scope="col">{C.name}</th><th scope="col">{C.specimen}</th>
                 <th scope="col">LOINC</th><th scope="col">{C.retired}</th><th scope="col"><span className="sr-only">{C.retire('')}</span></th></tr></thead>
               <tbody>
@@ -106,16 +109,18 @@ export default function Catalogue({ title }: { title: string }) {
                     <td>{SPECIMEN_TEXT[t.specimen]}</td>
                     <td className="mono">{t.loinc_code ?? ''}</td>
                     <td>{t.retired ? C.retired : ''}</td>
-                    <td>{t.retired ? null : <button type="button" disabled={retire.busy} onClick={() => setRetiring(t.code)}>{C.retire(t.code)}</button>}</td>
+                    <td>{t.retired ? null : <button type="button" disabled={retire.busy} onClick={() => { retire.setError(null); setRetiring(t.code); }}>{C.retire(t.code)}</button>}</td>
                   </tr>
                 ))}
               </tbody>
-            </table>
+            </table></div>
           )}
         </StateView>
       </section>
       <ConfirmDialog open={retiring !== null} title={retiring ? C.retireConfirm(retiring) : ''} confirmLabel={OT.actions.confirm}
-        danger busy={retire.busy} onConfirm={doRetire} onCancel={() => setRetiring(null)}><p>{C.retireBody}</p></ConfirmDialog>
+        danger busy={retire.busy} onConfirm={doRetire} onCancel={() => setRetiring(null)} error={retire.error}>
+        <p>{C.retireBody}</p>
+      </ConfirmDialog>
     </PageFrame>
   );
 }

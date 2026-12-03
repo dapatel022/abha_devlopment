@@ -5,6 +5,7 @@ import { expectNoAxeViolations } from '../../test/axe';
 import { LAB_ID, memberRow, memberView, operatorServer } from '../../test/operator';
 import { renderAt } from '../../test/render';
 import { json, refusal } from '../../test/server';
+import type { Op } from '../../text/operator';
 
 afterEach(() => { vi.unstubAllGlobals(); });
 
@@ -16,9 +17,12 @@ describe('review queue and members', () => {
     const server = operatorServer({
       'GET /api/v1/admin/members': (c) => {
         const q = URL_OF(c.url).searchParams;
-        if (q.get('awaiting_verification') === 'true') return json(200, { items: [memberRow('m1', 'New Lab')], next_after: null });
-        if (q.get('after') === 'CUR1') return json(200, { items: [memberRow('m3', 'Third Clinic', { kind: 'CLINIC' })], next_after: null });
-        return json(200, { items: [memberRow('m2', 'Held Lab', { verification_status: 'APPROVED' })], next_after: 'CUR1' });
+        if (q.get('awaiting_verification') === 'true') return json(200, { items: [memberRow('m1', 'New Lab')],
+          next_after: null } satisfies Op['MemberPage']);
+        if (q.get('after') === 'CUR1') return json(200, { items: [memberRow('m3', 'Third Clinic', { kind: 'CLINIC' })],
+          next_after: null } satisfies Op['MemberPage']);
+        return json(200, { items: [memberRow('m2', 'Held Lab', { verification_status: 'APPROVED' })],
+          next_after: 'CUR1' } satisfies Op['MemberPage']);
       },
     });
     renderAt('/operator/review');
@@ -38,7 +42,8 @@ describe('review queue and members', () => {
 
   test('members_filters_use_the_api_parameters', async () => {
     const user = userEvent.setup();
-    const server = operatorServer({ 'GET /api/v1/admin/members': () => json(200, { items: [memberRow('m1', 'Hill Lab')], next_after: null }) });
+    const server = operatorServer({ 'GET /api/v1/admin/members': () => json(200, { items: [memberRow('m1', 'Hill Lab')],
+      next_after: null } satisfies Op['MemberPage']) });
     renderAt('/operator/members');
     await screen.findByRole('link', { name: 'Hill Lab' });
     await user.selectOptions(screen.getByLabelText('Kind'), 'LAB');
@@ -51,7 +56,8 @@ describe('review queue and members', () => {
   });
 
   test('review_queue_is_axe_clean', async () => {
-    operatorServer({ 'GET /api/v1/admin/members': () => json(200, { items: [memberRow('m1', 'New Lab')], next_after: null }) });
+    operatorServer({ 'GET /api/v1/admin/members': () => json(200, { items: [memberRow('m1', 'New Lab')],
+      next_after: null } satisfies Op['MemberPage']) });
     const { container } = renderAt('/operator/review');
     await screen.findAllByRole('link', { name: 'New Lab' });
     await expectNoAxeViolations(container);
@@ -103,6 +109,8 @@ describe('member detail', () => {
     await user.click(screen.getByRole('radio', { name: 'Approve' }));
     await user.type(screen.getByLabelText(/Note for the record/), 'Registration checked');
     await user.click(screen.getByRole('button', { name: 'Record the decision' }));
+    // Asked first, naming the member (web review r1, UX-11).
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Yes, record it' }));
     await waitFor(() => expect(server.called(`POST /api/v1/admin/members/${LAB_ID}/verification`)).toHaveLength(1));
     expect(server.called(`POST /api/v1/admin/members/${LAB_ID}/verification`)[0]!.body).toEqual({ decision: 'APPROVE',
       note: 'Registration checked', evidence_ids: ['e0000000-0000-4000-8000-000000000001'], profile_version: 7 });
@@ -118,8 +126,9 @@ describe('member detail', () => {
     });
     renderAt(route);
     await user.click(await screen.findByRole('radio', { name: 'Approve' }));
-    await user.type(screen.getByLabelText(/Note for the record/), 'ok');
+    await user.type(screen.getByLabelText(/Note for the record/), 'Checked');
     await user.click(screen.getByRole('button', { name: 'Record the decision' }));
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Yes, record it' }));
     expect(await screen.findByText(/changed since you looked\. They have been read again/)).toBeInTheDocument();
     await waitFor(() => expect(screen.getByTestId('decision-version')).toHaveTextContent('version 8'));
     expect(server.called(`GET /api/v1/admin/members/${LAB_ID}`)).toHaveLength(2);
@@ -156,6 +165,8 @@ describe('member detail', () => {
     expect(check).toBeDisabled();
     await user.click(screen.getByRole('checkbox', { name: /nabl\.pdf/ }));
     await user.click(check);
+    // Asked first: the lab list then shows the lab as accredited (web review r1, UX-11).
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Yes, record it' }));
     expect(await screen.findByText(/Accredited \(NABL\) — checked by the network/)).toBeInTheDocument();
     expect(server.called(`POST /api/v1/admin/members/${LAB_ID}/nabl-verification`)[0]!.body).toEqual({ evidence_ids: ['e2'], profile_version: 7 });
   });
@@ -168,9 +179,10 @@ describe('member detail', () => {
     });
     renderAt(route);
     await user.click(await screen.findByRole('radio', { name: 'Approve' }));
-    await user.type(screen.getByLabelText(/Note for the record/), 'ok');
+    await user.type(screen.getByLabelText(/Note for the record/), 'Checked');
     await user.click(screen.getByRole('button', { name: 'Record the decision' }));
-    expect(await screen.findByRole('alert')).toHaveTextContent(/One HFR id belongs to one approved lab/);
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Yes, record it' }));
+    expect(await within(screen.getByRole('dialog')).findByRole('alert')).toHaveTextContent(/One HFR id belongs to one approved lab/);
   });
 
   test('member_detail_is_axe_clean', async () => {

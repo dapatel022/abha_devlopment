@@ -5,8 +5,9 @@
  * callbacks by reason, labs' readiness and their ABDM details, the bridge, linked-then-withdrawn (the server lists
  * wrong-patient withdrawals first — rendered in the server's order), declined-after-link, and the wrong-ABHA mark.
  */
-import { useRef, useState, type FormEvent } from 'react';
-import { api, newIdempotencyKey } from '../../api/client';
+import { useState, type FormEvent } from 'react';
+import { api } from '../../api/client';
+import { apiPath, withQuery } from '../../api/path';
 import type { AbdmBridgeChecked, AbdmCallbacks, AbdmDeclinedAfterLink, AbdmLabRow, AbdmLabs, AbdmLinkedThenWithdrawn,
   AbdmRequestRow, AbdmRequests, AbdmRetried, AbdmStatus } from '../../api/admin-types';
 import { formatIST } from '../../format/time';
@@ -19,11 +20,16 @@ import { Icon } from '../../ui/Icon';
 import { PageFrame } from '../../ui/PageFrame';
 import { StateView } from '../../ui/StateView';
 import { useApi } from '../../ui/useApi';
+import { useIntentKey } from '../../ui/intent';
 import { useWrite } from '../../ui/useWrite';
 import { WrongAbha } from './WrongAbha';
 
 const B = OT.abdm;
 const RETRYABLE = new Set(['FAILED', 'NO_ANSWER', 'EXPIRED_THROTTLED']);
+/** Calls the route never re-sends (backend/app/abdm/router_admin.py:retry — NEVER_RESENT, and operations.py NO_RETRY:
+ *  one-time-code calls). Kept in step with the backend by hand; a refusal is still shown as sent (API-19). */
+const NEVER_RESENT = new Set(['ON_DISCOVER', 'ABHA_LOGIN_OTP', 'ABHA_LOGIN_VERIFY', 'ABHA_VERIFY_USER', 'PHR_LOGIN_OTP',
+  'PHR_LOGIN_VERIFY']);
 const LIST_STATUSES = ['FAILED', 'NO_ANSWER', 'DROPPED_BY_GATE', 'EXPIRED_THROTTLED'] as const;
 
 function Status() {
@@ -66,13 +72,14 @@ function Status() {
 }
 
 function RetryButton({ row, onDone }: { row: AbdmRequestRow; onDone(): void }) {
-  // One key per request re-sent: a second press (or a retry after a time-out) never re-sends twice.
-  const key = useRef(newIdempotencyKey());
+  // One key per request re-sent: a retry after a time-out reuses it, so the request is never re-sent twice (Y-3).
+  const intent = useIntentKey();
   const write = useWrite();
   return (
     <>
       <button type="button" disabled={write.busy} onClick={() => void write.run(async () => {
-        await api<AbdmRetried>('POST', `/api/v1/admin/abdm/requests/${row.id}/retry`, { idempotencyKey: key.current });
+        await intent.run({ request: row.id }, (idempotencyKey) => api<AbdmRetried>('POST',
+          apiPath`/api/v1/admin/abdm/requests/${row.id}/retry`, { idempotencyKey }));
         onDone();
       })}>{B.retry(row.op)}</button>
       <ErrorNotice error={write.error} />
@@ -83,7 +90,8 @@ function RetryButton({ row, onDone }: { row: AbdmRequestRow; onDone(): void }) {
 function Requests() {
   const [status, setStatus] = useState<(typeof LIST_STATUSES)[number]>('FAILED');
   const [retried, setRetried] = useState(false);
-  const read = useApi<AbdmRequests>((signal) => api('GET', `/api/v1/admin/abdm/requests?status=${status}`, { signal }), [status]);
+  const read = useApi<AbdmRequests>((signal) => api('GET', withQuery('/api/v1/admin/abdm/requests', { status }), { signal }),
+    [status]);
   return (
     <section aria-labelledby="abdm-requests">
       <h2 id="abdm-requests">{B.listTitle}</h2>
@@ -94,8 +102,11 @@ function Requests() {
       </Field>
       {retried ? <p role="status" className="notice tone-ok">{B.retried}</p> : null}
       <StateView result={read} empty={<p>{B.none}</p>}>
-        {(data) => (
-          <table>
+        {(data) => {
+          // A row already re-sent has a newer row naming it (one replacement per row — the route answers ALREADY_RETRIED).
+          const resent = new Set(data.items.map((r) => r.retry_of_request_id).filter((v): v is string => v !== null));
+          return (
+          <div className="table-wrap"><table>
             <thead><tr><th scope="col">{B.cols.op}</th><th scope="col">{B.cols.status}</th><th scope="col">{B.cols.facility}</th>
               <th scope="col">{B.cols.order}</th><th scope="col">{B.cols.attempts}</th><th scope="col">{B.cols.error}</th>
               <th scope="col">{B.cols.at}</th><th scope="col"><span className="sr-only">{B.retry('')}</span></th></tr></thead>
@@ -109,12 +120,16 @@ function Requests() {
                   <td>{r.attempts}</td>
                   <td className="mono">{[r.http_status, r.error_code, r.error_action].filter((v) => v !== null).join(' ')}</td>
                   <td>{formatIST(r.created_at)}</td>
-                  <td>{RETRYABLE.has(r.status) ? <RetryButton row={r} onDone={() => { setRetried(true); read.reload(); }} /> : null}</td>
+                  <td>{!RETRYABLE.has(r.status) ? null
+                    : NEVER_RESENT.has(r.op) ? <span className="hint">{B.neverResent}</span>
+                      : resent.has(r.id) ? <span className="hint">{B.alreadyResent}</span>
+                        : <RetryButton row={r} onDone={() => { setRetried(true); read.reload(); }} />}</td>
                 </tr>
               ))}
             </tbody>
-          </table>
-        )}
+          </table></div>
+          );
+        }}
       </StateView>
     </section>
   );
@@ -122,7 +137,8 @@ function Requests() {
 
 function Callbacks() {
   const [status, setStatus] = useState<'DROPPED' | 'FAILED'>('DROPPED');
-  const read = useApi<AbdmCallbacks>((signal) => api('GET', `/api/v1/admin/abdm/callbacks?status=${status}`, { signal }), [status]);
+  const read = useApi<AbdmCallbacks>((signal) => api('GET', withQuery('/api/v1/admin/abdm/callbacks', { status }), { signal }),
+    [status]);
   return (
     <section aria-labelledby="abdm-callbacks">
       <h2 id="abdm-callbacks">{B.callbacks}</h2>
@@ -133,7 +149,7 @@ function Callbacks() {
       </Field>
       <StateView result={read} empty={<p>{B.none}</p>}>
         {(data) => (
-          <table>
+          <div className="table-wrap"><table>
             <thead><tr><th scope="col">{B.cbCols.kind}</th><th scope="col">{B.cbCols.status}</th><th scope="col">{B.cbCols.reason}</th>
               <th scope="col">{B.cbCols.at}</th><th scope="col">{B.cbCols.error}</th></tr></thead>
             <tbody>
@@ -142,7 +158,7 @@ function Callbacks() {
                   <td className="mono">{c.drop_reason ?? ''}</td><td>{formatIST(c.received_at)}</td><td className="mono">{c.last_error ?? ''}</td></tr>
               ))}
             </tbody>
-          </table>
+          </table></div>
         )}
       </StateView>
     </section>
@@ -168,7 +184,7 @@ function LabProfileForm({ lab, onSaved }: { lab: AbdmLabRow; onSaved(): void }) 
     const body = { ...(hip ? { hip_name: hip } : {}), ...(dpaOn ? { dpa_signed_on: dpaOn, dpa_reference: dpaRef } : {}) };
     setSaved(false);
     void write.run(async () => {
-      await api('PUT', `/api/v1/admin/abdm/labs/${lab.member_id}`, { body });
+      await api('PUT', apiPath`/api/v1/admin/abdm/labs/${lab.member_id}`, { body });
       setSaved(true);
       onSaved();
     });
@@ -247,7 +263,7 @@ function LinkedLists() {
         <p className="hint">{B.linkedWithdrawnHint}</p>
         <StateView result={withdrawn} empty={<p>{B.none}</p>}>
           {(data) => (
-            <table data-testid="linked-withdrawn">
+            <div className="table-wrap"><table data-testid="linked-withdrawn">
               <thead><tr><th scope="col">{B.llCols.order}</th><th scope="col">{B.llCols.lab}</th><th scope="col">{B.llCols.reason}</th><th scope="col">{B.llCols.at}</th></tr></thead>
               <tbody>{data.items.map((r) => (
                 <tr key={r.care_context_id}><td className="mono">{r.order_id}</td><td className="mono">{r.lab_id}</td>
@@ -256,7 +272,7 @@ function LinkedLists() {
                     : r.withdrawal_reason ? WITHDRAWAL_REASON_TEXT[r.withdrawal_reason as WithdrawalReason] ?? r.withdrawal_reason : ''}</td>
                   <td>{formatIST(r.at)}</td></tr>
               ))}</tbody>
-            </table>
+            </table></div>
           )}
         </StateView>
       </section>
@@ -264,12 +280,12 @@ function LinkedLists() {
         <h2 id="abdm-declined">{B.declinedAfter}</h2>
         <StateView result={declined} empty={<p>{B.none}</p>}>
           {(data) => (
-            <table data-testid="declined-after-link">
+            <div className="table-wrap"><table data-testid="declined-after-link">
               <thead><tr><th scope="col">{B.llCols.order}</th><th scope="col">{B.llCols.lab}</th><th scope="col">{B.llCols.at}</th></tr></thead>
               <tbody>{data.items.map((r) => (
                 <tr key={r.care_context_id}><td className="mono">{r.order_id}</td><td className="mono">{r.lab_id}</td><td>{formatIST(r.at)}</td></tr>
               ))}</tbody>
-            </table>
+            </table></div>
           )}
         </StateView>
       </section>

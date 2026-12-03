@@ -5,6 +5,7 @@
  */
 import { useState, type FormEvent } from 'react';
 import { api } from '../../api/client';
+import { apiPath, isUuid } from '../../api/path';
 import type { WrongAbhaMarked, WrongAbhaReason } from '../../api/admin-types';
 import { OT } from '../../text/operator';
 import { ConfirmDialog } from '../../ui/ConfirmDialog';
@@ -15,7 +16,6 @@ import { useWrite } from '../../ui/useWrite';
 
 const W = OT.wrongAbha;
 const REASONS = Object.keys(W.reasons) as WrongAbhaReason[];
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export function WrongAbha() {
   const [orderId, setOrderId] = useState('');
@@ -27,22 +27,19 @@ export function WrongAbha() {
 
   function ask(e: FormEvent) {
     e.preventDefault();
-    if (!UUID.test(orderId.trim())) { setIdError(W.badId); return; }
+    if (!isUuid(orderId.trim())) { setIdError(W.badId); return; }
     setIdError(null);
-    if (reason) setAsking(true);
+    if (reason) { write.setError(null); setAsking(true); }
   }
 
   function mark() {
     const id = orderId.trim();
     setDone(null);
     void write.run(async () => {
-      try {
-        const out = await api<WrongAbhaMarked>('POST', `/api/v1/admin/abdm/orders/${id}/wrong-abha`,
-          { body: { reason_code: reason } });
-        setDone(W.done(out.care_contexts_marked, out.bindings_released, out.transfers_cancelled));
-      } finally {
-        setAsking(false);
-      }
+      const out = await api<WrongAbhaMarked>('POST', apiPath`/api/v1/admin/abdm/orders/${id}/wrong-abha`,
+        { body: { reason_code: reason } });
+      setAsking(false);
+      setDone(W.done(out.care_contexts_marked, out.bindings_released, out.transfers_cancelled));
     });
   }
 
@@ -65,10 +62,15 @@ export function WrongAbha() {
         <button type="submit" className="danger" disabled={write.busy || !reason || !orderId.trim()}>{W.mark}</button>
       </form>
       {done ? <p role="status" className="notice tone-ok"><Icon name="check" /> {done}</p> : null}
-      {special ? <div role="alert" className="notice tone-warning"><Icon name="alert" /><p>{special}</p></div>
+      {asking ? null : special ? <div role="alert" className="notice tone-warning"><Icon name="alert" /><p>{special}</p></div>
         : <ErrorNotice error={write.error} />}
       <ConfirmDialog open={asking} title={W.confirmTitle} confirmLabel={W.mark} danger busy={write.busy}
-        onConfirm={mark} onCancel={() => setAsking(false)}><p>{W.confirmBody}</p></ConfirmDialog>
+        onConfirm={mark} onCancel={() => setAsking(false)} error={special ?? write.error}>
+        {/* Names what it acts on (UX-12): the order and the reason in words. */}
+        <p className="mono"><strong>{W.confirmOrder(orderId.trim())}</strong></p>
+        <p>{W.confirmReason(reason ? W.reasons[reason] ?? reason : '')}</p>
+        <p>{W.confirmBody}</p>
+      </ConfirmDialog>
     </section>
   );
 }

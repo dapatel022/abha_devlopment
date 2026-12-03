@@ -7,6 +7,7 @@
 import { useState } from 'react';
 import { Link } from 'react-router';
 import { api } from '../../api/client';
+import { withQuery } from '../../api/path';
 import { formatIST } from '../../format/time';
 import { KIND_TEXT, OT, VERIFICATION_TEXT, type Op } from '../../text/operator';
 import { PageFrame } from '../../ui/PageFrame';
@@ -20,14 +21,14 @@ type Row = Op['MemberOut'];
 export function MemberPager({ query, empty, label }: { query: string; empty: string; label: string }) {
   const [after, setAfter] = useState<string | null>(null);
   const [earlier, setEarlier] = useState<Row[]>([]);
-  const page = useApi<Page>((signal) => api<Page>('GET', `/api/v1/admin/members?${query}${after
-    ? `&after=${encodeURIComponent(after)}` : ''}`, { signal }), [query, after],
+  const page = useApi<Page>((signal) => api<Page>('GET', withQuery('/api/v1/admin/members',
+    { ...Object.fromEntries(new URLSearchParams(query)), after }), { signal }), [query, after],
   { isEmpty: (d) => d.items.length === 0 && earlier.length === 0 });
   return (
     <StateView result={page} empty={<p>{empty}</p>}>
       {(data) => (
         <>
-          <table>
+          <div className="table-wrap"><table>
             <caption className="sr-only">{label}</caption>
             <thead>
               <tr><th scope="col">{OT.members.columns.name}</th><th scope="col">{OT.members.columns.kind}</th>
@@ -45,7 +46,7 @@ export function MemberPager({ query, empty, label }: { query: string; empty: str
                 </tr>
               ))}
             </tbody>
-          </table>
+          </table></div>
           {data.next_after ? (
             <button type="button" onClick={() => { setEarlier((e) => [...e, ...data.items]); setAfter(data.next_after); }}>
               {OT.review.more}

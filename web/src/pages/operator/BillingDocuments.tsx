@@ -5,13 +5,17 @@
  * notes with round-off), waivers, and a lab's plan by whole months. Money arrives in integer paise; typed rupees are
  * parsed to paise by string arithmetic (format/money.ts). Money writes carry one Idempotency-Key per intent.
  */
-import { useRef, useState, type FormEvent } from 'react';
+import { useState, type FormEvent } from 'react';
 import { Link } from 'react-router';
-import { api, newIdempotencyKey } from '../../api/client';
+import { api } from '../../api/client';
+import { apiPath, isUuid, withQuery } from '../../api/path';
 import { formatPaise, parseRupeesToPaise } from '../../format/money';
 import { formatDateOnly } from '../../format/time';
+import { paiseInWords } from '../../format/words';
 import { OT, type Op } from '../../text/operator';
+import { ConfirmDialog } from '../../ui/ConfirmDialog';
 import { ErrorNotice } from '../../ui/ErrorNotice';
+import { useIntentKey } from '../../ui/intent';
 import { Field } from '../../ui/Field';
 import { Icon } from '../../ui/Icon';
 import { PageFrame } from '../../ui/PageFrame';
@@ -24,16 +28,6 @@ const B = OT.billing;
 const MONTH = /^\d{4}-(0[1-9]|1[0-2])$/;
 const WAIVER_REASONS = Object.keys(B.waiveReasons) as Op['WaiverReason'][];
 const PLANS = Object.keys(B.plans) as Op['LabPlan'][];
-
-/** One Idempotency-Key per intent: the same body again (a retry) reuses it; a different body is a new intent. */
-export function useIntentKey() {
-  const ref = useRef<{ body: string; key: string } | null>(null);
-  return (body: unknown) => {
-    const text = JSON.stringify(body);
-    if (!ref.current || ref.current.body !== text) ref.current = { body: text, key: newIdempotencyKey() };
-    return ref.current.key;
-  };
-}
 
 /** "2027-01" → "Jan 2027" (a month never passes through a Date). */
 export function monthText(m: string): string {
@@ -50,44 +44,59 @@ function PriceLists() {
       <p className="hint">{B.priceListsHint}</p>
       <StateView result={read}>
         {(data) => (
-          <table>
+          <div className="table-wrap"><table>
             <thead><tr>{[c.version, c.from, c.standard, c.api, c.order, c.apiOrder, c.abha, c.gst, c.sac, c.fee]
               .map((h) => <th key={h} scope="col">{h}</th>)}</tr></thead>
             <tbody>{data.items.map((p) => (
               <tr key={p.price_list_version}>
-                <td>v{p.price_list_version}</td><td>{formatDateOnly(p.effective_from)}</td>
+                <td>v{p.price_list_version}</td><td>{monthText(p.effective_from)}</td>
                 <td>{formatPaise(p.standard_monthly_paise)}</td><td>{formatPaise(p.api_monthly_paise)}</td>
                 <td>{formatPaise(p.order_completed_paise)}</td><td>{formatPaise(p.api_order_paise)}</td>
                 <td>{formatPaise(p.abha_report_paise)}</td><td>{B.gst(p.gst_rate_bp)}</td><td className="mono">{p.sac_code}</td>
                 <td>{p.per_order_fee_enabled ? B.feeOn : B.feeOff}</td>
               </tr>
             ))}</tbody>
-          </table>
+          </table></div>
         )}
       </StateView>
     </section>
   );
 }
 
+type IssueBody = Partial<Op['IssueIn']> & { through: string };
+
 function IssueRun({ onIssued }: { onIssued(): void }) {
   const [through, setThrough] = useState('');
   const [labId, setLabId] = useState('');
+  const [labError, setLabError] = useState<string | null>(null);
   const [open, setOpen] = useState(false);
+  const [asking, setAsking] = useState<IssueBody | null>(null);
   const [results, setResults] = useState<Op['IssueResultOut'][] | null>(null);
   const write = useWrite();
 
-  function issue(body: Partial<Op['IssueIn']> & { through: string }) {
+  function issue() {
+    const body = asking;
+    if (!body) return;
     void write.run(async () => {
       const out = await api<Op['IssueResultsOut']>('POST', '/api/v1/admin/billing/statements/issue', { body });
+      setAsking(null);
       setResults(out.results);
       onIssued();
     });
   }
 
+  /** Every issue run asks first, restating its scope (web review r1, UX-11): numbered tax documents cannot be undone. */
+  function ask(body: IssueBody) {
+    write.setError(null);
+    setAsking(body);
+  }
+
   function submit(e: FormEvent) {
     e.preventDefault();
     if (!MONTH.test(through)) return;
-    issue({ through, ...(labId.trim() ? { lab_id: labId.trim() } : {}), ...(open ? { allow_open_month: true } : {}) });
+    if (labId.trim() && !isUuid(labId.trim())) { setLabError(B.labIdInvalid); return; }
+    setLabError(null);
+    ask({ through, ...(labId.trim() ? { lab_id: labId.trim() } : {}), ...(open ? { allow_open_month: true } : {}) });
   }
 
   return (
@@ -98,58 +107,90 @@ function IssueRun({ onIssued }: { onIssued(): void }) {
         <Field label={B.through} required>
           {(p) => <input {...p} type="month" value={through} onChange={(e) => setThrough(e.target.value)} />}
         </Field>
-        <Field label={B.labId}>
+        <Field label={B.labId} error={labError}>
           {(p) => <input {...p} value={labId} className="mono" onChange={(e) => setLabId(e.target.value)} />}
         </Field>
-        <label><input type="checkbox" checked={open} onChange={(e) => setOpen(e.target.checked)} /> {B.openMonth}</label>
+        <label className="block"><input type="checkbox" checked={open} onChange={(e) => setOpen(e.target.checked)} /> {B.openMonth}</label>
         <button type="submit" className="primary" disabled={write.busy || !MONTH.test(through)}>{B.issue}</button>
       </form>
-      <ErrorNotice error={write.error} />
+      {asking ? null : <ErrorNotice error={write.error} />}
       {results ? (
-        <table aria-label={B.results}>
-          <thead><tr><th scope="col">{B.rCols.lab}</th><th scope="col">{B.rCols.month}</th><th scope="col">{B.rCols.result}</th></tr></thead>
-          <tbody>{results.map((r) => (
-            <tr key={`${r.lab_id}-${r.billing_month}`}>
-              <td><Link className="mono" to={`/operator/billing/labs/${r.lab_id}`}>{r.lab_id}</Link></td>
-              <td>{monthText(r.billing_month)}</td>
-              <td>
-                {r.error ? <><Icon name="alert" /> {B.errors[r.error] ?? r.error}</>
-                  : r.skipped ? (B.skipped[r.skipped] ?? r.skipped)
-                    : r.already_issued ? B.already : <><Icon name="check" /> {B.issued}</>}
-                {r.error === 'PER_ORDER_FEE_NOT_ALLOWED' ? (
-                  <> <button type="button" disabled={write.busy}
-                    onClick={() => issue({ through: r.billing_month, lab_id: r.lab_id, order_fee_zero: true })}>{B.reissueZero}</button></>
-                ) : null}
-              </td>
-            </tr>
-          ))}</tbody>
-        </table>
+        <div className="table-wrap">
+          <table aria-label={B.results}>
+            <thead><tr><th scope="col">{B.rCols.lab}</th><th scope="col">{B.rCols.month}</th><th scope="col">{B.rCols.result}</th></tr></thead>
+            <tbody>{results.map((r) => (
+              <tr key={`${r.lab_id}-${r.billing_month}`}>
+                <td><Link className="mono" to={`/operator/billing/labs/${r.lab_id}`}>{r.lab_id}</Link></td>
+                <td>{monthText(r.billing_month)}</td>
+                <td>
+                  {r.error ? <><Icon name="alert" /> {B.errors[r.error] ?? r.error}</>
+                    : r.skipped ? (B.skipped[r.skipped] ?? r.skipped)
+                      : r.already_issued ? B.already : <><Icon name="check" /> {B.issued}</>}
+                  {r.error === 'PER_ORDER_FEE_NOT_ALLOWED' ? (
+                    <> <button type="button" disabled={write.busy}
+                      onClick={() => ask({ through: r.billing_month, lab_id: r.lab_id, order_fee_zero: true })}>{B.reissueZero}</button></>
+                  ) : null}
+                </td>
+              </tr>
+            ))}</tbody>
+          </table>
+        </div>
       ) : null}
+      <ConfirmDialog open={asking !== null} busy={write.busy} onConfirm={issue} onCancel={() => setAsking(null)}
+        title={asking?.order_fee_zero ? B.reissueConfirmTitle : B.issueConfirmTitle} confirmLabel={B.issueConfirm}
+        error={write.error}>
+        {asking?.order_fee_zero ? <p>{B.reissueConfirmBody(asking.lab_id ?? '', monthText(asking.through))}</p> : asking ? (
+          <ul className="plain-list">
+            <li><strong>{asking.lab_id ? B.issueScopeLab(asking.lab_id) : B.issueScopeAll}</strong></li>
+            <li>{B.issueScopeMonths(monthText(asking.through))}</li>
+            {asking.allow_open_month ? <li><Icon name="alert" /> {B.issueScopeOpen}</li> : null}
+          </ul>
+        ) : null}
+        <p>{B.issueConfirmBody}</p>
+      </ConfirmDialog>
     </section>
   );
+}
+
+/** What can still be waived on a document: its total less every credit note already issued against it (API-24). */
+export function waivable(s: Op['StatementOut']): number {
+  return Math.max(0, s.total_paise - s.credit_notes.reduce((n, c) => n + c.total_paise, 0));
 }
 
 function Waive({ statement, onDone }: { statement: Op['StatementOut']; onDone(): void }) {
   const [amount, setAmount] = useState('');
   const [reason, setReason] = useState<Op['WaiverReason'] | ''>('');
   const [amountError, setAmountError] = useState<string | null>(null);
+  const [asking, setAsking] = useState<number | null>(null);
   const [done, setDone] = useState<string | null>(null);
-  const keyFor = useIntentKey();
+  const intent = useIntentKey();
   const write = useWrite();
+  const most = waivable(statement);
+  const doc = statement.invoice_no ?? B.noNumber;
 
   function submit(e: FormEvent) {
     e.preventDefault();
     let paise: number;
     try { paise = parseRupeesToPaise(amount.trim()); } catch { setAmountError(B.amountInvalid); return; }
     if (paise <= 0) { setAmountError(B.amountInvalid); return; }
+    if (paise > most) { setAmountError(B.waiveOverCap(formatPaise(most))); return; }
     setAmountError(null);
     if (!reason) return;
+    write.setError(null);
+    // Read back the amount and the document before a numbered credit note is issued (UX-11).
+    setAsking(paise);
+  }
+
+  function waive() {
+    const paise = asking;
+    if (paise === null || !reason) return;
     const body = { amount_paise: paise, reason };
-    const idempotencyKey = keyFor({ statement: statement.statement_id, ...body });
     setDone(null);
     void write.run(async () => {
-      const out = await api<Op['CreditNoteOut']>('POST', `/api/v1/admin/billing/statements/${statement.statement_id}/waive`,
-        { body, idempotencyKey });
+      const out = await intent.run({ statement: statement.statement_id, ...body }, (idempotencyKey) =>
+        api<Op['CreditNoteOut']>('POST', apiPath`/api/v1/admin/billing/statements/${statement.statement_id}/waive`,
+          { body, idempotencyKey }));
+      setAsking(null);
       setDone(B.waived(out.credit_note_no, formatPaise(out.total_paise), formatPaise(out.round_off_paise)));
       setAmount('');
       onDone();
@@ -159,6 +200,8 @@ function Waive({ statement, onDone }: { statement: Op['StatementOut']; onDone():
   return (
     <form onSubmit={submit} noValidate aria-labelledby="waive">
       <h3 id="waive">{B.waiveTitle}</h3>
+      <p className="hint">{B.waiveGst}</p>
+      <p className="hint" data-testid="waive-cap">{B.waiveCap(formatPaise(most))}</p>
       <Field label={B.waiveAmount} hint={B.waiveAmountHint} required error={amountError}>
         {(p) => <input {...p} value={amount} inputMode="decimal" onChange={(e) => setAmount(e.target.value)} />}
       </Field>
@@ -170,7 +213,14 @@ function Waive({ statement, onDone }: { statement: Op['StatementOut']; onDone():
       </Field>
       <button type="submit" disabled={write.busy || !amount.trim() || !reason}>{B.waive}</button>
       {done ? <p role="status" className="notice tone-ok"><Icon name="check" /> {done}</p> : null}
-      <ErrorNotice error={write.error} />
+      {asking === null ? <ErrorNotice error={write.error} /> : null}
+      <ConfirmDialog open={asking !== null} busy={write.busy} danger title={B.waiveConfirmTitle} confirmLabel={B.waiveConfirm}
+        onConfirm={waive} onCancel={() => setAsking(null)} error={write.error}>
+        {asking !== null ? (
+          <p><strong>{B.waiveConfirmBody(formatPaise(asking), paiseInWords(asking), doc,
+            reason ? B.waiveReasons[reason] ?? reason : '')}</strong></p>
+        ) : null}
+      </ConfirmDialog>
     </form>
   );
 }
@@ -184,9 +234,9 @@ function Party({ label, p }: { label: string; p: Op['PartyOut'] }) {
   );
 }
 
-export function StatementDetail({ id }: { id: string }) {
-  const read = useApi<Op['StatementOut']>((signal) => api('GET', `/api/v1/admin/billing/statements/${id}`, { signal }), [id],
-    { isEmpty: () => false });
+export function StatementDetail({ id, onChanged }: { id: string; onChanged?(): void }) {
+  const read = useApi<Op['StatementOut']>((signal) => api('GET', apiPath`/api/v1/admin/billing/statements/${id}`, { signal }),
+    [id], { isEmpty: () => false });
   return (
     <StateView result={read}>
       {(s) => (
@@ -202,14 +252,14 @@ export function StatementDetail({ id }: { id: string }) {
             <dt>{B.stCols.issued}</dt><dd>{formatDateOnly(s.issued_on)}</dd>
             <dt>{B.stCols.due}</dt><dd>{s.due_on ? formatDateOnly(s.due_on) : '—'}</dd>
           </dl>
-          <table>
+          <div className="table-wrap"><table>
             <thead><tr><th scope="col">{B.dCols.item}</th><th scope="col">{B.dCols.description}</th><th scope="col">{B.dCols.qty}</th>
               <th scope="col">{B.dCols.unit}</th><th scope="col">{B.dCols.amount}</th></tr></thead>
             <tbody>{s.lines.map((l, i) => (
               <tr key={i}><td>{B.lines[l.item] ?? l.item}</td><td dir="auto">{l.description}</td><td>{l.quantity}</td>
                 <td>{formatPaise(l.unit_paise)}</td><td>{formatPaise(l.amount_paise)}</td></tr>
             ))}</tbody>
-          </table>
+          </table></div>
           <dl className="facts totals" data-testid="tax-heads">
             <dt>{B.taxable}</dt><dd>{formatPaise(s.taxable_paise)}</dd>
             {s.cgst_paise || s.sgst_paise ? <><dt>{B.cgst} {B.gst(s.cgst_rate_bp)}</dt><dd>{formatPaise(s.cgst_paise)}</dd>
@@ -226,32 +276,31 @@ export function StatementDetail({ id }: { id: string }) {
               ))}</ul>
             </>
           ) : null}
-          <Waive statement={s} onDone={read.reload} />
+          {/* A statement without tax (₹0) has nothing to waive (billing/statements.py: NOTHING_TO_WAIVE — API-24). */}
+          {s.document_kind === 'STATEMENT' ? null
+            : <Waive statement={s} onDone={() => { read.reload(); onChanged?.(); }} />}
         </article>
       )}
     </StateView>
   );
 }
 
-export function StatementsList({ labId, version = 0 }: { labId?: string; version?: number }) {
+export function StatementsList({ labId, version = 0, onChanged }: { labId?: string; version?: number; onChanged?(): void }) {
   const [month, setMonth] = useState('');
   const [query, setQuery] = useState('');
   const [openId, setOpenId] = useState<string | null>(null);
-  const read = useApi<Op['StatementsOut']>((signal) => {
-    const p = new URLSearchParams(query);
-    if (labId) p.set('lab_id', labId);
-    return api('GET', `/api/v1/admin/billing/statements?${p.toString()}`, { signal });
-  }, [query, labId, version]);
+  const read = useApi<Op['StatementsOut']>((signal) => api('GET', withQuery('/api/v1/admin/billing/statements',
+    { month: query || undefined, lab_id: labId }), { signal }), [query, labId, version]);
   return (
     <section aria-labelledby="statements">
       <h2 id="statements">{B.statements}</h2>
-      <form onSubmit={(e) => { e.preventDefault(); setQuery(MONTH.test(month) ? `month=${month}` : ''); }}>
+      <form onSubmit={(e) => { e.preventDefault(); setQuery(MONTH.test(month) ? month : ''); }}>
         <Field label={B.month}>{(p) => <input {...p} type="month" value={month} onChange={(e) => setMonth(e.target.value)} />}</Field>
         <button type="submit">{B.show}</button>
       </form>
       <StateView result={read} empty={<p>{B.none}</p>}>
         {(data) => (
-          <table>
+          <div className="table-wrap"><table>
             <thead><tr>{[B.stCols.kind, B.stCols.no, B.stCols.lab, B.stCols.month, B.stCols.issued, B.stCols.due, B.stCols.total]
               .map((h) => <th key={h} scope="col">{h}</th>)}</tr></thead>
             <tbody>{data.items.map((s) => (
@@ -264,32 +313,34 @@ export function StatementsList({ labId, version = 0 }: { labId?: string; version
                 <td>{s.due_on ? formatDateOnly(s.due_on) : '—'}</td><td>{formatPaise(s.total_paise)}</td>
               </tr>
             ))}</tbody>
-          </table>
+          </table></div>
         )}
       </StateView>
-      {openId ? <StatementDetail id={openId} /> : null}
+      {openId ? <StatementDetail id={openId} onChanged={onChanged} /> : null}
     </section>
   );
 }
 
-export function PlanAssignForm({ labId }: { labId: string }) {
+export function PlanAssignForm({ labId, onDone }: { labId: string; onDone?(): void }) {
   const [plan, setPlan] = useState<Op['LabPlan'] | ''>('');
   const [from, setFrom] = useState('');
   const [trial, setTrial] = useState('');
   const [reason, setReason] = useState('');
   const [done, setDone] = useState<string | null>(null);
-  const keyFor = useIntentKey();
+  const intent = useIntentKey();
   const write = useWrite();
 
   function submit(e: FormEvent) {
     e.preventDefault();
     if (!plan || !MONTH.test(from) || !reason.trim() || (trial && !MONTH.test(trial))) return;
     const body = { plan, effective_from: from, reason: reason.trim(), ...(trial ? { trial_until: trial } : {}) };
-    const idempotencyKey = keyFor({ labId, ...body });
     setDone(null);
     void write.run(async () => {
-      const out = await api<Op['PlanAssignmentOut']>('POST', `/api/v1/admin/billing/labs/${labId}/plan`, { body, idempotencyKey });
+      const out = await intent.run({ labId, ...body }, (idempotencyKey) => api<Op['PlanAssignmentOut']>('POST',
+        apiPath`/api/v1/admin/billing/labs/${labId}/plan`, { body, idempotencyKey }));
       setDone(B.assigned(B.plans[out.billing_plan] ?? out.billing_plan, monthText(out.effective_from)));
+      // The lab's summary shows the next plan: read it again (API-17).
+      onDone?.();
     });
   }
 

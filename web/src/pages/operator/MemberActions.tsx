@@ -5,15 +5,17 @@
  * doctors (verify, deactivate, reactivate, unlink, sign-in invitation). Creating writes carry one Idempotency-Key per
  * intent. Step-up codes for these acts are OD-W8 — not built (NB-034).
  */
-import { useRef, useState, type FormEvent, type ReactNode } from 'react';
-import { api, newIdempotencyKey } from '../../api/client';
+import { useState, type FormEvent, type ReactNode } from 'react';
+import { api } from '../../api/client';
+import { apiPath, isUuid } from '../../api/path';
 import { formatPaise } from '../../format/money';
 import { formatIST } from '../../format/time';
-import { CHANNEL_TEXT, KIND_TEXT, OT, SUSPEND_TEXT, VERIFICATION_TEXT, type Op } from '../../text/operator';
+import { CHANNEL_TEXT, EVIDENCE_TEXT, KIND_TEXT, OT, SUSPEND_TEXT, VERIFICATION_TEXT, type Op } from '../../text/operator';
 import { ConfirmDialog } from '../../ui/ConfirmDialog';
 import { ErrorNotice } from '../../ui/ErrorNotice';
 import { Field } from '../../ui/Field';
 import { Icon } from '../../ui/Icon';
+import { useIntentKey } from '../../ui/intent';
 import { useWrite } from '../../ui/useWrite';
 
 type View = Op['AdminMemberView'];
@@ -22,15 +24,6 @@ const A = OT.actions;
 const CHANNELS = Object.keys(CHANNEL_TEXT) as Op['Channel'][];
 const REASONS = Object.keys(SUSPEND_TEXT) as Op['SuspendRequest']['reason'][];
 
-/** One Idempotency-Key per intent: the same body again (a retry) reuses it; a different body is a new intent. */
-function useIntentKey() {
-  const ref = useRef<{ body: string; key: string } | null>(null);
-  return (body: unknown) => {
-    const text = JSON.stringify(body);
-    if (!ref.current || ref.current.body !== text) ref.current = { body: text, key: newIdempotencyKey() };
-    return ref.current.key;
-  };
-}
 
 function Done({ text }: { text: string | null }) {
   return text ? <p role="status" className="notice tone-ok"><Icon name="check" /> {text}</p> : null;
@@ -47,17 +40,18 @@ export function InviteForm() {
   const [channel, setChannel] = useState<Op['Channel']>('SMS');
   const [destination, setDestination] = useState('');
   const [done, setDone] = useState<string | null>(null);
-  const keyFor = useIntentKey();
+  const intent = useIntentKey();
   const write = useWrite();
 
   function submit(e: FormEvent) {
     e.preventDefault();
     const body = { kind, legal_name: name.trim(), channel, destination: destination.trim() };
     if (!body.legal_name || !body.destination) return;
-    const idempotencyKey = keyFor(body);
     setDone(null);
     void write.run(async () => {
-      const out = await api<Op['InviteIssued']>('POST', '/api/v1/admin/invites', { body, idempotencyKey });
+      // A second identical invite after a success is a NEW act (a new key): never replayed silently (Y-3).
+      const out = await intent.run(body, (idempotencyKey) => api<Op['InviteIssued']>('POST', '/api/v1/admin/invites',
+        { body, idempotencyKey }));
       setDone(A.invited(out.destination_mask, formatIST(out.expires_at)));
       setName('');
       setDestination('');
@@ -95,22 +89,25 @@ function Suspension({ view, memberId, reload }: { view: View; memberId: string; 
   const p = view.profile;
   const [reason, setReason] = useState<Op['SuspendRequest']['reason'] | ''>('');
   const [asking, setAsking] = useState<'suspend' | 'unsuspend' | null>(null);
-  const [money, setMoney] = useState<Op['BillingSummaryOut'] | null>(null);
+  const [money, setMoney] = useState<Op['BillingSummaryOut'] | 'reading' | 'failed' | null>(null);
   const write = useWrite();
 
   function askUnsuspend() {
+    write.setError(null);
     setMoney(null);
     setAsking('unsuspend');
     if (p.kind === 'LAB') {
-      // What the lab owes is shown before lifting the suspension (carry-forward: unsuspend money).
-      void api<Op['BillingSummaryOut']>('GET', `/api/v1/admin/billing/labs/${memberId}/summary`).then(setMoney, () => undefined);
+      // What the lab owes is shown before lifting the suspension; the confirmation waits for it (UX-24, API-23).
+      setMoney('reading');
+      void api<Op['BillingSummaryOut']>('GET', apiPath`/api/v1/admin/billing/labs/${memberId}/summary`)
+        .then(setMoney, () => setMoney('failed'));
     }
   }
 
   function confirm() {
     const path = asking === 'suspend' ? 'suspend' : 'unsuspend';
     void write.run(async () => {
-      await api('POST', `/api/v1/admin/members/${memberId}/${path}`, asking === 'suspend' ? { body: { reason } } : {});
+      await api('POST', apiPath`/api/v1/admin/members/${memberId}/${path}`, asking === 'suspend' ? { body: { reason } } : {});
       setAsking(null);
       setReason('');
       reload();
@@ -118,9 +115,10 @@ function Suspension({ view, memberId, reload }: { view: View; memberId: string; 
   }
 
   const already = write.error?.code === 'ALREADY_SUSPENDED';
+  const dialogError = already ? A.alreadySuspended : write.error;
   return (
     <Box id="suspend" title={A.suspendTitle}>
-      <form onSubmit={(e) => { e.preventDefault(); if (reason) setAsking('suspend'); }}>
+      <form onSubmit={(e) => { e.preventDefault(); if (reason) { write.setError(null); setAsking('suspend'); } }}>
         <Field label={A.suspendReason} required>
           {(fp) => <select {...fp} value={reason} onChange={(e) => setReason(e.target.value as Op['SuspendRequest']['reason'])}>
             <option value="">—</option>
@@ -130,14 +128,18 @@ function Suspension({ view, memberId, reload }: { view: View; memberId: string; 
         <button type="submit" className="danger" disabled={write.busy || !reason}>{A.suspend}</button>
       </form>
       {p.suspended ? <button type="button" disabled={write.busy} onClick={askUnsuspend}>{A.unsuspend}</button> : null}
-      {already ? <div role="alert" className="notice tone-warning"><Icon name="alert" /><p>{A.alreadySuspended}</p></div>
-        : <ErrorNotice error={write.error} />}
+      {asking === null ? <ErrorNotice error={write.error} /> : null}
       <ConfirmDialog open={asking !== null} title={asking === 'suspend' ? A.suspendConfirm : A.unsuspendConfirm}
-        confirmLabel={A.confirm} danger={asking === 'suspend'} busy={write.busy} onConfirm={confirm} onCancel={() => setAsking(null)}>
-        {asking === 'suspend' ? <p>{A.suspendBody}</p> : null}
-        {asking === 'unsuspend' && money ? (
+        confirmLabel={A.confirm} danger={asking === 'suspend'} busy={write.busy} onConfirm={confirm}
+        onCancel={() => setAsking(null)} error={dialogError} confirmDisabled={asking === 'unsuspend' && money === 'reading'}>
+        <p><strong dir="auto">{OT.member.target(p.legal_name, memberId)}</strong></p>
+        {asking === 'suspend' ? <><p>{SUSPEND_TEXT[reason as Op['SuspendRequest']['reason']] ?? ''}</p><p>{A.suspendBody}</p></> : null}
+        {asking === 'unsuspend' && money === 'reading' ? <p role="status">{A.unsuspendMoneyWait}</p> : null}
+        {asking === 'unsuspend' && money === 'failed' ? <p className="notice tone-warning">{A.unsuspendMoneyFailed}</p> : null}
+        {asking === 'unsuspend' && money && typeof money === 'object' ? (
           <>
-            <p data-testid="unsuspend-money">{A.unsuspendMoney(money.billing_stage, formatPaise(money.balance_paise))}</p>
+            <p data-testid="unsuspend-money">{A.unsuspendMoney(OT.money.stages[money.billing_stage] ?? money.billing_stage,
+              formatPaise(money.balance_paise))}</p>
             <p className="hint">{A.unsuspendMoneyNote}</p>
           </>
         ) : null}
@@ -155,14 +157,14 @@ function Invitation({ view, memberId, reload }: { view: View; memberId: string; 
   function reissue() {
     setDone(null);
     void write.run(async () => {
-      const out = await api<Op['InviteIssued']>('POST', `/api/v1/admin/members/${memberId}/reissue-invite`);
+      const out = await api<Op['InviteIssued']>('POST', apiPath`/api/v1/admin/members/${memberId}/reissue-invite`);
       setDone(A.reissued(out.destination_mask, formatIST(out.expires_at)));
     });
   }
 
   function revoke() {
     void write.run(async () => {
-      await api('POST', `/api/v1/admin/members/${memberId}/channel/revoke`);
+      await api('POST', apiPath`/api/v1/admin/members/${memberId}/channel/revoke`);
       setAsking(false);
       setDone(A.done);
       reload();
@@ -172,11 +174,14 @@ function Invitation({ view, memberId, reload }: { view: View; memberId: string; 
   return (
     <Box id="invitation" title={OT.member.channel}>
       <button type="button" disabled={write.busy} onClick={reissue}>{A.reissue}</button>{' '}
-      <button type="button" disabled={write.busy} onClick={() => setAsking(true)}>{A.revokeChannel}</button>
+      <button type="button" disabled={write.busy} onClick={() => { write.setError(null); setAsking(true); }}>{A.revokeChannel}</button>
       <Done text={done} />
-      <ErrorNotice error={write.error} />
+      {asking ? null : <ErrorNotice error={write.error} />}
       <ConfirmDialog open={asking} title={A.revokeConfirm} confirmLabel={A.confirm} danger busy={write.busy}
-        onConfirm={revoke} onCancel={() => setAsking(false)}><p>{A.revokeBody}</p></ConfirmDialog>
+        onConfirm={revoke} onCancel={() => setAsking(false)} error={write.error}>
+        <p><strong dir="auto">{OT.member.target(view.profile.legal_name, memberId)}</strong></p>
+        <p>{A.revokeBody}</p>
+      </ConfirmDialog>
     </Box>
   );
 }
@@ -192,7 +197,7 @@ function ContactChange({ memberId }: { memberId: string }) {
     if (!destination.trim()) return;
     setDone(null);
     void write.run(async () => {
-      const out = await api<Op['InviteIssued']>('POST', `/api/v1/admin/members/${memberId}/contact-change`,
+      const out = await api<Op['InviteIssued']>('POST', apiPath`/api/v1/admin/members/${memberId}/contact-change`,
         { body: { channel, destination: destination.trim() } });
       setDone(A.contactSent(out.destination_mask, formatIST(out.expires_at)));
       setDestination('');
@@ -222,18 +227,17 @@ function ContactChange({ memberId }: { memberId: string }) {
 function KeyClaim({ memberId }: { memberId: string }) {
   const [name, setName] = useState('');
   const [done, setDone] = useState<string | null>(null);
-  const keyFor = useIntentKey();
+  const intent = useIntentKey();
   const write = useWrite();
 
   function submit(e: FormEvent) {
     e.preventDefault();
     const body = { name: name.trim() };
     if (!body.name) return;
-    const idempotencyKey = keyFor(body);
     setDone(null);
     void write.run(async () => {
-      const out = await api<Op['KeyClaimIssued']>('POST', `/api/v1/admin/members/${memberId}/api-key-claims`,
-        { body, idempotencyKey });
+      const out = await intent.run(body, (idempotencyKey) => api<Op['KeyClaimIssued']>('POST',
+        apiPath`/api/v1/admin/members/${memberId}/api-key-claims`, { body, idempotencyKey }));
       // Only where the link went and until when: the key itself is collected by the member (never shown here).
       setDone(A.keySent(out.destination_mask, formatIST(out.expires_at)));
       setName('');
@@ -258,17 +262,21 @@ function KeyClaim({ memberId }: { memberId: string }) {
 function Authorisation({ clinicId }: { clinicId: string }) {
   const [app, setApp] = useState('');
   const [done, setDone] = useState<string | null>(null);
-  const keyFor = useIntentKey();
+  const [appError, setAppError] = useState<string | null>(null);
+  const intent = useIntentKey();
   const write = useWrite();
 
   function submit(e: FormEvent) {
     e.preventDefault();
     const body = { clinic_member_id: clinicId, app_member_id: app.trim() };
     if (!body.app_member_id) return;
-    const idempotencyKey = keyFor(body);
+    // Said here, not as "Request is not valid" (API-21).
+    if (!isUuid(body.app_member_id)) { setAppError(A.appIdInvalid); return; }
+    setAppError(null);
     setDone(null);
     void write.run(async () => {
-      const out = await api<Op['AuthorisationOut']>('POST', '/api/v1/admin/app-authorisations', { body, idempotencyKey });
+      const out = await intent.run(body, (idempotencyKey) => api<Op['AuthorisationOut']>('POST',
+        '/api/v1/admin/app-authorisations', { body, idempotencyKey }));
       setDone(A.authRecorded(formatIST(out.granted_at)));
     });
   }
@@ -276,7 +284,7 @@ function Authorisation({ clinicId }: { clinicId: string }) {
   return (
     <Box id="auth" title={A.authTitle}>
       <form onSubmit={submit} noValidate>
-        <Field label={A.authApp} hint={A.idHint} required>
+        <Field label={A.authApp} hint={A.idHint} required error={appError}>
           {(p) => <input {...p} value={app} className="mono" onChange={(e) => setApp(e.target.value)} />}
         </Field>
         <button type="submit" disabled={write.busy || !app.trim()}>{A.authRecord}</button>
@@ -294,28 +302,44 @@ function DoctorRow({ d, view, memberId, reload }: { d: Doctor; view: View; membe
   const [note, setNote] = useState('');
   const [name, setName] = useState(d.full_name);
   const [phone, setPhone] = useState('');
+  const [chosen, setChosen] = useState<string[]>([]);
+  const [problem, setProblem] = useState<string | null>(null);
   const [done, setDone] = useState<string | null>(null);
-  const keyFor = useIntentKey();
+  const intent = useIntentKey();
   const write = useWrite();
-  const base = `/api/v1/admin/members/${memberId}/doctors/${d.id}` as const;
+  // Only THIS doctor's evidence: an approval rests on it (backend members/service.py:_evidence_count — web review r1, Y-2).
+  const evidence = view.evidence.filter((ev) => ev.doctor_id === d.id);
 
   const needsNote = act === 'approve' || act === 'reject';
-  const ready = needsNote ? Boolean(note.trim()) : act === 'login' ? Boolean(name.trim() && phone.trim()) : true;
+
+  function open(next: DoctorAct) {
+    write.setError(null);
+    setProblem(null);
+    setChosen([]);
+    setAct(next);
+  }
 
   function go() {
     const current = act;
-    if (!current || !ready) return;
+    if (!current) return;
+    // A press that cannot work says why, in the dialog (UX-25) — never a silent no-op.
+    if (needsNote && note.trim().length < 3) { setProblem(OT.member.noteTooShort); return; }
+    if (current === 'approve' && chosen.length === 0) { setProblem(A.doctorEvidenceNeeded); return; }
+    if (current === 'login' && (!name.trim() || !phone.trim())) { setProblem(A.loginNeeds); return; }
+    setProblem(null);
     setDone(null);
     void write.run(async () => {
       if (current === 'approve' || current === 'reject') {
-        await api('POST', `${base}/verification`, { body: { decision: current === 'approve' ? 'APPROVE' : 'REJECT',
-          note: note.trim(), profile_version: view.profile_version } });
+        await api('POST', apiPath`/api/v1/admin/members/${memberId}/doctors/${d.id}/verification`, { body: {
+          decision: current === 'approve' ? 'APPROVE' : 'REJECT', note: note.trim(),
+          ...(current === 'approve' ? { evidence_ids: chosen } : {}), profile_version: view.profile_version } });
       } else if (current === 'login') {
         const body = { full_name: name.trim(), phone: phone.trim() };
-        const out = await api<Op['StaffInviteIssued']>('POST', `${base}/login-invites`, { body, idempotencyKey: keyFor(body) });
+        const out = await intent.run(body, (idempotencyKey) => api<Op['StaffInviteIssued']>('POST',
+          apiPath`/api/v1/admin/members/${memberId}/doctors/${d.id}/login-invites`, { body, idempotencyKey }));
         setDone(A.loginInvited(out.destination_mask, formatIST(out.expires_at)));
       } else {
-        await api('POST', `${base}/${current}`);
+        await api('POST', apiPath`/api/v1/admin/members/${memberId}/doctors/${d.id}/${current}`);
       }
       setAct(null);
       setNote('');
@@ -333,18 +357,34 @@ function DoctorRow({ d, view, memberId, reload }: { d: Doctor; view: View; membe
       <span className="muted">({VERIFICATION_TEXT[d.verification_status]}; {d.has_login ? OT.member.doctorLogin
         : OT.member.doctorNoLogin}{d.is_active ? '' : `; ${OT.member.doctorInactive}`})</span>
       <div className="row-actions">
-        {d.verification_status !== 'APPROVED' ? <button type="button" onClick={() => setAct('approve')}>{titles.approve}</button> : null}
-        {d.verification_status === 'PENDING' ? <button type="button" onClick={() => setAct('reject')}>{titles.reject}</button> : null}
-        {d.is_active ? <button type="button" onClick={() => setAct('deactivate')}>{titles.deactivate}</button>
-          : <button type="button" onClick={() => setAct('reactivate')}>{titles.reactivate}</button>}
-        {d.has_login ? <button type="button" onClick={() => setAct('unlink')}>{titles.unlink}</button> : null}
-        {!d.has_login && d.is_active ? <button type="button" onClick={() => setAct('login')}>{titles.login}</button> : null}
+        {d.verification_status !== 'APPROVED' ? <button type="button" onClick={() => open('approve')}>{titles.approve}</button> : null}
+        {d.verification_status === 'PENDING' ? <button type="button" onClick={() => open('reject')}>{titles.reject}</button> : null}
+        {d.is_active ? <button type="button" onClick={() => open('deactivate')}>{titles.deactivate}</button>
+          : <button type="button" onClick={() => open('reactivate')}>{titles.reactivate}</button>}
+        {d.has_login ? <button type="button" onClick={() => open('unlink')}>{titles.unlink}</button> : null}
+        {!d.has_login && d.is_active ? <button type="button" onClick={() => open('login')}>{titles.login}</button> : null}
       </div>
       <Done text={done} />
-      <ErrorNotice error={write.error} />
+      {act ? null : <ErrorNotice error={write.error} />}
       <ConfirmDialog open={act !== null} title={act ? titles[act] : ''} confirmLabel={A.confirm} busy={write.busy}
-        danger={act === 'deactivate' || act === 'unlink' || act === 'reject'} onConfirm={go} onCancel={() => setAct(null)}>
+        danger={act === 'deactivate' || act === 'unlink' || act === 'reject'} onConfirm={go} onCancel={() => setAct(null)}
+        error={problem ?? write.error}>
+        <p><strong dir="auto">{OT.member.target(view.profile.legal_name, memberId)}</strong></p>
         {act === 'unlink' ? <p>{A.doctorUnlinkBody}</p> : null}
+        {act === 'approve' ? (
+          evidence.length === 0 ? <p className="notice tone-warning"><Icon name="alert" /> {A.doctorEvidenceNone}</p> : (
+            <fieldset>
+              <legend>{A.doctorEvidence}</legend>
+              {evidence.map((ev) => (
+                <label key={ev.id} className="block">
+                  <input type="checkbox" checked={chosen.includes(ev.id)}
+                    onChange={(e) => setChosen((c) => (e.target.checked ? [...c, ev.id] : c.filter((x) => x !== ev.id)))} />{' '}
+                  <span dir="auto">{OT.member.evidenceRow(EVIDENCE_TEXT[ev.kind], ev.document_name, ev.added_by_actor_type)}</span>
+                </label>
+              ))}
+            </fieldset>
+          )
+        ) : null}
         {needsNote ? (
           <Field label={A.doctorNote} required>
             {(p) => <textarea {...p} value={note} maxLength={500} onChange={(e) => setNote(e.target.value)} />}

@@ -5,16 +5,17 @@ import { expectNoAxeViolations } from '../../test/axe';
 import { LAB_ID, LAB_SUMMARY, operatorServer } from '../../test/operator';
 import { renderAt } from '../../test/render';
 import { json, refusal, type Handler } from '../../test/server';
+import type { Op } from '../../text/operator';
 
 afterEach(() => { vi.unstubAllGlobals(); });
 
 const ST_ID = '57a7e000-0000-4000-8000-000000000001';
-const PRICE = { price_list_version: 2, effective_from: '2026-12-01', loaded_at: '2026-11-28T05:00:00Z', standard_monthly_paise: 99900,
+const PRICE: Op['PriceListOut'] = { price_list_version: 2, effective_from: '2026-12', loaded_at: '2026-11-28T05:00:00Z', standard_monthly_paise: 99900,
   api_monthly_paise: 299900, order_completed_paise: 0, api_order_paise: 500, abha_report_paise: 0, gst_rate_bp: 1800, sac_code: '998319',
   per_order_fee_enabled: false };
-const SUMMARY = { statement_id: ST_ID, lab_id: LAB_ID, billing_month: '2026-11', document_kind: 'TAX_INVOICE', invoice_no: 'ONN/26-27/0007',
+const SUMMARY: Op['StatementSummaryOut'] = { statement_id: ST_ID, lab_id: LAB_ID, billing_month: '2026-11', document_kind: 'TAX_INVOICE', invoice_no: 'ONN/26-27/0007',
   issued_on: '2026-12-01', due_on: '2026-12-16', total_paise: 117882 };
-const STATEMENT = { ...SUMMARY, billing_plan: 'STANDARD', price_list_version: 2, trial: false, reverse_charge: false, sac_code: '998319',
+const STATEMENT: Op['StatementOut'] = { ...SUMMARY, billing_plan: 'STANDARD', price_list_version: 2, trial: false, reverse_charge: false, sac_code: '998319',
   place_of_supply_state: 'KA', place_of_supply_code: '29',
   supplier: { name: 'Order Network – TEST ONLY', address: '1 Test Road', gstin: '29AAACN1234Q1Z6', state: 'KA' },
   recipient: { name: 'Hill Diagnostics', address: '5 Hill Road', gstin: null, state: 'KA' },
@@ -25,10 +26,10 @@ const STATEMENT = { ...SUMMARY, billing_plan: 'STANDARD', price_list_version: 2,
 
 function billing(extra: Record<string, Handler> = {}) {
   return operatorServer({
-    'GET /api/v1/admin/billing/price-lists': () => json(200, { items: [PRICE] }),
-    'GET /api/v1/admin/billing/statements': () => json(200, { items: [SUMMARY] }),
+    'GET /api/v1/admin/billing/price-lists': () => json(200, { items: [PRICE] } satisfies Op['PriceListsOut']),
+    'GET /api/v1/admin/billing/statements': () => json(200, { items: [SUMMARY] } satisfies Op['StatementsOut']),
     [`GET /api/v1/admin/billing/statements/${ST_ID}`]: () => json(200, STATEMENT),
-    'GET /api/v1/admin/billing/dues': () => json(200, { items: [] }),
+    'GET /api/v1/admin/billing/dues': () => json(200, { items: [] } satisfies Op['DuesOut']),
     ...extra,
   });
 }
@@ -52,10 +53,12 @@ describe('operator billing documents', () => {
       { lab_id: 'lab-a', billing_month: '2026-11', statement_id: 's1', already_issued: false, error: null, credit_note_ids: [], skipped: null },
       { lab_id: 'lab-b', billing_month: '2026-11', statement_id: 's2', already_issued: true, error: null, credit_note_ids: [], skipped: null },
       { lab_id: 'lab-c', billing_month: '2026-12', statement_id: null, already_issued: false, error: null, credit_note_ids: [], skipped: 'BILLING_STARTS_LATER' },
-    ] }) });
+    ] } satisfies Op['IssueResultsOut']) });
     renderAt('/operator/billing');
     fireEvent.change(await screen.findByLabelText(/^Up to and including the month/), { target: { value: '2026-11' } });
     await user.click(screen.getByRole('button', { name: 'Issue' }));
+    // Asked first, restating the scope (web review r1, UX-11).
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Yes, issue them' }));
     const table = await screen.findByRole('table', { name: 'Results' });
     const rows = within(table).getAllByRole('row').slice(1).map((r) => r.textContent);
     expect(rows).toEqual(['lab-aNov 2026 Issued', 'lab-bNov 2026Already issued earlier',
@@ -69,12 +72,15 @@ describe('operator billing documents', () => {
       (c.body as { order_fee_zero?: boolean }).order_fee_zero
         ? { lab_id: 'lab-a', billing_month: '2026-11', statement_id: 's9', already_issued: false, error: null, credit_note_ids: [], skipped: null }
         : { lab_id: 'lab-a', billing_month: '2026-11', statement_id: null, already_issued: false, error: 'PER_ORDER_FEE_NOT_ALLOWED', credit_note_ids: [], skipped: null },
-    ] }) });
+    ] } satisfies Op['IssueResultsOut']) });
     renderAt('/operator/billing');
     fireEvent.change(await screen.findByLabelText(/^Up to and including the month/), { target: { value: '2026-12' } });
     await user.click(screen.getByRole('button', { name: 'Issue' }));
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Yes, issue them' }));
     expect(await screen.findByText(/per-order fee, which is switched off/)).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Issue it again with the order fee at ₹0' }));
+    await user.click(within(screen.getByRole('dialog', { name: 'Issue it again with the order fee at ₹0?' }))
+      .getByRole('button', { name: 'Yes, issue them' }));
     await waitFor(() => expect(server.called('POST /api/v1/admin/billing/statements/issue')).toHaveLength(2));
     expect(server.called('POST /api/v1/admin/billing/statements/issue')[1]!.body)
       .toEqual({ through: '2026-11', lab_id: 'lab-a', order_fee_zero: true });
@@ -85,7 +91,7 @@ describe('operator billing documents', () => {
     const user = userEvent.setup();
     const server = billing({ [`POST /api/v1/admin/billing/statements/${ST_ID}/waive`]: () => json(201, { credit_note_id: 'cn2',
       credit_note_no: 'ONN/CN/26-27/0002', credit_note_kind: 'WAIVER', against_statement_id: ST_ID, issued_on: '2026-12-03',
-      taxable_paise: 42373, cgst_paise: 3814, sgst_paise: 3813, igst_paise: 0, round_off_paise: -1, total_paise: 49999 }) });
+      taxable_paise: 42373, cgst_paise: 3814, sgst_paise: 3813, igst_paise: 0, round_off_paise: -1, total_paise: 49999 } satisfies Op['CreditNoteOut']) });
     renderAt('/operator/billing');
     await user.click(await screen.findByRole('button', { name: 'Open ONN/26-27/0007' }));
     const article = await screen.findByRole('article');
@@ -102,6 +108,7 @@ describe('operator billing documents', () => {
     await user.type(within(article).getByLabelText(/^Amount in rupees/), '499.99');
     await user.selectOptions(within(article).getByLabelText(/^Reason/), 'GOODWILL');
     await user.click(within(article).getByRole('button', { name: 'Issue the waiver credit note' }));
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Yes, issue it' }));
     expect(await within(article).findByText('Credit note ONN/CN/26-27/0002 issued for ₹499.99 (round-off −₹0.01).')).toBeInTheDocument();
     const call = server.called(`POST /api/v1/admin/billing/statements/${ST_ID}/waive`)[0]!;
     expect(call.body).toEqual({ amount_paise: 49999, reason: 'GOODWILL' });
@@ -126,9 +133,10 @@ describe('operator billing documents', () => {
     let calls = 0;
     const server = billing({ [`POST /api/v1/admin/billing/labs/${LAB_ID}/plan`]: () => { calls += 1;
       return calls === 1 ? refusal(503, 'X', 'busy') : json(201, { assignment_id: 'p1', lab_id: LAB_ID, billing_plan: 'STANDARD',
-        effective_from: '2027-01', trial_until: null, assigned_at: '2026-12-03T08:35:00Z' }); } });
+        effective_from: '2027-01', trial_until: null, assigned_at: '2026-12-03T08:35:00Z' } satisfies Op['PlanAssignmentOut']); } });
     server.on(`GET /api/v1/admin/billing/labs/${LAB_ID}/summary`, () => json(200, LAB_SUMMARY));
-    server.on(`GET /api/v1/admin/billing/labs/${LAB_ID}/tds-awaited`, () => json(200, { items: [] }));
+    server.on(`GET /api/v1/admin/billing/labs/${LAB_ID}/tds-awaited`, () => json(200,
+      { items: [] } satisfies Op['TdsAwaitedListOut']));
     renderAt(`/operator/billing/labs/${LAB_ID}`);
     const box = (await screen.findByRole('heading', { name: 'Assign a plan' })).closest('section')!;
     await user.selectOptions(within(box).getByLabelText(/^Plan/), 'STANDARD');
@@ -156,7 +164,7 @@ describe('operator billing documents', () => {
 });
 
 describe('DHIS', () => {
-  const DHIS = { billing_month: '2026-10', scheme_active: false, rate_category: 'CATEGORY_2', past_claim_window: true,
+  const DHIS: Op['DhisOut'] = { billing_month: '2026-10', scheme_active: false, rate_category: 'CATEGORY_2', past_claim_window: true,
     network_conditions: ['WASA audit passed', 'ABDM v3 compliant'], network_eligible: false, network_counted: 0, network_facilities: 3,
     network_amount_paise: null, note: 'The scheme ended on 30 Sep 2026; counts are shown for the record.',
     labs: [{ lab_id: 'lab-a', hfr_id: 'IN2900000001', published: 140, counted: 40, eligible: true, amount_paise: null }] };
@@ -172,7 +180,7 @@ describe('DHIS', () => {
     expect(screen.getByTestId('scheme')).toHaveTextContent('has ENDED');
     expect(within(screen.getByTestId('conditions')).getAllByRole('listitem').map((l) => l.textContent))
       .toEqual(['WASA audit passed', 'ABDM v3 compliant']);
-    expect(screen.getByTestId('dhis-note')).toHaveTextContent(DHIS.note);
+    expect(screen.getByTestId('dhis-note')).toHaveTextContent(DHIS.note!);
     expect(new URL(server.called('GET /api/v1/admin/billing/dhis')[0]!.url, 'http://x').searchParams.get('month')).toBe('2026-10');
   });
 

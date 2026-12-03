@@ -1,7 +1,7 @@
 import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, test, vi } from 'vitest';
-import type { AbdmStatus } from '../../api/admin-types';
+import type { AbdmStatus, AbdmRequests, AbdmRequestRow, AbdmCallbacks, AbdmLabs, AbdmLinkedThenWithdrawn, AbdmDeclinedAfterLink, AbdmRetried, AbdmLabProfileSaved, WrongAbhaMarked, AbdmRequestStatus } from '../../api/admin-types';
 import { expectNoAxeViolations } from '../../test/axe';
 import { operatorServer } from '../../test/operator';
 import { renderAt } from '../../test/render';
@@ -16,7 +16,7 @@ function status(over: Partial<AbdmStatus> = {}): AbdmStatus {
       DROPPED_BY_GATE: 0, NO_ANSWER: 2, EXPIRED_THROTTLED: 1 }, dropped_last_24h: { BAD_SIGNATURE: 3, UNKNOWN_REQUEST: 1 },
     waiting_publications: 4, callback_token_verify: true, ...over };
 }
-const REQ = (id: string, st: string, op = 'LINK_CARE_CONTEXT') => ({ id, op, status: st, facility_id: 'IN2900000001',
+const REQ = (id: string, st: AbdmRequestStatus, op = 'LINK_CARE_CONTEXT'): AbdmRequestRow => ({ id, op, status: st, facility_id: 'IN2900000001',
   order_id: ORDER, attempts: 3, http_status: 500, error_code: 'ABDM-1000', error_action: 'RETRY', last_error: null,
   created_at: '2026-12-03T08:35:00Z', sent_at: null, retry_of_request_id: null });
 
@@ -24,24 +24,26 @@ function abdm(extra: Record<string, Handler> = {}, s: Partial<AbdmStatus> = {}) 
   return operatorServer({
     'GET /api/v1/admin/abdm/status': () => json(200, status(s)),
     'GET /api/v1/admin/abdm/requests': (c) => {
-      const st = new URL(c.url, 'http://x').searchParams.get('status') ?? '';
-      return json(200, { items: [REQ(`r-${st}`, st)], total: 1 });
+      // Each table asks for one status (FAILED, NO_ANSWER, DROPPED_BY_GATE, EXPIRED_THROTTLED): the row echoes it.
+      const st = (new URL(c.url, 'http://x').searchParams.get('status') ?? '') as AbdmRequestStatus;
+      return json(200, { items: [REQ(`r-${st}`, st)], total: 1 } satisfies AbdmRequests);
     },
     'GET /api/v1/admin/abdm/callbacks': () => json(200, { items: [{ id: 'cb1', kind: 'on-discover', status: 'DROPPED',
       drop_reason: 'BAD_SIGNATURE', facility_header: null, received_at: '2026-12-03T08:00:00Z', request_id: null,
-      response_request_id: null, attempts: 0, last_error: null }], total: 1 }),
+      response_request_id: null, attempts: 0, last_error: null }], total: 1 } satisfies AbdmCallbacks),
     'GET /api/v1/admin/abdm/labs': () => json(200, { items: [
       { member_id: 'lab-1', facility_id: 'IN2900000001', ready: true, missing: [], hip_name_set: true, bridge_is_hip: true,
         bridge_checked_at: null, dpa_recorded: true, hfr_id_conflict: null },
       { member_id: 'lab-2', facility_id: 'IN2900000002', ready: false, missing: ['NO_HIP_NAME', 'NO_DPA'], hip_name_set: false,
         bridge_is_hip: false, bridge_checked_at: null, dpa_recorded: false, hfr_id_conflict: { hfr_id: 'IN2900000002', held_by: 'lab-7' } },
-    ], total: 2 }),
+    ], total: 2 } satisfies AbdmLabs),
     'GET /api/v1/admin/abdm/linked-then-withdrawn': () => json(200, { items: [
       { care_context_id: 'cc1', order_id: 'o-wrong', lab_id: 'lab-1', root_report_id: 'r1', withdrawal_reason: 'WRONG_PATIENT', at: '2026-12-02T08:00:00Z' },
       { care_context_id: 'cc2', order_id: 'o-dup', lab_id: 'lab-1', root_report_id: 'r2', withdrawal_reason: 'DUPLICATE', at: '2026-12-03T08:00:00Z' },
-    ], total: 2 }),
+    ], total: 2 } satisfies AbdmLinkedThenWithdrawn),
     'GET /api/v1/admin/abdm/declined-after-link': () => json(200, { items: [
-      { care_context_id: 'cc3', order_id: 'o-declined', lab_id: 'lab-2', at: '2026-12-03T06:00:00Z' }], total: 1 }),
+      { care_context_id: 'cc3', order_id: 'o-declined', lab_id: 'lab-2', at: '2026-12-03T06:00:00Z' },
+    ], total: 1 } satisfies AbdmDeclinedAfterLink),
     ...extra,
   });
 }
@@ -79,7 +81,8 @@ describe('operator ABDM page', () => {
 
   test('requests_failed_and_no_answer_offer_retry_with_an_idempotency_key', async () => {
     const user = userEvent.setup();
-    const server = abdm({ 'POST /api/v1/admin/abdm/requests/r-FAILED/retry': () => json(201, { request_id: 'r-new', retry_of_request_id: 'r-FAILED' }) });
+    const server = abdm({ 'POST /api/v1/admin/abdm/requests/r-FAILED/retry': () => json(201, { request_id: 'r-new',
+      retry_of_request_id: 'r-FAILED' } satisfies AbdmRetried) });
     renderAt('/operator/abdm');
     const retry = await screen.findByRole('button', { name: 'Send LINK_CARE_CONTEXT again' });
     await user.click(retry);
@@ -93,16 +96,21 @@ describe('operator ABDM page', () => {
     expect(screen.queryByRole('button', { name: 'Send LINK_CARE_CONTEXT again' })).toBeNull();
   });
 
-  test('a_second_press_reuses_the_key_and_already_retried_is_shown', async () => {
+  test('a_retry_after_a_lost_answer_reuses_the_key_and_already_retried_is_shown', async () => {
+    // Web review r1, Y-3: the key is kept across a lost answer (network failure) and ends with a definite answer.
     const user = userEvent.setup();
-    const server = abdm({ 'POST /api/v1/admin/abdm/requests/r-FAILED/retry': () =>
-      refusal(409, 'ALREADY_RETRIED', 'This request was already re-sent; retry the newer request instead') });
+    let calls = 0;
+    const server = abdm({ 'POST /api/v1/admin/abdm/requests/r-FAILED/retry': () => {
+      calls += 1;
+      return calls === 1 ? Promise.reject(new TypeError('network'))
+        : refusal(409, 'ALREADY_RETRIED', 'This request was already re-sent; retry the newer request instead');
+    } });
     renderAt('/operator/abdm');
     const retry = await screen.findByRole('button', { name: 'Send LINK_CARE_CONTEXT again' });
     await user.click(retry);
-    expect(await screen.findByText(/already re-sent/)).toBeInTheDocument();
+    expect(await screen.findByText(/could not reach the service/)).toBeInTheDocument();
     await user.click(retry);
-    await waitFor(() => expect(server.called('POST /api/v1/admin/abdm/requests/r-FAILED/retry')).toHaveLength(2));
+    expect(await screen.findByText(/already re-sent/)).toBeInTheDocument();
     const [a, b] = server.called('POST /api/v1/admin/abdm/requests/r-FAILED/retry');
     expect(a!.headers.get('Idempotency-Key')).toBe(b!.headers.get('Idempotency-Key'));
   });
@@ -137,7 +145,8 @@ describe('operator ABDM page', () => {
 
   test('lab_profile_hip_name_pattern_and_dpa', async () => {
     const user = userEvent.setup();
-    const server = abdm({ 'PUT /api/v1/admin/abdm/labs/lab-2': () => json(200, { member_id: 'lab-2', ready: false, missing: [] }) });
+    const server = abdm({ 'PUT /api/v1/admin/abdm/labs/lab-2': () => json(200, { member_id: 'lab-2', ready: false,
+      missing: [] } satisfies AbdmLabProfileSaved) });
     renderAt('/operator/abdm');
     const lab = await screen.findByTestId('lab-lab-2');
     await user.click(within(lab).getByRole('button', { name: "Set this lab's ABDM details" }));
@@ -177,7 +186,7 @@ describe('operator ABDM page', () => {
   test('wrong_abha_takes_a_reason_code_only_and_confirms', async () => {
     const user = userEvent.setup();
     const server = abdm({ [`POST /api/v1/admin/abdm/orders/${ORDER}/wrong-abha`]: () => json(200, { order_id: ORDER,
-      care_contexts_marked: 2, bindings_released: 1, transfers_cancelled: 1, abdm_unlink: 'NOT_SENT_PART_B' }) });
+      care_contexts_marked: 2, bindings_released: 1, transfers_cancelled: 1, abdm_unlink: 'NOT_SENT_PART_B' } satisfies WrongAbhaMarked) });
     renderAt('/operator/abdm');
     const box = (await screen.findByRole('heading', { name: "Mark an order's ABHA as another person's" })).closest('section')!;
     expect(within(box).queryByRole('textbox', { name: /note|reason/i })).toBeNull();   // no free text
@@ -201,11 +210,11 @@ describe('operator ABDM page', () => {
     await user.selectOptions(within(box).getByLabelText(/^Reason/), 'LAB_REPORTED');
     await user.click(within(box).getByRole('button', { name: 'Mark the ABHA as wrong' }));
     await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Mark the ABHA as wrong' }));
-    expect(await within(box).findByRole('alert')).toHaveTextContent('not bound or linked to any ABHA');
+    // Said INSIDE the dialog, which stays open for a retry or a cancel (web review r1, Y-7).
+    expect(await within(screen.getByRole('dialog')).findByRole('alert')).toHaveTextContent('not bound or linked to any ABHA');
     code = 'LINK_IN_FLIGHT';
-    await user.click(within(box).getByRole('button', { name: 'Mark the ABHA as wrong' }));
     await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Mark the ABHA as wrong' }));
-    await waitFor(() => expect(within(box).getByRole('alert')).toHaveTextContent('being made right now'));
+    await waitFor(() => expect(within(screen.getByRole('dialog')).getByRole('alert')).toHaveTextContent('being made right now'));
   });
 
   test('abdm_page_is_axe_clean', async () => {

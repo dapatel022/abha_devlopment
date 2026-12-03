@@ -1,15 +1,18 @@
 import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, test, vi } from 'vitest';
+import type { Schemas } from '../../api/types';
 import { expectNoAxeViolations } from '../../test/axe';
-import { CLINIC_ID, LAB_ID, memberRow, memberView, operatorServer } from '../../test/operator';
+import { CLINIC_ID, LAB_ID, LAB_SUMMARY, memberRow, memberView, operatorServer } from '../../test/operator';
 import { renderAt } from '../../test/render';
 import { json, refusal, type Handler } from '../../test/server';
+import type { Op } from '../../text/operator';
 
 afterEach(() => { vi.unstubAllGlobals(); });
 
-const ISSUED = { invite_id: 'i1', member_id: LAB_ID, destination_mask: '98xxxxxx77', expires_at: '2026-12-05T08:35:00Z' };
-const DOCTOR = { id: 'd0000000-0000-4000-8000-0000000000d1', full_name: 'Dr Meera Iyer', council: 'SMC-KA',
+const APP_ID = 'a0000000-0000-4000-8000-0000000000a9';
+const ISSUED: Op['InviteIssued'] = { invite_id: 'i1', member_id: LAB_ID, destination_mask: '98xxxxxx77', expires_at: '2026-12-05T08:35:00Z' };
+const DOCTOR: Op['DoctorOut'] = { id: 'd0000000-0000-4000-8000-0000000000d1', full_name: 'Dr Meera Iyer', council: 'SMC-KA',
   registration_number: 'KA-123', hpr_id: null, verification_status: 'PENDING' as const, is_active: true, has_login: false,
   created_at: '2026-12-01T05:00:00Z' };
 
@@ -21,7 +24,7 @@ describe('member actions', () => {
   test('operator_invite_and_reissue', async () => {
     const user = userEvent.setup();
     const server = operatorServer({
-      'GET /api/v1/admin/members': () => json(200, { items: [], next_after: null }),
+      'GET /api/v1/admin/members': () => json(200, { items: [], next_after: null } satisfies Op['MemberPage']),
       'POST /api/v1/admin/invites': () => json(201, ISSUED),
     });
     renderAt('/operator/members');
@@ -77,13 +80,14 @@ describe('member actions', () => {
   test('unsuspend_shows_the_labs_billing_stage_and_unpaid_money', async () => {
     const user = userEvent.setup();
     const server = lab({
-      [`GET /api/v1/admin/billing/labs/${LAB_ID}/summary`]: () => json(200, { billing_stage: 'PAST_GRACE', balance_paise: 123456789,
-        billing_plan: 'STANDARD' }),
+      [`GET /api/v1/admin/billing/labs/${LAB_ID}/summary`]: () => json(200, { ...LAB_SUMMARY, billing_stage: 'PAST_GRACE',
+        balance_paise: 123456789, billing_plan: 'STANDARD' } satisfies Op['BillingSummaryOut']),
       [`POST /api/v1/admin/members/${LAB_ID}/unsuspend`]: () => json(200, memberRow(LAB_ID, 'Hill')),
     }, { suspended: true, suspension_reason: 'NON_PAYMENT' });
     renderAt(`/operator/members/${LAB_ID}`);
     await user.click(await screen.findByRole('button', { name: 'Lift the suspension' }));
-    expect(await screen.findByTestId('unsuspend-money')).toHaveTextContent('This lab\'s billing stage is PAST_GRACE; it owes ₹12,34,567.89.');
+    // The stage in words, never the code (web review r1, UX-24).
+    expect(await screen.findByTestId('unsuspend-money')).toHaveTextContent('This lab\'s billing stage is Past the grace period; it owes ₹12,34,567.89.');
     await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Yes, do it' }));
     await waitFor(() => expect(server.called(`POST /api/v1/admin/members/${LAB_ID}/unsuspend`)).toHaveLength(1));
   });
@@ -102,8 +106,9 @@ describe('member actions', () => {
 
   test('key_claim_returns_only_its_expiry_and_destination_mask', async () => {
     const user = userEvent.setup();
+    // `key` is a deliberate leak sentinel the API never sends (KeyClaimIssued has no key): the page must not show it.
     const server = lab({ [`POST /api/v1/admin/members/${LAB_ID}/api-key-claims`]: () => json(201, { claim_id: 'k1',
-      member_id: LAB_ID, destination_mask: '98xxxxxx77', expires_at: '2026-12-05T08:35:00Z', key: 'onk_SHOULD_NEVER_SHOW' }) });
+      member_id: LAB_ID, destination_mask: '98xxxxxx77', expires_at: '2026-12-05T08:35:00Z', key: 'onk_SHOULD_NEVER_SHOW' } satisfies Op['KeyClaimIssued'] & { key: string }) });
     renderAt(`/operator/members/${LAB_ID}`);
     const box = (await screen.findByRole('heading', { name: 'An API key for the member' })).closest('section')!;
     await user.type(within(box).getByLabelText(/^What the key is for/), 'Lab software');
@@ -117,15 +122,16 @@ describe('member actions', () => {
     const user = userEvent.setup();
     const server = operatorServer({
       [`GET /api/v1/admin/members/${CLINIC_ID}`]: () => json(200, memberView({}, { id: CLINIC_ID, kind: 'CLINIC' })),
-      'POST /api/v1/admin/app-authorisations': () => json(201, { id: 'a1', clinic_member_id: CLINIC_ID, app_member_id: 'app1',
-        granted_at: '2026-12-03T08:35:00Z', revoked_at: null }),
+      'POST /api/v1/admin/app-authorisations': () => json(201, { id: 'a1', clinic_member_id: CLINIC_ID, app_member_id: APP_ID,
+        granted_at: '2026-12-03T08:35:00Z', revoked_at: null } satisfies Op['AuthorisationOut']),
     });
     renderAt(`/operator/members/${CLINIC_ID}`);
-    await user.type(await screen.findByLabelText(/^App member id/), 'app1');
+    // A member id (UUID) — anything else is refused before sending (web review r1, API-21 / Y-13).
+    await user.type(await screen.findByLabelText(/^App member id/), APP_ID);
     await user.click(screen.getByRole('button', { name: 'Record the authorisation' }));
     expect(await screen.findByText('Recorded on 3 Dec 2026, 14:05 IST.')).toBeInTheDocument();
     const call = server.called('POST /api/v1/admin/app-authorisations')[0]!;
-    expect(call.body).toEqual({ clinic_member_id: CLINIC_ID, app_member_id: 'app1' });
+    expect(call.body).toEqual({ clinic_member_id: CLINIC_ID, app_member_id: APP_ID });
     expect(call.headers.get('Idempotency-Key')).toBeTruthy();
   });
 
@@ -133,13 +139,18 @@ describe('member actions', () => {
     const user = userEvent.setup();
     let doctor = { ...DOCTOR };
     const base = `/api/v1/admin/members/${CLINIC_ID}/doctors/${DOCTOR.id}`;
+    // The doctor's own evidence: an approval rests on it (web review r1, Y-2).
+    const evidence = [{ id: 'e0000000-0000-4000-8000-0000000000d9', kind: 'MEDICAL_COUNCIL_REGISTRATION' as const,
+      document_name: 'council.pdf', content_type: 'application/pdf', size_bytes: 9, sha256: null,
+      created_at: '2026-12-01T05:00:00Z', doctor_id: DOCTOR.id, added_by_actor_type: 'DASHBOARD_USER', source: 'MEMBER' as const }];
     const server = operatorServer({
-      [`GET /api/v1/admin/members/${CLINIC_ID}`]: () => json(200, memberView({ doctors: [doctor] }, { id: CLINIC_ID, kind: 'CLINIC' })),
+      [`GET /api/v1/admin/members/${CLINIC_ID}`]: () => json(200, memberView({ doctors: [doctor], evidence }, { id: CLINIC_ID, kind: 'CLINIC' })),
       [`POST ${base}/verification`]: () => { doctor = { ...doctor, verification_status: 'APPROVED' as never }; return json(200, doctor); },
       [`POST ${base}/deactivate`]: () => { doctor = { ...doctor, is_active: false }; return json(200, doctor); },
       [`POST ${base}/reactivate`]: () => { doctor = { ...doctor, is_active: true }; return json(200, doctor); },
       [`POST ${base}/login-invites`]: () => { doctor = { ...doctor, has_login: true };
-        return json(201, { invite_id: 'i9', role: 'DOCTOR', destination_mask: '98xxxxxx55', expires_at: '2026-12-05T08:35:00Z' }); },
+        return json(201, { invite_id: 'i9', role: 'DOCTOR', destination_mask: '98xxxxxx55',
+          expires_at: '2026-12-05T08:35:00Z' } satisfies Op['StaffInviteIssued']); },
       [`POST ${base}/unlink`]: () => { doctor = { ...doctor, has_login: false }; return json(200, doctor); },
     });
     renderAt(`/operator/members/${CLINIC_ID}`);
@@ -149,8 +160,13 @@ describe('member actions', () => {
     expect(server.called(`POST ${base}/verification`)).toHaveLength(0);   // a note is needed first
     await user.type(within(dlg()).getByLabelText(/^Note for the record/), 'Council register checked');
     await user.click(within(dlg()).getByRole('button', { name: 'Yes, do it' }));
+    expect(server.called(`POST ${base}/verification`)).toHaveLength(0);   // the doctor's evidence is needed too (Y-2)
+    expect(within(dlg()).getByRole('alert')).toHaveTextContent(/at least one piece of evidence/);
+    await user.click(within(dlg()).getByRole('checkbox', { name: /council\.pdf/ }));
+    await user.click(within(dlg()).getByRole('button', { name: 'Yes, do it' }));
     await waitFor(() => expect(server.called(`POST ${base}/verification`)).toHaveLength(1));
-    expect(server.called(`POST ${base}/verification`)[0]!.body).toEqual({ decision: 'APPROVE', note: 'Council register checked', profile_version: 7 });
+    expect(server.called(`POST ${base}/verification`)[0]!.body).toEqual({ decision: 'APPROVE', note: 'Council register checked',
+      evidence_ids: [evidence[0]!.id], profile_version: 7 });
     await user.click(await screen.findByRole('button', { name: 'Deactivate Dr Meera Iyer' }));
     await user.click(within(dlg()).getByRole('button', { name: 'Yes, do it' }));
     await user.click(await screen.findByRole('button', { name: 'Reactivate Dr Meera Iyer' }));
@@ -177,18 +193,18 @@ describe('member actions', () => {
 });
 
 describe('catalogue', () => {
-  const TEST = { id: 't1', code: 'CBC', name: 'Complete blood count', components: [], is_panel: false, loinc_code: '58410-2' as string | null,
+  const TEST: Op['CatalogueTestOut'] = { id: 't1', code: 'CBC', name: 'Complete blood count', components: [], is_panel: false, loinc_code: '58410-2' as string | null,
     retired: false, specimen: 'WHOLE_BLOOD', family_rule: 'ALLOWED' };
 
   test('catalogue_add_and_retire_confirm', async () => {
     const user = userEvent.setup();
     let items = [TEST];
     const server = operatorServer({
-      'GET /api/v1/catalogue/tests': () => json(200, { items, total: items.length }),
+      'GET /api/v1/catalogue/tests': () => json(200, { items, total: items.length } satisfies Schemas['CataloguePage']),
       'POST /api/v1/admin/catalogue/tests': (c) => { const b = c.body as { code: string; name: string };
         const t = { ...TEST, id: 't2', code: b.code, name: b.name, loinc_code: null }; items = [...items, t]; return json(201, t); },
       'POST /api/v1/admin/catalogue/tests/CBC/retire': () => { items = items.map((t) => (t.code === 'CBC' ? { ...t, retired: true } : t));
-        return json(200, { ...TEST, retired: true }); },
+        return json(200, { ...TEST, retired: true } satisfies Op['CatalogueTestOut']); },
     });
     renderAt('/operator/catalogue');
     await screen.findByText('Complete blood count');
@@ -211,7 +227,8 @@ describe('catalogue', () => {
   });
 
   test('catalogue_is_axe_clean', async () => {
-    operatorServer({ 'GET /api/v1/catalogue/tests': () => json(200, { items: [TEST], total: 1 }) });
+    operatorServer({ 'GET /api/v1/catalogue/tests': () => json(200, { items: [TEST],
+      total: 1 } satisfies Schemas['CataloguePage']) });
     const { container } = renderAt('/operator/catalogue');
     await screen.findByText('Complete blood count');
     await expectNoAxeViolations(container);

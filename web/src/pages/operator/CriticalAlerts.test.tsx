@@ -1,19 +1,22 @@
 import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, test, vi } from 'vitest';
+import type { OperatorCriticalAlert, OperatorCriticalAlerts } from '../../api/admin-types';
 import { expectNoAxeViolations } from '../../test/axe';
 import { operatorServer } from '../../test/operator';
 import { renderAt } from '../../test/render';
 import { json } from '../../test/server';
+import type { Op } from '../../text/operator';
 
 afterEach(() => { vi.unstubAllGlobals(); });
 
-const DOC = { order_id: '0d0d0d0d-0000-4000-8000-000000000001', reason: 'UNREACHED', since: '2026-12-03T08:35:00Z', kind: 'DOCTOR_ORDER' };
-const FAM = { order_id: 'fa0fa0fa-0000-4000-8000-000000000002', reason: 'FAILING', since: '2026-12-03T09:05:00Z', kind: 'NO_DOCTOR' };
+const DOC: OperatorCriticalAlert = { order_id: '0d0d0d0d-0000-4000-8000-000000000001', reason: 'UNREACHED', since: '2026-12-03T08:35:00Z', kind: 'DOCTOR_ORDER' };
+const FAM: OperatorCriticalAlert = { order_id: 'fa0fa0fa-0000-4000-8000-000000000002', reason: 'FAILING', since: '2026-12-03T09:05:00Z', kind: 'NO_DOCTOR' };
 
 describe('critical alerts for the operator', () => {
   test('listed_prominently_with_kind_reason_and_since_in_ist', async () => {
-    operatorServer({ 'GET /api/v1/admin/critical-alerts': () => json(200, { items: [DOC, FAM] }) });
+    operatorServer({ 'GET /api/v1/admin/critical-alerts': () => json(200,
+      { items: [DOC, FAM] } satisfies OperatorCriticalAlerts) });
     renderAt('/operator/critical-alerts');
     const alert = await screen.findByRole('alert');
     expect(alert).toHaveClass('tone-critical');
@@ -29,9 +32,10 @@ describe('critical alerts for the operator', () => {
     const user = userEvent.setup();
     let items = [DOC, FAM];
     const server = operatorServer({
-      'GET /api/v1/admin/critical-alerts': () => json(200, { items }),
+      'GET /api/v1/admin/critical-alerts': () => json(200, { items } satisfies OperatorCriticalAlerts),
       [`POST /api/v1/admin/critical-alerts/${FAM.order_id}/patient-contacted`]: () => { items = [DOC];
-        return json(200, { acknowledged: 1, at: '2026-12-03T09:10:00Z', recorded_as: 'ACKNOWLEDGED' }); },
+        return json(200, { acknowledged: 1, at: '2026-12-03T09:10:00Z',
+          recorded_as: 'ACKNOWLEDGED' } satisfies Op['Acknowledged']); },
     });
     renderAt('/operator/critical-alerts');
     const row = (await screen.findByText(FAM.order_id)).closest('tr')!;
@@ -53,7 +57,7 @@ describe('critical alerts for the operator', () => {
   });
 
   test('doctor_rows_offer_no_close_and_explain_who_closes', async () => {
-    operatorServer({ 'GET /api/v1/admin/critical-alerts': () => json(200, { items: [DOC] }) });
+    operatorServer({ 'GET /api/v1/admin/critical-alerts': () => json(200, { items: [DOC] } satisfies OperatorCriticalAlerts) });
     renderAt('/operator/critical-alerts');
     const row = (await screen.findByText(DOC.order_id)).closest('tr')!;
     expect(within(row).queryByRole('button')).toBeNull();
@@ -61,14 +65,15 @@ describe('critical alerts for the operator', () => {
   });
 
   test('empty_list_text', async () => {
-    operatorServer({ 'GET /api/v1/admin/critical-alerts': () => json(200, { items: [] }) });
+    operatorServer({ 'GET /api/v1/admin/critical-alerts': () => json(200, { items: [] } satisfies OperatorCriticalAlerts) });
     renderAt('/operator/critical-alerts');
     expect(await screen.findByText('No critical result is waiting for the network team.')).toBeInTheDocument();
     expect(screen.queryByRole('alert')).toBeNull();
   });
 
   test('critical_alerts_are_axe_clean', async () => {
-    operatorServer({ 'GET /api/v1/admin/critical-alerts': () => json(200, { items: [DOC, FAM] }) });
+    operatorServer({ 'GET /api/v1/admin/critical-alerts': () => json(200,
+      { items: [DOC, FAM] } satisfies OperatorCriticalAlerts) });
     const { container } = renderAt('/operator/critical-alerts');
     await screen.findByText(DOC.order_id);
     await expectNoAxeViolations(container);
