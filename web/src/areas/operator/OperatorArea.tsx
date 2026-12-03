@@ -1,6 +1,9 @@
 import Abdm from '../../pages/operator/Abdm';
+import BillingDocuments from '../../pages/operator/BillingDocuments';
+import BillingLab from '../../pages/operator/BillingLab';
 import Catalogue from '../../pages/operator/Catalogue';
 import CriticalAlerts from '../../pages/operator/CriticalAlerts';
+import Dhis from '../../pages/operator/Dhis';
 import { MemberActions } from '../../pages/operator/MemberActions';
 import MemberDetail from '../../pages/operator/MemberDetail';
 import Members from '../../pages/operator/Members';
@@ -17,5 +20,8 @@ export default function OperatorArea({ title, path }: { title: string; path: str
   if (path === '/operator/catalogue') return <Catalogue title={title} />;
   if (path === '/operator/critical-alerts') return <CriticalAlerts title={title} />;
   if (path === '/operator/abdm') return <Abdm title={title} />;
+  if (path === '/operator/billing') return <BillingDocuments title={title} />;
+  if (path === '/operator/billing/labs/:id') return <BillingLab title={title} />;
+  if (path === '/operator/dhis') return <Dhis title={title} />;
   return <PlannedPage title={title} />;
 }

@@ -35,3 +35,10 @@ export function memberView(over: Partial<Op['AdminMemberView']> = {}, p: Partial
       content_type: 'application/pdf', size_bytes: 100, sha256: null, created_at: '2026-12-01T05:00:00Z', doctor_id: null,
       added_by_actor_type: 'DASHBOARD_USER', source: 'MEMBER' }], ...over };
 }
+
+/** A lab's billing summary (backend/app/billing/schemas.py:BillingSummaryOut). */
+export const LAB_SUMMARY = { billing_plan: 'STANDARD', billing_stage: 'DUE', balance_paise: 117882, plan_monthly_paise: 99900,
+  order_fee_paise: 0, gst_rate_bp: 1800, prices_before_gst: true, oldest_unpaid_due_on: '2026-12-16', tds_held_paise: 0,
+  tds_held_until: null, next_billing_plan: null, next_billing_plan_from: null, next_plan_monthly_paise: null,
+  next_price_list_version: null, next_price_list_from: null, trial_until: null, gstin: null, place_of_supply_state: 'KA',
+  price_list_version: 2, credit_explanation: null };
