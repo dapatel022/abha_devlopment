@@ -1,15 +1,18 @@
 /**
  * A key-claim link (`/claim-key/<token>`, plan WEB A8): peek, then ONE press collects the key, shown once with "store
  * it now" (backend/app/joining/router.py:collect_key). The key lives only in this component's memory: never stored,
- * never logged, gone when the page is left.
+ * never logged, gone when the page is left, when "I have stored it" is pressed, or after 10 minutes — a public page on
+ * a shared PC has no idle sign-out (web review r1, Y-14 / SEC-4).
  */
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { api } from '../../api/client';
+import { apiPath } from '../../api/path';
 import { ApiError } from '../../api/errors';
 import type { Schemas } from '../../api/types';
 import { TEXT } from '../../text/en';
 import { ErrorNotice } from '../../ui/ErrorNotice';
 import { IndiaTime } from '../../ui/IndiaTime';
+import { ShownOnce } from '../../ui/ShownOnce';
 import { StateView } from '../../ui/StateView';
 import { useApi } from '../../ui/useApi';
 import { useWrite } from '../../ui/useWrite';
@@ -18,16 +21,24 @@ import { LinkDead, PublicFrame } from './PublicFrame';
 
 type KeyClaimPeek = Schemas['KeyClaimPeek'];
 type ApiKeyIssued = Schemas['ApiKeyIssued'];
+/** How long a collected key stays on the screen. */
+export const KEY_SHOWN_MS = 10 * 60_000;
 
 export default function ClaimKey() {
   const { token, forget } = useLinkToken('oni.claim', '/claim-key');
   const [dead, setDead] = useState(() => token === null);
   const [issued, setIssued] = useState<ApiKeyIssued | null>(null);
+  const [gone, setGone] = useState(false);
   const write = useWrite();
+  useEffect(() => {
+    if (!issued) return undefined;
+    const t = window.setTimeout(() => { setIssued(null); setGone(true); }, KEY_SHOWN_MS);
+    return () => window.clearTimeout(t);
+  }, [issued]);
   const peek = useApi<KeyClaimPeek>(async (signal) => {
     if (!token) throw new ApiError(404, 'INVITE_NOT_FOUND', TEXT.join.deadBody, null);
     try {
-      return await api<KeyClaimPeek>('GET', `/api/v1/public/api-key-claims/${token}`, { auth: 'none', signal });
+      return await api<KeyClaimPeek>('GET', apiPath`/api/v1/public/api-key-claims/${token}`, { auth: 'none', signal });
     } catch (e) {
       if (e instanceof ApiError && e.status === 404) { forget(); setDead(true); }
       throw e;
@@ -37,7 +48,7 @@ export default function ClaimKey() {
   const collect = () => {
     void write.run(async () => {
       try {
-        const answer = await api<ApiKeyIssued>('POST', `/api/v1/public/api-key-claims/${token}`,
+        const answer = await api<ApiKeyIssued>('POST', apiPath`/api/v1/public/api-key-claims/${token ?? ''}`,
           { auth: 'none', body: { claim: true } });
         forget();
         setIssued(answer);
@@ -52,13 +63,13 @@ export default function ClaimKey() {
   if (dead) body = <LinkDead />;
   else if (issued) {
     body = (
-      <div className="notice tone-warning key-once">
-        <h2>{TEXT.claim.keyTitle}</h2>
-        <p><strong>{TEXT.claim.storeNow}</strong></p>
-        <p><code className="secret">{issued.key}</code></p>
+      <ShownOnce title={TEXT.claim.keyTitle} value={issued.key} onDone={() => { setIssued(null); setGone(true); }}>
+        <p>{TEXT.claim.clearsAfter}</p>
         <p className="muted">{TEXT.claim.prefix} <code>{issued.key_prefix}</code></p>
-      </div>
+      </ShownOnce>
     );
+  } else if (gone) {
+    body = <p role="status" className="notice tone-info">{TEXT.claim.gone}</p>;
   } else {
     body = (
       <StateView result={peek}>

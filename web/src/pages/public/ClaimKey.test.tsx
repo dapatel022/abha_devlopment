@@ -1,6 +1,7 @@
 import { act, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, test, vi } from 'vitest';
+import type { Schemas } from '../../api/types';
 import { expectNoAxeViolations } from '../../test/axe';
 import { renderAt } from '../../test/render';
 import { fakeServer, json, refusal } from '../../test/server';
@@ -14,9 +15,10 @@ const KEY = 'onk_live_SecretKeyValue_ZZZ_never_twice';
 
 function server() {
   return fakeServer({
-    [PEEK]: () => json(200, { key_name: 'ehr production', expires_at: '2026-12-05T08:35:00Z', destination_mask: '******0101' }),
+    [PEEK]: () => json(200, { key_name: 'ehr production', expires_at: '2026-12-05T08:35:00Z',
+      destination_mask: '******0101' } satisfies Schemas['KeyClaimPeek']),
     [COLLECT]: () => json(201, { id: 'aaaaaaaa-0000-4000-8000-0000000000aa', key: KEY, key_prefix: 'onk_live_Sec',
-      created_at: '2026-12-03T08:35:00Z' }),
+      created_at: '2026-12-03T08:35:00Z' } satisfies Schemas['ApiKeyIssued']),
   });
 }
 

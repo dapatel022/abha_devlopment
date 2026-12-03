@@ -1,6 +1,7 @@
 import { screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, test, vi } from 'vitest';
+import type { Schemas } from '../../api/types';
 import { expectNoAxeViolations } from '../../test/axe';
 import { renderAt } from '../../test/render';
 import { fakeServer, json, refusal, type Seen } from '../../test/server';
@@ -11,12 +12,12 @@ const TOKEN = 'oni_JoinTestToken_abcdefghijklmnop123';
 const PEEK = `GET /api/v1/public/invites/${TOKEN}`;
 const SUBMIT = `POST /api/v1/public/invites/${TOKEN}`;
 
-function peek(over: Record<string, unknown> = {}) {
+function peek(over: Partial<Schemas['InvitePeek']> = {}): Schemas['InvitePeek'] {
   return { purpose: 'MEMBER_JOIN', member_kind: 'CLINIC', legal_name: 'Sunrise Clinic', destination_mask: '******0101',
     expires_at: '2026-12-05T08:35:00Z', role: null, ...over };
 }
 
-function done(next_step: string, purpose = 'MEMBER_JOIN') {
+function done(next_step: Schemas['InviteCompleted']['next_step'], purpose = 'MEMBER_JOIN'): Schemas['InviteCompleted'] {
   return { purpose, member_id: 'aaaaaaaa-0000-4000-8000-000000000001', channel_confirmed: true, next_step };
 }
 
@@ -41,11 +42,12 @@ describe('join by invite', () => {
     await screen.findByRole('heading', { name: /Join the network/ });
     await waitFor(() => expect(router.state.location.pathname).toBe('/join'));
     expect(router.state.location.pathname).not.toContain('oni_');
-    expect(sessionStorage.getItem('oni.invite')).toBe(TOKEN);
+    // Stored with the time of its last use (the restore rule — web review r1, SEC-4).
+    expect(JSON.parse(sessionStorage.getItem('oni.invite') ?? '{}').token).toBe(TOKEN);
   });
 
   test('a_reload_on_the_scrubbed_address_keeps_the_invite', async () => {
-    sessionStorage.setItem('oni.invite', TOKEN);
+    sessionStorage.setItem('oni.invite', JSON.stringify({ token: TOKEN, lastActivityAt: Date.now() }));
     fakeServer({ [PEEK]: () => json(200, peek()) });
     renderAt('/join');
     expect(await screen.findByText(/Sunrise Clinic/)).toBeInTheDocument();

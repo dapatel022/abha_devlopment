@@ -1,8 +1,10 @@
 import type { ReactNode } from 'react';
 import { TEXT } from '../../text/en';
+import { usePageTitle } from '../../ui/usePageTitle';
 
 /** The frame of the public link pages (no session): skip link, the network's name, the page in <main>. */
 export function PublicFrame({ title, children }: { title: string; children: ReactNode }) {
+  usePageTitle(title);
   return (
     <>
       <a className="skip-link" href="#main">{TEXT.shell.skip}</a>

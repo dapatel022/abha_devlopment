@@ -6,6 +6,7 @@
 import { useState } from 'react';
 import { Link } from 'react-router';
 import { api } from '../../api/client';
+import { apiPath } from '../../api/path';
 import { ApiError, CLIENT_CODES } from '../../api/errors';
 import type { Schemas } from '../../api/types';
 import { asRole } from '../../auth/roles';
@@ -77,7 +78,7 @@ export default function Join() {
   const peek = useApi<InvitePeek>(async (signal) => {
     if (!token) throw new ApiError(404, 'INVITE_NOT_FOUND', TEXT.join.deadBody, null);
     try {
-      return await api<InvitePeek>('GET', `/api/v1/public/invites/${token}`, { auth: 'none', signal });
+      return await api<InvitePeek>('GET', apiPath`/api/v1/public/invites/${token}`, { auth: 'none', signal });
     } catch (e) {
       if (e instanceof ApiError && e.status === 404) { forget(); setDead(true); }
       throw e;
@@ -87,7 +88,8 @@ export default function Join() {
   const submit = (body: unknown) => {
     void write.run(async () => {
       try {
-        const answer = await api<InviteCompleted>('POST', `/api/v1/public/invites/${token}`, { auth: 'none', body });
+        const answer = await api<InviteCompleted>('POST', apiPath`/api/v1/public/invites/${token ?? ''}`,
+          { auth: 'none', body });
         forget();
         setDone(answer);
       } catch (e) {
