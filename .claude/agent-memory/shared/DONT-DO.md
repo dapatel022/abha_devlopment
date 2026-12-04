@@ -1204,3 +1204,10 @@ order and a second patient text, a second invitation, waiver or TDS hold — wit
 lost answer; hold the first CHANGED press once with "We could not confirm whether … — check … first" (`src/ui/
 lostAnswer.ts`); the second press is deliberate. **Check elsewhere:** every create form; any "retry is safe" claim that
 holds only while nothing is edited.
+
+## 142. A server-wide catalogue query in a test that means "this database" (2026-12-04, web review round 2, found by the coordinator's full run)
+**What happened:** `test_no_transaction_is_open_while_report_files_are_read` counted `pg_stat_activity` rows of the
+service role that were idle in a transaction — on the whole PostgreSQL server. The dev API and worker (a live browser run
+at the same time) use the same role on the same server, so one of their sessions failed the test although the code was
+right. **Do instead:** every `pg_stat_activity` / `pg_locks` check in a test adds `datname = current_database()` (or
+the database's oid); grep `pg_stat_activity` in tests after adding one.

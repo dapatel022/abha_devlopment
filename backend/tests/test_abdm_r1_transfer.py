@@ -673,7 +673,9 @@ async def test_no_transaction_is_open_while_report_files_are_read(client, make_m
             # As the service role itself: another role's session state is hidden from a non-superuser.
             seen.append((await db_session.execute(text(
                 "SELECT count(*) FROM pg_stat_activity WHERE usename = 'network_app' AND state LIKE "
-                "'idle in transaction%' AND pid <> pg_backend_pid()"))).scalar_one())
+                "'idle in transaction%' AND pid <> pg_backend_pid() "
+                # Only this database: the dev API/worker on the same server is not this test's business.
+                "AND datname = current_database()"))).scalar_one())
             async for piece in real_open(*args, **kwargs):
                 yield piece
         return gen()
