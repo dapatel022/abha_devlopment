@@ -280,15 +280,17 @@ def _issue_link_line() -> int:
 
 
 async def test_self_link_audit_row_has_ids_only(client, make_member_key, owner_conn):
-    """The audit row names the order, the link's purpose and the door — never the phone, a name or the token."""
+    """The audit row names the order, the link's purpose, the door and (web review round 2, Z-13) the order's sender and
+    clinic — never the phone, a name or the token."""
     phone = "+919812360111"
-    _w, order_id = await choice_order(client, make_member_key, owner_conn, phone)
+    w, order_id = await choice_order(client, make_member_key, owner_conn, phone)
     assert await self_link(order_id, via="RENEW")
     row = (await owner_conn.execute(text(
         "SELECT actor_type, actor_user_id, subject_id, detail FROM audit_events WHERE action = "
         "'order.link_self_requested'"))).one()
     assert row.actor_type == "PUBLIC" and row.actor_user_id is None and row.subject_id == order_id
-    assert row.detail == {"order_id": order_id, "purpose": "CHOICE", "via": "RENEW"}
+    assert row.detail == {"order_id": order_id, "purpose": "CHOICE", "via": "RENEW",
+                          "sender_member_id": str(w.clinic.member_id), "clinic_member_id": str(w.clinic.member_id)}
     assert "0111" not in str(row) and "onp_" not in str(row)
 
 

@@ -121,10 +121,19 @@ class HeldTextRow(BaseModel):
     state: str
 
 
+class SelfLinkRow(BaseModel):
+    """Web review round 2 (Z-13 (c)): links the patient asked for, per (order's sender, India day). Counts only."""
+    sender_member_id: uuid.UUID
+    india_day: date
+    self_links: int
+
+
 class PhoneTextStatus(BaseModel):
     unreadable: int
     key_not_available: int
     rows: list[HeldTextRow]
+    #: Z-13 (c): the last ``status.SELF_LINK_DAYS`` India days, today first.
+    self_links: list[SelfLinkRow] = []
 
 
 class CancelledRow(BaseModel):
@@ -141,11 +150,13 @@ class CancelledOrderStatus(BaseModel):
 @router.get("/texts/phone-status", response_model=PhoneTextStatus, include_in_schema=False)
 async def phone_text_status(caller: OperatorCaller, db: DbSession):
     """The CLI's ``phone-text-status``: routine texts held per (sender, clinic, phone digest prefix), unreadable rows
-    first. Digest prefixes, ids, dates and counts only. Audited (``texts.status_viewed``)."""
+    first; and (web review round 2, Z-13 (c)) the links patients asked for per (sender, India day). Digest prefixes,
+    ids, dates and counts only. Audited (``texts.status_viewed``)."""
     rows = await status.phone_text_status(db)
     out = PhoneTextStatus(unreadable=await status.unreadable_hold_count(db),
                           key_not_available=await status.key_not_loaded_hold_count(db),
-                          rows=[HeldTextRow(**r) for r in rows])
+                          rows=[HeldTextRow(**r) for r in rows],
+                          self_links=[SelfLinkRow(**r) for r in await status.self_link_counts(db)])
     await record_for(db, caller, action="texts.status_viewed", subject_type="phone_text_holds",
                      subject_id="phone_text_holds", detail={"view": "PHONE_STATUS", "rows": len(rows)})
     return out

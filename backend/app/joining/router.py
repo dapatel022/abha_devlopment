@@ -154,7 +154,7 @@ class KeyClaimCollectIn(TokenIn):
 @router.post("/public/invites/peek", response_model=InvitePeek, tags=["joining"])
 @open_to_every_role
 async def peek_invite(body: TokenIn, db: DbSession):
-    """What an invite link is for (the token in the BODY). The same answer as ``GET /public/invites/{token}``."""
+    """What an invite link is for (the token in the BODY; the GET-by-path route is retired, API2-12)."""
     return await open_invite(body.token, db)
 
 
@@ -168,7 +168,7 @@ async def complete_invite_by_body(body: InviteCompleteIn, db: DbSession):
 @router.post("/public/api-key-claims/peek", response_model=KeyClaimPeek, tags=["joining"])
 @open_to_every_role
 async def peek_key_claim(body: TokenIn, db: DbSession):
-    """What a key-claim link is for (the token in the BODY). The same as ``GET /public/api-key-claims/{token}``."""
+    """What a key-claim link is for (the token in the BODY; the GET-by-path route is retired, API2-12)."""
     return await open_key_claim(body.token, db)
 
 
@@ -180,9 +180,9 @@ async def collect_key_by_body(body: KeyClaimCollectIn, db: DbSession):
     return await collect_key(body.token, KeyClaimCollect(claim=body.claim), db)
 
 
-@router.get("/public/invites/{token}", response_model=InvitePeek, tags=["joining"])
-@open_to_every_role
-async def open_invite(token: str, db: DbSession):
+async def open_invite(token: str, db: DbSession) -> InvitePeek:
+    """What an invite is for. Web review round 2 (API2-12): the GET-by-path route is RETIRED (a token in a path reaches
+    proxy logs); this is the body route's own function."""
     invite, member = await service.peek(db, token)
     return InvitePeek(purpose=invite.purpose.value, member_kind=member.kind, legal_name=member.legal_name,
                       destination_mask=invite.destination_mask, expires_at=invite.expires_at,
@@ -221,9 +221,9 @@ async def issue_key_claim(member_id: uuid.UUID, body: KeyClaimCreate, caller: Op
                                                  destination_mask=invite.destination_mask))
 
 
-@router.get("/public/api-key-claims/{token}", response_model=KeyClaimPeek, tags=["joining"])
-@open_to_every_role
-async def open_key_claim(token: str, db: DbSession):
+async def open_key_claim(token: str, db: DbSession) -> KeyClaimPeek:
+    """What a key claim is for. Web review round 2 (API2-12): the GET-by-path route is RETIRED; this is the body
+    route's own function."""
     invite, _ = await service.peek(db, token, service.CLAIM_PURPOSES)
     return KeyClaimPeek(key_name=invite.invitee_name, expires_at=invite.expires_at,
                         destination_mask=invite.destination_mask)

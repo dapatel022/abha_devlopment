@@ -331,9 +331,16 @@ class Settings(BaseSettings):
     #: Plan WEB task B1a (O-5, ruling W-3; owner decision OD-W3): links the PATIENT asks for themselves ("Text me a new
     #: link", always to the ORDER's own phone) — at most this many per ORDER per India day (database clock) …
     PATIENT_SELF_LINKS_PER_ORDER_PER_INDIA_DAY: int = 2
-    #: … and none within this many minutes of the order's last self-requested link. Never counted per phone across
+    #: … and none within this many minutes of the order's last self-requested link. Never one count per phone shared by
     #: senders (DONT-DO #62); never the clinic's resends, the lab's result texts or the routine-text ceiling.
     PATIENT_SELF_LINK_MIN_MINUTES: int = 10
+    #: Web review round 2 (Z-13, SEC2-1): across ORDERS, at most this many self-requested links per (order's sender,
+    #: clinic, phone) per India day — in that sender's own bucket (H-1), so one sender never blocks another (DONT-DO
+    #: #62). Beyond it the routes answer the same 202 and nothing is sent …
+    PATIENT_SELF_LINKS_PER_SENDER_PHONE_PER_INDIA_DAY: int = 4
+    #: … and at most this many self-requested links per ORDER over its whole life (a 90-day results window cannot be
+    #: farmed every day).
+    PATIENT_SELF_LINKS_PER_ORDER_LIFETIME: int = 6
     #: A RESULT link is sent to a patient who asks only while the order's latest report is younger than this (W-14).
     PATIENT_SELF_LINK_RESULTS_WINDOW_DAYS: int = 90
     #: Plan WEB B1d: the morning summary adds "Lost your link? Open <web>/o/new …" to each order the patient's own

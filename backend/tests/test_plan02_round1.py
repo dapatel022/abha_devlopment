@@ -635,9 +635,9 @@ async def test_app_collects_its_key_through_a_claim_link_the_operator_never_sees
     assert r.status_code == 201 and "oni_" not in r.text and "onk_" not in r.text
     import re
     claim_text = await latest_message_body("+919000008401")
-    claim = re.search(r"/claim-key/(oni_[A-Za-z0-9_-]+)", claim_text).group(1)
+    claim = re.search(r"/claim-key#(oni_[A-Za-z0-9_-]+)", claim_text).group(1)
     assert "Claim EHR" not in claim_text  # fixed wording only
-    peek = await client.get(f"/api/v1/public/api-key-claims/{claim}")
+    peek = await client.post("/api/v1/public/api-key-claims/peek", json={"token": claim})
     assert peek.status_code == 200 and peek.json()["key_name"] == "ehr production"
     got = await client.post(f"/api/v1/public/api-key-claims/{claim}", json={"claim": True})
     assert got.status_code == 201 and got.json()["key"].startswith("onk_")
@@ -645,7 +645,7 @@ async def test_app_collects_its_key_through_a_claim_link_the_operator_never_sees
     assert me.json()["id"] == member_id
     assert (await client.post(f"/api/v1/public/api-key-claims/{claim}", json={"claim": True})).status_code == 404
     # a claim token is not an invite token and vice versa
-    assert (await client.get(f"/api/v1/public/invites/{claim}")).status_code == 404
+    assert (await client.post("/api/v1/public/invites/peek", json={"token": claim})).status_code == 404
 
 
 async def test_claim_link_needs_an_approved_app_with_a_confirmed_contact(client, operator_key, make_member_key):
@@ -679,7 +679,7 @@ async def test_contact_change_is_confirmed_only_by_the_new_destination(client, o
                                             "WHERE id = :id"), {"id": created["id"]})).one()
     assert tuple(before) == (None, None)  # nothing changes until the new destination confirms
     token = await latest_token("+919000008601")
-    peek = (await client.get(f"/api/v1/public/invites/{token}")).json()
+    peek = (await client.post("/api/v1/public/invites/peek", json={"token": token})).json()
     assert peek["purpose"] == "CONTACT_CHANGE"
     done = await client.post(f"/api/v1/public/invites/{token}", json={"confirm": True})
     assert done.status_code == 200 and done.json()["channel_confirmed"] is True

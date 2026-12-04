@@ -101,7 +101,9 @@ async def issue_invite(db: AsyncSession, actor: Any, *, purpose: InvitePurpose, 
     db.add(invite)
     await db.flush()
     base = settings.PUBLIC_WEB_BASE_URL.rstrip("/")
-    link = f"{base}/claim-key/{raw}" if purpose == InvitePurpose.API_KEY_CLAIM else f"{base}/join/{raw}"
+    # Web review round 2 (API2-12, SEC-2): the token rides in the URL FRAGMENT, which a browser never sends — no proxy
+    # or server log sees it in a request line. The web page reads it and posts it in a body (B10).
+    link = f"{base}/claim-key#{raw}" if purpose == InvitePurpose.API_KEY_CLAIM else f"{base}/join#{raw}"
     days = settings.INVITE_TTL_DAYS
     # ★ Security review finding 5 + follow-up: a message carries a member's name ONLY when an operator has
     #   APPROVED that member (i.e. checked the legal name) and the name passes ``message_name``'s allow-list;

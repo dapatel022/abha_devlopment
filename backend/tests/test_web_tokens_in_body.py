@@ -1,7 +1,8 @@
 """Plan WEB task B10 (web review round 1, SEC-2): invite and key-claim tokens can travel in a POST BODY —
 ``POST /api/v1/public/invites/peek|complete`` and ``POST /api/v1/public/api-key-claims/peek|collect`` — so no proxy log
-or browser history keeps them. The GET/POST-by-path routes keep working until the web app has moved (ledger B10). Each
-test names the mutation it kills."""
+or browser history keeps them. Web review round 2 (API2-12): the texts carry the token in the URL FRAGMENT and the
+GET-by-path routes are retired; the POST-by-path routes stay for the live checks. Each test names the mutation it
+kills."""
 
 from __future__ import annotations
 
@@ -13,13 +14,14 @@ from tests.test_verification_eligibility import CE_EVIDENCE, decide
 
 
 async def test_invite_peek_and_complete_with_the_token_in_the_body(client, operator_key, owner_conn):
-    """The body routes answer exactly what the path routes answer; the invite is used once whichever door used it.
-    *Kills:* a body route that does not consume the invite (a second use)."""
+    """The body peek answers what the invite is for (and uses nothing up); the invite is used once whichever door used
+    it. *Kills:* a body route that does not consume the invite (a second use)."""
     invited = await invite_lab(client, operator_key)
     token = await latest_token(LAB_PHONE)
-    by_body = await client.post("/api/v1/public/invites/peek", json={"token": token})
-    by_path = await client.get(f"/api/v1/public/invites/{token}")
-    assert by_body.status_code == by_path.status_code == 200 and by_body.json() == by_path.json()
+    first = await client.post("/api/v1/public/invites/peek", json={"token": token})
+    again = await client.post("/api/v1/public/invites/peek", json={"token": token})
+    assert first.status_code == again.status_code == 200 and first.json() == again.json()
+    assert first.json()["purpose"] == "MEMBER_JOIN" and first.json()["destination_mask"] == "******1001"
     done = await client.post("/api/v1/public/invites/complete", json={"token": token, "data": LAB_JOIN})
     assert done.status_code == 200, done.text
     assert done.json()["member_id"] == invited["member_id"] and done.json()["channel_confirmed"] is True
@@ -63,10 +65,9 @@ async def test_key_claim_peek_and_collect_with_the_token_in_the_body(client, ope
     r = await client.post(f"/api/v1/admin/members/{member_id}/api-key-claims", json={"name": "ehr production"},
                           headers=OP(operator_key))
     assert r.status_code == 201, r.text
-    claim = re.search(r"/claim-key/(oni_[A-Za-z0-9_-]+)", await latest_message_body("+919000008451")).group(1)
+    claim = re.search(r"/claim-key#(oni_[A-Za-z0-9_-]+)", await latest_message_body("+919000008451")).group(1)
     peek = await client.post("/api/v1/public/api-key-claims/peek", json={"token": claim})
-    assert peek.status_code == 200 and peek.json() == (await client.get(f"/api/v1/public/api-key-claims/{claim}")
-                                                       ).json()
+    assert peek.status_code == 200 and peek.json()["key_name"] == "ehr production"
     assert (await client.post("/api/v1/public/api-key-claims/collect", json={"token": claim, "claim": False})
             ).status_code == 422
     got = await client.post("/api/v1/public/api-key-claims/collect", json={"token": claim, "claim": True})
@@ -80,9 +81,9 @@ async def test_key_claim_peek_and_collect_with_the_token_in_the_body(client, ope
     assert (await client.post("/api/v1/public/invites/peek", json={"token": claim})).status_code == 404
 
 
-async def test_the_path_routes_still_work(client, operator_key):
-    """KEEP the GET/POST-by-path routes until the web moves (ledger B10). *Kills:* removing them now."""
+async def test_the_post_path_route_still_works(client, operator_key):
+    """API2-12 retires only the GET-by-path routes; the POST-by-path route still completes an invite (the live checks
+    use it). *Kills:* removing it in this round."""
     await invite_lab(client, operator_key)
     token = await latest_token(LAB_PHONE)
-    assert (await client.get(f"/api/v1/public/invites/{token}")).status_code == 200
     assert (await client.post(f"/api/v1/public/invites/{token}", json=LAB_JOIN)).status_code == 200

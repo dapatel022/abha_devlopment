@@ -110,17 +110,21 @@ def ask_about(o: Orderer) -> str:
 SELF_SERVICE_BUTTON = "Text me a new link"
 
 
-def get_new_link(o: Orderer, what: str = "link") -> str:
+def get_new_link(o: Orderer, what: str = "link", *, button: bool = True) -> str:
     """Review round 3 (J-3): who sends THIS person a new link — an instruction the API honours (the clinic's or the app's
     resend). "Open <app>" only for the account holder (J-3); an adult relative asks the family member who ordered.
     Plan WEB B2: first the patient's own self-service (B1b: the button on the page their earlier link opens — it works
-    for an expired link too), then whoever can resend. ONE function for the page and the texts."""
+    for an expired link too), then whoever can resend. ONE function for the page and the texts. Web review round 2
+    (API2-10): a TEXT passes ``button=False`` — its reader may have lost the link that opens that page, and a live page
+    has no such button; the texts' own way to a new link is ``/o/new`` (``summary_new_link``, behind its switch)."""
     if o.app is None:
         other = f"ask your clinic for a new {what}"
     elif o.relative:
         other = f"ask {ask_about(o)} for a new {what}"
     else:
         other = f"open {o.app} to get a new {what}"
+    if not button:
+        return other
     return f'press "{SELF_SERVICE_BUTTON}" on your order page, or {other}'
 
 
@@ -249,13 +253,19 @@ def patient_new_link(o: Orderer, url: str, ref: str) -> str:
     """Plan WEB task B1a (O-5, W-3): the new link the patient asked for on the web page ("Text me a new link"), to the
     ORDER's phone only. Names the order's short reference (a family sharing one phone can tell which order) and who
     ordered it — never a test, a value, a name or a lab. Says what to do if the reader did not ask (DLT wording,
-    owner decision OD-W3)."""
+    owner decision OD-W3). Web review round 2 (UX2-15): never "ignore this message" — this is now the only link that
+    works."""
     if o.app is not None:
         whose = f"lab order {ref} placed through {o.app}"
     else:
         whose = f"lab order {ref} from {ordered_by(o)}"
-    return (f"Here is the new link you asked for to your {whose}: {url} If you did not ask for it, ignore this "
-            "message; your earlier link no longer works.")
+    return (f"Here is the new link you asked for to your {whose}: {url} {NEW_LINK_NOT_ASKED}")
+
+
+#: Web review round 2 (UX2-15, API2-10): the coordinator's exact sentence — a person who did not ask still has a working
+#: link only in this text.
+NEW_LINK_NOT_ASKED = ("If you did not ask for it, you can still use this link; your earlier link no longer works. "
+                      "Never share it.")
 
 
 def order_access_otp(code: str, minutes: int) -> str:
@@ -379,9 +389,9 @@ def summary_line(kind: str, ref: str, o: Orderer, lab: str | None = None, *, liv
     sent, while it works; otherwise a new results link), ``closed``; anything else: whom to ask."""
     head = f"Lab order {ref}"
     if kind == "choose":
-        return f"{head}: to choose a lab, {get_new_link(o)}."
+        return f"{head}: to choose a lab, {get_new_link(o, button=False)}."
     if kind == "not_accepted":
-        return f"{head} is waiting for {lab} to accept it; to choose another lab, {get_new_link(o)}."
+        return f"{head} is waiting for {lab} to accept it; to choose another lab, {get_new_link(o, button=False)}."
     if kind == "paused":
         return f"{head} can't be sent right now; please contact {ask_about(o)}."
     if kind == "accepted":
@@ -391,7 +401,7 @@ def summary_line(kind: str, ref: str, o: Orderer, lab: str | None = None, *, liv
     if kind in ("results", "results_partial"):
         ready = ("some results from {lab} are ready, the rest will follow" if kind == "results_partial"
                  else "results from {lab} are ready").format(lab=lab)
-        how = "use the results link we sent you" if live_link else get_new_link(o, "results link")
+        how = "use the results link we sent you" if live_link else get_new_link(o, "results link", button=False)
         return f"{head}: {ready}; {how}."
     if kind == "closed":
         return f"{head} is closed."

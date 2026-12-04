@@ -173,7 +173,7 @@ async def _raise_no_doctor(db: AsyncSession, order: Order, report: OrderReport, 
     await db.flush()
     db.add(CriticalAlertContact(alert_id=alert.id, kind=ContactKind.PATIENT, user_id=None,
                                 outcome=ContactOutcome.QUEUED))
-    lab_phone = _clinic_contact_phone(lab)
+    lab_phone = member_contact_phone(lab)
     reached = False
     if lab_phone is not None:
         app = await _app_text(db, order)
@@ -199,7 +199,7 @@ async def _escalate_no_doctor(db: AsyncSession, order: Order, due: list[Critical
     reached — so it stays listed until the lab or the operator records the contact (G-6). No clinic admin is ever
     paged."""
     lab = await db.get(Member, order.lab_member_id) if order.lab_member_id else None
-    lab_phone = _clinic_contact_phone(lab)
+    lab_phone = member_contact_phone(lab)
     app = await _app_text(db, order)
     for alert in due:
         kinds = [k for k, _u in await _contacted(db, [alert.id])]
@@ -421,7 +421,7 @@ async def admin_phones(db: AsyncSession, clinic_id: uuid.UUID, *, not_user: uuid
     return phones
 
 
-def _clinic_contact_phone(member: Member | None) -> str | None:
+def member_contact_phone(member: Member | None) -> str | None:
     if member is None or not member.contact_phone_encrypted or member.contact_channel is None \
             or not member.contact_channel.is_phone:
         return None
@@ -511,7 +511,7 @@ async def escalate(db: AsyncSession, order: Order) -> bool:
                 reached += 1
                 admins_texted += 1
         if not reached and not any(k == ContactKind.CLINIC_CONTACT for k, _u in done):
-            contact = _clinic_contact_phone(clinic)
+            contact = member_contact_phone(clinic)
             if contact is not None and contact != doctor_phone and await _text(
                     db, due, ContactKind.CLINIC_CONTACT, None, escalation_text(contact)):
                 reached, contact_texted = 1, True
@@ -526,7 +526,7 @@ async def escalate(db: AsyncSession, order: Order) -> bool:
                                   lab_id=order.lab_member_id, report_id=due[-1].report_id)
         return True
     # ---- nobody besides the ordering doctor (ruling D-1) — bounded PER ALERT (round 3, data m-1)
-    lab_phone = _clinic_contact_phone(lab)
+    lab_phone = member_contact_phone(lab)
     for alert in due:
         kinds = [k for k, _u in await _contacted(db, [alert.id])]
         doctor_texts = kinds.count(ContactKind.DOCTOR) + kinds.count(ContactKind.DOCTOR_REMINDER)
