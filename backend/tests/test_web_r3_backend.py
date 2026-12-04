@@ -80,22 +80,22 @@ async def test_self_link_records_its_door_and_the_orders_lab(client, make_member
     assert detail["via"] == "FIND" and detail["lab_member_id"] == str(w.near.member_id)
 
 
-async def test_the_database_refuses_a_door_on_a_link_the_patient_did_not_ask_for(client, make_member_key, owner_conn):
-    """``self_via`` / ``self_lab_member_id`` only on a self-requested link (two CHECKs, created VALID)."""
-    from sqlalchemy.exc import IntegrityError
+async def test_the_database_refuses_a_door_on_a_link_the_patient_did_not_ask_for(client, make_member_key, owner_conn,
+                                                                                  db_session):
+    """``self_via`` / ``self_lab_member_id`` only on a self-requested link — as the service role; two CHECKs, created
+    VALID (DONT-DO #65)."""
+    import pytest
+    from sqlalchemy.exc import DBAPIError
     phone = "+919812370131"
     w = await world(client, make_member_key, owner_conn)
     [order_id] = await _orders_on(client, w, phone, 1)
-    for sql in ("UPDATE patient_links SET self_via = 'FIND' WHERE order_id = :o",
-                "UPDATE patient_links SET self_lab_member_id = :lab WHERE order_id = :o"):
-        nested = await owner_conn.begin_nested()
-        try:
-            await owner_conn.execute(text(sql), {"o": order_id, "lab": str(w.near.member_id)})
-            raise AssertionError(f"accepted: {sql}")
-        except IntegrityError:
-            pass
-        finally:
-            await nested.rollback()
+    for sql, rule in (("UPDATE patient_links SET self_via = 'FIND' WHERE order_id = :o", "ck_patient_links_self_via"),
+                      ("UPDATE patient_links SET self_lab_member_id = :lab WHERE order_id = :o",
+                       "ck_patient_links_self_lab")):
+        nested = await db_session.begin_nested()
+        with pytest.raises(DBAPIError, match=rule):
+            await db_session.execute(text(sql), {"o": order_id, "lab": str(w.near.member_id)})
+        await nested.rollback()
     valid = (await owner_conn.execute(text("SELECT bool_and(convalidated) FROM pg_constraint WHERE conname IN "
                                            "('ck_patient_links_self_via', 'ck_patient_links_self_lab')"))).scalar_one()
     assert valid is True

@@ -261,8 +261,9 @@ async def test_self_link_audit_names_the_orders_sender(client, make_member_key, 
                                             "'order.link_self_requested' AND subject_id = :o"), {"o": order_id})
               ).scalar_one()
     assert detail == {"order_id": order_id, "purpose": "CHOICE", "via": "FIND",
-                      "sender_member_id": str(w.clinic.member_id), "clinic_member_id": str(w.clinic.member_id),
-                      "lab_member_id": None}       # round 3 (AA-8): the order's lab then (none: no lab chosen yet)
+                      "sender_member_id": str(w.clinic.member_id), "clinic_member_id": str(w.clinic.member_id)}
+    # Round 3 (AA-8): the order's lab is named when it has one (none chosen here; the audit leaves out empty fields —
+    # test_web_r3_backend.test_self_link_records_its_door_and_the_orders_lab names it).
 
 
 async def test_operator_text_status_counts_self_links_per_sender_per_india_day(client, make_member_key, owner_conn,
