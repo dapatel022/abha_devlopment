@@ -117,6 +117,8 @@ test('1. the operator makes the lab ready for ABHA on the ABDM page', async ({ p
   await form.getByLabel(/Data-processing agreement signed on/).fill('2026-11-20');
   await form.getByLabel(/Agreement reference/).fill(`DPA-WEB-${runId()}`);
   await form.getByRole('button', { name: 'Save' }).click();
+  // Web review r2 (SEC2-4): asked first, naming the lab and the effect.
+  await page.getByRole('dialog', { name: 'Save this lab\'s ABDM details?' }).getByRole('button', { name: 'Yes, save' }).click();
   await expect(form.getByText('Saved.')).toBeVisible();
 
   // The fake's bridge lists this lab as a HIP; the operator's check reads it.
