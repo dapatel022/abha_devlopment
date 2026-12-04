@@ -111,3 +111,25 @@ describe('API keys', () => {
     await expectNoAxeViolations(container);
   });
 });
+
+describe('web review r2 (API2-28)', () => {
+  test('create_is_enabled_again_after_a_revoke', async () => {
+    const user = userEvent.setup();
+    const { server, set } = setup([key(1), key(2)], {
+      [CREATE]: () => refusal(409, 'TOO_MANY_KEYS', 'This member already has the most keys allowed'),
+    });
+    server.on(`DELETE /api/v1/members/me/api-keys/${key(2).id}`, () => {
+      set([key(1), key(2, { revoked_at: '2026-12-04T08:00:00Z' })]);
+      return json(200, key(2, { revoked_at: '2026-12-04T08:00:00Z' }));
+    });
+    renderAt('/settings/api-keys');
+    await user.type(await screen.findByLabelText(/Name of the new key/), 'lis');
+    await user.click(screen.getByRole('button', { name: 'Create the key' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Create the key' })).toBeDisabled());
+    await user.click(screen.getByRole('button', { name: 'Revoke key 2' }));
+    await user.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Revoke the key' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    // kills: the stale TOO_MANY_KEYS refusal keeping "Create" disabled after a key was freed
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Create the key' })).toBeEnabled());
+  });
+});

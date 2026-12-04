@@ -144,24 +144,26 @@ describe('clinic order page', () => {
     renderAt(PATH);
     await user.click(await screen.findByRole('button', { name: 'Text the patient a new link' }));
     const dialog = screen.getByRole('dialog');
-    await user.click(within(dialog).getByRole('radio', { name: 'A link to see the results' }));
+    // web review r2 (API2-2): the only link the route would send — no choice offered
+    expect(dialog).toHaveTextContent('The patient gets a link to see the results.');
     await user.click(within(dialog).getByRole('button', { name: 'Send the link' }));
     await waitFor(() => expect(server.called(`POST ${API}/resend-link`)).toHaveLength(1));
     expect(server.called(`POST ${API}/resend-link`)[0]!.body).toEqual({ purpose: 'RESULT' });
     expect(await screen.findByText('A new link was texted to the patient.')).toBeInTheDocument();
   });
 
-  test('resend_without_results_sends_no_purpose', async () => {
+  test('resend_without_results_sends_the_choice_purpose', async () => {
     const user = userEvent.setup();
     const server = clinicServer({ [`POST ${API}/resend-link`]: () => json(202, { sent: true } satisfies Schemas['LinkResent']) },
       { order: clinicOrder({ status: 'AWAITING_PATIENT_CHOICE', lab: null }) });
     renderAt(PATH);
     await user.click(await screen.findByRole('button', { name: 'Text the patient a new link' }));
     const dialog = screen.getByRole('dialog');
-    expect(within(dialog).queryByRole('radio', { name: 'A link to see the results' })).toBeNull();
+    expect(within(dialog).queryByRole('radio')).toBeNull();
     await user.click(within(dialog).getByRole('button', { name: 'Send the link' }));
     await waitFor(() => expect(server.called(`POST ${API}/resend-link`)).toHaveLength(1));
-    expect(server.called(`POST ${API}/resend-link`)[0]!.body).toEqual({});
+    // web review r2 (API2-2): the purpose is always named (the route's own default rule, resendStates.ts)
+    expect(server.called(`POST ${API}/resend-link`)[0]!.body).toEqual({ purpose: 'CHOICE' });
   });
 
   test('resend_429_says_daily_limit', async () => {
@@ -184,7 +186,8 @@ describe('clinic order page', () => {
     await user.click(await screen.findByRole('button', { name: 'Cancel the order' }));
     const dialog = screen.getByRole('dialog');
     await user.click(within(dialog).getByRole('button', { name: 'Yes, cancel the order' }));
-    expect(await within(dialog).findByText(/This order changed since you opened it/)).toBeInTheDocument();
+    // web review r2 (UX2-5): said outside the dialog it closes, and kept through the re-read
+    expect(await screen.findByText(/The order was NOT cancelled/)).toBeInTheDocument();
     await waitFor(() => expect(server.called(`GET ${API}`).length).toBeGreaterThanOrEqual(2));
     expect(await screen.findAllByText('Accepted by the lab')).not.toHaveLength(0);
   });
@@ -236,6 +239,7 @@ describe('the order ABHA panel', () => {
     await user.clear(within(form).getByLabelText(/ABHA number/));
     await user.type(within(form).getByLabelText(/ABHA number/), '91-4455-6677-9999');
     await user.click(within(form).getByRole('button', { name: 'Save the ABHA' }));
+    await user.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Yes, save it' }));
     await waitFor(() => expect(server.called(`PATCH ${API}/abha`)).toHaveLength(1));
     const call = server.called(`PATCH ${API}/abha`)[0]!;
     expect(call.body).toEqual({ abha_number: '91-4455-6677-9999' });

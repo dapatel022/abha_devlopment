@@ -47,6 +47,22 @@ export function checkValue(v: ValueDraft): Record<string, string> {
   return e;
 }
 
+/**
+ * Web review r2 (Z-1): a typed number (no comparator) outside the typed NUMERIC range, with no flag chosen — the form
+ * asks before sending. Numbers are compared only to ask; nothing here becomes a flag. Null when there is nothing to ask.
+ */
+export function outsideTypedRange(v: ValueDraft): { side: 'above' | 'below'; range: string } | null {
+  if (v.kind !== 'number' || v.flag || v.comparator || Object.keys(checkValue(v)).length > 0) return null;
+  const q = Number(v.quantity.trim());
+  const low = v.low.trim();
+  const high = v.high.trim();
+  if (!low && !high) return null;
+  const range = low && high ? `${low}–${high}` : low ? `from ${low}` : `up to ${high}`;
+  if (high && q > Number(high)) return { side: 'above', range };
+  if (low && q < Number(low)) return { side: 'below', range };
+  return null;
+}
+
 /** The API's ValueIn: only the fields given, the number exactly as typed. */
 export function toValueIn(v: ValueDraft): Schemas['ValueIn'] {
   const out: Schemas['ValueIn'] = { test_code: v.test_code };

@@ -25,6 +25,7 @@ export default function Members({ title }: { title: string }) {
 
   return (
     <PageFrame title={title}>
+      {/* implicit-submit: allowed — filters that only read the members list (nothing is written) */}
       <form className="filters" onSubmit={(e) => { e.preventDefault(); show(); }}>
         <Field label={OT.members.filterKind}>
           {(p) => (

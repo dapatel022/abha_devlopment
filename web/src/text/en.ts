@@ -61,10 +61,14 @@ export const TEXT = {
     showCritical: 'Show the orders with a critical result',
     showOrders: 'Show the orders',
     newOrders: (n: number) => (n === 1 ? '1 new order waiting for your lab' : `${n} new orders waiting for your lab`),
-    labCritical: (n: number) => (n === 1 ? '1 critical result the clinic has not acknowledged — phone the clinic'
-      : `${n} critical results the clinic has not acknowledged — phone the clinic`),
+    // Web review r2 (Z-5, UX2-7): the counts do not say whether an order has a clinic (a family app's order has none) —
+    // the order page names whom to phone, with the number.
+    labCritical: (n: number) => (n === 1 ? '1 critical result not acknowledged yet — open the order: it says whom to phone now'
+      : `${n} critical results not acknowledged yet — open each order: it says whom to phone now`),
     overdue: (n: number) => (n === 1 ? '1 report overdue' : `${n} reports overdue`),
-    showLabOrders: 'Show the lab\'s orders',
+    showLabCritical: 'Show the orders with an open critical result',
+    showLabNew: 'Show the new orders',
+    showLabOverdue: 'Show the overdue orders',
   },
   idle: {
     title: 'Are you still there?',
@@ -107,7 +111,9 @@ export const TEXT = {
     noFlag: 'No flag from the lab',
     noUnit: '(no unit given)',
     noRange: 'No range given',
-    withinRange: "Within the lab's range",
+    // Web review r2 (Z-1, UX2-1; supersedes r1 Y-6's "Within the lab's range"): with no flag from the lab the page
+    // never claims a range status — the lab keeps no thresholds with us and the value may lie outside the range it typed.
+    notMarked: 'The lab did not mark this value — ask your doctor what it means.',
     correctedMark: 'Corrected — see the newer value',
     withdrawnMark: 'Withdrawn — ignore this value',
     range: 'Range',
@@ -222,6 +228,11 @@ export const TEXT = {
   },
   claim: {
     intro: (name: string) => `This one-time link gives your software the API key named “${name}”.`,
+    // Web review r2 (API2-22): a lost answer on "Show the key".
+    lostAnswer: 'We could not confirm whether the key was made: the connection dropped. Press the button again — it '
+      + 'tries the same link once more.',
+    lostThenUsed: 'The key may have been made when the connection dropped, but it can be shown only once. Ask the '
+      + 'network team for a new key-claim link, and to revoke the key you never saw.',
     show: 'Show the key now (only once)',
     keyTitle: 'Your API key',
     storeNow: 'Store it now in your software\'s secret settings. It is shown only once: when you leave this page it cannot be shown again.',
@@ -379,6 +390,9 @@ export const TEXT = {
     placing: 'Placing the order…',
     reviewTitle: 'Check the order before placing it',
     reviewBack: 'Go back and change',
+    lostOrder: 'We could not confirm whether the first order was placed (no answer came) — it may have been. Check the '
+      + 'orders list before placing it again. To place this changed order anyway, press "Place order" again.',
+    lostOrderLink: 'Check the orders list',
     reviewPatient: 'Patient',
     reviewPhone: 'Mobile number',
     reviewPhoneCheck: (phone: string) => `The link and codes go to ${phone}. Check the number with the patient.`,

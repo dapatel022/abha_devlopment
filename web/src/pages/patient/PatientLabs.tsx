@@ -159,6 +159,7 @@ export function PatientLabs({ tests, onChosen, onStale, canDecideLater = false }
 
   return (
     <div className="lab-picker">
+      {/* implicit-submit: allowed — a search: Enter shows the lab list; choosing a lab asks first */}
       <form className="lab-search" onSubmit={onShow} noValidate>
         <Field label={PT.pincode} hint={PT.pincodeHint} required error={pinError}>
           {(p) => <input {...p} inputMode="numeric" autoComplete="postal-code" value={pincode}

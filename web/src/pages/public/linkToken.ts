@@ -11,7 +11,7 @@
  * any request — when the tab was restored from history (back/forward), or was not used for 15 minutes. The token is
  * also removed when the link is used up or found dead.
  */
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router';
 import { navigationType } from '../../auth/restore';
 import { keepLinkToken, linkInAddress } from './linkAddress';
@@ -57,4 +57,27 @@ export function useLinkToken(storageKey: string, bare: '/join' | '/claim-key'): 
     if (carriesToken) navigate(bare, { replace: true });
   }, [carriesToken, bare, navigate]);
   return { token, forget: () => sessionStorage.removeItem(storageKey) };
+}
+
+/**
+ * Web review r2 (SEC2-3, Z-14): the public link pages sit outside the dashboard and patient providers, so their own
+ * back/forward-cache rule lives here. `onHide` runs when the page goes INTO the cache (`pagehide` persisted — its timers
+ * freeze there); `onRestore` when it comes back (`pageshow` persisted). A plain reload or close (`persisted` false) keeps
+ * the tab's stored link for the reload (the W-2 restore rule then decides).
+ */
+export function useBfcacheForget(onHide: () => void, onRestore: () => void): void {
+  const hide = useRef(onHide);
+  hide.current = onHide;
+  const restore = useRef(onRestore);
+  restore.current = onRestore;
+  useEffect(() => {
+    const onPageHide = (e: Event) => { if ((e as PageTransitionEvent).persisted) hide.current(); };
+    const onPageShow = (e: Event) => { if ((e as PageTransitionEvent).persisted) restore.current(); };
+    window.addEventListener('pagehide', onPageHide);
+    window.addEventListener('pageshow', onPageShow);
+    return () => {
+      window.removeEventListener('pagehide', onPageHide);
+      window.removeEventListener('pageshow', onPageShow);
+    };
+  }, []);
 }

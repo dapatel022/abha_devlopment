@@ -6,7 +6,7 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import type { Schemas } from '../../api/types';
 import { expectNoAxeViolations } from '../../test/axe';
-import { LINK, PATIENT_HEADER, PATIENT_TEST_NAMES, arriveWithLink, patientOrder, patientValue,
+import { LINK, PATIENT_HEADER, PATIENT_TEST_NAMES, apiShaped, arriveWithLink, patientOrder, patientValue,
   storePatientSession } from '../../test/patient';
 import { renderAt } from '../../test/render';
 import { fakeServer, json, refusal, type Handler } from '../../test/server';
@@ -207,11 +207,11 @@ describe('who ordered, in the API\'s words (B2)', () => {
       can_decide_later: false, can_cancel: false, ordered_through: 'Health Sathi', doctor_name: null,
       clinic_name: null, ordered_by_text: 'Ordered through Health Sathi', consent_basis_text: basis });
     openOrder(order, {
-      'GET /api/v1/patient/order/results': () => json(200, { order_id: order.id, status: 'REPORT_READY',
+      'GET /api/v1/patient/order/results': () => json(200, apiShaped({ order_id: order.id, status: 'REPORT_READY',
         tests_reported: ['CBC'], tests_pending: [], tests_not_performed: [], complete: false, critical_notice: null,
         reports: [{ id: 'aaaaaaaa-0000-4000-8000-0000000000c1', version: 1, tests: ['CBC'], critical: false,
           created_at: '2026-12-03T08:35:00Z', values: [patientValue({ test_code: 'CBC' })], correction: null,
-          corrected_later: [] }], patient: PATIENT_HEADER, test_names: PATIENT_TEST_NAMES } satisfies Schemas['PatientResultsOut']),
+          corrected_later: [] }], patient: PATIENT_HEADER, test_names: PATIENT_TEST_NAMES } satisfies Schemas['PatientResultsOut'])),
       'GET /api/v1/patient/order/abha': () => json(200, { can_add: false, reason: 'NO_ABHA_NUMBER', question: null,
         decision: null, recorded_at: null, publish_status: null, message: 'No ABHA.', abha_mask: null,
         abha_address_mask: null, abha_verified: false } satisfies Schemas['AbhaOut']),
@@ -227,10 +227,14 @@ describe('who ordered, in the API\'s words (B2)', () => {
     expect(screen.queryByTestId('consent-basis-order')).toBeNull();
   });
 
-  test('get_new_link_text_rendered_as_sent', async () => {
+  test('get_new_link_text_is_not_shown_on_the_live_page_that_has_no_such_button', async () => {
+    // Web review r2 (Z-9, UX2-14): the API's sentence names "Text me a new link", which only the page of a link that no
+    // longer opens has; the live page says where that button is and whom to ask instead (ask_about_text).
     const said = 'To get a new link, press "Text me a new link" on your order page, or open Health Sathi to get a new link.';
-    openOrder(patientOrder({ get_new_link_text: said }));
-    expect(await screen.findByText(said)).toBeInTheDocument();
+    openOrder(patientOrder({ get_new_link_text: said, ask_about_text: 'the app you ordered through' }));
+    expect(await screen.findByText(/If this link stops working later, open it anyway/)).toHaveTextContent(
+      'Or ask the app you ordered through for a new link.');
+    expect(screen.queryByText(said)).toBeNull();
   });
 
   test('order_page_with_the_b2_wording_is_axe_clean', async () => {

@@ -143,6 +143,8 @@ describe('one order at the lab', () => {
     });
     renderAt(PATH);
     await user.click(await screen.findByRole('button', { name: 'New sample collected' }));
+    // web review r2 (UX2-10): asked first, naming the patient
+    await user.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Yes, the sample is collected' }));
     await waitFor(() => expect(server.called(`POST ${BASE}/sample-collected`)).toHaveLength(1));
   });
 

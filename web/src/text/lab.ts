@@ -47,6 +47,7 @@ export const LT = {
     bulkExplain: 'One test per line: the network code, a comma, the price in rupees, and optionally a comma and your '
       + 'own code. For example "CBC,300" or "HBA1C,450.50,HBA-01". Either every line is saved or none is.',
     bulkText: 'Price lines',
+    bulkKeepsCode: 'A line without your own code keeps the code already stored for that test.',
     bulkWithdraw: 'Also stop offering every test that is not in these lines',
     bulkSend: 'Save all these prices',
     bulkDone: (o: Schemas['LabTestBulkResult']) => `Saved. New: ${o.created}, changed: ${o.updated}, unchanged: `
@@ -238,8 +239,11 @@ export const LT = {
     otherLab: 'This report was sent by another lab and withdrawn as entered in error. Only this marker is shown; it '
       + 'cannot be opened or downloaded.',
     repeated: (tests: string) => `Also printed here, unchanged from an earlier report: ${tests}`,
-    correctedLater: (test: string, date: string) => `${test}: the value printed in this report was corrected on ${date} — see the newer report`,
-    withdrawnLater: (test: string, date: string) => `${test}: the value printed in this report was withdrawn on ${date}`,
+    /** Web review r2 (Z-2, UX2-12): said beside the PDF, by the test's NAME; a missing date is worded without one. */
+    pdfWithdrawn: (test: string, date: string) => `This PDF also prints ${test}, which was withdrawn${date ? ` on ${date}` : ''} `
+      + '— ignore that value in the PDF.',
+    pdfCorrected: (test: string, date: string, version: number | null) => `This PDF also prints ${test}, which was `
+      + `corrected${date ? ` on ${date}` : ''} — ${version !== null ? `see report version ${version}` : 'see the newer report'}.`,
     values: 'Values',
     noValues: 'No values were typed for this report; the PDF holds them.',
     pdf: { get: 'Get the report PDF', open: 'Open the PDF', minutes: (m: number) => (m === 1 ? 'The link works for 1 more minute.'
@@ -268,9 +272,15 @@ export const LT = {
     chooseReason: 'Choose a reason',
     note: 'Note (optional)',
     noteHint: 'Reaches the doctor and your lab only, never the patient. No patient names or phone numbers.',
-    criticalTick: 'The corrected report holds a critical result',
-    criticalHint: 'Tick only if a value needs urgent attention: the doctor is texted at once, and the clinic must '
+    criticalQuestion: 'Does the corrected report hold a critical result?',
+    criticalYes: 'Yes — it holds a critical result',
+    criticalNo: 'No critical result',
+    criticalNeeded: 'Answer whether the corrected report holds a critical result.',
+    criticalHint: 'Yes only if a value needs urgent attention: the doctor is texted at once, and the clinic must '
       + 'acknowledge it.',
+    earlierWasCritical: (v: number) => `Report version ${v} — the version you are correcting — was marked critical.`,
+    valuesFromEarlier: (v: number) => `The values of report version ${v} are filled in below. Change the ones the `
+      + 'correction changes; remove a value only if the corrected PDF no longer prints it.',
     sendCorrection: 'Send the correction',
     corrected: 'The correction was sent.',
     cancel: 'Cancel',
@@ -297,6 +307,8 @@ export const LT = {
     notPerformedTitle: (test: string) => `${test} could not be performed?`,
     notPerformedExplain: 'The doctor is told. When every test is reported or not performed, the order is complete; if '
       + 'nothing could be done at all, it is closed.',
+    notPerformedLater: 'If the test is done later (for example on a new sample), send its report: the report clears '
+      + 'this mark.',
     notPerformedConfirm: 'Mark it not performed',
     notPerformedReason: 'Why could it not be performed?',
     pendingTitle: 'Tests still waiting for a result',
@@ -315,6 +327,10 @@ export const LT = {
     escalateDue: 'The clinic\'s admins are texted at',
     escalated: (n: number) => (n === 1 ? 'Escalated: 1 person at the clinic was texted at' : `Escalated: ${n} people at the clinic were texted at`),
     reachedNobody: 'The network\'s texts reached NOBODY at the clinic. Phone the clinic yourself.',
+    callClinic: (clinic: string, phone: string) => `Phone ${clinic}: ${phone}`,
+    noClinicPhone: 'The network has no phone number for this clinic — use the clinic\'s number from your own records.',
+    callPatient: (phone: string) => `Phone the patient: ${phone}`,
+    noPatientPhone: 'The patient\'s full number is not on this page — open the order list and accept the order first.',
     acknowledged: (who: string) => `Acknowledged by ${who} at`,
     roles: { DOCTOR: 'the ordering doctor', CLINIC_ADMIN: 'a clinic admin', API_KEY: 'the clinic\'s software',
       LAB: 'your lab (patient contacted)', APP_USER: 'the family app', OPERATOR: 'the network team (patient contacted)' } as Record<string, string>,
@@ -346,7 +362,14 @@ export const LT = {
     filter: 'Show',
     all: 'All orders',
     caption: 'Orders sent to your lab, newest first',
-    cols: { patient: 'Patient', tests: 'Tests', status: 'Status', urgency: 'Urgency', sent: 'Sent', open: 'Order' },
+    cols: { patient: 'Patient', ref: 'Reference', tests: 'Tests', status: 'Status', urgency: 'Urgency', sent: 'Sent',
+      open: 'Order' },
+    criticalOnly: 'Only orders with a critical result the clinic has not acknowledged',
+    overdueOnly: 'Only orders with overdue results',
+    showAll: 'Show all orders',
+    criticalMark: 'Critical result not acknowledged',
+    overdueMark: 'Overdue',
+    noDoctorMark: 'No doctor — phone the patient',
     open: (name: string) => `Open the order for ${name}`,
     none: 'No orders to show.',
     pages: (total: number, page: number, pages: number) => `${total} ${total === 1 ? 'order' : 'orders'} · page ${page} of ${pages}`,
@@ -357,6 +380,16 @@ export const LT = {
   },
   order: {
     gone: 'This order is no longer at your lab — the patient chose another lab or it was cancelled.',
+    goneDeclined: 'You declined this order. It is no longer at your lab.',
+    goneReleased: 'You gave this order back. It is no longer at your lab.',
+    forWhom: (name: string, ref: string) => `Order ${ref} for ${name}.`,
+    sampleTitle: 'Record that the sample is collected?',
+    sampleBody: 'After this the clinic can no longer cancel the order and the patient can no longer move it to another '
+      + 'lab.',
+    sampleFacts: 'Before collecting, check:',
+    noFacts: 'The order names no fasting, pregnancy or clinical note.',
+    sampleConfirm: 'Yes, the sample is collected',
+    draftKept: 'Your typed report is kept.',
     goneReports: 'If your lab sent a report on it, you can still open that report by its id below.',
     backToList: 'Back to the orders',
     ageSex: (age: string, sex: string) => `${age}, ${sex}`,
@@ -418,6 +451,9 @@ export const LT = {
     notFound: 'No order is waiting with this code. Check it with the patient.',
     failed: 'The order code or the patient\'s confirmation code is not valid here. Check both with the patient and try again.',
     tooMany: 'Too many code attempts. Try again later.',
+    unknownOutcome: 'We could not confirm whether the order reached your lab (no answer came). Check your incoming '
+      + 'orders before trying again: a used code does not work twice.',
+    openOrders: 'Open your incoming orders',
     startAgain: 'Start again with another code',
   },
   // ----------------------------------------------------------------------------------------------- A16 report form
@@ -456,6 +492,24 @@ export const LT = {
     noFlag: 'No flag',
     valueComment: 'Comment on this value (optional)',
     valueCommentHint: 'Reaches the doctor and your lab only, never the patient.',
+    notPerformedTests: 'Tests marked not performed (a report clears the mark)',
+    outsideTitle: 'A value is outside the range you typed',
+    outside: (test: string, value: string, side: 'above' | 'below', range: string) => `${test}: ${value} is ${side} the `
+      + `range you typed (${range}). Choose the lab's flag, or send without one.`,
+    outsideNote: 'The network never sets a flag for you: the patient sees the lab\'s flag, or no flag.',
+    sendWithoutFlag: 'Send without a flag',
+    chooseFlag: 'Go back and choose the flag',
+    structuredTitle: 'Signed by and conclusion',
+    structuredHint: 'Your lab has an HFR id: a single-test report reaches the patient\'s ABHA record as a structured '
+      + 'record, which names the signing pathologist and a short conclusion. Optional unless the network asks for them.',
+    interpreterName: 'Signed by (pathologist\'s name)',
+    interpreterReg: 'Their registration number',
+    interpreterHpr: 'Their HPR id (optional, 14 digits)',
+    conclusion: 'Conclusion (optional, at most 300 characters)',
+    conclusionHint: 'Reaches the doctor and the patient\'s ABHA record — never the patient\'s page on this network. No '
+      + 'patient names or phone numbers.',
+    interpreterBoth: 'Give the pathologist\'s name and registration number together.',
+    hprShape: 'An HPR id has 14 digits.',
     critical: 'This report holds a CRITICAL result',
     criticalHint: 'Tick it when a value needs urgent attention. The ordering doctor is texted at once; if nobody at the '
       + 'clinic acknowledges it within 30 minutes, the clinic\'s admins are texted; you see on this page whether it was '
@@ -479,6 +533,7 @@ export const LT = {
       rangeText: 'At most 60 characters.',
       comment: 'At most 500 characters.',
       reportComment: 'At most 1000 characters.',
+      conclusion: 'At most 300 characters.',
       fixValues: 'Some values need fixing (marked above).',
     },
     correctionRequired: 'Every test is reported. To change a result, correct the report it is in (below).',

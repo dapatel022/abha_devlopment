@@ -31,9 +31,10 @@ const STORAGE_FILES = new Set(['auth/session.ts', 'patient/linkTokens.ts', 'page
 const STORAGE_RULE = ['sessionStorage outside the token stores', /\bsessionStorage\b/];
 /** Web review r1 (SEC-1, SEC-14): a value inside an API path only through apiPath`…` (src/api/path.ts). */
 const RAW_PATH_RULE = ['raw ${} in an api path', /(?<!apiPath)`\/api\/v1\/[^`]*\$\{(?!string\})/];
-/** Web review r1 (SEC-14): a computed link target only in the PDF link (it checks the URL's shape first). */
-const HREF_FILES = new Set(['PdfLink.tsx']);
-const HREF_RULE = ['href={…} outside PdfLink', /\bhref=\{/];
+/** Web review r1 (SEC-14): a computed link target only in the PDF link and the phone link (each checks its value's
+ *  shape first — r2 Z-5 added PhoneLink's `tel:` link). */
+const HREF_FILES = new Set(['PdfLink.tsx', 'PhoneLink.tsx']);
+const HREF_RULE = ['href={…} outside PdfLink or PhoneLink', /\bhref=\{/];
 
 /** Files that render lab rows: the server's order is final (plan W-8, design §5). */
 const LAB_ROW_FILES = new Set(['LabPicker.tsx', 'PatientLabs.tsx']);
@@ -103,6 +104,34 @@ function untypedFixtures(text) {
   return found;
 }
 
+/** Web review r2 (Z-4): Enter never sends clinical data. Every `<form …>` tag with `onSubmit` carries
+ *  `onKeyDown={noImplicitSubmit}` (src/ui/form.ts), unless the line right above the tag says
+ *  `implicit-submit: allowed — <why>` (single-field search or code forms, where Enter is what a person expects). */
+const FORM_RULE = 'form without the Enter guard';
+const ALLOW_IMPLICIT = /implicit-submit:\s*allowed\s*[—-]+\s*\S/;
+
+function unguardedForms(text) {
+  const found = [];
+  for (const m of text.matchAll(/<form\b/g)) {
+    // The tag runs to the first `>` outside braces (attribute values hold arrow functions).
+    let depth = 0;
+    let end = m.index + 5;
+    for (; end < text.length; end += 1) {
+      const c = text[end];
+      if (c === '{') depth += 1;
+      else if (c === '}') depth -= 1;
+      else if (c === '>' && depth === 0 && text[end - 1] !== '=') break;
+    }
+    const tag = text.slice(m.index, end);
+    if (!/\bonSubmit=/.test(tag) || /\bonKeyDown=\{noImplicitSubmit\}/.test(tag)) continue;
+    const before = text.slice(0, m.index).split('\n');
+    const above = `${before[before.length - 2] ?? ''}\n${before[before.length - 1] ?? ''}`;
+    if (ALLOW_IMPLICIT.test(above)) continue;
+    found.push(lineOf(text, m.index));
+  }
+  return found;
+}
+
 function* files(dir) {
   for (const name of readdirSync(dir).sort()) {
     const path = join(dir, name);
@@ -135,6 +164,7 @@ export function check(root) {
       for (const [rule, pattern] of rules) if (pattern.test(line)) problems.push(`${rel}:${i + 1}: ${rule}`);
     });
     for (const line of blankTargets(text)) problems.push(`${rel}:${line}: target _blank without rel="noopener noreferrer"`);
+    for (const line of unguardedForms(text)) problems.push(`${rel}:${line}: ${FORM_RULE}`);
   }
   return { problems, count };
 }

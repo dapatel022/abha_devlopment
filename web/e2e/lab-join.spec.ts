@@ -29,7 +29,8 @@ test('a lab joins in the browser with its location from the pincode and appears 
   const point = (await call('GET', `/api/v1/public/pincodes/${PINCODE}`, 'none')).body;
   expect(point.pincode).toBe(PINCODE);
 
-  await page.goto(`/join#${link.slice('/join/'.length)}`);
+  expect(link).toMatch(/^\/join#oni_/);   // texted in the fragment form since web review r2 (API2-12)
+  await page.goto(link);
   await expect(page).toHaveURL(/\/join$/);
   await page.getByLabel(/Address line 1/).fill('7 Join Lab Road');
   await page.getByLabel(/^City/).fill('Bengaluru');

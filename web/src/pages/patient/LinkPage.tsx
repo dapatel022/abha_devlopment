@@ -117,6 +117,7 @@ function CodeStep({ phoneMask }: { phoneMask: string | null }) {
           <button type="button" className="primary" disabled={write.busy} onClick={sendCode}>{PT.sendCode}</button>
         </>
       ) : (
+        // implicit-submit: allowed — one code field; Enter opens the order, nothing is written
         <form onSubmit={verify} noValidate>
           <p role="status">{PT.codeSent(mask, Math.max(1, Math.round(sent.life / 60)))}</p>
           <Field label={PT.codeLabel} required error={codeError}>

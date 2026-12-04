@@ -26,9 +26,10 @@ export function useApi<T>(load: (signal: AbortSignal) => Promise<T>, deps: Depen
   opts: {
     isEmpty?: (data: T) => boolean;
     /**
-     * Plan WEB D1: on an explicit reload() of the SAME read (its deps unchanged), keep showing the data already on screen
-     * until the new answer arrives, so the sections under StateView are not unmounted (their "Saved." messages and
-     * open forms survive). Never across a deps change — another record's data is never shown while the next loads.
+     * Plan WEB D1, web review r2 Z-3 (DEFAULT true): on an explicit reload() of the SAME read (its deps unchanged), keep
+     * showing the data already on screen until the new answer arrives, so the sections under StateView are not
+     * unmounted (their "Saved." / refusal messages, open dialogs and typed drafts survive). Never across a deps change —
+     * another record's data is never shown while the next loads. `false` only where a page relies on the remount.
      */
     keepOnReload?: boolean;
   } = {}): ApiState<T> {
@@ -38,8 +39,8 @@ export function useApi<T>(load: (signal: AbortSignal) => Promise<T>, deps: Depen
   emptyRef.current = opts.isEmpty;
   const [reloads, setReloads] = useState(0);
   const [result, setResult] = useState<Omit<ApiState<T>, 'reload'>>({ state: 'loading' });
-  const keepRef = useRef(opts.keepOnReload ?? false);
-  keepRef.current = opts.keepOnReload ?? false;
+  const keepRef = useRef(opts.keepOnReload ?? true);
+  keepRef.current = opts.keepOnReload ?? true;
   const lastDeps = useRef<DependencyList | null>(null);
 
   useEffect(() => {

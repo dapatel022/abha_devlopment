@@ -1150,3 +1150,57 @@ also the lab list's marks, its filter, its count and the clinic phone in its vie
 the edge case (withdrawal) and expects one answer. **Check elsewhere:** `grep acknowledged_at.is_(None)` outside
 `open_alert_conditions`; any Python copy of a SQL rule (`overdue` in `lab._result_view` is still one — guarded by the
 B3 equality test).
+
+## 136. "No flag" shown as "in range" (2026-12-04, web review round 2, UX2-1 / ruling Z-1 — supersedes the wording of Y-6)
+**What happened:** the patient's results page said "Within the lab's range" under every value the lab sent WITHOUT a
+flag, whenever a range was printed. The lab's form made the flag optional ("No flag" by default) and the network keeps
+no thresholds, so a potassium of 7.2 with a range of 3.5–5.0 and no flag reached the patient as "within the lab's range"
+— false reassurance on the page of the person least able to spot it. The words came from a ruling whose premise ("no
+flag = in range") is not true of the data. **Do instead:** say only what the data says. "Within … range" only for the
+lab's NORMAL flag; with no flag: "The lab did not mark this value — ask your doctor what it means". The lab's own form
+asks before sending a typed value outside its typed range with no flag — a question, never a flag derived on the client.
+**Check elsewhere:** every place that turns the ABSENCE of a field into a statement (no flag, no alert, no answer).
+
+## 137. A mark designed for a shape the API never sends — passing on an impossible fixture (2026-12-04, web review round 2, UX2-2 / API2-3 / ruling Z-2)
+**What happened:** round 1 moved "a value printed here was corrected/withdrawn" from the report to each VALUE, keyed by
+the value's test code. But a cumulative report stores no values for the tests it repeats (`add_report` drops them), and
+the mark names the ORDERED test (CBC) while values carry part codes (HB). The per-value mark could never fire; the
+report-level sentence was gone; the PDF — which still prints the withdrawn value — had no warning. The test passed on a
+fixture that held a CBC value AND a CBC mark, a shape the API never produces. **Do instead:** render what the API's real
+shape guarantees (here: every mark at report level, by name, beside the PDF) and guard fixtures against impossible
+shapes (`apiShaped` in `src/test/patient.ts`: a report's `corrected_later` tests are never among its own value codes).
+**Check elsewhere:** any UI keyed by a code from one table and looked up by a code from another.
+
+## 138. A PUT that sends only the field the person changed (2026-12-04, web review round 2, API2-5 / ruling Z-11)
+**What happened:** changing one price sent `PUT /members/me/tests/{code} {price_paise}`. The route is a REPLACE: the
+absent `lab_code` became null, so the lab's own code — which its software maps by — was silently erased. The test
+pinned the body on a fixture whose `lab_code` was already null. **Do instead:** a PUT sends the whole row (here the
+stored `lab_code` with the new price; the bulk form keeps the stored code for a line without one); test it with a
+fixture where every other field has a value. **Check elsewhere:** every `api('PUT', …)` in the web — does its body
+carry every field the route replaces?
+
+## 139. A button the API always refuses, and its refusal worded as "the order changed" (2026-12-04, web review round 2, API2-2 / ruling Z-9)
+**What happened:** the clinic's "Text the patient a new link" was offered in every open state, with a "choose a lab"
+option on results orders; the API refuses both (ACCEPTED/SAMPLE_COLLECTED have no link; CHOICE is refused once results
+exist) with 409 ORDER_STATE_CONFLICT, which the page turned into "This order changed since you opened it" — false, and
+the button stayed for the next press. **Do instead:** offer an action only in the states the route serves, from ONE
+table pinned to the backend's rule by a test that reads the backend (`resendStates.test.ts` reads `states.py`), and map
+a 409 by its CODE and the API's own words. **Check elsewhere:** every action button whose route has state checks; every
+generic "changed" message for a 409.
+
+## 140. Enter in a one-line field sends a clinical write (2026-12-04, web review round 2, UX2-4 / UX2-18 / ruling Z-4 — a repeat of round 1's Y-1)
+**What happened:** round 1 fixed implicit Enter submission on the new-order form only. The lab's report form (Enter in
+the Unit field attached a half-typed report: patient and clinic texted, a "version" that only a rate-limited correction
+can fix) and the clinic's ABHA form (Enter PATCHed a possibly mistyped ABHA) were left. **Do instead:** one shared guard
+(`src/ui/form.ts` `noImplicitSubmit`) on every form whose submit writes, enforced by check-safety (`form without the
+Enter guard`; a form where Enter is right says so with `implicit-submit: allowed — <why>`). Numbers that identify a
+person (ABHA, mobile) are read back in groups before sending. **Check elsewhere:** a fix applied to one form is a rule —
+make the tool enforce it on all of them.
+
+## 141. A lost answer, an edit, and a second object under a new key (2026-12-04, web review round 2, API2-9 / API2-29 / ruling Z-15)
+**What happened:** one Idempotency-Key per INTENT (Y-3) protected a retry of the SAME body. But after a time-out (the
+server may have committed) a person who fixed a typo and pressed again sent a CHANGED body under a new key: a second
+order and a second patient text, a second invitation, waiver or TDS hold — with no warning. **Do instead:** remember a
+lost answer; hold the first CHANGED press once with "We could not confirm whether … — check … first" (`src/ui/
+lostAnswer.ts`); the second press is deliberate. **Check elsewhere:** every create form; any "retry is safe" claim that
+holds only while nothing is edited.

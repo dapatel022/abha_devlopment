@@ -77,12 +77,14 @@ export function ClinicAlertBanner() {
 export function LabAlertBanner() {
   const counts = usePoll<Schemas['LabAlertCounts']>('/api/v1/lab/orders/alert-counts', EVERY_MS, { enabled: true }).data;
   const lines: Line[] | null = counts ? [
+    // Web review r2 (Z-5, UX2-6, UX2-20): each line opens the list filtered to what it counts (the API's own filters,
+    // the same rule as the counts).
     { key: 'critical', count: counts.critical_open, tone: 'critical', words: T.labCritical(counts.critical_open),
-      to: '/lab/orders', link: T.showLabOrders },
-    { key: 'new', count: counts.new_orders, tone: 'info', words: T.newOrders(counts.new_orders), to: '/lab/orders',
-      link: T.showLabOrders },
-    { key: 'overdue', count: counts.overdue, tone: 'warning', words: T.overdue(counts.overdue), to: '/lab/orders',
-      link: T.showLabOrders },
+      to: '/lab/orders?critical=1', link: T.showLabCritical },
+    { key: 'new', count: counts.new_orders, tone: 'info', words: T.newOrders(counts.new_orders), to: '/lab/orders?status=SENT',
+      link: T.showLabNew },
+    { key: 'overdue', count: counts.overdue, tone: 'warning', words: T.overdue(counts.overdue), to: '/lab/orders?overdue=1',
+      link: T.showLabOverdue },
   ] : null;
   return lines ? <Banner lines={lines} /> : null;
 }

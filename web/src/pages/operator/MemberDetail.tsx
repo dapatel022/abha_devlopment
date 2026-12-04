@@ -20,6 +20,7 @@ import { ConfirmDialog } from '../../ui/ConfirmDialog';
 import { ErrorNotice } from '../../ui/ErrorNotice';
 import { useIntentKey } from '../../ui/intent';
 import { Field } from '../../ui/Field';
+import { noImplicitSubmit } from '../../ui/form';
 import { Icon } from '../../ui/Icon';
 import { PageFrame } from '../../ui/PageFrame';
 import { StateView } from '../../ui/StateView';
@@ -197,7 +198,7 @@ function Decision({ view, memberId, onChanged, onDecided }: {
       </section>
       <section aria-labelledby="decision">
         <h2 id="decision">{T.decisionTitle}</h2>
-        <form onSubmit={submit} noValidate>
+        <form onSubmit={submit} noValidate onKeyDown={noImplicitSubmit}>
           <p className="hint" data-testid="decision-version">{T.decisionVersion(view.profile_version)}</p>
           <fieldset>
             <legend>{T.decisionTitle}</legend>
@@ -282,7 +283,8 @@ function EvidenceForm({ view, memberId, onAdded }: { view: View; memberId: strin
     void write.run(async () => {
       const sha256 = await sha256Hex(chosen);
       const body = { kind, document_name: name.trim(), content_type: chosen.type, size_bytes: chosen.size,
-        ...(forDoctor ? { doctor_id: doctorId } : {}), ...(sha256 ? { sha256 } : {}) };
+        // A chosen doctor is kept for EVERY kind (API2-24): "Other" evidence of Dr X is Dr X's, not the member's.
+        ...(doctorId ? { doctor_id: doctorId } : {}), ...(sha256 ? { sha256 } : {}) };
       await intent.run(body, (idempotencyKey) => api('POST', apiPath`/api/v1/admin/members/${memberId}/evidence`,
         { body, idempotencyKey }));
       setFile(null);
@@ -296,7 +298,7 @@ function EvidenceForm({ view, memberId, onAdded }: { view: View; memberId: strin
     <section aria-labelledby="evidence-add">
       <h2 id="evidence-add">{T.evidenceAddTitle}</h2>
       <p className="hint">{T.evidenceAddHint}</p>
-      <form onSubmit={submit} noValidate>
+      <form onSubmit={submit} noValidate onKeyDown={noImplicitSubmit}>
         <Field label={T.evidenceKind}>
           {(fp) => <select {...fp} value={kind} onChange={(e) => setKind(e.target.value as Op['EvidenceKind'])}>
             {EVIDENCE_KINDS.map((k) => <option key={k} value={k}>{EVIDENCE_TEXT[k]}</option>)}

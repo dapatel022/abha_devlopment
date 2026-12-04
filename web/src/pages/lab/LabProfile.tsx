@@ -20,6 +20,7 @@ import { STATES, type IndianState } from '../../text/india';
 import { ConfirmDialog } from '../../ui/ConfirmDialog';
 import { ErrorNotice } from '../../ui/ErrorNotice';
 import { Field, useDirtyGuard } from '../../ui/Field';
+import { noImplicitSubmit } from '../../ui/form';
 import { Icon } from '../../ui/Icon';
 import { checkRows, joinOvernight, OpeningHoursEditor, splitOvernight, type HoursRow } from '../../ui/OpeningHoursEditor';
 import { LOCATION } from '../../text/location';
@@ -233,7 +234,7 @@ function Details({ profile, onSaved }: { profile: Profile; onSaved: () => void }
   );
 
   return (
-    <form noValidate onSubmit={submit} aria-labelledby="details">
+    <form noValidate onKeyDown={noImplicitSubmit} onSubmit={submit} aria-labelledby="details">
       <h2 id="details">{T.detailsTitle}</h2>
       {text('legal_name', T.legalName, { required: true })}
       {text('line1', T.line1, { required: true })}

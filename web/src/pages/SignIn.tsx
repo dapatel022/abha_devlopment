@@ -112,6 +112,7 @@ export default function SignIn() {
           </div>
         ) : null}
         {challengeId === null ? (
+          // implicit-submit: allowed — one phone or email field; Enter asks for a sign-in code, nothing else is written
           <form onSubmit={requestCode} noValidate>
             {mode === 'phone' ? (
               <Field label={TEXT.signIn.phoneLabel} hint={TEXT.signIn.phoneHint} error={error} required>
@@ -132,6 +133,7 @@ export default function SignIn() {
             </div>
           </form>
         ) : (
+          // implicit-submit: allowed — one code field; Enter signs in, nothing else is written
           <form onSubmit={verify} noValidate>
             <p>{mode === 'phone' ? TEXT.signIn.codeSentPhone : TEXT.signIn.codeSentEmail}</p>
             <Field label={TEXT.signIn.codeLabel} error={error} required>

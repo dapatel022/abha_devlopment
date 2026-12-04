@@ -58,8 +58,9 @@ export default function OrdersList({ title }: { title: string }) {
 
   return (
     <PageFrame title={title}>
+      {/* UX2-20: not a live region — the shell's banner already announces the count when it rises (said once). */}
       {criticalTotal > 0 ? (
-        <div role="alert" className="notice tone-critical critical-count">
+        <div className="notice tone-critical critical-count">
           <h2><Badge text={{ label: T.criticalCount(criticalTotal), icon: 'critical', tone: 'critical' }} /></h2>
           <p>{T.criticalCountHint}</p>
         </div>

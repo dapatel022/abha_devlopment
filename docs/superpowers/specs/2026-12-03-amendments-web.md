@@ -273,3 +273,67 @@ Coordinator rulings Z-5, Z-8, Z-13, API2-10, UX2-15 and API2-12 (`fix-r2-code.md
   those paths.
 - **NOT tested:** a real SMS provider; the live checks after this change (`members-join-check.sh` was moved to the body
   route but not run — the dev stack was not touched); the web pages using the new fields (the web builder's half).
+
+### 13 (web half). Round 2 changes on the pages (rulings Z-1..Z-16)
+Each change was written test-first (the failing runs are kept by the builder); the words below are what people now see.
+
+**What patients now see**
+- **A value the lab sent without a flag:** the value and the lab's range, then "The lab did not mark this value — ask
+  your doctor what it means." Only the lab's NORMAL flag says "Within the lab's usual range". (Before: "Within the lab's
+  range" under ANY unflagged value with a range — a value of 7.2 against 3.5–5.0 with no flag was shown as in range.)
+- **Beside "Get the report PDF"**, for every value that PDF still prints but that was later withdrawn or corrected:
+  "This PDF also prints Potassium, which was withdrawn on 3 Dec 2026 — ignore that value in the PDF." / "This PDF also
+  prints Potassium, which was corrected on 4 Dec 2026 — see report version 3." With no date known: "…which was later
+  withdrawn — ignore that value in the PDF." A value marked withdrawn or corrected shows no flag. The clinic and the lab
+  see the same warning beside their PDF button.
+- **New links:** every "a new link is on its way" now adds "If no text comes within 15 minutes, ask <the clinic or app
+  that sent the order> for a new link." The live order page no longer names a button it does not have; it says "If this
+  link stops working later, open it anyway: that page lets you ask for a new link by text."
+- **A link that no longer opens** (a replaced link, or an expired choice link on an order the lab already accepted) still
+  offers "Text me a new link" even when nothing will be sent (the API answers the same either way, by design); the page
+  now says what to do if no text comes within 15 minutes (API2-21).
+- The visit's end and "Results as of" use the network's clock, also after the page reloads on a phone whose clock is
+  wrong.
+
+**What labs now see**
+- **The order list** shows each order's reference and marks, in words with an icon (not colour only): "Critical result
+  not acknowledged" (and a red row edge), "Overdue", "No doctor — phone the patient". The banner's lines open the list
+  filtered by the API ("Show the orders with an open critical result", "Show the overdue orders", "Show the new
+  orders"); the list can also show cancelled orders. The banner no longer says "phone the clinic" (a family app's order
+  has no clinic): "1 critical result not acknowledged yet — open the order: it says whom to phone now".
+- **The critical box** on the order page gives a number to call: "Phone Sunrise Clinic: +91 80123 45678" (the clinic's
+  registered phone, sent only while the alert is open), or for a family app's order "Phone the patient: …".
+- **"Sample collected" asks first**, naming the patient and the reference, with the fasting / pregnancy / last-period /
+  clinical-note facts to check; the facts now come before the actions. Decline, give back and new-sample dialogs name
+  the patient and the reference too.
+- **The report form keeps what was typed** through every re-read of the order (an action, the changed banner's "Reload
+  the order" — which says "Your typed report is kept." — or a refusal); it is cleared only after a report is sent.
+  Enter never sends it. A number outside the range the person typed, with no flag chosen, is asked about first: "Potassium:
+  7.2 is above the range you typed (3.5–5.0). Choose the lab's flag, or send without one." Replacing the PDF clears the
+  "this is the patient's report" tick. Tests marked not performed can be reported later ("Tests marked not performed (a
+  report clears the mark)"), also on a completed order.
+- **A correction** starts from the values of the version it replaces (editable) and asks "Does the corrected report hold
+  a critical result?" with no answer chosen, saying when the earlier version was marked critical.
+- **Labs with an HFR id** see "Signed by (pathologist's name)", the registration number and "Conclusion" (it reaches the
+  doctor and the patient's ABHA record, never the patient's page on this network); a refusal asking for them lands on
+  those fields.
+- A price change keeps the lab's own code; a bulk line without a code keeps the stored one.
+
+**What clinics now see**
+- "Text the patient a new link" appears only where the API sends one (a choice link while the order waits for its lab;
+  a results link once results exist); otherwise "While the lab has the sample there is no link to send…". A refusal is
+  said in the API's words, never "this order changed". A cancel refused because the lab collected the sample says "The
+  order was NOT cancelled…" after the order is read again.
+- The ABHA number is read back in groups before it is saved ("91-4455-6677-9999 — is this the patient's ABHA number?");
+  Enter never saves it.
+- After a lost answer, placing an EDITED order is held once: "We could not confirm whether the first order was placed
+  (no answer came) — it may have been. Check the orders list before placing it again."
+- The critical box words its empty case by cause ("The replacing version has no typed values — read its PDF.").
+
+**Operators:** authorising an app, changing a member's contact (typed twice, read back), key-claim links, reissued
+invites, an ABDM lab profile and the bridge address now each ask first and name whom they affect; the texts page shows
+the links patients asked for per sender per India day (counts only).
+
+**Cost if wrong:** one more press for sample collection, ABHA saves, operator acts and a changed order after a lost
+answer; none for the wording changes.
+

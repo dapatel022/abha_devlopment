@@ -13,8 +13,10 @@ import { api } from '../../api/client';
 import { apiPath } from '../../api/path';
 import type { Schemas } from '../../api/types';
 import { CO } from '../../text/clinicOrder';
+import { ConfirmDialog } from '../../ui/ConfirmDialog';
 import { ErrorNotice } from '../../ui/ErrorNotice';
 import { Field } from '../../ui/Field';
+import { noImplicitSubmit } from '../../ui/form';
 import { Icon } from '../../ui/Icon';
 import { StateView } from '../../ui/StateView';
 import { useApi } from '../../ui/useApi';
@@ -46,33 +48,49 @@ function Correct({ orderId, onSaved }: { orderId: string; onSaved: () => void })
   const [error, setError] = useState<string | null>(null);
   const [problem, setProblem] = useState<string | ApiError | null>(null);
   const [saved, setSaved] = useState(false);
+  // UX2-18: the number is read back in groups before anything is sent.
+  const [asking, setAsking] = useState(false);
   const intent = useIntentKey();
   const write = useWrite();
+  const n = number.trim();
+  const a = address.trim();
+  const digits = n.replace(/[\s-]/g, '');
   function submit(e: FormEvent) {
     e.preventDefault();
     setSaved(false);
     setProblem(null);
-    const n = number.trim();
-    const a = address.trim();
     if (!n && !a) { setError(A.needOne); return; }
-    if (n && n.replace(/[\s-]/g, '').length !== 14) { setError(A.numberShape); return; }
+    if (n && !/^\d{14}$/.test(digits)) { setError(A.numberShape); return; }
     setError(null);
+    setAsking(true);
+  }
+  function save() {
     const body = { ...(n ? { abha_number: n } : {}), ...(a ? { abha_address: a } : {}) };
     void write.run(async () => {
       try {
         await intent.run(body, (idempotencyKey) => api('PATCH', apiPath`/api/v1/orders/${orderId}/abha`, { body, idempotencyKey }));
       } catch (err) {
+        setAsking(false);
         setProblem(said(err));
         return;
       }
+      setAsking(false);
       setNumber('');
       setAddress('');
       setSaved(true);
       onSaved();
     });
   }
+  const grouped = `${digits.slice(0, 2)}-${digits.slice(2, 6)}-${digits.slice(6, 10)}-${digits.slice(10)}`;
   return (
-    <form noValidate onSubmit={submit} aria-label={A.correctTitle}>
+    <>
+    <ConfirmDialog open={asking} title={A.readBackTitle} confirmLabel={A.readBackConfirm} busy={write.busy}
+      onConfirm={save} onCancel={() => setAsking(false)}>
+      {n ? <p><strong className="mono">{A.readBackNumber(grouped)}</strong></p> : null}
+      {a ? <p><strong className="mono">{A.readBackAddress(a)}</strong></p> : null}
+      <p className="hint">{A.readBackHint}</p>
+    </ConfirmDialog>
+    <form noValidate onSubmit={submit} onKeyDown={noImplicitSubmit} aria-label={A.correctTitle}>
       <h3>{A.correctTitle}</h3>
       <p className="hint">{A.correctHint}</p>
       <Field label={A.number} error={error}>
@@ -85,6 +103,7 @@ function Correct({ orderId, onSaved }: { orderId: string; onSaved: () => void })
       {saved ? <p role="status" className="notice tone-ok"><Icon name="check" /> {A.saved}</p> : null}
       <button type="submit" disabled={write.busy}>{A.save}</button>
     </form>
+    </>
   );
 }
 
@@ -135,7 +154,7 @@ function Verify({ orderId, method, onDone, onOff }: {
       <h3 id="abha-verify">{A.verifyTitle}</h3>
       <p className="hint">{A.verifyExplain}</p>
       {!attempt ? <button type="button" disabled={write.busy} onClick={start}>{A.askCode}</button> : (
-        <form noValidate onSubmit={confirm}>
+        <form noValidate onSubmit={confirm} onKeyDown={noImplicitSubmit}>
           <p role="status">{A.codeSentTo(attempt.sent_to)}</p>
           <Field label={A.code} required error={codeError}>
             {(p) => <input {...p} inputMode="numeric" autoComplete="one-time-code" value={code}

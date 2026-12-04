@@ -141,9 +141,13 @@ export function PatientProvider({ children }: { children: ReactNode }) {
   }, []);
 
   // The server session ends at expires_at (the SERVER's clock — a phone's clock may be wrong by half an hour, Y-5).
+  // After a reload no answer has told this page load the server's time yet: the offset stored with the session at
+  // sign-in stands in until one does (web review r2, Z-10 / API2-4).
   useEffect(() => {
     if (stage !== 'order' || !expiresAt) return undefined;
-    const left = Date.parse(expiresAt) - serverNow();
+    const known = serverOffsetMs() !== 0;
+    const now = known ? serverNow() : Date.now() + (patientSessionStore.read()?.offsetMs ?? 0);
+    const left = Date.parse(expiresAt) - now;
     const timer = window.setTimeout(endVisit, Math.max(0, left));
     return () => window.clearTimeout(timer);
   }, [stage, expiresAt, endVisit]);

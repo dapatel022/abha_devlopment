@@ -435,7 +435,12 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Incoming */
+        /**
+         * Incoming
+         * @description Orders at your lab, newest change first. Web review round 2 (Z-5): ``critical=true`` — a critical alert on your
+         *     reports is open; ``overdue=true`` — the result is overdue (``false`` for the opposite). The totals equal
+         *     ``GET /lab/orders/alert-counts`` (one rule).
+         */
         get: operations["incoming_api_v1_lab_orders_get"];
         put?: never;
         post?: never;
@@ -2054,8 +2059,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Open Key Claim */
-        get: operations["open_key_claim_api_v1_public_api_key_claims__token__get"];
+        get?: never;
         put?: never;
         /**
          * Collect Key
@@ -2100,7 +2104,7 @@ export interface paths {
         put?: never;
         /**
          * Peek Key Claim
-         * @description What a key-claim link is for (the token in the BODY). The same as ``GET /public/api-key-claims/{token}``.
+         * @description What a key-claim link is for (the token in the BODY; the GET-by-path route is retired, API2-12).
          */
         post: operations["peek_key_claim_api_v1_public_api_key_claims_peek_post"];
         delete?: never;
@@ -2116,8 +2120,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Open Invite */
-        get: operations["open_invite_api_v1_public_invites__token__get"];
+        get?: never;
         put?: never;
         /**
          * Complete Invite
@@ -2161,7 +2164,7 @@ export interface paths {
         put?: never;
         /**
          * Peek Invite
-         * @description What an invite link is for (the token in the BODY). The same answer as ``GET /public/invites/{token}``.
+         * @description What an invite link is for (the token in the BODY; the GET-by-path route is retired, API2-12).
          */
         post: operations["peek_invite_api_v1_public_invites_peek_post"];
         delete?: never;
@@ -3362,6 +3365,8 @@ export interface components {
             choice_mode: components["schemas"]["ChoiceMode"] | null;
             chosen_by: components["schemas"]["ChosenBy"] | null;
             clinic: components["schemas"]["LabClinic"] | null;
+            /** Clinic Phone */
+            clinic_phone?: string | null;
             /** Clinical Note */
             clinical_note: string | null;
             critical_alert?: components["schemas"]["CriticalAlertOut"] | null;
@@ -3455,15 +3460,32 @@ export interface components {
         /** LabOrderSummary */
         LabOrderSummary: {
             /**
+             * Critical Open
+             * @default false
+             */
+            critical_open: boolean;
+            /**
              * Id
              * Format: uuid
              */
             id: string;
+            /**
+             * No Doctor
+             * @default false
+             */
+            no_doctor: boolean;
             order_kind: components["schemas"]["OrderKind"];
+            /**
+             * Overdue
+             * @default false
+             */
+            overdue: boolean;
             /** Patient Name */
             patient_name: string;
             /** Sent At */
             sent_at: string | null;
+            /** Short Ref */
+            short_ref: string;
             status: components["schemas"]["OrderStatus"];
             /**
              * Status Changed At
@@ -6220,8 +6242,10 @@ export interface operations {
     incoming_api_v1_lab_orders_get: {
         parameters: {
             query?: {
+                critical?: boolean | null;
                 limit?: number;
                 offset?: number;
+                overdue?: boolean | null;
                 status?: components["schemas"]["OrderStatus"][] | null;
             };
             header?: {
@@ -9532,40 +9556,6 @@ export interface operations {
             };
         };
     };
-    open_key_claim_api_v1_public_api_key_claims__token__get: {
-        parameters: {
-            query?: never;
-            header?: {
-                Authorization?: string | null;
-                "X-Membership-Id"?: string | null;
-            };
-            path: {
-                token: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["KeyClaimPeek"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
     collect_key_api_v1_public_api_key_claims__token__post: {
         parameters: {
             query?: never;
@@ -9663,40 +9653,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["KeyClaimPeek"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    open_invite_api_v1_public_invites__token__get: {
-        parameters: {
-            query?: never;
-            header?: {
-                Authorization?: string | null;
-                "X-Membership-Id"?: string | null;
-            };
-            path: {
-                token: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["InvitePeek"];
                 };
             };
             /** @description Validation Error */

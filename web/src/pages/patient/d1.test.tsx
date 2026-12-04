@@ -11,7 +11,7 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import type { Schemas } from '../../api/types';
 import { expectNoAxeViolations } from '../../test/axe';
-import { PATIENT_HEADER, PATIENT_TEST_NAMES, patientOrder, patientValue, storePatientSession } from '../../test/patient';
+import { PATIENT_HEADER, PATIENT_TEST_NAMES, patientOrder, patientValue, storePatientSession, apiShaped } from '../../test/patient';
 import { renderAt } from '../../test/render';
 import { fakeServer, json, refusal, type Handler } from '../../test/server';
 
@@ -21,11 +21,11 @@ const ORDER = patientOrder({ status: 'COMPLETED', results_available: true, can_c
   can_decide_later: false, can_cancel: false, lab: { id: 'l1', name: 'City Lab', opening_hours: [],
     address: { line1: '5 Road', line2: null, city: 'Bengaluru', pincode: '560034' } } });
 
-const RESULTS: Schemas['PatientResultsOut'] = { order_id: ORDER.id, status: 'COMPLETED', tests_reported: ['CBC'],
+const RESULTS: Schemas['PatientResultsOut'] = apiShaped({ order_id: ORDER.id, status: 'COMPLETED', tests_reported: ['CBC'],
   tests_pending: [], tests_not_performed: [], complete: true, critical_notice: null, patient: PATIENT_HEADER,
   test_names: PATIENT_TEST_NAMES, reports: [{ id: 'aaaaaaaa-0000-4000-8000-000000000001', version: 1, tests: ['CBC'],
     critical: false, created_at: '2026-12-03T08:35:00Z', correction: null, corrected_later: [],
-    values: [patientValue({ test_code: 'CBC', value_quantity: '13.1', unit: 'g/dL', flag: 'NORMAL' })] }] };
+    values: [patientValue({ test_code: 'CBC', value_quantity: '13.1', unit: 'g/dL', flag: 'NORMAL' })] }] });
 
 const CHECK = 'Thank you. Before the results of this order are added, please confirm your ABHA: ABDM will send a code to '
   + 'the mobile number registered with your ABHA.';

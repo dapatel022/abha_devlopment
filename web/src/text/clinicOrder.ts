@@ -79,9 +79,12 @@ export const CO = {
   resend: 'Text the patient a new link',
   resendTitle: 'Text the patient a new link?',
   resendBody: 'The old link stops working. At most 5 links a day are sent for one order.',
-  resendWhich: 'Which link?',
-  resendChoice: 'A link to choose or confirm a lab',
-  resendResult: 'A link to see the results',
+  resendWillSend: { CHOICE: 'The patient gets a link to choose or confirm a lab.',
+    RESULT: 'The patient gets a link to see the results.' },
+  noLinkNow: 'While the lab has the sample there is no link to send: the patient gets a results link by text when the '
+    + 'lab reports.',
+  notCancelled: (why: string) => `The order was NOT cancelled: ${why} It was read again — check it.`,
+  notCancelledChanged: 'it changed since you opened it (for example, the lab collected the sample).',
   resendConfirm: 'Send the link',
   resendSent: 'A new link was texted to the patient.',
   resendLimit: 'The daily limit of links for this order (or this phone) is reached. Try again tomorrow, India time.',
@@ -107,6 +110,12 @@ export const CO = {
     address: 'ABHA address (for example name@abdm)',
     save: 'Save the ABHA',
     saved: 'Saved.',
+    readBackTitle: 'Save this ABHA on the order?',
+    readBackNumber: (grouped: string) => `${grouped} — is this the patient's ABHA number?`,
+    readBackAddress: (address: string) => `${address} — is this the patient's ABHA address?`,
+    readBackHint: 'Check it with the patient or their ABHA card, digit by digit. A wrong ABHA is caught only if ABDM\'s '
+      + 'details for it differ from the patient\'s.',
+    readBackConfirm: 'Yes, save it',
     needOne: 'Give an ABHA number or an ABHA address.',
     numberShape: 'An ABHA number has 14 digits (dashes and spaces are allowed).',
     verifyTitle: 'Confirm the ABHA with ABDM',
@@ -157,8 +166,11 @@ export const CO = {
     notPerformedTitle: 'Tests the lab could not perform',
     notPerformed: (test: string, why: string, date: string) => `${test}: ${why} (${date})`,
     repeated: (tests: string) => `Printed again in this report, unchanged from an earlier one: ${tests}`,
-    correctedLater: (test: string, date: string) => `${test}: the value printed here was corrected on ${date} — use the newer report`,
-    withdrawnLater: (test: string, date: string) => `${test}: the value printed here was withdrawn on ${date} — do not use it`,
+    /** Web review r2 (Z-2, UX2-12): said beside the PDF, by the test's NAME; a missing date is worded without one. */
+    pdfWithdrawn: (test: string, date: string) => `This PDF also prints ${test}, which was withdrawn${date ? ` on ${date}` : ''} `
+      + '— ignore that value in the PDF.',
+    pdfCorrected: (test: string, date: string, version: number | null) => `This PDF also prints ${test}, which was `
+      + `corrected${date ? ` on ${date}` : ''} — ${version !== null ? `see report version ${version}` : 'see the newer report'}.`,
     lateResult: 'A result arrived after the order was completed.',
     lab: 'Lab',
     sent: 'Sent',
@@ -181,6 +193,9 @@ export const CO = {
     show: 'Show the critical result (records your review)',
     values: 'Critical values',
     noCriticalValue: 'The lab ticked this report as critical without flagging a single value: read the whole report.',
+    /** Web review r2 (Z-6): the empty case worded by its cause. */
+    noValuesReplacement: 'The replacing version has no typed values — read its PDF.',
+    noValuesAtAll: 'This report has no typed values — read its PDF.',
     acknowledge: 'I have seen this critical result — acknowledge it',
     acknowledgeTitle: 'Acknowledge the critical result?',
     acknowledgeBody: 'This tells the network and the lab that the clinic has seen it, and stops the texts to the clinic\'s '

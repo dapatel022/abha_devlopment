@@ -14,6 +14,7 @@ import { LT } from '../../text/lab';
 import { ConfirmDialog } from '../../ui/ConfirmDialog';
 import { Icon } from '../../ui/Icon';
 import { IndiaTime } from '../../ui/IndiaTime';
+import { PhoneLink } from '../../ui/PhoneLink';
 import { asApiError, useWrite } from '../../ui/useWrite';
 
 const T = LT.alert;
@@ -23,8 +24,10 @@ export function OverdueMarker({ overdue }: { overdue: boolean }) {
   return <p className="badge tone-warning" data-testid="overdue"><Icon name="clock" />{T.overdue}</p>;
 }
 
-export function LabAlertBox({ orderId, alert, onChanged }: {
+export function LabAlertBox({ orderId, alert, onChanged, clinicName, clinicPhone, patientPhone }: {
   orderId: string; alert: Schemas['CriticalAlertOut'] | null | undefined; onChanged: () => void;
+  /** Web review r2 (Z-5): the clinic's registered phone (sent only while the alert is open) and the patient's phone. */
+  clinicName?: string | null; clinicPhone?: string | null; patientPhone?: string | null;
 }) {
   const [asking, setAsking] = useState(false);
   const [done, setDone] = useState(false);
@@ -48,6 +51,7 @@ export function LabAlertBox({ orderId, alert, onChanged }: {
       try {
         await api('POST', apiPath`/api/v1/lab/orders/${orderId}/critical-alerts/patient-contacted`);
       } catch (e) {
+        // Somebody recorded it first, or it closed: the re-read shows who — never an error (API2-15).
         const err = asApiError(e);
         if (err.code !== 'ALREADY_ACKNOWLEDGED' && err.code !== 'NO_OPEN_CRITICAL_ALERT') throw err;
       }
@@ -57,12 +61,19 @@ export function LabAlertBox({ orderId, alert, onChanged }: {
     });
   }
 
+  const call = alert.no_doctor
+    ? (patientPhone ? <p><PhoneLink phone={patientPhone} label={T.callPatient} /></p> : <p>{T.noPatientPhone}</p>)
+    : (clinicPhone ? <p><PhoneLink phone={clinicPhone} label={(n) => T.callClinic(clinicName ?? '', n)} /></p>
+      : <p>{T.noClinicPhone}</p>);
+  // UX2-13: the confirmation dialog is rendered OUTSIDE the alert region (a portal) and after it in the tree.
   return (
+    <>
     <div role="alert" aria-live="assertive" className="notice tone-critical" data-testid="lab-alert">
       <Icon name="critical" />
       <div>
         <h2>{T.title}</h2>
         <p><strong>{alert.no_doctor ? T.openNoDoctor : T.open}</strong></p>
+        {call}
         <p>{T.raised}: <IndiaTime iso={alert.raised_at} /></p>
         {alert.escalated_at ? <p>{T.escalated(alert.escalated_to)} <IndiaTime iso={alert.escalated_at} /></p>
           : alert.no_doctor ? null : <p>{T.escalateDue} <IndiaTime iso={alert.escalate_due_at} /></p>}
@@ -71,10 +82,11 @@ export function LabAlertBox({ orderId, alert, onChanged }: {
           <button type="button" className="primary" onClick={() => { write.setError(null); setAsking(true); }}>{T.contacted}</button>
         ) : null}
       </div>
-      <ConfirmDialog open={asking} title={T.contactedTitle} confirmLabel={T.contactedConfirm} busy={write.busy}
-        onConfirm={contacted} onCancel={() => setAsking(false)} error={write.error}>
-        <p>{T.contactedBody}</p>
-      </ConfirmDialog>
     </div>
+    <ConfirmDialog open={asking} title={T.contactedTitle} confirmLabel={T.contactedConfirm} busy={write.busy}
+      onConfirm={contacted} onCancel={() => setAsking(false)} error={write.error}>
+      <p>{T.contactedBody}</p>
+    </ConfirmDialog>
+    </>
   );
 }

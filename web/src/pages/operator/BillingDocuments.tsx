@@ -17,12 +17,14 @@ import { ConfirmDialog } from '../../ui/ConfirmDialog';
 import { ErrorNotice } from '../../ui/ErrorNotice';
 import { useIntentKey } from '../../ui/intent';
 import { Field } from '../../ui/Field';
+import { noImplicitSubmit } from '../../ui/form';
 import { Icon } from '../../ui/Icon';
 import { PageFrame } from '../../ui/PageFrame';
 import { StateView } from '../../ui/StateView';
 import { useApi } from '../../ui/useApi';
 import { useWrite } from '../../ui/useWrite';
 import { Dues } from './BillingMoney';
+import { useLostAnswer } from '../../ui/lostAnswer';
 
 const B = OT.billing;
 const MONTH = /^\d{4}-(0[1-9]|1[0-2])$/;
@@ -103,7 +105,7 @@ function IssueRun({ onIssued }: { onIssued(): void }) {
     <section aria-labelledby="issue">
       <h2 id="issue">{B.issueTitle}</h2>
       <p className="hint">{B.issueHint}</p>
-      <form onSubmit={submit} noValidate>
+      <form onSubmit={submit} noValidate onKeyDown={noImplicitSubmit}>
         <Field label={B.through} required>
           {(p) => <input {...p} type="month" value={through} onChange={(e) => setThrough(e.target.value)} />}
         </Field>
@@ -164,6 +166,7 @@ function Waive({ statement, onDone }: { statement: Op['StatementOut']; onDone():
   const [asking, setAsking] = useState<number | null>(null);
   const [done, setDone] = useState<string | null>(null);
   const intent = useIntentKey();
+  const lost = useLostAnswer<number>();
   const write = useWrite();
   const most = waivable(statement);
   const doc = statement.invoice_no ?? B.noNumber;
@@ -176,6 +179,8 @@ function Waive({ statement, onDone }: { statement: Op['StatementOut']; onDone():
     if (paise > most) { setAmountError(B.waiveOverCap(formatPaise(most))); return; }
     setAmountError(null);
     if (!reason) return;
+    // A changed waiver after a lost answer is held once with a warning (API2-29).
+    if (!lost.maySend({ amount_paise: paise, reason })) return;
     write.setError(null);
     // Read back the amount and the document before a numbered credit note is issued (UX-11).
     setAsking(paise);
@@ -187,9 +192,13 @@ function Waive({ statement, onDone }: { statement: Op['StatementOut']; onDone():
     const body = { amount_paise: paise, reason };
     setDone(null);
     void write.run(async () => {
-      const out = await intent.run({ statement: statement.statement_id, ...body }, (idempotencyKey) =>
-        api<Op['CreditNoteOut']>('POST', apiPath`/api/v1/admin/billing/statements/${statement.statement_id}/waive`,
-          { body, idempotencyKey }));
+      let out: Op['CreditNoteOut'];
+      try {
+        out = await intent.run({ statement: statement.statement_id, ...body }, (idempotencyKey) =>
+          api<Op['CreditNoteOut']>('POST', apiPath`/api/v1/admin/billing/statements/${statement.statement_id}/waive`,
+            { body, idempotencyKey }));
+      } catch (err) { lost.settle(body, paise, err); throw err; }
+      lost.settle(body, paise);
       setAsking(null);
       setDone(B.waived(out.credit_note_no, formatPaise(out.total_paise), formatPaise(out.round_off_paise)));
       setAmount('');
@@ -198,7 +207,7 @@ function Waive({ statement, onDone }: { statement: Op['StatementOut']; onDone():
   }
 
   return (
-    <form onSubmit={submit} noValidate aria-labelledby="waive">
+    <form onSubmit={submit} noValidate onKeyDown={noImplicitSubmit} aria-labelledby="waive">
       <h3 id="waive">{B.waiveTitle}</h3>
       <p className="hint">{B.waiveGst}</p>
       <p className="hint" data-testid="waive-cap">{B.waiveCap(formatPaise(most))}</p>
@@ -212,6 +221,8 @@ function Waive({ statement, onDone }: { statement: Op['StatementOut']; onDone():
         </select>}
       </Field>
       <button type="submit" disabled={write.busy || !amount.trim() || !reason}>{B.waive}</button>
+      {lost.warning !== null ? <div role="alert" className="notice tone-warning"><Icon name="alert" />
+        <p>{B.waiveLost(formatPaise(lost.warning))}</p></div> : null}
       {done ? <p role="status" className="notice tone-ok"><Icon name="check" /> {done}</p> : null}
       {asking === null ? <ErrorNotice error={write.error} /> : null}
       <ConfirmDialog open={asking !== null} busy={write.busy} danger title={B.waiveConfirmTitle} confirmLabel={B.waiveConfirm}
@@ -294,6 +305,7 @@ export function StatementsList({ labId, version = 0, onChanged }: { labId?: stri
   return (
     <section aria-labelledby="statements">
       <h2 id="statements">{B.statements}</h2>
+      {/* implicit-submit: allowed — one month field that only filters the list (nothing is written) */}
       <form onSubmit={(e) => { e.preventDefault(); setQuery(MONTH.test(month) ? month : ''); }}>
         <Field label={B.month}>{(p) => <input {...p} type="month" value={month} onChange={(e) => setMonth(e.target.value)} />}</Field>
         <button type="submit">{B.show}</button>
@@ -328,16 +340,24 @@ export function PlanAssignForm({ labId, onDone }: { labId: string; onDone?(): vo
   const [reason, setReason] = useState('');
   const [done, setDone] = useState<string | null>(null);
   const intent = useIntentKey();
+  const lost = useLostAnswer<{ plan: string; from: string }>();
   const write = useWrite();
 
   function submit(e: FormEvent) {
     e.preventDefault();
     if (!plan || !MONTH.test(from) || !reason.trim() || (trial && !MONTH.test(trial))) return;
     const body = { plan, effective_from: from, reason: reason.trim(), ...(trial ? { trial_until: trial } : {}) };
+    // A changed assignment after a lost answer is held once with a warning (API2-29).
+    if (!lost.maySend(body)) return;
+    const what = { plan: B.plans[plan] ?? plan, from: monthText(from) };
     setDone(null);
     void write.run(async () => {
-      const out = await intent.run({ labId, ...body }, (idempotencyKey) => api<Op['PlanAssignmentOut']>('POST',
-        apiPath`/api/v1/admin/billing/labs/${labId}/plan`, { body, idempotencyKey }));
+      let out: Op['PlanAssignmentOut'];
+      try {
+        out = await intent.run({ labId, ...body }, (idempotencyKey) => api<Op['PlanAssignmentOut']>('POST',
+          apiPath`/api/v1/admin/billing/labs/${labId}/plan`, { body, idempotencyKey }));
+      } catch (err) { lost.settle(body, what, err); throw err; }
+      lost.settle(body, what);
       setDone(B.assigned(B.plans[out.billing_plan] ?? out.billing_plan, monthText(out.effective_from)));
       // The lab's summary shows the next plan: read it again (API-17).
       onDone?.();
@@ -348,7 +368,7 @@ export function PlanAssignForm({ labId, onDone }: { labId: string; onDone?(): vo
     <section aria-labelledby="plan">
       <h2 id="plan">{B.planTitle}</h2>
       <p className="hint">{B.planHint}</p>
-      <form onSubmit={submit} noValidate>
+      <form onSubmit={submit} noValidate onKeyDown={noImplicitSubmit}>
         <Field label={B.plan_} required>
           {(p) => <select {...p} value={plan} onChange={(e) => setPlan(e.target.value as Op['LabPlan'])}>
             <option value="">—</option>{PLANS.map((x) => <option key={x} value={x}>{B.plans[x]}</option>)}
@@ -359,6 +379,8 @@ export function PlanAssignForm({ labId, onDone }: { labId: string; onDone?(): vo
         <Field label={B.planReason} required>{(p) => <input {...p} value={reason} maxLength={200} onChange={(e) => setReason(e.target.value)} />}</Field>
         <button type="submit" disabled={write.busy || !plan || !MONTH.test(from) || !reason.trim()}>{B.assign}</button>
       </form>
+      {lost.warning !== null ? <div role="alert" className="notice tone-warning"><Icon name="alert" />
+        <p>{B.planLost(lost.warning.plan, lost.warning.from)}</p></div> : null}
       {done ? <p role="status" className="notice tone-ok"><Icon name="check" /> {done}</p> : null}
       <ErrorNotice error={write.error} />
     </section>

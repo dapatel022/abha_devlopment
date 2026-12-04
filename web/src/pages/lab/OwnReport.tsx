@@ -31,6 +31,7 @@ export function FindReport() {
     navigate(`/lab/reports/${id}`);
   }
   return (
+    // implicit-submit: allowed — one search field (a report id); Enter opens the report, nothing is written
     <form noValidate onSubmit={submit} aria-labelledby="find-report">
       <h2 id="find-report">{R.findTitle}</h2>
       <Field label={R.findLabel} hint={R.findHint} error={error}>

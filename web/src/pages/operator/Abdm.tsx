@@ -14,8 +14,12 @@ import { formatIST } from '../../format/time';
 import { OT } from '../../text/operator';
 import { WITHDRAWAL_REASON_TEXT } from '../../text/reasons';
 import type { WithdrawalReason } from '../../api/types';
+import type { ApiError } from '../../api/errors';
+import { formatDateOnly } from '../../format/time';
+import { ConfirmDialog } from '../../ui/ConfirmDialog';
 import { ErrorNotice } from '../../ui/ErrorNotice';
 import { Field } from '../../ui/Field';
+import { noImplicitSubmit } from '../../ui/form';
 import { Icon } from '../../ui/Icon';
 import { PageFrame } from '../../ui/PageFrame';
 import { StateView } from '../../ui/StateView';
@@ -71,15 +75,20 @@ function Status() {
   );
 }
 
-function RetryButton({ row, onDone }: { row: AbdmRequestRow; onDone(): void }) {
+function RetryButton({ row, onDone, onAlready }: { row: AbdmRequestRow; onDone(): void; onAlready(): void }) {
   // One key per request re-sent: a retry after a time-out reuses it, so the request is never re-sent twice (Y-3).
   const intent = useIntentKey();
   const write = useWrite();
   return (
     <>
       <button type="button" disabled={write.busy} onClick={() => void write.run(async () => {
-        await intent.run({ request: row.id }, (idempotencyKey) => api<AbdmRetried>('POST',
-          apiPath`/api/v1/admin/abdm/requests/${row.id}/retry`, { idempotencyKey }));
+        try {
+          await intent.run({ request: row.id }, (idempotencyKey) => api<AbdmRetried>('POST',
+            apiPath`/api/v1/admin/abdm/requests/${row.id}/retry`, { idempotencyKey }));
+        } catch (err) {
+          if ((err as ApiError).code === 'ALREADY_RETRIED') onAlready();
+          throw err;
+        }
         onDone();
       })}>{B.retry(row.op)}</button>
       <ErrorNotice error={write.error} />
@@ -87,11 +96,20 @@ function RetryButton({ row, onDone }: { row: AbdmRequestRow; onDone(): void }) {
   );
 }
 
+type RequestLists = Record<(typeof LIST_STATUSES)[number], AbdmRequestRow[]>;
+
 function Requests() {
   const [status, setStatus] = useState<(typeof LIST_STATUSES)[number]>('FAILED');
   const [retried, setRetried] = useState(false);
-  const read = useApi<AbdmRequests>((signal) => api('GET', withQuery('/api/v1/admin/abdm/requests', { status }), { signal }),
-    [status]);
+  // Rows re-sent from this page: their replacement starts QUEUED, which no list shows (API2-26).
+  const [resentHere, setResentHere] = useState<ReadonlySet<string>>(new Set());
+  const markResent = (id: string) => setResentHere((s) => new Set([...s, id]));
+  // Every listed status is read, so a replacement in ANOTHER list (FAILED → NO_ANSWER) still marks its original.
+  const read = useApi<RequestLists>(async (signal) => {
+    const lists = await Promise.all(LIST_STATUSES.map((st) => api<AbdmRequests>('GET',
+      withQuery('/api/v1/admin/abdm/requests', { status: st }), { signal })));
+    return Object.fromEntries(LIST_STATUSES.map((st, i) => [st, lists[i]!.items])) as RequestLists;
+  }, [status], { isEmpty: (d) => d[status].length === 0 });
   return (
     <section aria-labelledby="abdm-requests">
       <h2 id="abdm-requests">{B.listTitle}</h2>
@@ -102,16 +120,19 @@ function Requests() {
       </Field>
       {retried ? <p role="status" className="notice tone-ok">{B.retried}</p> : null}
       <StateView result={read} empty={<p>{B.none}</p>}>
-        {(data) => {
-          // A row already re-sent has a newer row naming it (one replacement per row — the route answers ALREADY_RETRIED).
-          const resent = new Set(data.items.map((r) => r.retry_of_request_id).filter((v): v is string => v !== null));
+        {(lists) => {
+          const items = lists[status];
+          // A row already re-sent has a newer row naming it (one replacement per row — the route answers ALREADY_RETRIED),
+          // in any list, or was re-sent from this page.
+          const resent = new Set([...resentHere, ...Object.values(lists).flat().map((r) => r.retry_of_request_id)
+            .filter((v): v is string => v !== null)]);
           return (
           <div className="table-wrap"><table>
             <thead><tr><th scope="col">{B.cols.op}</th><th scope="col">{B.cols.status}</th><th scope="col">{B.cols.facility}</th>
               <th scope="col">{B.cols.order}</th><th scope="col">{B.cols.attempts}</th><th scope="col">{B.cols.error}</th>
               <th scope="col">{B.cols.at}</th><th scope="col"><span className="sr-only">{B.retry('')}</span></th></tr></thead>
             <tbody>
-              {data.items.map((r) => (
+              {items.map((r) => (
                 <tr key={r.id}>
                   <td className="mono">{r.op}</td>
                   <td>{B.statuses[r.status] ?? r.status}</td>
@@ -123,7 +144,8 @@ function Requests() {
                   <td>{!RETRYABLE.has(r.status) ? null
                     : NEVER_RESENT.has(r.op) ? <span className="hint">{B.neverResent}</span>
                       : resent.has(r.id) ? <span className="hint">{B.alreadyResent}</span>
-                        : <RetryButton row={r} onDone={() => { setRetried(true); read.reload(); }} />}</td>
+                        : <RetryButton row={r} onDone={() => { markResent(r.id); setRetried(true); read.reload(); }}
+                          onAlready={() => markResent(r.id)} />}</td>
                 </tr>
               ))}
             </tbody>
@@ -171,6 +193,7 @@ function LabProfileForm({ lab, onSaved }: { lab: AbdmLabRow; onSaved(): void }) 
   const [dpaRef, setDpaRef] = useState('');
   const [errors, setErrors] = useState<{ hip?: string; dpa?: string }>({});
   const [saved, setSaved] = useState(false);
+  const [asking, setAsking] = useState<Record<string, string> | null>(null);
   const write = useWrite();
 
   function save(e: FormEvent) {
@@ -182,16 +205,25 @@ function LabProfileForm({ lab, onSaved }: { lab: AbdmLabRow; onSaved(): void }) 
     setErrors(next);
     if (next.hip || next.dpa || (!hip && !dpaOn)) return;
     const body = { ...(hip ? { hip_name: hip } : {}), ...(dpaOn ? { dpa_signed_on: dpaOn, dpa_reference: dpaRef } : {}) };
+    // SEC2-4: asks first, naming the lab and what the details do at ABDM.
+    write.setError(null);
+    setAsking(body);
+  }
+
+  function confirm() {
+    const body = asking;
+    if (!body) return;
     setSaved(false);
     void write.run(async () => {
       await api('PUT', apiPath`/api/v1/admin/abdm/labs/${lab.member_id}`, { body });
+      setAsking(null);
       setSaved(true);
       onSaved();
     });
   }
 
   return (
-    <form onSubmit={save} noValidate aria-label={`${B.editLab} ${lab.member_id}`}>
+    <form onSubmit={save} noValidate onKeyDown={noImplicitSubmit} aria-label={`${B.editLab} ${lab.member_id}`}>
       <Field label={B.hipName} hint={B.hipNameHint} error={errors.hip}>
         {(p) => <input {...p} value={hip} maxLength={15} onChange={(e) => setHip(e.target.value)} />}
       </Field>
@@ -203,7 +235,16 @@ function LabProfileForm({ lab, onSaved }: { lab: AbdmLabRow; onSaved(): void }) 
       </Field>
       <button type="submit" disabled={write.busy}>{B.save}</button>
       {saved ? <p role="status">{B.saved}</p> : null}
-      <ErrorNotice error={write.error} />
+      {asking ? null : <ErrorNotice error={write.error} />}
+      <ConfirmDialog open={asking !== null} title={B.labConfirmTitle} confirmLabel={B.labConfirm} busy={write.busy}
+        onConfirm={confirm} onCancel={() => setAsking(null)} error={write.error}>
+        <p><strong className="mono">{B.labConfirmLab(lab.member_id, lab.facility_id)}</strong></p>
+        <ul className="plain-list">
+          {asking?.hip_name ? <li>{B.labConfirmHip(asking.hip_name)}</li> : null}
+          {asking?.dpa_signed_on ? <li>{B.labConfirmDpa(formatDateOnly(asking.dpa_signed_on), asking.dpa_reference ?? '')}</li> : null}
+        </ul>
+        <p>{B.labConfirmEffect}</p>
+      </ConfirmDialog>
     </form>
   );
 }
@@ -235,6 +276,7 @@ function Labs() {
 
 function Bridge() {
   const [said, setSaid] = useState<string | null>(null);
+  const [asking, setAsking] = useState(false);
   const write = useWrite();
   return (
     <section aria-labelledby="abdm-bridge">
@@ -243,12 +285,18 @@ function Bridge() {
         const out = await api<AbdmBridgeChecked>('POST', '/api/v1/admin/abdm/bridge/check');
         setSaid(B.bridgeChecked(out.labs_as_hip, out.labs_changed));
       })}>{B.bridgeCheck}</button>{' '}
-      <button type="button" disabled={write.busy} onClick={() => void write.run(async () => {
-        await api('POST', '/api/v1/admin/abdm/bridge/url');
-        setSaid(B.bridgeUrlQueued);
-      })}>{B.bridgeUrl}</button>
+      <button type="button" disabled={write.busy} onClick={() => { write.setError(null); setAsking(true); }}>{B.bridgeUrl}</button>
       {said ? <p role="status">{said}</p> : null}
-      <ErrorNotice error={write.error} />
+      {asking ? null : <ErrorNotice error={write.error} />}
+      {/* SEC2-4: the address every lab's ABHA traffic goes to — asked first, naming the effect. */}
+      <ConfirmDialog open={asking} title={B.bridgeConfirmTitle} confirmLabel={B.bridgeConfirm} busy={write.busy}
+        onConfirm={() => void write.run(async () => {
+          await api('POST', '/api/v1/admin/abdm/bridge/url');
+          setAsking(false);
+          setSaid(B.bridgeUrlQueued);
+        })} onCancel={() => setAsking(false)} error={write.error}>
+        <p>{B.bridgeConfirmBody}</p>
+      </ConfirmDialog>
     </section>
   );
 }

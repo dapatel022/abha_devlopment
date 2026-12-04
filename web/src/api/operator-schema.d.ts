@@ -964,7 +964,8 @@ export interface paths {
         /**
          * Phone Text Status
          * @description The CLI's ``phone-text-status``: routine texts held per (sender, clinic, phone digest prefix), unreadable rows
-         *     first. Digest prefixes, ids, dates and counts only. Audited (``texts.status_viewed``).
+         *     first; and (web review round 2, Z-13 (c)) the links patients asked for per (sender, India day). Digest prefixes,
+         *     ids, dates and counts only. Audited (``texts.status_viewed``).
          */
         get: operations["phone_text_status_api_v1_admin_texts_phone_status_get"];
         put?: never;
@@ -2395,6 +2396,8 @@ export interface components {
             choice_mode: components["schemas"]["ChoiceMode"] | null;
             chosen_by: components["schemas"]["ChosenBy"] | null;
             clinic: components["schemas"]["LabClinic"] | null;
+            /** Clinic Phone */
+            clinic_phone?: string | null;
             /** Clinical Note */
             clinical_note: string | null;
             critical_alert?: components["schemas"]["CriticalAlertOut"] | null;
@@ -2488,15 +2491,32 @@ export interface components {
         /** LabOrderSummary */
         LabOrderSummary: {
             /**
+             * Critical Open
+             * @default false
+             */
+            critical_open: boolean;
+            /**
              * Id
              * Format: uuid
              */
             id: string;
+            /**
+             * No Doctor
+             * @default false
+             */
+            no_doctor: boolean;
             order_kind: components["schemas"]["OrderKind"];
+            /**
+             * Overdue
+             * @default false
+             */
+            overdue: boolean;
             /** Patient Name */
             patient_name: string;
             /** Sent At */
             sent_at: string | null;
+            /** Short Ref */
+            short_ref: string;
             status: components["schemas"]["OrderStatus"];
             /**
              * Status Changed At
@@ -3603,6 +3623,11 @@ export interface components {
             key_not_available: number;
             /** Rows */
             rows: components["schemas"]["HeldTextRow"][];
+            /**
+             * Self Links
+             * @default []
+             */
+            self_links: components["schemas"]["SelfLinkRow"][];
             /** Unreadable */
             unreadable: number;
         };
@@ -3937,6 +3962,24 @@ export interface components {
              * @default X-Network-Signature
              */
             signature_header: string;
+        };
+        /**
+         * SelfLinkRow
+         * @description Web review round 2 (Z-13 (c)): links the patient asked for, per (order's sender, India day). Counts only.
+         */
+        SelfLinkRow: {
+            /**
+             * India Day
+             * Format: date
+             */
+            india_day: string;
+            /** Self Links */
+            self_links: number;
+            /**
+             * Sender Member Id
+             * Format: uuid
+             */
+            sender_member_id: string;
         };
         /** SendabilityOut */
         SendabilityOut: {

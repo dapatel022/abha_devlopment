@@ -33,9 +33,30 @@ export function isMarkerOnly(report: Report, ownLabId: string): boolean {
   return report.status === 'WITHDRAWN' && (report.file_id === null || report.lab.id !== ownLabId);
 }
 
-export function LabReportView({ report, ownLabId, orderId, testNames, actions }: {
+/** Z-2: each value this report's PDF still prints that was withdrawn or corrected later — by NAME, beside the PDF. */
+export function PdfMarks({ report, all, nameOf }: { report: Report; all?: ReadonlyArray<Report>; nameOf: (code: string) => string }) {
+  if (report.corrected_later.length === 0) return null;
+  return (
+    <div data-testid="pdf-marks">
+      {report.corrected_later.map((m) => (
+        <p key={`${m.test}-${m.change}`} className="notice tone-warning"><Icon name="alert" />{' '}
+          {m.change === 'WITHDRAWN' ? R.pdfWithdrawn(nameOf(m.test), dateOf(m.corrected_on))
+            : R.pdfCorrected(nameOf(m.test), dateOf(m.corrected_on),
+              all?.find((r) => r.id === m.correction_report_id)?.version ?? null)}
+        </p>
+      ))}
+    </div>
+  );
+}
+
+export function LabReportView({ report, ownLabId, orderId, testNames, actions, catalogue = [], all }: {
   report: Report; ownLabId: string; orderId: string | null; testNames: Record<string, string>; actions?: ReactNode;
+  /** The catalogue's names for a code the order does not name (a panel's part). */
+  catalogue?: ReadonlyArray<Schemas['CatalogueTestOut']>;
+  /** Every report of the order (to name the version a correction is in). */
+  all?: ReadonlyArray<Report>;
 }) {
+  const nameOf = (code: string) => testNames[code] ?? catalogue.find((t) => t.code === code)?.name ?? code;
   const title = `${R.version(report.version)} — ${R.statuses[report.status] ?? report.status}`;
   if (isMarkerOnly(report, ownLabId)) {
     return (
@@ -73,16 +94,12 @@ export function LabReportView({ report, ownLabId, orderId, testNames, actions }:
       {report.withdrawal_note ? <p><span className="muted">{R.withdrawalNote}: </span><span dir="auto">{report.withdrawal_note}</span></p> : null}
       {report.critical_ticked ? <p className="notice tone-critical"><Icon name="critical" /> {R.criticalTicked}</p> : null}
       {report.repeated_tests.length > 0 ? <p>{R.repeated(report.repeated_tests.join(', '))}</p> : null}
-      {report.corrected_later.map((m) => (
-        <p key={`${m.test}-${m.change}`} className="notice tone-warning"><Icon name="alert" />{' '}
-          {m.change === 'WITHDRAWN' ? R.withdrawnLater(m.test, dateOf(m.corrected_on)) : R.correctedLater(m.test, dateOf(m.corrected_on))}
-        </p>
-      ))}
       <h4>{R.values}</h4>
       {report.values.length === 0 ? <p className="muted">{R.noValues}</p> : (
         <div className="values">{report.values.map((v, i) => <ResultValue key={`${v.test_code}-${v.analyte ?? ''}-${i}`} value={v} />)}</div>
       )}
       {report.comment ? <p><span className="muted">{R.yourComment}: </span><span dir="auto">{report.comment}</span></p> : null}
+      <PdfMarks report={report} {...(all ? { all } : {})} nameOf={nameOf} />
       {report.file_id ? <PdfLink request={request} text={R.pdf} /> : null}
       {actions}
     </article>

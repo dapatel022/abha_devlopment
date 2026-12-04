@@ -11,6 +11,7 @@ import { FAMILY_RULE_TEXT, OT, SPECIMEN_TEXT, type Op } from '../../text/operato
 import { ConfirmDialog } from '../../ui/ConfirmDialog';
 import { ErrorNotice } from '../../ui/ErrorNotice';
 import { Field } from '../../ui/Field';
+import { noImplicitSubmit } from '../../ui/form';
 import { Icon } from '../../ui/Icon';
 import { PageFrame } from '../../ui/PageFrame';
 import { StateView } from '../../ui/StateView';
@@ -69,7 +70,7 @@ export default function Catalogue({ title }: { title: string }) {
     <PageFrame title={title}>
       <section aria-labelledby="add-test">
         <h2 id="add-test">{C.addTitle}</h2>
-        <form onSubmit={add} noValidate>
+        <form onSubmit={add} noValidate onKeyDown={noImplicitSubmit}>
           <Field label={C.code} hint={C.codeHint} required>
             {(p) => <input {...p} value={code} className="mono" maxLength={32} onChange={(e) => setCode(e.target.value)} />}
           </Field>

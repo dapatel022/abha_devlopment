@@ -12,6 +12,7 @@ import type { Schemas } from '../../api/types';
 import { indianMobile } from '../../format/phone';
 import { PT } from '../../text/patient';
 import { ErrorNotice } from '../../ui/ErrorNotice';
+import { noImplicitSubmit } from '../../ui/form';
 import { Field } from '../../ui/Field';
 import { Icon } from '../../ui/Icon';
 import { OrderReference } from '../../ui/OrderCode';
@@ -22,14 +23,17 @@ export function looksLikeReference(typed: string): boolean {
   return /^[0-9a-f]{8}$/i.test(typed.trim().replace(/[\s\-_./:]+/g, ''));
 }
 
-/** The one answer to every request for a new link (focused, so a screen reader says it at once). */
-export function NewLinkSent() {
+/** The one answer to every request for a new link (focused, so a screen reader says it at once). Nothing may be sent
+ *  (the order's state, the limits): it says whom to ask when no text comes (Z-9) — the order's own `ask_about_text`
+ *  where the page has the order, else a neutral phrase. */
+export function NewLinkSent({ askAbout }: { askAbout?: string | undefined }) {
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => { ref.current?.focus(); }, []);
   return (
     <div ref={ref} role="status" tabIndex={-1} className="notice tone-ok" data-testid="new-link-sent">
       <Icon name="check" />
-      <div><strong>{PT.newLinkSentTitle}</strong><p>{PT.newLinkSentBody}</p></div>
+      <div><strong>{PT.newLinkSentTitle}</strong><p>{PT.newLinkSentBody}</p>
+        <p>{PT.noTextComes(askAbout ?? PT.noTextComesWhom)}</p></div>
     </div>
   );
 }
@@ -56,7 +60,7 @@ export function RenewLink({ token }: { token: string }) {
 }
 
 /** Phone number + order reference. With `fixedRef` (an order already open on this page) only the phone is asked. */
-export function FindLink({ fixedRef }: { fixedRef?: string }) {
+export function FindLink({ fixedRef, askAbout }: { fixedRef?: string; askAbout?: string }) {
   const [phone, setPhone] = useState('');
   const [ref, setRef] = useState('');
   const [errors, setErrors] = useState<{ phone?: string; ref?: string }>({});
@@ -75,9 +79,9 @@ export function FindLink({ fixedRef }: { fixedRef?: string }) {
       setSent(true);
     });
   }
-  if (sent) return <NewLinkSent />;
+  if (sent) return <NewLinkSent askAbout={askAbout} />;
   return (
-    <form onSubmit={submit} noValidate>
+    <form onSubmit={submit} noValidate onKeyDown={noImplicitSubmit}>
       <Field label={PT.phoneLabel} hint={PT.phoneHint} required error={errors.phone ?? null}>
         {(p) => <input {...p} type="tel" inputMode="tel" autoComplete="tel-national" value={phone}
           onChange={(e) => setPhone(e.target.value)} />}

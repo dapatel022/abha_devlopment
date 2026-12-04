@@ -58,11 +58,14 @@ describe('lab report corrections and withdrawals', () => {
     await within(form).findByText(/Uploaded: report.pdf/);
     await user.selectOptions(select, 'TRANSCRIPTION_ERROR');
     await user.type(within(form).getByLabelText(/Note/), 'HB typed as 1.35');
+    // web review r2 (Z-6): critical is a yes/no with no default; the earlier version's values are sent back (editable)
+    await user.click(within(form).getByRole('radio', { name: /No critical result/ }));
     await user.click(within(form).getByRole('button', { name: 'Send the correction' }));
     await waitFor(() => expect(server.called(`POST ${BASE}/reports/${REPORT.id}/correction`)).toHaveLength(1));
     const call = server.called(`POST ${BASE}/reports/${REPORT.id}/correction`)[0]!;
     expect(call.body).toEqual({ file_id: 'f0000000-0000-4000-8000-0000000000f2', reason: 'TRANSCRIPTION_ERROR',
-      critical: false, note: 'HB typed as 1.35' });
+      critical: false, note: 'HB typed as 1.35', values: [{ test_code: 'HB', value_quantity: '13.50', unit: 'g/dL',
+        reference_low: '12.0', reference_high: '15.5', flag: 'NORMAL' }] });
     expect(call.headers.get('Idempotency-Key')).toMatch(/^[0-9a-f-]{36}$/);
   });
 

@@ -64,6 +64,8 @@ test('accept, sample, new sample; decline; give back — read back by the clinic
   await expect(page.getByTestId('lab-order-facts')).toContainText(phone);
   remember(phone);
   await page.getByRole('button', { name: 'Sample collected' }).click();
+  // Web review r2 (UX2-10): asked first, naming the patient and the order.
+  await page.getByRole('dialog').getByRole('button', { name: 'Yes, the sample is collected' }).click();
   await expect(page.getByRole('button', { name: 'In testing' })).toBeVisible();
   await page.getByRole('button', { name: 'A new sample is needed' }).click();
   const recollect = page.getByRole('dialog');

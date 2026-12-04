@@ -8,7 +8,7 @@ import { FindLink } from './NewLink';
  * reference — not `renew`, which sends nothing while this page's own (choice) link still opens
  * (backend/app/orders/self_link.py:renew, `unless_live`). `find` replaces the live link, so this page then closes.
  */
-export function ResultLinkNeeded({ shortRef }: { shortRef: string }) {
+export function ResultLinkNeeded({ shortRef, askAbout }: { shortRef: string; askAbout: string }) {
   return (
     <section aria-labelledby="result-link" className="notice tone-info">
       <Icon name="info" />
@@ -16,7 +16,7 @@ export function ResultLinkNeeded({ shortRef }: { shortRef: string }) {
         <h2 id="result-link">{PT.resultLinkTitle}</h2>
         <p>{PT.resultLinkBody}</p>
         <p>{PT.resultLinkNew}</p>
-        <FindLink fixedRef={shortRef} />
+        <FindLink fixedRef={shortRef} askAbout={askAbout} />
       </div>
     </section>
   );

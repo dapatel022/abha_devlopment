@@ -9,7 +9,7 @@
  * sample (states.CANCELLABLE), with a reason, asked first; resend offers a results link when results exist; 429 says
  * the daily limit; 409 ORDER_STATE_CONFLICT re-reads the order.
  */
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link, useLocation, useParams } from 'react-router';
 import { api, serverNow } from '../../api/client';
 import { apiPath, isUuid } from '../../api/path';
@@ -41,6 +41,7 @@ import { CriticalPanel } from '../../ui/CriticalPanel';
 import { usePoll, type BackgroundRoute } from '../../ui/usePoll';
 import { AbhaPanel } from './AbhaPanel';
 import { ResultsPanel, useResultsOnPress, type ResultsRead } from './ResultsPanel';
+import { resendPurpose } from './resendStates';
 
 type Order = Schemas['OrderOut'];
 const CANCELLABLE = new Set<Schemas['OrderStatus']>(['AWAITING_PATIENT_CHOICE', 'AWAITING_PATIENT_CONFIRMATION', 'SENT', 'ACCEPTED']);
@@ -180,35 +181,53 @@ function Actions({ o, onChanged }: { o: Order; onChanged: () => void }) {
   const [cancelling, setCancelling] = useState(false);
   const [reason, setReason] = useState<CancelReason>('OTHER');
   const [resending, setResending] = useState(false);
-  const [purpose, setPurpose] = useState<'RESULT' | 'CHOICE'>('RESULT');
   const [sent, setSent] = useState(false);
   const [problem, setProblem] = useState<string | ApiError | null>(null);
+  // Z-3 / UX2-5: a refusal that re-reads the order is said OUTSIDE the dialog it closes, and kept through the re-read.
+  const [outcome, setOutcome] = useState<string | null>(null);
+  const outcomeRef = useRef<HTMLDivElement>(null);
+  useEffect(() => { if (outcome) outcomeRef.current?.focus(); }, [outcome]);
   const write = useWrite();
-  const hasResults = (o.results?.report_count ?? 0) > 0;
+  // Z-9: the one link the route would send now (resendStates.ts, pinned against the backend's rule).
+  const purpose = resendPurpose(o.status, o.results?.report_count ?? 0);
 
-  function refused(e: unknown): string | ApiError {
-    const err = asApiError(e);
-    if (err.code === 'ORDER_STATE_CONFLICT') { onChanged(); return CO.changedSince; }
-    if (err.status === 429) return CO.resendLimit;
-    return err;
-  }
   function cancel() {
     setProblem(null);
+    setOutcome(null);
     void write.run(async () => {
       try {
         await api('POST', apiPath`/api/v1/orders/${o.id}/cancel`, { body: { reason } });
-      } catch (e) { setProblem(refused(e)); return; }
+      } catch (e) {
+        const err = asApiError(e);
+        if (err.code === 'ORDER_STATE_CONFLICT') {
+          setCancelling(false);
+          setOutcome(CO.notCancelled(CO.notCancelledChanged));
+          onChanged();
+          return;
+        }
+        setProblem(err);
+        return;
+      }
       setCancelling(false);
       onChanged();
     });
   }
   function resend() {
     setProblem(null);
+    setOutcome(null);
     setSent(false);
+    if (!purpose) return;
     void write.run(async () => {
       try {
-        await api('POST', apiPath`/api/v1/orders/${o.id}/resend-link`, { body: hasResults ? { purpose } : {} });
-      } catch (e) { setProblem(refused(e)); return; }
+        await api('POST', apiPath`/api/v1/orders/${o.id}/resend-link`, { body: { purpose } });
+      } catch (e) {
+        // A 409 maps by its CODE, in the API's words — never "this order changed" (API2-2); a state conflict re-reads.
+        const err = asApiError(e);
+        if (err.status === 429) { setProblem(CO.resendLimit); return; }
+        if (err.code === 'ORDER_STATE_CONFLICT') { setResending(false); setOutcome(err.message); onChanged(); return; }
+        setProblem(err);
+        return;
+      }
       setResending(false);
       setSent(true);
     });
@@ -230,13 +249,17 @@ function Actions({ o, onChanged }: { o: Order; onChanged: () => void }) {
         {may?.may_cancel !== false && CANCELLABLE.has(o.status) ? (
           <button type="button" onClick={() => { setProblem(null); setCancelling(true); }}>{CO.cancel}</button>
         ) : null}
-        {may?.may_resend !== false ? (
-          <button type="button" onClick={() => { setProblem(null); setPurpose(hasResults ? 'RESULT' : 'CHOICE'); setResending(true); }}>
+        {may?.may_resend !== false && purpose ? (
+          <button type="button" onClick={() => { setProblem(null); setOutcome(null); setResending(true); }}>
             {CO.resend}
           </button>
         ) : null}
       </div>
       {may?.may_cancel !== false && !CANCELLABLE.has(o.status) ? <p className="hint">{CO.cancelOnlyBeforeSample}</p> : null}
+      {may?.may_resend !== false && !purpose ? <p className="hint">{CO.noLinkNow}</p> : null}
+      {outcome ? (
+        <div ref={outcomeRef} tabIndex={-1} role="alert" className="notice tone-warning"><Icon name="alert" /><p>{outcome}</p></div>
+      ) : null}
       {sent ? <p role="status" className="notice tone-ok"><Icon name="check" /> {CO.resendSent}</p> : null}
       <ConfirmDialog open={cancelling} danger title={CO.cancelTitle(formatOrderCode(o.short_ref))} confirmLabel={CO.cancelConfirm}
         busy={write.busy} onConfirm={cancel} onCancel={() => setCancelling(false)} error={problem}>
@@ -252,15 +275,7 @@ function Actions({ o, onChanged }: { o: Order; onChanged: () => void }) {
       <ConfirmDialog open={resending} title={CO.resendTitle} confirmLabel={CO.resendConfirm} busy={write.busy}
         onConfirm={resend} onCancel={() => setResending(false)} error={problem}>
         <p>{CO.resendBody}</p>
-        {hasResults ? (
-          <fieldset>
-            <legend>{CO.resendWhich}</legend>
-            <label className="block"><input type="radio" name="purpose" checked={purpose === 'RESULT'}
-              onChange={() => setPurpose('RESULT')} /> {CO.resendResult}</label>
-            <label className="block"><input type="radio" name="purpose" checked={purpose === 'CHOICE'}
-              onChange={() => setPurpose('CHOICE')} /> {CO.resendChoice}</label>
-          </fieldset>
-        ) : null}
+        {purpose ? <p>{CO.resendWillSend[purpose]}</p> : null}
       </ConfirmDialog>
     </section>
   );
@@ -294,7 +309,9 @@ function OrderView({ o, readAt, reload, results }: { o: Order; readAt: string; r
   useReportCriticalOpen(open);
   return (
     <>
-      <Changed o={o} readAt={readAt} onReloadOrder={reload} results={results} />
+      {/* The change poll restarts with each newly read order (the order stays on screen while it is read again, Z-3). */}
+      <Changed key={`${o.event_seq}-${String(o.critical_unacknowledged)}`} o={o} readAt={readAt} onReloadOrder={reload}
+        results={results} />
       <Header o={o} />
       {alert ? (
         <CriticalPanel orderId={o.id} alert={alert} results={results.shown?.data ?? null} reading={results.busy}

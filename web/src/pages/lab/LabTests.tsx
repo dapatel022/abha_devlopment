@@ -15,6 +15,7 @@ import { LT } from '../../text/lab';
 import { ConfirmDialog } from '../../ui/ConfirmDialog';
 import { ErrorNotice } from '../../ui/ErrorNotice';
 import { Field } from '../../ui/Field';
+import { noImplicitSubmit } from '../../ui/form';
 import { Icon } from '../../ui/Icon';
 import { IndiaTime } from '../../ui/IndiaTime';
 import { Money } from '../../ui/Money';
@@ -40,8 +41,9 @@ export function priceToPaise(text: string): number | null {
   }
 }
 
-/** "CODE,price[,own code]" lines → the bulk body, or every line's problem (nothing is sent unless every line is good). */
-export function parseBulk(text: string, known: ReadonlySet<string>):
+/** "CODE,price[,own code]" lines → the bulk body, or every line's problem (nothing is sent unless every line is good).
+ *  Web review r2 (Z-11): a line without an own code keeps the code already stored (`stored`) — each item is a replace. */
+export function parseBulk(text: string, known: ReadonlySet<string>, stored: ReadonlyMap<string, string> = new Map()):
   { items: Schemas['LabTestBulkItem'][]; errors: string[] } {
   const lines = text.split('\n').map((l, i) => ({ n: i + 1, text: l.trim() })).filter((l) => l.text !== '');
   const items: Schemas['LabTestBulkItem'][] = [];
@@ -66,12 +68,17 @@ export function parseBulk(text: string, known: ReadonlySet<string>):
       errors.push(T.errors.bulkLine(n, T.errors.bulkLabCode));
       continue;
     }
-    items.push(own ? { code, price_paise: paise, lab_code: own } : { code, price_paise: paise });
+    const keep = own || stored.get(code);
+    items.push(keep ? { code, price_paise: paise, lab_code: keep } : { code, price_paise: paise });
   }
   return { items, errors };
 }
 
-function OfferRow({ offer, onSaved, onWithdraw }: { offer: Offer; onSaved: () => void; onWithdraw: (o: Offer) => void }) {
+function OfferRow({ offer, onSaved, onWithdraw, saved }: {
+  offer: Offer; onSaved: (said: string) => void; onWithdraw: (o: Offer) => void;
+  /** "Saved: …" for this row, kept by the page through the list's re-read (UX2-19). */
+  saved: string | null;
+}) {
   const [price, setPrice] = useState(offer.price_rupees);
   const [error, setError] = useState<string | null>(null);
   const write = useWrite();
@@ -80,8 +87,10 @@ function OfferRow({ offer, onSaved, onWithdraw }: { offer: Offer; onSaved: () =>
     setError(paise === null ? T.errors.price : null);
     if (paise === null) return;
     void write.run(async () => {
-      await api('PUT', apiPath`/api/v1/members/me/tests/${offer.code}`, { body: { price_paise: paise } });
-      onSaved();
+      // PUT is a replace: the lab's own code goes with the price, or it would be erased (Z-11, API2-5).
+      const out = await api<Offer>('PUT', apiPath`/api/v1/members/me/tests/${offer.code}`,
+        { body: { price_paise: paise, ...(offer.lab_code ? { lab_code: offer.lab_code } : {}) } });
+      onSaved(T.saved(out.name, out.price_rupees));
     });
   }
   const state = offer.test_retired ? T.retired : offer.active ? T.offered : T.withdrawn;
@@ -104,6 +113,7 @@ function OfferRow({ offer, onSaved, onWithdraw }: { offer: Offer; onSaved: () =>
             {offer.active ? <button type="button" onClick={() => onWithdraw(offer)}>{T.withdraw(offer.name)}</button> : null}
             {error ? <p className="field-error"><Icon name="alert" /> {error}</p> : null}
             <ErrorNotice error={write.error} />
+            {saved ? <p role="status" className="notice tone-ok"><Icon name="check" /> {saved}</p> : null}
           </div>
         )}
       </td>
@@ -135,7 +145,7 @@ function AddOne({ catalogue, onSaved }: { catalogue: Schemas['CatalogueTestOut']
     });
   }
   return (
-    <form noValidate onSubmit={submit} aria-labelledby="add-test">
+    <form noValidate onSubmit={submit} onKeyDown={noImplicitSubmit} aria-labelledby="add-test">
       <h2 id="add-test">{T.addTitle}</h2>
       <Field label={T.chooseTest} required error={errors.code}>
         {(p) => (
@@ -158,7 +168,7 @@ function AddOne({ catalogue, onSaved }: { catalogue: Schemas['CatalogueTestOut']
   );
 }
 
-function Bulk({ known, onSaved }: { known: ReadonlySet<string>; onSaved: () => void }) {
+function Bulk({ known, stored, onSaved }: { known: ReadonlySet<string>; stored: ReadonlyMap<string, string>; onSaved: () => void }) {
   const [text, setText] = useState('');
   const [withdrawMissing, setWithdrawMissing] = useState(false);
   const [problems, setProblems] = useState<string[]>([]);
@@ -168,7 +178,7 @@ function Bulk({ known, onSaved }: { known: ReadonlySet<string>; onSaved: () => v
   function submit(e: FormEvent) {
     e.preventDefault();
     setDone(null);
-    const parsed = parseBulk(text, known);
+    const parsed = parseBulk(text, known, stored);
     setProblems(parsed.errors);
     if (parsed.errors.length > 0) return;
     const body: Schemas['LabTestBulk'] = { items: parsed.items, withdraw_missing: withdrawMissing };
@@ -181,10 +191,10 @@ function Bulk({ known, onSaved }: { known: ReadonlySet<string>; onSaved: () => v
   }
   const refused = write.error && write.error.status >= 400 && write.error.status < 500;
   return (
-    <form noValidate onSubmit={submit} aria-labelledby="bulk">
+    <form noValidate onSubmit={submit} onKeyDown={noImplicitSubmit} aria-labelledby="bulk">
       <h2 id="bulk">{T.bulkTitle}</h2>
       <p className="hint">{T.bulkExplain}</p>
-      <Field label={T.bulkText} required
+      <Field label={T.bulkText} hint={T.bulkKeepsCode} required
         error={problems.length === 0 ? null : problems.length === 1 ? problems[0] : T.errors.bulkSeveral}>
         {(p) => <textarea {...p} rows={6} value={text} onChange={(e) => setText(e.target.value)} />}
       </Field>
@@ -210,6 +220,8 @@ export default function LabTests({ title }: { title: string }) {
   const catalogue = useApi<Schemas['CataloguePage']>((signal) => api('GET', '/api/v1/catalogue/tests', { signal }), [],
     { isEmpty: () => false });
   const [withdrawing, setWithdrawing] = useState<Offer | null>(null);
+  const [rowSaved, setRowSaved] = useState<{ code: string; said: string } | null>(null);
+  const stored = new Map((offers.data?.items ?? []).filter((o) => o.lab_code).map((o) => [o.code, o.lab_code as string]));
   const act = useWrite();
   const known = new Set((catalogue.data?.items ?? []).filter((t) => !t.retired).map((t) => t.code));
   const anyPriced = (offers.data?.items ?? []).some((o) => o.active && !o.test_retired);
@@ -241,7 +253,9 @@ export default function LabTests({ title }: { title: string }) {
             </tr></thead>
             <tbody>
               {data.items.map((o) => (
-                <OfferRow key={`${o.code}-${o.updated_at}-${o.price_paise}`} offer={o} onSaved={offers.reload}
+                <OfferRow key={`${o.code}-${o.updated_at}-${o.price_paise}`} offer={o}
+                  saved={rowSaved?.code === o.code ? rowSaved.said : null}
+                  onSaved={(said) => { setRowSaved({ code: o.code, said }); offers.reload(); }}
                   onWithdraw={(x) => { act.setError(null); setWithdrawing(x); }} />
               ))}
             </tbody>
@@ -252,7 +266,7 @@ export default function LabTests({ title }: { title: string }) {
         {(data) => (
           <>
             <AddOne catalogue={data.items} onSaved={offers.reload} />
-            <Bulk known={known} onSaved={offers.reload} />
+            <Bulk known={known} stored={stored} onSaved={offers.reload} />
           </>
         )}
       </StateView>

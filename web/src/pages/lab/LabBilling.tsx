@@ -14,6 +14,7 @@ import { formatDateOnly } from '../../format/time';
 import { LT } from '../../text/lab';
 import { ErrorNotice } from '../../ui/ErrorNotice';
 import { Field } from '../../ui/Field';
+import { noImplicitSubmit } from '../../ui/form';
 import { Icon } from '../../ui/Icon';
 import { PageFrame } from '../../ui/PageFrame';
 import { StateView } from '../../ui/StateView';
@@ -101,7 +102,7 @@ function Gstin({ s, onSaved }: { s: Schemas['BillingSummaryOut']; onSaved: () =>
     });
   }
   return (
-    <form noValidate onSubmit={submit} aria-labelledby="gst">
+    <form noValidate onKeyDown={noImplicitSubmit} onSubmit={submit} aria-labelledby="gst">
       <h2 id="gst">{B.gstTitle}</h2>
       <p className="hint">{B.gstExplain}</p>
       <p>{s.gstin ? B.gstinNow(s.gstin) : B.noGstin}</p>

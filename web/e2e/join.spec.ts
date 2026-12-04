@@ -3,9 +3,8 @@
  * read from the capture inbox → the clinic's form is filled in the browser (the token leaves the address bar) → its
  * admin signs in → the operator approves → Orders opens; then a staff invite is accepted in another browser and the
  * staff member signs in. Stored values are read back as the owner.
- * Plan WEB B10 (SEC-2): the clinic's link is opened in the FRAGMENT form (`/join#oni_…` — the shape the texts move to;
- * the backend still texts `/join/oni_…`) and no request's path or query carries its token; the staff link is opened in
- * the old path form exactly as texted, and only that one document request carries it — no API call does.
+ * Plan WEB B10 (SEC-2) and web review r2 (API2-12): both links are texted and opened in the FRAGMENT form
+ * (`/join#oni_…`) exactly as texted, and no request's path or query carries their token (a fragment is never sent).
  */
 import { expect, test } from '@playwright/test';
 import { markMessages, latestLink } from './support/captured';
@@ -26,9 +25,10 @@ test('a clinic joins by its invite link, signs in, is approved and opens Orders;
     { kind: 'CLINIC', legal_name: legalName, channel: 'SMS', destination: adminPhone });
   const memberId = String(invite.member_id);
   const link = await latestLink(adminPhone, 'MEMBER_INVITE', before);
-  expect(link).toMatch(/^\/join\/oni_/);
+  // Web review r2 (API2-12): the backend now texts the FRAGMENT form (`/join#oni_…`); the old path form is retired.
+  expect(link).toMatch(/^\/join#oni_/);
 
-  const inviteToken = link.slice('/join/'.length);
+  const inviteToken = link.slice('/join#'.length);
   const admin = await browser.newContext();
   const page = await admin.newPage();
   watchNavigations(page);
@@ -88,13 +88,13 @@ test('a clinic joins by its invite link, signs in, is approved and opens Orders;
   const staffPage = await staff.newPage();
   watchNavigations(staffPage);
   watchRequests(staffPage);
-  expect(staffLink).toMatch(/^\/join\/oni_/);   // the backend still texts the old path form (joining/service.py)
+  expect(staffLink).toMatch(/^\/join#oni_/);   // texted in the fragment form since web review r2 (API2-12)
   await staffPage.goto(staffLink);
   await expect(staffPage).toHaveURL(/\/join$/);
   await expect(staffPage.getByText(/as Clinic staff/)).toBeVisible();
   await staffPage.getByRole('button', { name: 'Accept and join' }).click();
   await expect(staffPage.getByRole('link', { name: 'Sign in' })).toBeVisible();
-  expectTokenNeverInRequestUrls(staffPage, staffLink.slice('/join/'.length), { oldPathArrival: true });
+  expectTokenNeverInRequestUrls(staffPage, staffLink.slice('/join#'.length));
   await signIn(staffPage, staffPhone);
   await expect(staffPage).toHaveURL(/\/orders$/);
   await expect(staffPage.getByText('Clinic staff')).toBeVisible();

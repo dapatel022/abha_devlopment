@@ -11,7 +11,9 @@ import { OT } from '../../text/operator';
 import { ConfirmDialog } from '../../ui/ConfirmDialog';
 import { ErrorNotice } from '../../ui/ErrorNotice';
 import { Field } from '../../ui/Field';
+import { noImplicitSubmit } from '../../ui/form';
 import { Icon } from '../../ui/Icon';
+import { answerKnown } from '../../ui/intent';
 import { useWrite } from '../../ui/useWrite';
 
 const W = OT.wrongAbha;
@@ -23,21 +25,31 @@ export function WrongAbha() {
   const [idError, setIdError] = useState<string | null>(null);
   const [asking, setAsking] = useState(false);
   const [done, setDone] = useState<string | null>(null);
+  const [unconfirmed, setUnconfirmed] = useState(false);
   const write = useWrite();
 
   function ask(e: FormEvent) {
     e.preventDefault();
     if (!isUuid(orderId.trim())) { setIdError(W.badId); return; }
     setIdError(null);
-    if (reason) { write.setError(null); setAsking(true); }
+    if (reason) { write.setError(null); setUnconfirmed(false); setAsking(true); }
   }
 
   function mark() {
     const id = orderId.trim();
     setDone(null);
     void write.run(async () => {
-      const out = await api<WrongAbhaMarked>('POST', apiPath`/api/v1/admin/abdm/orders/${id}/wrong-abha`,
-        { body: { reason_code: reason } });
+      let out: WrongAbhaMarked;
+      try {
+        out = await api<WrongAbhaMarked>('POST', apiPath`/api/v1/admin/abdm/orders/${id}/wrong-abha`,
+          { body: { reason_code: reason } });
+      } catch (err) {
+        if (answerKnown(err)) throw err;
+        // API2-27: the answer was lost — the mark may have landed; a retry would then answer NOTHING_BOUND.
+        setAsking(false);
+        setUnconfirmed(true);
+        return;
+      }
       setAsking(false);
       setDone(W.done(out.care_contexts_marked, out.bindings_released, out.transfers_cancelled));
     });
@@ -49,7 +61,7 @@ export function WrongAbha() {
     <section aria-labelledby="wrong-abha">
       <h2 id="wrong-abha">{W.title}</h2>
       <p>{W.explain}</p>
-      <form onSubmit={ask} noValidate>
+      <form onSubmit={ask} noValidate onKeyDown={noImplicitSubmit}>
         <Field label={W.order} required error={idError}>
           {(p) => <input {...p} value={orderId} className="mono" autoComplete="off" onChange={(e) => setOrderId(e.target.value)} />}
         </Field>
@@ -62,6 +74,7 @@ export function WrongAbha() {
         <button type="submit" className="danger" disabled={write.busy || !reason || !orderId.trim()}>{W.mark}</button>
       </form>
       {done ? <p role="status" className="notice tone-ok"><Icon name="check" /> {done}</p> : null}
+      {unconfirmed ? <div role="alert" className="notice tone-warning"><Icon name="alert" /><p>{W.lost}</p></div> : null}
       {asking ? null : special ? <div role="alert" className="notice tone-warning"><Icon name="alert" /><p>{special}</p></div>
         : <ErrorNotice error={write.error} />}
       <ConfirmDialog open={asking} title={W.confirmTitle} confirmLabel={W.mark} danger busy={write.busy}

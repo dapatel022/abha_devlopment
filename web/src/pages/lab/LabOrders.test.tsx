@@ -12,7 +12,7 @@ afterEach(() => { vi.unstubAllGlobals(); });
 function row(i: number, over: Partial<Schemas['LabOrderSummary']> = {}): Schemas['LabOrderSummary'] {
   return { id: `0d000000-0000-4000-8000-${String(i).padStart(12, '0')}`, order_kind: 'LAB', status: 'SENT',
     status_changed_at: '2026-12-03T04:00:00Z', urgency: 'ROUTINE', patient_name: `Patient ${i}`, tests: ['CBC'],
-    sent_at: '2026-12-03T04:00:00Z', ...over };
+    sent_at: '2026-12-03T04:00:00Z', short_ref: `ABCD000${i}`, critical_open: false, overdue: false, no_doctor: false, ...over };
 }
 
 describe('incoming orders', () => {

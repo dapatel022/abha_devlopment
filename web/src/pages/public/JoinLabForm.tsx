@@ -16,6 +16,7 @@ import { checkRows, OpeningHoursEditor, splitOvernight, type HoursRow } from '..
 import { LabLocation, type PincodePoint } from '../lab/LabLocation';
 import type { FormProps } from './Join';
 import { AddressFields, addressBody, addressErrors, NO_ADDRESS, type AddressDraft } from './JoinClinicForm';
+import { noImplicitSubmit } from '../../ui/form';
 
 const E = TEXT.join.errors;
 const REGISTRATION = /^[A-Za-z0-9/._ -]{2,50}$/;
@@ -66,7 +67,7 @@ export function JoinLabForm({ peek, busy, error, submit }: FormProps) {
   }
 
   return (
-    <form noValidate onSubmit={onSubmit} onChange={() => setDirty(true)}>
+    <form noValidate onSubmit={onSubmit} onChange={() => setDirty(true)} onKeyDown={noImplicitSubmit}>
       <Field label={TEXT.join.legalName} hint={TEXT.join.legalNameHint} required error={errors.legalName}>
         {(p) => <input {...p} value={legalName} onChange={(e) => setLegalName(e.target.value)} />}
       </Field>

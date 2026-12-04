@@ -47,6 +47,7 @@ describe('member actions', () => {
     }, { channel_confirmed: false, verification_status: 'PENDING' });
     renderAt(`/operator/members/${LAB_ID}`);
     await user.click(await screen.findByRole('button', { name: 'Send the invitation link again' }));
+    await user.click(within(screen.getByRole('dialog', { name: 'Send the invitation link again?' })).getByRole('button', { name: 'Yes, do it' }));
     expect(await screen.findByText(/A new link was sent to 98xxxxxx77/)).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Stop the invitation link' }));
     const dialog = screen.getByRole('dialog', { name: 'Stop the invitation link?' });
@@ -99,7 +100,9 @@ describe('member actions', () => {
     const box = (await screen.findByRole('heading', { name: "Change the member's contact" })).closest('section')!;
     expect(within(box).getByText(/The OLD contact is told about the change/)).toBeInTheDocument();
     await user.type(within(box).getByLabelText(/^Mobile number or email address/), '9876500002');
+    await user.type(within(box).getByLabelText(/^Type it again/), '9876500002');
     await user.click(within(box).getByRole('button', { name: 'Send the change link' }));
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Yes, do it' }));
     expect(await within(box).findByText(/A link was sent to 98xxxxxx77/)).toBeInTheDocument();
     expect(server.called(`POST /api/v1/admin/members/${LAB_ID}/contact-change`)[0]!.body).toEqual({ channel: 'SMS', destination: '9876500002' });
   });
@@ -113,6 +116,7 @@ describe('member actions', () => {
     const box = (await screen.findByRole('heading', { name: 'An API key for the member' })).closest('section')!;
     await user.type(within(box).getByLabelText(/^What the key is for/), 'Lab software');
     await user.click(within(box).getByRole('button', { name: 'Send a key-claim link' }));
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Yes, do it' }));
     expect(await within(box).findByText('A key-claim link was sent to 98xxxxxx77. It works until 5 Dec 2026, 14:05 IST.')).toBeInTheDocument();
     expect(document.body.textContent).not.toContain('onk_');
     expect(server.called(`POST /api/v1/admin/members/${LAB_ID}/api-key-claims`)[0]!.headers.get('Idempotency-Key')).toBeTruthy();
@@ -122,6 +126,7 @@ describe('member actions', () => {
     const user = userEvent.setup();
     const server = operatorServer({
       [`GET /api/v1/admin/members/${CLINIC_ID}`]: () => json(200, memberView({}, { id: CLINIC_ID, kind: 'CLINIC' })),
+      [`GET /api/v1/admin/members/${APP_ID}`]: () => json(200, memberView({}, { id: APP_ID, kind: 'APP', legal_name: 'Family Health App' })),
       'POST /api/v1/admin/app-authorisations': () => json(201, { id: 'a1', clinic_member_id: CLINIC_ID, app_member_id: APP_ID,
         granted_at: '2026-12-03T08:35:00Z', revoked_at: null } satisfies Op['AuthorisationOut']),
     });
@@ -129,6 +134,8 @@ describe('member actions', () => {
     // A member id (UUID) — anything else is refused before sending (web review r1, API-21 / Y-13).
     await user.type(await screen.findByLabelText(/^App member id/), APP_ID);
     await user.click(screen.getByRole('button', { name: 'Record the authorisation' }));
+    expect(await within(screen.getByRole('dialog')).findByText(/Family Health App/)).toBeInTheDocument();
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Yes, record it' }));
     expect(await screen.findByText('Recorded on 3 Dec 2026, 14:05 IST.')).toBeInTheDocument();
     const call = server.called('POST /api/v1/admin/app-authorisations')[0]!;
     expect(call.body).toEqual({ clinic_member_id: CLINIC_ID, app_member_id: APP_ID });

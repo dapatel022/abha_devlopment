@@ -9,8 +9,8 @@
  *   shows the patient, the mobile number read back in groups, the tests, urgency, doctor and lab, and only "Place order"
  *   on that screen sends. The mobile number is typed twice; a mismatch blocks the review.
  */
-import { useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
-import { useNavigate } from 'react-router';
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { Link, useNavigate } from 'react-router';
 import { api } from '../../api/client';
 import { withQuery } from '../../api/path';
 import { ApiError } from '../../api/errors';
@@ -23,7 +23,9 @@ import { URGENCY_TEXT } from '../../text/statuses';
 import { Badge } from '../../ui/Badge';
 import { ConfirmDialog } from '../../ui/ConfirmDialog';
 import { useIntentKey } from '../../ui/intent';
+import { useLostAnswer } from '../../ui/lostAnswer';
 import { ErrorNotice } from '../../ui/ErrorNotice';
+import { noImplicitSubmit } from '../../ui/form';
 import { Field, useDirtyGuard } from '../../ui/Field';
 import { Icon } from '../../ui/Icon';
 import { PageFrame } from '../../ui/PageFrame';
@@ -77,13 +79,6 @@ export function fieldOf(e: ApiError): string | null {
   return null;
 }
 
-/** Enter in a text field never submits the order form (Y-1): only the explicit button does. */
-function noImplicitSubmit(e: KeyboardEvent<HTMLFormElement>) {
-  if (e.key !== 'Enter') return;
-  const t = e.target as HTMLElement;
-  if (t.tagName === 'INPUT' && (t as HTMLInputElement).type !== 'submit') e.preventDefault();
-}
-
 function NotSendable({ reasons, fallback }: { reasons: string[] | null; fallback: string }) {
   return (
     <div role="alert" className="notice tone-warning">
@@ -128,6 +123,7 @@ export default function NewOrder({ title }: { title: string }) {
   const [focusError, setFocusError] = useState(0);
   const formRef = useRef<HTMLFormElement>(null);
   const intent = useIntentKey();
+  const lost = useLostAnswer<true>();
   const write = useWrite();
   const guard = useDirtyGuard(dirty);
   const today = todayInIndia();
@@ -208,15 +204,19 @@ export default function NewOrder({ title }: { title: string }) {
     const target = reviewing;
     if (!target || write.busy) return;
     const { body } = target;
+    // API2-9: after a lost answer, a CHANGED order is held once with a warning — never a silent second order.
+    if (!lost.maySend(body)) return;
     void write.run(async () => {
       try {
         // One intent = one key: a retry after a lost answer reuses it, so it never places a second order (Y-3).
         const out = await intent.run(body, (idempotencyKey) => api<Schemas['OrderCreated']>('POST', '/api/v1/orders',
           { body, idempotencyKey }));
+        lost.settle(body, true);
         setReviewing(null);
         setDirty(false);
         setCreated({ id: out.id, ref: formatOrderCode(out.short_ref) });
       } catch (err) {
+        lost.settle(body, true, err);
         const apiErr = asApiError(err);
         const field = fieldOf(apiErr);
         if (apiErr.code === 'SENDER_NOT_SENDABLE') {
@@ -398,6 +398,10 @@ export default function NewOrder({ title }: { title: string }) {
         error={write.error}>
         {reviewing ? (
           <>
+            {lost.warning ? (
+              <div role="alert" className="notice tone-warning"><Icon name="alert" />
+                <p>{T.lostOrder} <Link to="/orders">{T.lostOrderLink}</Link></p></div>
+            ) : null}
             <p className="notice tone-warning"><Icon name="alert" /> <strong>{T.reviewPhoneCheck(groupedMobile(reviewing.phone))}</strong></p>
             <dl className="facts" data-testid="order-review">
               <dt>{T.reviewPatient}</dt><dd dir="auto">{patient.full_name.trim()}</dd>

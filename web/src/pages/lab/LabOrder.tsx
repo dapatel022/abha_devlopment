@@ -13,7 +13,7 @@
  * - 404: "This order is no longer at your lab…" (the patient moved it or it was cancelled) and the own-report finder.
  * - While open: the patient-free lab `/seq` every 30 s (B7, W-6) → the non-dismissable "changed" banner.
  */
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router';
 import { api, serverNow } from '../../api/client';
 import { apiPath, isUuid } from '../../api/path';
@@ -27,7 +27,6 @@ import { LT } from '../../text/lab';
 import { DECLINE_REASON_TEXT, NOT_PERFORMED_REASON_TEXT, RECOLLECTION_REASON_TEXT, RELEASE_REASON_TEXT } from '../../text/reasons';
 import { ChangedBanner } from '../../ui/ChangedBanner';
 import { ConfirmDialog } from '../../ui/ConfirmDialog';
-import { ErrorNotice } from '../../ui/ErrorNotice';
 import { Field } from '../../ui/Field';
 import { Icon } from '../../ui/Icon';
 import { IndiaTime } from '../../ui/IndiaTime';
@@ -40,12 +39,13 @@ import { TestName } from '../../ui/TestName';
 import { UrgencyBadge } from '../../ui/UrgencyBadge';
 import { useApi } from '../../ui/useApi';
 import { usePoll, type BackgroundRoute } from '../../ui/usePoll';
-import { asApiError, useWrite } from '../../ui/useWrite';
+import { asApiError, messageOf, useWrite } from '../../ui/useWrite';
+import { formatOrderCode } from '../../format/codes';
 import { LabAlertBox, OverdueMarker } from './LabAlertBox';
 import { LabReportView } from './LabReportView';
 import { FindReport } from './OwnReport';
 import { PendingTests, ReportActions } from './ReportActions';
-import { ReportForm } from './ReportForm';
+import { emptyDraft, isDirty, ReportForm, type ReportDraft } from './ReportForm';
 
 const R = LT.reports;
 const O = LT.order;
@@ -56,8 +56,26 @@ const RECOLLECT_STATES = new Set<Schemas['OrderStatus']>(['SAMPLE_COLLECTED', 'I
 /** A report may be added once the sample is collected (results/service.py add_report: ORDER_STATE_CONFLICT before). */
 const REPORTABLE = new Set<Schemas['OrderStatus']>(['SAMPLE_COLLECTED', 'IN_TESTING', 'REPORT_READY']);
 
-export function LabResults({ order, results, ownLabId, onChanged }: {
+/** Z-12 (ruling D-4): the form is offered while a test waits, or is marked not performed — also on a COMPLETED order. */
+function mayReport(o: Schemas['LabOrderOut']): boolean {
+  const waiting = o.tests_pending.length > 0 || o.tests_not_performed.length > 0;
+  return waiting && (REPORTABLE.has(o.status) || (o.status === 'COMPLETED' && o.tests_not_performed.length > 0));
+}
+
+/** "Fasting: No · Pregnant: Not known · …" — what the collector checks before the sample (UX2-10). */
+function collectionFacts(o: Schemas['LabOrderOut']): string[] {
+  const F = O.facts;
+  const out: string[] = [];
+  if (o.fasting) out.push(`${F.fasting}: ${O.triState[o.fasting] ?? o.fasting}`);
+  if (o.pregnancy) out.push(`${F.pregnancy}: ${O.pregnancy[o.pregnancy] ?? o.pregnancy}`);
+  if (o.lmp_date) out.push(`${F.lmp}: ${formatDateOnly(o.lmp_date)}`);
+  if (o.clinical_note) out.push(`${F.note}: ${o.clinical_note}`);
+  return out;
+}
+
+export function LabResults({ order, results, ownLabId, onChanged, catalogue = [], hfr = false }: {
   order: Schemas['LabOrderOut']; results: Schemas['ResultsOut']; ownLabId: string; onChanged: () => void;
+  catalogue?: ReadonlyArray<Schemas['CatalogueTestOut']>; hfr?: boolean;
 }) {
   const names = Object.fromEntries(order.tests.map((t) => [t.code, t.name]));
   return (
@@ -65,7 +83,9 @@ export function LabResults({ order, results, ownLabId, onChanged }: {
       <h2 id="lab-results">{R.title}</h2>
       {results.reports.length === 0 ? <p>{R.none}</p> : results.reports.map((r) => (
         <LabReportView key={r.id} report={r} ownLabId={ownLabId} orderId={order.id} testNames={names}
-          actions={r.lab.id === ownLabId ? <ReportActions orderId={order.id} report={r} onChanged={onChanged} /> : null} />
+          catalogue={catalogue} all={results.reports}
+          actions={r.lab.id === ownLabId ? <ReportActions orderId={order.id} report={r} onChanged={onChanged}
+            catalogue={catalogue} hfr={hfr} testNames={names} /> : null} />
       ))}
       {results.tests_not_performed.length > 0 ? (
         <>
@@ -140,15 +160,19 @@ function Facts({ o }: { o: Schemas['LabOrderOut'] }) {
   );
 }
 
-type Asking = 'decline' | 'release' | 'recollect' | null;
+type Asking = 'decline' | 'release' | 'recollect' | 'sample' | null;
+type Own = 'declined' | 'released';
 
-function Actions({ o, onChanged }: { o: Schemas['LabOrderOut']; onChanged: () => void }) {
+function Actions({ o, onChanged, onGone }: { o: Schemas['LabOrderOut']; onChanged: () => void; onGone: (own: Own) => void }) {
   const [asking, setAsking] = useState<Asking>(null);
   const [reason, setReason] = useState('');
   const [note, setNote] = useState('');
   const [problem, setProblem] = useState<string | ApiError | null>(null);
+  const problemRef = useRef<HTMLDivElement>(null);
   const write = useWrite();
   const atLimit = o.recollections >= MAX_RECOLLECTIONS;
+  // Z-3 / UX2-5: a refusal stays on screen through the re-read it causes, and gets focus (it is what to read next).
+  useEffect(() => { if (problem && !asking) problemRef.current?.focus(); }, [problem, asking]);
 
   function refused(e: unknown): string | ApiError {
     const err = asApiError(e);
@@ -168,6 +192,16 @@ function Actions({ o, onChanged }: { o: Schemas['LabOrderOut']; onChanged: () =>
   function open(which: Asking) { setProblem(null); setReason(''); setNote(''); setAsking(which); }
   function confirm() {
     const which = asking;
+    if (which === 'sample') {
+      void write.run(async () => {
+        try {
+          await api('POST', apiPath`/api/v1/lab/orders/${o.id}/sample-collected`);
+        } catch (e) { setProblem(refused(e)); return; }
+        setAsking(null);
+        onChanged();
+      });
+      return;
+    }
     if (!which || !reason) { setProblem(O.noReason); return; }
     const route = which === 'decline' ? 'decline' : which === 'release' ? 'release' : 'recollection-needed';
     const body = { reason, ...(note.trim() ? { note: note.trim() } : {}) };
@@ -176,6 +210,8 @@ function Actions({ o, onChanged }: { o: Schemas['LabOrderOut']; onChanged: () =>
         await api('POST', apiPath`/api/v1/lab/orders/${o.id}/${route}`, { body });
       } catch (e) { setProblem(refused(e)); return; }
       setAsking(null);
+      if (which === 'decline') onGone('declined');
+      if (which === 'release') onGone('released');
       onChanged();
     });
   }
@@ -186,7 +222,9 @@ function Actions({ o, onChanged }: { o: Schemas['LabOrderOut']; onChanged: () =>
       : (Object.entries(RECOLLECTION_REASON_TEXT) as Array<[RecollectionReason, string]>);
   const dialog = asking === 'decline' ? { title: O.declineTitle, body: O.declineBody, confirm: O.declineConfirm }
     : asking === 'release' ? { title: O.releaseTitle, body: O.releaseBody, confirm: O.releaseConfirm }
-      : { title: O.recollectTitle, body: O.recollectBody, confirm: O.recollectConfirm };
+      : asking === 'sample' ? { title: O.sampleTitle, body: O.sampleBody, confirm: O.sampleConfirm }
+        : { title: O.recollectTitle, body: O.recollectBody, confirm: O.recollectConfirm };
+  const facts = collectionFacts(o);
   const s = o.status;
   const buttons = (
     <div className="toolbar">
@@ -195,14 +233,14 @@ function Actions({ o, onChanged }: { o: Schemas['LabOrderOut']; onChanged: () =>
         <button type="button" onClick={() => open('decline')}>{O.decline}</button>
       </> : null}
       {s === 'ACCEPTED' ? <>
-        <button type="button" className="primary" disabled={write.busy} onClick={() => step('sample-collected')}>{O.sample}</button>
+        <button type="button" className="primary" disabled={write.busy} onClick={() => open('sample')}>{O.sample}</button>
         <button type="button" onClick={() => open('release')}>{O.release}</button>
       </> : null}
       {s === 'SAMPLE_COLLECTED' ? (
         <button type="button" className="primary" disabled={write.busy} onClick={() => step('in-testing')}>{O.testing}</button>
       ) : null}
       {s === 'REPORT_READY' && o.recollections > 0 ? (
-        <button type="button" disabled={write.busy} onClick={() => step('sample-collected')}
+        <button type="button" disabled={write.busy} onClick={() => open('sample')}
           aria-describedby="sample-again-hint">{O.sampleAgain}</button>
       ) : null}
       {RECOLLECT_STATES.has(s) && !atLimit ? <button type="button" onClick={() => open('recollect')}>{O.recollect}</button> : null}
@@ -213,13 +251,22 @@ function Actions({ o, onChanged }: { o: Schemas['LabOrderOut']; onChanged: () =>
       <h2 id="lab-actions">{O.actionsTitle}</h2>
       {buttons}
       {s === 'REPORT_READY' && o.recollections > 0 ? <p id="sample-again-hint" className="hint">{O.sampleAgainHint}</p> : null}
-      {asking ? null : typeof problem === 'string'
-        ? <div role="alert" className="notice tone-warning"><Icon name="alert" /><p>{problem}</p></div>
-        : <ErrorNotice error={problem} />}
-      <ConfirmDialog open={asking !== null} danger={asking !== 'recollect'} title={dialog.title} confirmLabel={dialog.confirm}
-        busy={write.busy} onConfirm={confirm} onCancel={() => setAsking(null)} error={asking ? problem : null}
-        confirmDisabled={!reason}>
+      {asking || !problem ? null : (
+        <div ref={problemRef} tabIndex={-1} role="alert" className="notice tone-warning">
+          <Icon name="alert" /><p>{typeof problem === 'string' ? problem : messageOf(problem)}</p>
+        </div>
+      )}
+      <ConfirmDialog open={asking !== null} danger={asking === 'decline' || asking === 'release'} title={dialog.title}
+        confirmLabel={dialog.confirm} busy={write.busy} onConfirm={confirm} onCancel={() => setAsking(null)}
+        error={asking ? problem : null} confirmDisabled={asking !== 'sample' && !reason}>
+        <p><strong>{O.forWhom(o.patient.full_name, formatOrderCode(o.short_ref))}</strong></p>
         <p>{dialog.body}</p>
+        {asking === 'sample' ? (
+          <>
+            <p>{O.sampleFacts}</p>
+            {facts.length ? <ul>{facts.map((f) => <li key={f} dir="auto">{f}</li>)}</ul> : <p className="muted">{O.noFacts}</p>}
+          </>
+        ) : <>
         <Field label={O.reason} required>
           {(p) => (
             <select {...p} value={reason} onChange={(e) => setReason(e.target.value)}>
@@ -231,20 +278,22 @@ function Actions({ o, onChanged }: { o: Schemas['LabOrderOut']; onChanged: () =>
         <Field label={O.note} hint={O.noteHint}>
           {(p) => <textarea {...p} rows={2} maxLength={500} value={note} onChange={(e) => setNote(e.target.value)} />}
         </Field>
+        </>}
       </ConfirmDialog>
     </section>
   );
 }
 
 /** The lab's `/seq` (no event_seq is on the lab's order answer, so the first poll after a read is the baseline). */
-function Changed({ id, readAt, onReload }: { id: string; readAt: string; onReload: () => void }) {
+function Changed({ id, readAt, onReload, note }: { id: string; readAt: string; onReload: () => void; note: string | null }) {
   const poll = usePoll<Schemas['LabOrderSeq']>(apiPath`/api/v1/lab/orders/${id}/seq` as BackgroundRoute, 30_000, { enabled: true });
   const [baseline, setBaseline] = useState<number | null>(null);
   const now = poll.data?.event_seq;
   useEffect(() => { if (baseline === null && now !== undefined) setBaseline(now); }, [baseline, now]);
-  const changed = (baseline !== null && now !== undefined && now !== baseline) || (poll.stopped && baseline !== null);
+  // A stopped poll (404: the order left this lab) is a change too — also before any baseline (API2-14).
+  const changed = (baseline !== null && now !== undefined && now !== baseline) || poll.stopped;
   if (!changed) return null;
-  return <ChangedBanner since={readAt} onReload={onReload} reloadLabel={O.reloadOrder} />;
+  return <ChangedBanner since={readAt} onReload={onReload} reloadLabel={O.reloadOrder} note={note} />;
 }
 
 export default function LabOrder({ title }: { title: string }) {
@@ -252,23 +301,43 @@ export default function LabOrder({ title }: { title: string }) {
   const valid = isUuid(id);
   const { membership } = useSession();
   const ownLabId = membership?.member_id ?? '';
+  // Z-3: re-reads keep the order and results on screen (useApi keeps the data of the SAME read); `round` restarts the
+  // change poll's baseline only.
   const [round, setRound] = useState(0);
   const order = useApi<Schemas['LabOrderOut'] | null>((signal) => (valid
-    ? api<Schemas['LabOrderOut']>('GET', apiPath`/api/v1/lab/orders/${id}`, { signal }) : Promise.resolve(null)), [id, round],
+    ? api<Schemas['LabOrderOut']>('GET', apiPath`/api/v1/lab/orders/${id}`, { signal }) : Promise.resolve(null)), [id],
   { isEmpty: (d) => d === null });
   const results = useApi<Schemas['ResultsOut'] | null>((signal) => (valid
     ? api<Schemas['ResultsOut']>('GET', apiPath`/api/v1/lab/orders/${id}/results`, { signal }) : Promise.resolve(null)),
-  [id, round], { isEmpty: (d) => d === null });
+  [id], { isEmpty: (d) => d === null });
+  // The catalogue (a panel's components for values) and the lab's own HFR id (Z-7) — read once per page.
+  const catalogue = useApi<Schemas['CataloguePage']>((signal) => api('GET', '/api/v1/catalogue/tests', { signal }), [],
+    { isEmpty: () => false });
+  const profile = useApi<Schemas['MemberProfileOut']>((signal) => api('GET', '/api/v1/members/me', { signal }), [],
+    { isEmpty: () => false });
   const [readAt, setReadAt] = useState(() => new Date(serverNow()).toISOString());
   useEffect(() => { if (order.data) setReadAt(new Date(serverNow()).toISOString()); }, [order.data]);
-  const reload = () => setRound((n) => n + 1);
+  const { reload: reloadOrder } = order;
+  const { reload: reloadResults } = results;
+  const reload = useCallback(() => { reloadOrder(); reloadResults(); setRound((n) => n + 1); }, [reloadOrder, reloadResults]);
   const [sentVersion, setSentVersion] = useState<number | null>(null);
+  // Z-3: the typed report lives HERE, per order id, above every re-read; cleared only after a successful send.
+  const [drafts, setDrafts] = useState<Record<string, ReportDraft>>({});
+  const draft = drafts[id] ?? emptyDraft();
+  const onDraft = useCallback((patch: Partial<ReportDraft> | ((d: ReportDraft) => Partial<ReportDraft>)) => {
+    setDrafts((all) => {
+      const was = all[id] ?? emptyDraft();
+      return { ...all, [id]: { ...was, ...(typeof patch === 'function' ? patch(was) : patch) } };
+    });
+  }, [id]);
+  const [own, setOwn] = useState<{ id: string; what: Own } | null>(null);
   const gone = order.state === 'empty' || (order.state === 'error' && order.error && kindOf(order.error) === 'not_found');
+  const goneWords = own?.id === id ? (own.what === 'declined' ? O.goneDeclined : O.goneReleased) : O.gone;
   return (
     <PageFrame title={title}>
       {gone ? (
         <>
-          <div role="alert" className="notice tone-warning"><Icon name="info" /><p>{O.gone}</p></div>
+          <div role="alert" className="notice tone-warning"><Icon name="info" /><p>{goneWords}</p></div>
           <p>{O.goneReports} <Link to="/lab/orders">{O.backToList}</Link></p>
           <FindReport />
         </>
@@ -277,19 +346,25 @@ export default function LabOrder({ title }: { title: string }) {
           {(o) => (o ? (
             <>
               {/* The poll and its baseline restart with each read of the order. */}
-              <Changed key={round} id={o.id} readAt={readAt} onReload={reload} />
+              <Changed key={round} id={o.id} readAt={readAt} onReload={reload}
+                note={isDirty(draft) ? O.draftKept : null} />
               <Header o={o} />
-              <LabAlertBox orderId={o.id} alert={o.critical_alert} onChanged={reload} />
+              <LabAlertBox orderId={o.id} alert={o.critical_alert} onChanged={reload} clinicName={o.clinic?.name ?? null}
+                clinicPhone={o.clinic_phone ?? null} patientPhone={o.patient.phone} />
               <OverdueMarker overdue={o.overdue} />
-              <Actions o={o} onChanged={reload} />
+              {/* UX2-10: the facts the collector must read come BEFORE the actions. */}
               <Facts o={o} />
+              <Actions o={o} onChanged={reload} onGone={(what) => setOwn({ id: o.id, what })} />
               {sentVersion !== null ? <p role="status" className="notice tone-ok"><Icon name="check" /> {LT.report.sent(sentVersion)}</p> : null}
-              {REPORTABLE.has(o.status) && o.tests_pending.length > 0 ? (
-                <ReportForm key={`${round}-${o.tests_pending.join(',')}`} order={o} ageSex={ageSex(o.patient)}
-                  onSent={(r) => { setSentVersion(r.version); reload(); }} onConflict={reload} />
+              {mayReport(o) ? (
+                <ReportForm order={o} ageSex={ageSex(o.patient)} catalogue={catalogue.data?.items ?? []}
+                  hfr={Boolean(profile.data?.hfr_id)} draft={draft} onDraft={onDraft}
+                  onSent={(r) => { setSentVersion(r.version); setDrafts((all) => ({ ...all, [o.id]: emptyDraft() })); reload(); }}
+                  onConflict={reload} />
               ) : null}
               <StateView result={results}>
-                {(r) => (r ? <LabResults order={o} results={r} ownLabId={ownLabId} onChanged={reload} /> : null)}
+                {(r) => (r ? <LabResults order={o} results={r} ownLabId={ownLabId} onChanged={reload}
+                  catalogue={catalogue.data?.items ?? []} hfr={Boolean(profile.data?.hfr_id)} /> : null)}
               </StateView>
             </>
           ) : null)}

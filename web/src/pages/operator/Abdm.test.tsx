@@ -110,7 +110,8 @@ describe('operator ABDM page', () => {
     await user.click(retry);
     expect(await screen.findByText(/could not reach the service/)).toBeInTheDocument();
     await user.click(retry);
-    expect(await screen.findByText(/already re-sent/)).toBeInTheDocument();
+    // Web review r2 (API2-26): the row is then marked re-sent (the button goes) — the API's words or ours.
+    expect((await screen.findAllByText(/already re-sent/i)).length).toBeGreaterThan(0);
     const [a, b] = server.called('POST /api/v1/admin/abdm/requests/r-FAILED/retry');
     expect(a!.headers.get('Idempotency-Key')).toBe(b!.headers.get('Idempotency-Key'));
   });
@@ -162,6 +163,8 @@ describe('operator ABDM page', () => {
     expect(server.called('PUT /api/v1/admin/abdm/labs/lab-2')).toHaveLength(0);
     await user.type(within(form).getByLabelText(/^Data-processing agreement signed on/), '2026-11-30');
     await user.click(within(form).getByRole('button', { name: 'Save' }));
+    // Web review r2 (SEC2-4): asked first, naming the lab.
+    await user.click(within(screen.getByRole('dialog', { name: "Save this lab's ABDM details?" })).getByRole('button', { name: 'Yes, save' }));
     await waitFor(() => expect(server.called('PUT /api/v1/admin/abdm/labs/lab-2')).toHaveLength(1));
     expect(server.called('PUT /api/v1/admin/abdm/labs/lab-2')[0]!.body)
       .toEqual({ hip_name: 'Hill Lab', dpa_signed_on: '2026-11-30', dpa_reference: 'DPA/2026/7' });

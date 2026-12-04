@@ -4,7 +4,7 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { resetServerClock } from '../../api/client';
 import type { Schemas } from '../../api/types';
-import { PATIENT_HEADER, PATIENT_TEST_NAMES, patientLab, patientOrder, patientValue, storePatientSession } from '../../test/patient';
+import { PATIENT_HEADER, PATIENT_TEST_NAMES, apiShaped, patientLab, patientOrder, patientValue, storePatientSession } from '../../test/patient';
 import { renderAt } from '../../test/render';
 import { fakeServer, json, refusal, type Handler } from '../../test/server';
 
@@ -23,9 +23,9 @@ function report(over: Partial<Schemas['PatientReportOut']> = {}): Schemas['Patie
 }
 
 function results(reports: Schemas['PatientReportOut'][], over: Partial<Schemas['PatientResultsOut']> = {}) {
-  return { order_id: RESULTS_ORDER.id, status: 'COMPLETED', tests_reported: ['CBC'], tests_pending: [],
+  return apiShaped({ order_id: RESULTS_ORDER.id, status: 'COMPLETED', tests_reported: ['CBC'], tests_pending: [],
     tests_not_performed: [], complete: true, reports, critical_notice: null, patient: PATIENT_HEADER,
-    test_names: PATIENT_TEST_NAMES, ...over } satisfies Schemas['PatientResultsOut'];
+    test_names: PATIENT_TEST_NAMES, ...over } satisfies Schemas['PatientResultsOut']);
 }
 
 function abha(over: Partial<Schemas['AbhaOut']> = {}): Schemas['AbhaOut'] {
@@ -46,27 +46,31 @@ function openResults(r: Schemas['PatientResultsOut'], a: Schemas['AbhaOut'] = ab
 }
 
 describe('result values carry their own marks (Y-6)', () => {
+  // Web review r2 (Z-2): fixtures in the API's shape — a mark names the ORDERED test (CBC) and the values carry their own
+  // codes (HB); a report never carries a value for a code it marks (apiShaped). These reports cover the ONE panel, so
+  // its parts take its mark.
   test('corrected_value_marked_on_the_value_itself_with_the_newer_value', async () => {
-    const older = report({ corrected_later: [{ test: 'CBC', change: 'CORRECTED', corrected_on: '2026-12-03T05:00:00Z',
-      correction_report_id: B }] });
+    const older = report({ values: [patientValue({ test_code: 'HB', value_quantity: '6.9', unit: 'mmol/L', flag: 'CRITICAL_HIGH' })],
+      corrected_later: [{ test: 'CBC', change: 'CORRECTED', corrected_on: '2026-12-03T05:00:00Z', correction_report_id: B }] });
     const newer = report({ id: B, version: 2, created_at: '2026-12-03T05:00:00Z',
-      values: [patientValue({ test_code: 'CBC', value_quantity: '4.1', unit: 'mmol/L', flag: 'NORMAL' })],
+      values: [patientValue({ test_code: 'HB', value_quantity: '4.1', unit: 'mmol/L', flag: 'NORMAL' })],
       correction: { corrected_on: '2026-12-03T05:00:00Z', reason: 'VALUE_ERROR', text: 'A value was corrected.' } });
     openResults(results([older, newer]));
-    const old = await screen.findByTestId(`value-${A}-CBC`);
+    const old = await screen.findByTestId(`value-${A}-HB`);
     expect(old).toHaveTextContent('Corrected — see the newer value');
     expect(old).toHaveTextContent('4.1 mmol/L');
     expect(old).toHaveClass('value-superseded');
     // The newer value itself has no such mark.
-    expect(screen.getByTestId(`value-${B}-CBC`)).not.toHaveTextContent('Corrected — see the newer value');
+    expect(screen.getByTestId(`value-${B}-HB`)).not.toHaveTextContent('Corrected — see the newer value');
     // kills: one fixed sentence for the whole report (the old "a value repeated here was corrected").
     expect(screen.queryByText(/A value repeated here was corrected/)).toBeNull();
   });
 
   test('withdrawn_value_says_ignore_it_not_corrected', async () => {
-    const r = report({ corrected_later: [{ test: 'CBC', change: 'WITHDRAWN', corrected_on: null, correction_report_id: null }] });
+    const r = report({ values: [patientValue({ test_code: 'HB', value_quantity: '6.9', unit: 'mmol/L', flag: 'CRITICAL_HIGH' })],
+      corrected_later: [{ test: 'CBC', change: 'WITHDRAWN', corrected_on: null, correction_report_id: null }] });
     openResults(results([r]));
-    const v = await screen.findByTestId(`value-${A}-CBC`);
+    const v = await screen.findByTestId(`value-${A}-HB`);
     expect(v).toHaveTextContent('Withdrawn — ignore this value');
     expect(v).not.toHaveTextContent(/Corrected|later report|newer/);
   });
@@ -84,11 +88,15 @@ describe('result values carry their own marks (Y-6)', () => {
     expect(badge!.textContent!.trim().length).toBeGreaterThan(3);
   });
 
-  test('patient_unflagged_value_says_within_range_only_when_a_range_exists', async () => {
-    openResults(results([report({ values: [patientValue({ test_code: 'CBC', flag: null }),
+  // Web review r2 (Z-1, UX2-1) supersedes Y-6's "Within the lab's range": no flag = no range status, with or without a range.
+  test('patient_unflagged_value_says_the_lab_did_not_mark_it_with_or_without_a_range', async () => {
+    openResults(results([report({ tests: ['CBC', 'HBA1C'], values: [patientValue({ test_code: 'CBC', flag: null }),
       patientValue({ test_code: 'HBA1C', flag: null, reference_low: null, reference_high: null, reference_text: null })] })]));
-    expect(await screen.findByTestId(`value-${A}-CBC`)).toHaveTextContent("Within the lab's range");
-    expect(screen.getByTestId(`value-${A}-HBA1C`)).not.toHaveTextContent(/Within the lab's range/);
+    for (const code of ['CBC', 'HBA1C']) {
+      const v = await screen.findByTestId(`value-${A}-${code}`);
+      expect(v).toHaveTextContent('The lab did not mark this value — ask your doctor what it means.');
+      expect(v).not.toHaveTextContent(/within/i);
+    }
   });
 
   test('only_report_withdrawn_echoes_the_text_message', async () => {

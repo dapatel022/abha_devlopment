@@ -22,6 +22,7 @@ import { Icon } from '../../ui/Icon';
 import { StateView } from '../../ui/StateView';
 import { useApi } from '../../ui/useApi';
 import { messageOf, useWrite } from '../../ui/useWrite';
+import { noImplicitSubmit } from '../../ui/form';
 import type { ApiError } from '../../api/errors';
 
 type Abha = Schemas['AbhaOut'];
@@ -126,11 +127,11 @@ function ConfirmOwnAbha({ onDone, onOff, orderMethod = null }: {
       <h3 id="confirm-abha">{orderMethod ? PT.confirmOrderTitle : PT.confirmTitle}</h3>
       <p>{orderMethod ? PT.confirmOrderExplain : PT.confirmExplain}</p>
       {!attempt && orderMethod ? (
-        <form onSubmit={start} noValidate>
+        <form onSubmit={start} noValidate onKeyDown={noImplicitSubmit}>
           <button type="submit" disabled={write.busy}>{PT.sendAbhaCode}</button>
         </form>
       ) : !attempt ? (
-        <form onSubmit={start} noValidate>
+        <form onSubmit={start} noValidate onKeyDown={noImplicitSubmit}>
           <fieldset>
             <legend>{PT.confirmMethod}</legend>
             <label><input type="radio" name="abha-method" checked={method === 'ABHA_NUMBER'}
@@ -145,7 +146,7 @@ function ConfirmOwnAbha({ onDone, onOff, orderMethod = null }: {
           <button type="submit" disabled={write.busy || !abha.trim()}>{PT.sendAbhaCode}</button>
         </form>
       ) : (
-        <form onSubmit={confirm} noValidate>
+        <form onSubmit={confirm} noValidate onKeyDown={noImplicitSubmit}>
           <p role="status">{PT.abhaCodeSent(attempt.sent_to)}</p>
           <Field label={PT.abhaCode} required error={otpError}>
             {(p) => <input {...p} value={otp} inputMode="numeric" autoComplete="one-time-code"
@@ -195,7 +196,8 @@ function AbhaView({ abha, onChange }: { abha: Abha; onChange(a: Abha): void }) {
       {mask ? <p className="mono">{PT.abhaOnOrder(mask)}</p> : null}
       {verified ? <p role="status" className="notice tone-ok"><Icon name="check" /> {PT.abhaVerified}</p> : null}
       {abha.can_add && abha.question ? (
-        <form onSubmit={save} className={waiting ? 'notice tone-warning' : undefined} data-testid="abha-question">
+        <form onSubmit={save} onKeyDown={noImplicitSubmit} className={waiting ? 'notice tone-warning' : undefined}
+          data-testid="abha-question">
           {waiting ? <p><Icon name="alert" /> <strong>{PT.abhaWaiting}</strong></p> : null}
           <div className="abha-explain">
             <p>{PT.abhaWhat}</p>

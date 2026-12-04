@@ -3,7 +3,8 @@
  * `GET /api/v1/admin/texts/cancelled-orders?days=1..90`, backend/app/messaging/status.py, each read audited
  * `texts.status_viewed`): the held-text rows the morning summary could not read and those under a key this server
  * does not have come FIRST (an alert), then the routine texts held per sender, clinic and phone digest (digest starts,
- * ids, dates and counts only — never a phone, a name or a text), then the orders cancelled before any lab acted.
+ * ids, dates and counts only — never a phone, a name or a text), then the links patients asked for themselves per
+ * sender and India day (web review r2, Z-13 (c) — counts only), then the orders cancelled before any lab acted.
  * Read on open, on Refresh and on a change of the days; never polled.
  */
 import { useState } from 'react';
@@ -60,6 +61,21 @@ function Held() {
                       <td className="mono">{r.phone_digest}</td><td><MemberLink id={r.sender_member_id} /></td>
                       <td><MemberLink id={r.clinic_member_id} /></td><td>{formatDateOnly(r.held_on)}</td>
                       <td>{r.held_count}</td><td>{X.states[r.state] ?? r.state}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table></div>
+            )}
+            <h2 id="self-title">{X.selfTitle}</h2>
+            <p className="hint">{X.selfHint}</p>
+            {d.self_links.length === 0 ? <p>{X.noSelf}</p> : (
+              <div className="table-wrap"><table aria-labelledby="self-title">
+                <thead><tr>{Object.values(X.selfCols).map((c) => <th key={c} scope="col">{c}</th>)}</tr></thead>
+                <tbody>
+                  {d.self_links.map((r) => (
+                    <tr key={`${r.sender_member_id}-${r.india_day}`}>
+                      <td><MemberLink id={r.sender_member_id} /></td><td>{formatDateOnly(r.india_day)}</td>
+                      <td>{r.self_links}</td>
                     </tr>
                   ))}
                 </tbody>

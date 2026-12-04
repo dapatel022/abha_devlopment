@@ -8,10 +8,10 @@
  * (B9, UX-7: the API's short name, birth year or age band, and the order reference) — a family sharing one phone. Once results are on screen, the visit ends after VITE_PATIENT_IDLE_MINUTES idle minutes (OD-W9, shared phones).
  */
 import { useState } from 'react';
-import { api } from '../../api/client';
+import { api, serverNow } from '../../api/client';
 import { apiPath } from '../../api/path';
 import type { Schemas } from '../../api/types';
-import { formatIST } from '../../format/time';
+import { formatIST, TIME_NOT_KNOWN } from '../../format/time';
 import { patientIdleMinutes, usePatientIdle } from '../../patient/patientIdle';
 import { usePatient } from '../../patient/PatientProvider';
 import { PT } from '../../text/patient';
@@ -33,23 +33,53 @@ const RESULT_STATES: ReadonlyArray<Order['status']> = ['REPORT_READY', 'COMPLETE
 
 const PDF_TEXT = { get: PT.getPdf, open: PT.openPdf, minutes: PT.pdfMinutes, expired: PT.pdfExpired, bad: PT.pdfBadLink };
 
-/** Each value's own mark from the report's `corrected_later` (by test code), with the newer value when there is one. */
-function marksFor(report: Schemas['PatientReportOut'], all: ReadonlyArray<Schemas['PatientReportOut']>):
-  Map<string, ValueMark> {
-  const marks = new Map<string, ValueMark>();
-  for (const m of report.corrected_later) {
-    if (m.change === 'WITHDRAWN') { marks.set(m.test, { kind: 'withdrawn' }); continue; }
-    const newer = all.find((r) => r.id === m.correction_report_id)?.values.find((v) => v.test_code === m.test);
-    marks.set(m.test, { kind: 'corrected', newer: newer ? valueText(newer) : null });
-  }
-  return marks;
+/**
+ * The mark of ONE value from the report's `corrected_later` (web review r1 Y-6, r2 Z-2). A mark names the ORDERED test
+ * (`CBC`); a value carries its own code (`CBC`, or a panel part such as `HB`). The patient cannot read the catalogue, so a
+ * part takes its panel's mark only when the report covers exactly that ONE test (then every value on it belongs to it);
+ * otherwise a part is never marked — a value of another test must never be told "ignore this value". The report-level
+ * line beside the PDF (`PdfMarks`) names every mark in any case.
+ */
+function markFor(v: Schemas['PatientValueOut'], report: Schemas['PatientReportOut'],
+  all: ReadonlyArray<Schemas['PatientReportOut']>): ValueMark | undefined {
+  const part = !report.tests.includes(v.test_code);
+  const m = report.corrected_later.find((c) => c.test === v.test_code
+    || (part && report.tests.length === 1 && report.tests[0] === c.test));
+  if (!m) return undefined;
+  if (m.change === 'WITHDRAWN') return { kind: 'withdrawn' };
+  const newer = all.find((r) => r.id === m.correction_report_id)?.values.find((n) => n.test_code === v.test_code);
+  return { kind: 'corrected', newer: newer ? valueText(newer) : null };
+}
+
+/** The India date of an API time ("3 Dec 2026"), or null when there is none. */
+function indiaDate(iso: string | null): string | null {
+  if (!iso) return null;
+  const at = formatIST(iso);
+  return at === TIME_NOT_KNOWN ? null : (at.split(',')[0] ?? null);
+}
+
+/** Beside "Get the report PDF": every value this PDF still prints that was later withdrawn or corrected (Z-2). */
+function PdfMarks({ report, all, name }: {
+  report: Schemas['PatientReportOut']; all: ReadonlyArray<Schemas['PatientReportOut']>; name: (code: string) => string;
+}) {
+  if (report.corrected_later.length === 0) return null;
+  return (
+    <>
+      {report.corrected_later.map((m) => (
+        <p key={`${m.test}-${m.change}`} className="notice tone-warning" data-testid={`pdf-mark-${report.id}-${m.test}`}>
+          <Icon name="alert" />{' '}
+          {PT.pdfAlsoPrints(name(m.test), m.change, indiaDate(m.corrected_on),
+            all.find((r) => r.id === m.correction_report_id)?.version ?? null)}
+        </p>
+      ))}
+    </>
+  );
 }
 
 function Report({ report, all, names }: {
   report: Schemas['PatientReportOut']; all: ReadonlyArray<Schemas['PatientReportOut']>; names: ReadonlyMap<string, string>;
 }) {
   const name = (code: string) => names.get(code) ?? code;
-  const marks = marksFor(report, all);
   return (
     <article className="report" aria-labelledby={`r-${report.id}`}>
       <h3 id={`r-${report.id}`}>{report.tests.map(name).join(', ')}</h3>
@@ -59,12 +89,15 @@ function Report({ report, all, names }: {
       ) : null}
       <div className="values">
         {report.values.map((v, i) => (
-          <PatientResultValue key={`${v.test_code}-${i}`} value={v} name={v.test_name} mark={marks.get(v.test_code)}
+          <PatientResultValue key={`${v.test_code}-${i}`} value={v} name={v.test_name} mark={markFor(v, report, all)}
             testId={`value-${report.id}-${v.test_code}`} />
         ))}
       </div>
-      <PdfLink text={PDF_TEXT} request={() => api<Schemas['DownloadLink']>('POST',
-        apiPath`/api/v1/patient/order/results/${report.id}/download-link`, { auth: 'patient' })} />
+      <div data-testid="pdf-box">
+        <PdfMarks report={report} all={all} name={name} />
+        <PdfLink text={PDF_TEXT} request={() => api<Schemas['DownloadLink']>('POST',
+          apiPath`/api/v1/patient/order/results/${report.id}/download-link`, { auth: 'patient' })} />
+      </div>
     </article>
   );
 }
@@ -73,7 +106,8 @@ function ResultsView({ data, order }: { data: Results; order: Order }) {
   const { endVisit } = usePatient();
   const minutes = patientIdleMinutes();
   const idle = usePatientIdle(true, minutes, endVisit);
-  const [asOf] = useState(() => new Date().toISOString());
+  // Server time (web review r2, Z-10): a phone's clock may be wrong by half an hour.
+  const [asOf] = useState(() => new Date(serverNow()).toISOString());
   // The answer's own names first (B9); the order's names only for a code the answer did not name.
   const names = new Map([...order.tests.map((t) => [t.code, t.name] as const), ...Object.entries(data.test_names)]);
   const name = (code: string) => names.get(code) ?? code;
@@ -113,7 +147,7 @@ export function PatientResults({ order }: { order: Order }) {
   if (!wanted) return null;
   if (read.state === 'error' && read.error?.code === 'RESULT_LINK_REQUIRED') {
     // A choice link: say where results open only when there ARE results (an order in testing has none to show).
-    return order.results_available ? <ResultLinkNeeded shortRef={order.short_ref} /> : null;
+    return order.results_available ? <ResultLinkNeeded shortRef={order.short_ref} askAbout={order.ask_about_text} /> : null;
   }
   return <StateView result={read}>{(data) => (data ? <ResultsView data={data} order={order} /> : null)}</StateView>;
 }

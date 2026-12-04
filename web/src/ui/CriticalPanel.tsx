@@ -75,7 +75,9 @@ export function CriticalPanel({ orderId, alert, results, reading, onShow, mayAck
     });
   }
 
+  // UX2-13: the confirmation dialog sits OUTSIDE the alert region (after it, and a portal).
   return (
+    <>
     <section role="alert" aria-live="assertive" aria-label={C.title} className="notice tone-critical" data-testid="critical-panel">
       <Icon name="critical" />
       <div>
@@ -93,7 +95,8 @@ export function CriticalPanel({ orderId, alert, results, reading, onShow, mayAck
               : raised ? <p>{C.onReport(raised.version)}</p> : null}
             <h3>{C.values}</h3>
             <div className="values" data-testid="critical-values">
-              {values.length === 0 ? <p>{C.noCriticalValue}</p>
+              {values.length === 0 ? <p>{now && now.values.length === 0
+                ? (raised && raised.id !== now.id ? C.noValuesReplacement : C.noValuesAtAll) : C.noCriticalValue}</p>
                 : values.map((v, i) => <ResultValue key={`${v.test_code}-${v.analyte ?? ''}-${i}`} value={v} />)}
             </div>
             {mayAcknowledge ? (
@@ -103,10 +106,11 @@ export function CriticalPanel({ orderId, alert, results, reading, onShow, mayAck
         )}
         <ErrorNotice error={asking ? null : write.error} />
       </div>
-      <ConfirmDialog open={asking} title={C.acknowledgeTitle} confirmLabel={C.acknowledgeConfirm} busy={write.busy}
-        onConfirm={acknowledge} onCancel={() => setAsking(false)} error={write.error}>
-        <p>{C.acknowledgeBody}</p>
-      </ConfirmDialog>
     </section>
+    <ConfirmDialog open={asking} title={C.acknowledgeTitle} confirmLabel={C.acknowledgeConfirm} busy={write.busy}
+      onConfirm={acknowledge} onCancel={() => setAsking(false)} error={write.error}>
+      <p>{C.acknowledgeBody}</p>
+    </ConfirmDialog>
+    </>
   );
 }

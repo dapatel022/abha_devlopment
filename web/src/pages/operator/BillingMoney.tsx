@@ -16,12 +16,14 @@ import { OT, type Op } from '../../text/operator';
 import { ConfirmDialog } from '../../ui/ConfirmDialog';
 import { ErrorNotice } from '../../ui/ErrorNotice';
 import { Field } from '../../ui/Field';
+import { noImplicitSubmit } from '../../ui/form';
 import { Icon } from '../../ui/Icon';
 import { StateView } from '../../ui/StateView';
 import { useApi } from '../../ui/useApi';
 import { useIntentKey } from '../../ui/intent';
 import { useWrite } from '../../ui/useWrite';
 import { monthText } from './BillingDocuments';
+import { useLostAnswer } from '../../ui/lostAnswer';
 
 const M = OT.money;
 type Method = Exclude<Op['PaymentMethod'], 'PROVIDER'>;
@@ -145,7 +147,7 @@ function ReverseForm({ known, onDone }: { known?: KnownPayment; onDone(): void }
   }
 
   return (
-    <form onSubmit={ask} noValidate aria-labelledby="reverse">
+    <form onSubmit={ask} noValidate onKeyDown={noImplicitSubmit} aria-labelledby="reverse">
       <h3 id="reverse">{M.reverseTitle}</h3>
       <Field label={M.paymentId} required error={idError}>
         {(p) => <input {...p} value={id} className="mono" autoComplete="off" onChange={(e) => setId(e.target.value)} />}
@@ -227,7 +229,7 @@ export function PaymentForm({ labId, onDone }: { labId: string; onDone(): void }
   return (
     <section aria-labelledby="payment">
       <h2 id="payment">{M.paymentTitle}</h2>
-      <form onSubmit={submit} noValidate>
+      <form onSubmit={submit} noValidate onKeyDown={noImplicitSubmit}>
         <Field label={M.amount} hint={M.amountHint} required error={errors.amount}>
           {(p) => <input {...p} value={amount} inputMode="decimal" onChange={(e) => setAmount(e.target.value)} />}
         </Field>
@@ -292,6 +294,7 @@ export function TdsHolds({ labId, onChanged }: { labId: string; onChanged(): voi
   const [cancelling, setCancelling] = useState<Op['TdsAwaitedOut'] | null>(null);
   const create = useIntentKey();
   const cancelIntent = useIntentKey();
+  const lost = useLostAnswer<{ fy: string; q: number; amount: string }>();
   const write = useWrite();
 
   function submit(e: FormEvent) {
@@ -305,9 +308,15 @@ export function TdsHolds({ labId, onChanged }: { labId: string; onChanged(): voi
     setErrors(next);
     if (Object.keys(next).length > 0 || paise === null) return;
     const body = { amount_paise: paise, financial_year: fy, quarter: Number(quarter) };
+    // A changed hold after a lost answer is held once with a warning (API2-29).
+    if (!lost.maySend(body)) return;
+    const what = { fy, q: Number(quarter), amount: formatPaise(paise) };
     void write.run(async () => {
-      await create.run({ labId, ...body }, (idempotencyKey) => api('POST',
-        apiPath`/api/v1/admin/billing/labs/${labId}/tds-awaited`, { body, idempotencyKey }));
+      try {
+        await create.run({ labId, ...body }, (idempotencyKey) => api('POST',
+          apiPath`/api/v1/admin/billing/labs/${labId}/tds-awaited`, { body, idempotencyKey }));
+      } catch (err) { lost.settle(body, what, err); throw err; }
+      lost.settle(body, what);
       setAmount('');
       list.reload();
       onChanged();
@@ -330,7 +339,7 @@ export function TdsHolds({ labId, onChanged }: { labId: string; onChanged(): voi
     <section aria-labelledby="tds">
       <h2 id="tds">{M.tdsTitle}</h2>
       <p className="hint">{M.tdsHint}</p>
-      <form onSubmit={submit} noValidate>
+      <form onSubmit={submit} noValidate onKeyDown={noImplicitSubmit}>
         <Field label={M.amount} required error={errors.amount}>{(p) => <input {...p} value={amount} inputMode="decimal" onChange={(e) => setAmount(e.target.value)} />}</Field>
         <Field label={M.fy} required error={errors.fy}>{(p) => <input {...p} value={fy} maxLength={7} onChange={(e) => setFy(e.target.value)} />}</Field>
         <Field label={M.quarter} required error={errors.quarter}>
@@ -340,6 +349,8 @@ export function TdsHolds({ labId, onChanged }: { labId: string; onChanged(): voi
         </Field>
         <button type="submit" disabled={write.busy}>{M.tdsCreate}</button>
       </form>
+      {lost.warning !== null ? <div role="alert" className="notice tone-warning"><Icon name="alert" />
+        <p>{M.tdsLost(lost.warning.fy, lost.warning.q, lost.warning.amount)}</p></div> : null}
       {cancelling ? null : <ErrorNotice error={write.error} />}
       <h3>{M.tdsList}</h3>
       <StateView result={list} empty={<p>{M.tdsNone}</p>}>

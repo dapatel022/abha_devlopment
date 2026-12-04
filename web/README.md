@@ -32,7 +32,9 @@ never keep a session alive.
 ```bash
 npm test                  # unit tests (Vitest + jsdom + Testing Library + axe-core); TZ is set to a non-India zone on purpose
 npm run typecheck         # TypeScript, strict (src, scripts, e2e, the configs)
-npm run check:safety      # no innerHTML/eval/localStorage/console/raw API paths/... in src (scripts/check-safety.mjs)
+npm run check:safety      # no innerHTML/eval/localStorage/console/raw API paths/... in src (scripts/check-safety.mjs);
+                          # every <form onSubmit> carries the Enter guard (src/ui/form.ts noImplicitSubmit) or an
+                          # "implicit-submit: allowed — <why>" comment right above it (single-field search/code forms)
 npm run build && npm run check:bundle   # the patient pages (/o) load ≤ 150 KB of gzipped JavaScript
 npm run api:types:check   # src/api/schema.d.ts and admin-schema.d.ts match the backend's OpenAPI
 ```
@@ -51,6 +53,23 @@ Traces, videos and screenshots are off (they would store patient data). See `scr
   step within 20 s, no sideways scrolling, the whole choice flow.
 - `e2e/route-crawl.spec.ts` — every route of the router table (`src/auth/roles.ts` `PAGES`) as each role, and the
   patient and public pages in each state, through axe (WCAG 2.2 A/AA): 0 serious or critical violations.
+
+## Rules every page follows (web review round 2)
+
+- **A re-read never wipes what a person typed or was told.** `useApi` keeps the data on screen while the SAME read is
+  redone (`keepOnReload`, default on; never across a change of record). Drafts that must survive any re-read live above
+  it (the lab's report draft, per order id; the clinic's shown results). Unit tests of "act, then re-read" answer the
+  re-read after a real delay (DONT-DO #132).
+- **Enter never sends clinical data** (above). Writes that cannot be undone ask first and name whom they affect.
+- **The patient's page never claims a range status the lab did not give:** "within … range" only for the lab's NORMAL
+  flag; an unflagged value says "The lab did not mark this value — ask your doctor what it means".
+- **A report PDF that still prints a withdrawn or corrected value says so beside its download button**, by the test's
+  name (patient, clinic and lab).
+- **The clinic is offered only what the API will do:** "Text the patient a new link" follows
+  `src/pages/clinic/resendStates.ts`, pinned to `backend/app/orders/states.py` by `resendStates.test.ts` (it reads the
+  Python).
+- **A lost answer followed by an edit never makes a second object silently** (`src/ui/lostAnswer.ts`): the changed
+  press is held once with "We could not confirm whether … — check … first".
 
 ## What the hosting proxy must do (go-live gates)
 

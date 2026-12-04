@@ -9,8 +9,10 @@ import { Icon } from './Icon';
  * leaves its text alone while `since` is unchanged, so it is announced once per change, not on every render.
  */
 export function ChangedBanner({ since, onReload, label = TEXT.changed.thisOrder, reloadLabel = TEXT.changed.reload,
-  children }: {
+  note, children }: {
   since: string; onReload: () => void; label?: string;
+  /** A reassurance said with the banner (web review r2 Z-3: "Your typed report is kept."). */
+  note?: string | null;
   /** The reload button's words (default "Reload"). */
   reloadLabel?: string;
   /** Further re-read buttons (e.g. "Reload results (records your review)") — never a close. */
@@ -20,6 +22,7 @@ export function ChangedBanner({ since, onReload, label = TEXT.changed.thisOrder,
     <div className="changed-banner tone-warning" role="status">
       <Icon name="alert" />
       <span>{TEXT.changed.sentence(label, formatClockIST(since))}</span>
+      {note ? <span>{note}</span> : null}
       <button type="button" onClick={onReload}>{reloadLabel}</button>
       {children}
     </div>

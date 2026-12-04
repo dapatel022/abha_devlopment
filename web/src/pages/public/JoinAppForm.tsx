@@ -8,6 +8,7 @@ import { TEXT } from '../../text/en';
 import { ErrorNotice } from '../../ui/ErrorNotice';
 import { Field, useDirtyGuard } from '../../ui/Field';
 import type { FormProps } from './Join';
+import { noImplicitSubmit } from '../../ui/form';
 
 type AppKind = Schemas['AppKind'];
 const KINDS = Object.entries(TEXT.join.appKinds) as Array<[AppKind, string]>;
@@ -36,7 +37,7 @@ export function JoinAppForm({ peek, busy, error, submit }: FormProps) {
   }
 
   return (
-    <form noValidate onSubmit={onSubmit} onChange={() => setDirty(true)}>
+    <form noValidate onSubmit={onSubmit} onChange={() => setDirty(true)} onKeyDown={noImplicitSubmit}>
       <Field label={TEXT.join.legalName} hint={TEXT.join.legalNameHint} required error={errors.legalName}>
         {(p) => <input {...p} value={legalName} onChange={(e) => setLegalName(e.target.value)} />}
       </Field>

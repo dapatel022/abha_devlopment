@@ -21,10 +21,13 @@ export function isPdf(file: File): boolean {
   return file.type === 'application/pdf' || (file.type === '' && /\.pdf$/i.test(file.name));
 }
 
-export function PdfUpload({ orderId, onUploaded, uploaded }: {
+export function PdfUpload({ orderId, onUploaded, uploaded, uploadedName = null }: {
   orderId: string;
-  onUploaded: (file: Schemas['FileUploaded'] | null) => void;
+  /** The uploaded file and the chosen file's name; `null` when the person chose another file (or none). */
+  onUploaded: (file: Schemas['FileUploaded'] | null, name: string | null) => void;
   uploaded: Schemas['FileUploaded'] | null;
+  /** The name of the file already uploaded (kept by a draft above this component, web review r2 Z-3). */
+  uploadedName?: string | null;
 }) {
   const id = useId();
   const [file, setFile] = useState<File | null>(null);
@@ -33,7 +36,7 @@ export function PdfUpload({ orderId, onUploaded, uploaded }: {
 
   function choose(f: File | null) {
     setFile(f);
-    onUploaded(null);
+    onUploaded(null, null);
     write.setError(null);
     if (!f) { setProblem(null); return; }
     if (!isPdf(f)) setProblem(U.notPdf);
@@ -46,14 +49,15 @@ export function PdfUpload({ orderId, onUploaded, uploaded }: {
     void write.run(async () => {
       const out = await api<Schemas['FileUploaded']>('POST', apiPath`/api/v1/lab/orders/${orderId}/report-files`,
         { raw: file, contentType: 'application/pdf' });
-      onUploaded(out);
+      onUploaded(out, file.name);
     });
   }
 
-  if (uploaded && file) {
+  const name = file?.name ?? uploadedName;
+  if (uploaded && name) {
     return (
       <div className="field">
-        <p role="status" className="notice tone-ok"><Icon name="check" /> {U.uploaded(file.name, U.size(uploaded.size_bytes))}</p>
+        <p role="status" className="notice tone-ok"><Icon name="check" /> {U.uploaded(name, U.size(uploaded.size_bytes))}</p>
         <button type="button" onClick={() => choose(null)}>{U.another}</button>
       </div>
     );

@@ -21,6 +21,13 @@ export const PT = {
   newLinkSentBody: 'If we can send a new link for this order, it is on its way by text message to the phone number the '
     + 'order was made for. It can take a few minutes. Use the newest text: older links stop working. A new link can be '
     + 'sent at most twice a day for one order, at least 10 minutes apart.',
+  /** Web review r2 (Z-9, UX2-14): nothing may arrive (the order's state, the daily limits) — say whom to ask. */
+  noTextComes: (whom: string) => `If no text comes within 15 minutes, ask ${whom} for a new link.`,
+  noTextComesWhom: 'the clinic or app that sent the order',
+  /** Z-9 (UX2-14, API2-11): the LIVE order page has no "new link" button — the API's `get_new_link_text` names one, so
+   *  this page says where it is instead. */
+  liveNewLink: (whom: string) => 'If this link stops working later, open it anyway: that page lets you ask for a new '
+    + `link by text. Or ask ${whom} for a new link.`,
   findLink: 'Lost the text? Find your order with your phone number and order reference',
   newLinkTitle: 'Get a new link to your order',
   newLinkIntro: 'Type the mobile number the order was made for and the order reference. The reference is in the text '
@@ -145,6 +152,15 @@ export const PT = {
   noResultsYet: 'There are no results to show yet. If you were told a report was withdrawn, it is no longer shown here; a '
     + 'new report from the lab will appear here.',
   reportVersion: (v: number) => `Report version ${v}`,
+  /** Web review r2 (Z-2, UX2-2/UX2-12): a report's PDF still prints a value that was later withdrawn or corrected — said
+   *  beside the PDF button, by the test's NAME; a missing date is worded without one. */
+  pdfAlsoPrints: (test: string, change: 'CORRECTED' | 'WITHDRAWN', date: string | null, version: number | null) => {
+    const what = change === 'WITHDRAWN' ? (date ? `was withdrawn on ${date}` : 'was later withdrawn')
+      : (date ? `was corrected on ${date}` : 'was later corrected');
+    const then = change === 'WITHDRAWN' ? 'ignore that value in the PDF'
+      : version !== null ? `see report version ${version}` : 'do not use the value printed in this PDF';
+    return `This PDF also prints ${test}, which ${what} — ${then}.`;
+  },
   getPdf: 'Get the report PDF',
   openPdf: 'Open the PDF',
   pdfMinutes: (m: number) => (m <= 1 ? 'The PDF link works for less than a minute.' : `The PDF link works for ${m} more minutes.`),

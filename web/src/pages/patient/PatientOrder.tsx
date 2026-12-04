@@ -1,8 +1,9 @@
 /**
  * The patient's one order (plan WEB A20; GET /api/v1/patient/order — backend/app/orders/router_patient.py:_view).
  * The page renders the API's own sentences as sent (`notice`, `suggestion.text`, and B2's `ordered_by_text`,
- * `consent_basis_text`, `get_new_link_text`; `ask_about_text` — "whom to ask", a phrase — inside "Questions about this
- * order? Ask ….") and offers only what the `can_*` flags allow. "Order reference" (short_ref) and "Code to show at the lab" are labelled apart.
+ * `consent_basis_text`; `ask_about_text` — "whom to ask", a phrase — inside "Questions about this order? Ask ….")
+ * and offers only what the `can_*` flags allow. `get_new_link_text` is NOT shown here: it names a button ("Text me a
+ * new link") this live page does not have (web review r2, Z-9) — the page's own `liveNewLink` sentence says where it is. "Order reference" (short_ref) and "Code to show at the lab" are labelled apart.
  */
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { api } from '../../api/client';
@@ -227,7 +228,9 @@ export function PatientOrder({ results }: { results?: (order: Order) => ReactNod
         }}
       </StateView>
       <p><button type="button" onClick={endVisit}>{PT.endVisit}</button></p>
-      {read.data ? <p className="hint" dir="auto">{(changed ?? read.data).get_new_link_text}</p> : null}
+      {/* Z-9: the API's get_new_link_text names a button ("Text me a new link") this live page does not have — the page
+          says where that button is (the page this link opens once it stops working), and whom to ask. */}
+      {read.data ? <p className="hint" dir="auto">{PT.liveNewLink((changed ?? read.data).ask_about_text)}</p> : null}
     </section>
   );
 }

@@ -23,7 +23,7 @@ import { JoinAppForm } from './JoinAppForm';
 import { JoinClinicForm } from './JoinClinicForm';
 import { JoinLabForm } from './JoinLabForm';
 import { INVITE_TOKEN_KEY } from './linkAddress';
-import { useLinkToken } from './linkToken';
+import { useBfcacheForget, useLinkToken } from './linkToken';
 import { LinkDead, PublicFrame } from './PublicFrame';
 import { StaffInviteAccept } from './StaffInviteAccept';
 
@@ -79,6 +79,9 @@ export default function Join() {
   const [done, setDone] = useState<InviteCompleted | null>(null);
   const [dead, setDead] = useState(() => token === null);
   const write = useWrite();
+  // SEC2-3 (Z-14): into the back/forward cache → the stored token is forgotten; back from it → the form is closed (the
+  // token held in memory is not used again; the person reopens the texted link, which a peek never uses up).
+  useBfcacheForget(forget, () => { forget(); setDead(true); });
   const peek = useApi<InvitePeek>(async (signal) => {
     if (!token) throw new ApiError(404, 'INVITE_NOT_FOUND', TEXT.join.deadBody, null);
     try {

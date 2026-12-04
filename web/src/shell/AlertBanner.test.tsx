@@ -133,9 +133,9 @@ describe('lab banner', () => {
     await open(HOME[LSTAFF_M.id]!);
     const banner = screen.getByRole('region', { name: 'Alerts' });
     expect(banner).toHaveTextContent('3 new orders waiting for your lab');
-    expect(banner).toHaveTextContent('1 critical result the clinic has not acknowledged — phone the clinic');
+    expect(banner).toHaveTextContent('1 critical result not acknowledged yet — open the order: it says whom to phone now');
     expect(banner).toHaveTextContent('2 reports overdue');
-    expect(within(banner).getAllByRole('link', { name: 'Show the lab\'s orders' })[0]).toHaveAttribute('href', '/lab/orders');
+    expect(within(banner).getByRole('link', { name: 'Show the new orders' })).toHaveAttribute('href', '/lab/orders?status=SENT');
     expect(server.called(CLINIC_COUNTS)).toHaveLength(0);
   });
 

@@ -9,6 +9,7 @@
 import { useState, type FormEvent } from 'react';
 import { Link, useNavigate } from 'react-router';
 import { api } from '../../api/client';
+import type { ApiError } from '../../api/errors';
 import { apiPath, isUuid } from '../../api/path';
 import type { OperatorCriticalAlert, OperatorCriticalAlerts } from '../../api/admin-types';
 import { formatIST } from '../../format/time';
@@ -27,7 +28,7 @@ type Reason = Op['OperatorContactIn']['reason'];
 const L = OT.alerts;
 const REASONS = Object.keys(L.contactReasons) as Reason[];
 
-function Row({ alert, onClosed }: { alert: OperatorCriticalAlert; onClosed(): void }) {
+function Row({ alert, onClosed, onAlreadyClosed }: { alert: OperatorCriticalAlert; onClosed(): void; onAlreadyClosed(): void }) {
   const [open, setOpen] = useState(false);
   const [reason, setReason] = useState<Reason | ''>('');
   const [problem, setProblem] = useState<string | null>(null);
@@ -38,7 +39,16 @@ function Row({ alert, onClosed }: { alert: OperatorCriticalAlert; onClosed(): vo
     if (!reason) { setProblem(L.needReason); return; }
     setProblem(null);
     void write.run(async () => {
-      await api('POST', apiPath`/api/v1/admin/critical-alerts/${alert.order_id}/patient-contacted`, { body: { reason } });
+      try {
+        await api('POST', apiPath`/api/v1/admin/critical-alerts/${alert.order_id}/patient-contacted`, { body: { reason } });
+      } catch (err) {
+        // API2-25: someone else closed it meanwhile — close the dialog, read the list again and say so.
+        const code = (err as ApiError).code;
+        if (code !== 'ALREADY_ACKNOWLEDGED' && code !== 'NO_OPEN_CRITICAL_ALERT') throw err;
+        setOpen(false);
+        onAlreadyClosed();
+        return;
+      }
       setOpen(false);
       onClosed();
     });
@@ -85,6 +95,7 @@ function OpenOrder() {
     navigate(`/operator/orders/${id.toLowerCase()}`);
   }
   return (
+    // implicit-submit: allowed — one id field that only opens a page (nothing is written)
     <form onSubmit={open} noValidate aria-labelledby="open-order">
       <h2 id="open-order">{OT.support.openTitle}</h2>
       <Field label={OT.support.openLabel} error={problem}>
@@ -98,12 +109,13 @@ function OpenOrder() {
 
 export default function CriticalAlerts({ title }: { title: string }) {
   const list = useApi<OperatorCriticalAlerts>((signal) => api('GET', '/api/v1/admin/critical-alerts', { signal }), []);
-  const [closed, setClosed] = useState(false);
+  const [closed, setClosed] = useState<'recorded' | 'already' | null>(null);
   return (
     <PageFrame title={title}>
-      <p><button type="button" onClick={() => { setClosed(false); list.reload(); }}>{TEXT.orders.refresh}</button></p>
+      <p><button type="button" onClick={() => { setClosed(null); list.reload(); }}>{TEXT.orders.refresh}</button></p>
       <OpenOrder />
-      {closed ? <p role="status" className="notice tone-ok"><Icon name="check" /> {L.recorded}</p> : null}
+      {closed ? <p role="status" className="notice tone-ok"><Icon name="check" /> {closed === 'recorded' ? L.recorded
+        : L.alreadyClosed}</p> : null}
       <StateView result={list} empty={<p>{L.none}</p>}>
         {(data) => (
           <>
@@ -115,7 +127,8 @@ export default function CriticalAlerts({ title }: { title: string }) {
               <thead><tr><th scope="col">{L.order}</th><th scope="col">{L.kind}</th><th scope="col">{L.reason}</th>
                 <th scope="col">{L.since}</th><th scope="col"><span className="sr-only">{L.contacted}</span></th></tr></thead>
               <tbody>
-                {data.items.map((a) => <Row key={a.order_id} alert={a} onClosed={() => { setClosed(true); list.reload(); }} />)}
+                {data.items.map((a) => <Row key={a.order_id} alert={a} onClosed={() => { setClosed('recorded'); list.reload(); }}
+                  onAlreadyClosed={() => { setClosed('already'); list.reload(); }} />)}
               </tbody>
             </table></div>
           </>

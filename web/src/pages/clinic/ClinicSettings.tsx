@@ -14,6 +14,7 @@ import { COUNCILS } from '../../text/india';
 import { ConfirmDialog } from '../../ui/ConfirmDialog';
 import { ErrorNotice } from '../../ui/ErrorNotice';
 import { Field } from '../../ui/Field';
+import { noImplicitSubmit } from '../../ui/form';
 import { IndiaTime } from '../../ui/IndiaTime';
 import { PageFrame } from '../../ui/PageFrame';
 import { PersonName } from '../../ui/PersonName';
@@ -183,7 +184,7 @@ function Doctors() {
           </table></div>
         )}
       </StateView>
-      <form noValidate onSubmit={onAdd}>
+      <form noValidate onKeyDown={noImplicitSubmit} onSubmit={onAdd}>
         <h3>{T.addTitle}</h3>
         <p className="hint">{T.addHint}</p>
         <Field label={T.newName} required error={errors.name}>
@@ -269,7 +270,7 @@ function Apps() {
           </ul>
         ))}
       </StateView>
-      <form noValidate onSubmit={authorise} className="toolbar">
+      <form noValidate onKeyDown={noImplicitSubmit} onSubmit={authorise} className="toolbar">
         <Field label={T.appToAuthorise}>
           {(p) => (
             <select {...p} value={chosen} onChange={(e) => setChosen(e.target.value)}>

@@ -4,7 +4,7 @@
  * the server (422 PINCODE_APPROXIMATE) and an unknown one too (422 PINCODE_UNKNOWN): their sentences are shown as sent.
  * Used by the lab's joining form (public chunk) and the lab's profile (lab chunk): its words are in text/location.ts.
  */
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { api } from '../../api/client';
 import { apiPath } from '../../api/path';
 import type { Schemas } from '../../api/types';
@@ -12,7 +12,7 @@ import { LOCATION } from '../../text/location';
 import { ErrorNotice } from '../../ui/ErrorNotice';
 import { Field } from '../../ui/Field';
 import { Icon } from '../../ui/Icon';
-import { useWrite } from '../../ui/useWrite';
+import { asApiError, useWrite } from '../../ui/useWrite';
 
 export type PincodePoint = Schemas['PincodePoint'];
 export const PINCODE_SHAPE = /^[1-9][0-9]{5}$/;
@@ -25,19 +25,28 @@ export function LabLocation({ initialPincode, onPoint, error }: {
   const [pincode, setPincode] = useState(initialPincode);
   const [point, setPoint] = useState<PincodePoint | null>(null);
   const [shape, setShape] = useState<string | null>(null);
+  const [stale, setStale] = useState(false);
   const write = useWrite();
-  // A new pincode from the address above fills the box while the person has not looked one up.
-  useEffect(() => { if (!point) setPincode(initialPincode); }, [initialPincode]);
+  // A new pincode from the address above fills the box. Web review r2 (API2-20): ALSO after a look-up — the old point no
+  // longer matches the address, so it is dropped and the person is asked to find the new one (never listed at the old
+  // pincode's centre).
+  const first = useRef(true);
+  useEffect(() => {
+    if (first.current) { first.current = false; return; }
+    setPincode(initialPincode);
+    if (point && point.pincode !== initialPincode) { setPoint(null); onPoint(null); setStale(true); }
+  }, [initialPincode]);
 
   function change(next: string) {
     setPincode(next);
-    if (point) { setPoint(null); onPoint(null); }
+    if (point) { setPoint(null); onPoint(null); setStale(true); }
   }
 
   function find() {
     const typed = pincode.trim();
     if (!PINCODE_SHAPE.test(typed)) { setShape(LOCATION.pincodeShape); return; }
     setShape(null);
+    setStale(false);
     void write.run(async () => {
       try {
         const found = await api<PincodePoint>('GET', apiPath`/api/v1/public/pincodes/${typed}`, { auth: 'none' });
@@ -46,6 +55,9 @@ export function LabLocation({ initialPincode, onPoint, error }: {
       } catch (e) {
         setPoint(null);
         onPoint(null);
+        // A refusal about the pincode (422 PINCODE_UNKNOWN / PINCODE_APPROXIMATE) is said ON the pincode field.
+        const err = asApiError(e);
+        if (err.field === 'pincode') { setShape(err.message); return; }
         throw e;
       }
     });
@@ -59,6 +71,7 @@ export function LabLocation({ initialPincode, onPoint, error }: {
         {(p) => <input {...p} inputMode="numeric" autoComplete="off" value={pincode}
           onChange={(e) => change(e.target.value)} />}
       </Field>
+      {stale ? <p className="hint">{LOCATION.stale}</p> : null}
       <button type="button" disabled={write.busy} onClick={find}>{write.busy ? LOCATION.finding : LOCATION.find}</button>
       <ErrorNotice error={write.error} />
       {point ? (

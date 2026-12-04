@@ -59,3 +59,24 @@ export function storePatientSession(over: Record<string, unknown> = {}): void {
   sessionStorage.setItem('onp.session', JSON.stringify({ token: PSESSION,
     expiresAt: new Date(Date.now() + 30 * 60_000).toISOString(), lastActivityAt: Date.now(), ...over }));
 }
+
+/**
+ * Web review r2 (Z-2 fixture guard): the API's REAL shape of a patient's results — a cumulative report carries NO values
+ * for the tests it repeats (backend/app/results/service.py add_report drops them), and `corrected_later` marks only
+ * repeated tests. So a report's marked tests are never among its own value codes. Every patient results fixture passes
+ * through this; a fixture that breaks the rule throws (a test could otherwise pass on a shape the API never sends).
+ */
+export function apiShaped(r: Schemas['PatientResultsOut']): Schemas['PatientResultsOut'] {
+  for (const report of r.reports) {
+    const codes = new Set(report.values.map((v) => v.test_code));
+    for (const m of report.corrected_later) {
+      if (codes.has(m.test)) {
+        throw new Error(`fixture: report ${report.id} marks ${m.test} but also carries a value for it — the API never sends that`);
+      }
+      if (!report.tests.includes(m.test)) {
+        throw new Error(`fixture: report ${report.id} marks ${m.test}, which is not one of its tests`);
+      }
+    }
+  }
+  return r;
+}

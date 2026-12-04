@@ -102,6 +102,7 @@ function EmailConfirmation() {
       <p className="muted">{TEXT.account.emailExplain}</p>
       {confirmed ? <p role="status" className="notice tone-ok">{TEXT.account.emailConfirmed(confirmed)}</p> : null}
       {challengeId === null ? (
+        // implicit-submit: allowed — one email field; Enter asks for a confirmation code
         <form onSubmit={request} noValidate>
           <Field label={TEXT.signIn.emailLabel} error={error} required>
             {(p) => <input {...p} type="email" autoComplete="email" value={email} onChange={(e) => setEmail(e.target.value)} />}
@@ -109,6 +110,7 @@ function EmailConfirmation() {
           <button type="submit" disabled={busy}>{TEXT.account.sendEmailCode}</button>
         </form>
       ) : (
+        // implicit-submit: allowed — one code field; Enter confirms the person's own email
         <form onSubmit={confirm} noValidate>
           <p>{TEXT.signIn.codeSentEmail}</p>
           <Field label={TEXT.signIn.codeLabel} error={error} required>

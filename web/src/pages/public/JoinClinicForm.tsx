@@ -10,6 +10,7 @@ import { COUNCILS, STATES } from '../../text/india';
 import { ErrorNotice } from '../../ui/ErrorNotice';
 import { Field, useDirtyGuard } from '../../ui/Field';
 import type { FormProps } from './Join';
+import { noImplicitSubmit } from '../../ui/form';
 
 interface DoctorDraft { full_name: string; council: string; registration_number: string }
 const NO_DOCTOR: DoctorDraft = { full_name: '', council: '', registration_number: '' };
@@ -110,7 +111,7 @@ export function JoinClinicForm({ peek, busy, error, submit }: FormProps) {
   }
 
   return (
-    <form noValidate onSubmit={onSubmit} onChange={() => setDirty(true)}>
+    <form noValidate onSubmit={onSubmit} onChange={() => setDirty(true)} onKeyDown={noImplicitSubmit}>
       <Field label={TEXT.join.legalName} hint={TEXT.join.legalNameHint} required error={errors.legalName}>
         {(p) => <input {...p} value={legalName} onChange={(e) => setLegalName(e.target.value)} />}
       </Field>

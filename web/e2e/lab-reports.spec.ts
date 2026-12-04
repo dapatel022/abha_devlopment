@@ -64,6 +64,9 @@ test('correct, withdraw the correction, mark a test not performed — read back 
   await form.getByRole('button', { name: 'Upload the PDF' }).click();
   await expect(form.getByText(/Uploaded: corrected.pdf/)).toBeVisible();
   await form.getByRole('combobox', { name: /Why is it corrected/ }).selectOption('TRANSCRIPTION_ERROR');
+  // Web review r2 (Z-6): the earlier values are filled in (editable); critical is a yes/no with no default.
+  await expect(form.getByRole('group', { name: 'Value 1' }).getByLabel(/Number, exactly as printed/)).toHaveValue('1.35');
+  await form.getByRole('radio', { name: /No critical result/ }).check();
   await form.getByRole('button', { name: 'Send the correction' }).click();
   await expect(page.getByTestId('report-2')).toBeVisible();
   let clinicView = await apiAs(clinic).must(200, 'GET', `/api/v1/orders/${orderId}/results`);
@@ -71,6 +74,7 @@ test('correct, withdraw the correction, mark a test not performed — read back 
   expect(byVersion(1).status).toBe('SUPERSEDED');
   expect(byVersion(2).status).toBe('CURRENT');
   expect(byVersion(2).correction_reason).toBe('TRANSCRIPTION_ERROR');
+  expect((byVersion(2).values as Json[]).map((v) => [v.test_code, v.value_quantity, v.flag])).toEqual([['HB', '1.35', 'LOW']]);
   await expectAxeClean(page);
 
   // 2. Withdraw the correction as the wrong file: version 1 is current again; the clinic sees v2 as a marker only.

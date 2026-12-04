@@ -59,6 +59,7 @@ export default function Dhis({ title }: { title: string }) {
   const [shown, setShown] = useState<string | null>(null);
   return (
     <PageFrame title={title}>
+      {/* implicit-submit: allowed — one month field that only shows a read-only report */}
       <form onSubmit={(e: FormEvent) => { e.preventDefault(); if (MONTH.test(month)) setShown(month); }}>
         <Field label={D.month} required>{(p) => <input {...p} type="month" value={month} onChange={(e) => setMonth(e.target.value)} />}</Field>
         <button type="submit" disabled={!MONTH.test(month)}>{D.show}</button>

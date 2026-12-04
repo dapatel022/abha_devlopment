@@ -11,6 +11,7 @@ import { TEXT } from '../../text/en';
 import { ConfirmDialog } from '../../ui/ConfirmDialog';
 import { ErrorNotice } from '../../ui/ErrorNotice';
 import { Field } from '../../ui/Field';
+import { noImplicitSubmit } from '../../ui/form';
 import { IndiaTime } from '../../ui/IndiaTime';
 import { PageFrame } from '../../ui/PageFrame';
 import { ShownOnce } from '../../ui/ShownOnce';
@@ -71,6 +72,8 @@ export default function ApiKeys({ title }: { title: string }) {
     void revoke.run(async () => {
       await api('DELETE', apiPath`/api/v1/members/me/api-keys/${key.id}`);
       setRevoking(null);
+      // API2-28: a key was freed — an earlier TOO_MANY_KEYS refusal no longer holds.
+      if (create.error?.code === 'TOO_MANY_KEYS') create.setError(null);
       keys.reload();
     });
   }
@@ -81,7 +84,7 @@ export default function ApiKeys({ title }: { title: string }) {
       {issued ? (
         <ShownOnce title={T.newKeyTitle} value={issued.key} onDone={() => setIssued(null)} />
       ) : null}
-      <form noValidate onSubmit={onCreate}>
+      <form noValidate onKeyDown={noImplicitSubmit} onSubmit={onCreate}>
         <Field label={T.keyName} hint={T.keyNameHint} required error={nameError}>
           {(p) => <input {...p} value={name} maxLength={100} onChange={(e) => setName(e.target.value)} />}
         </Field>

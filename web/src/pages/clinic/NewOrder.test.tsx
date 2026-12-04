@@ -331,3 +331,33 @@ describe('new order', () => {
     await expectNoAxeViolations(container);
   });
 });
+
+describe('web review r2 (API2-9): a lost answer, then an edit', () => {
+  test('timeout_then_edit_warns_before_a_second_order', async () => {
+    const user = userEvent.setup();
+    let n = 0;
+    const server = setup(DOCTOR_M, () => {
+      n += 1;
+      return n === 1 ? json(503, { detail: { code: 'UNAVAILABLE', message: 'x', field: null } }) : json(201, created());
+    });
+    renderAt('/orders/new');
+    await fillAll(user);
+    await user.click(screen.getByRole('button', { name: 'Review order' }));
+    await user.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Place order' }));
+    await waitFor(() => expect(server.called('POST /api/v1/orders')).toHaveLength(1));
+    // Back to the form, fix a typo, place again: the server may already hold the first order.
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Go back and change' }));
+    await user.type(screen.getByLabelText(/Patient's full name/), 'n');
+    await user.click(screen.getByRole('button', { name: 'Review order' }));
+    const dialog = await screen.findByRole('dialog');
+    await user.click(within(dialog).getByRole('button', { name: 'Place order' }));
+    // kills: a silent second order under a new key
+    expect(await within(dialog).findByText(/We could not confirm whether the first order was placed/)).toBeInTheDocument();
+    expect(within(dialog).getByRole('link', { name: 'Check the orders list' })).toHaveAttribute('href', '/orders');
+    expect(server.called('POST /api/v1/orders')).toHaveLength(1);
+    await user.click(within(dialog).getByRole('button', { name: 'Place order' }));
+    await waitFor(() => expect(server.called('POST /api/v1/orders')).toHaveLength(2));
+    const [a, b] = server.called('POST /api/v1/orders');
+    expect(b!.headers.get('Idempotency-Key')).not.toBe(a!.headers.get('Idempotency-Key'));
+  });
+});

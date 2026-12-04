@@ -16,6 +16,7 @@ import { ROLE_TEXT } from '../../text/roles';
 import { ConfirmDialog } from '../../ui/ConfirmDialog';
 import { ErrorNotice } from '../../ui/ErrorNotice';
 import { Field } from '../../ui/Field';
+import { noImplicitSubmit } from '../../ui/form';
 import { IndiaTime } from '../../ui/IndiaTime';
 import { PageFrame } from '../../ui/PageFrame';
 import { PersonName } from '../../ui/PersonName';
@@ -75,7 +76,7 @@ function InviteForm({ kind, onSent }: { kind: string; onSent(): void }) {
   }
 
   return (
-    <form noValidate onSubmit={onSubmit}>
+    <form noValidate onKeyDown={noImplicitSubmit} onSubmit={onSubmit}>
       <h2>{T.inviteTitle}</h2>
       <Field label={T.role} required error={errors.role}>
         {(p) => (

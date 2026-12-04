@@ -63,9 +63,10 @@ describe('orders list', () => {
   test('critical_count_shown_on_open', async () => {
     const server = setup([order(1)], { critical: 3 });
     renderAt('/orders');
-    const alert = await screen.findByRole('alert');
-    expect(within(alert).getByRole('heading', { name: /3 orders have a critical result nobody has acknowledged/ }))
-      .toBeInTheDocument();
+    // Web review r2 (UX2-20): a visible box, not a second live region (the shell's banner announces the count).
+    const heading = await screen.findByRole('heading', { name: /3 orders have a critical result nobody has acknowledged/ });
+    expect(heading.closest('.critical-count')).not.toBeNull();
+    expect(heading.closest('[role="alert"]')).toBeNull();
     expect(server.called('GET /api/v1/orders').filter((c) => c.url === '/api/v1/orders?critical=true&limit=1'))
       .toHaveLength(1);
   });
@@ -74,7 +75,7 @@ describe('orders list', () => {
     setup([order(1)], { critical: 0 });
     renderAt('/orders');
     await screen.findByText('Patient 1');
-    expect(screen.queryByRole('alert')).toBeNull();
+    expect(document.querySelector('.critical-count')).toBeNull();
   });
 
   test('attention_text_for_every_reason', async () => {

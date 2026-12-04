@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import type { Schemas } from '../../api/types';
 import { expectNoAxeViolations } from '../../test/axe';
-import { PATIENT_HEADER, PATIENT_TEST_NAMES, patientOrder, patientValue, storePatientSession } from '../../test/patient';
+import { PATIENT_HEADER, PATIENT_TEST_NAMES, apiShaped, patientOrder, patientValue, storePatientSession } from '../../test/patient';
 import { renderAt } from '../../test/render';
 import { SENTINEL, sentinelValue } from '../../test/sentinels';
 import { fakeServer, json, refusal, type Handler } from '../../test/server';
@@ -21,9 +21,9 @@ function report(over: Partial<Schemas['PatientReportOut']> = {}): Schemas['Patie
 }
 
 function results(over: Partial<Schemas['PatientResultsOut']> = {}): Schemas['PatientResultsOut'] {
-  return { order_id: ORDER.id, status: 'REPORT_READY', tests_reported: ['CBC'], tests_pending: ['HBA1C'],
+  return apiShaped({ order_id: ORDER.id, status: 'REPORT_READY', tests_reported: ['CBC'], tests_pending: ['HBA1C'],
     tests_not_performed: [], complete: false, reports: [report()], critical_notice: null, patient: PATIENT_HEADER,
-    test_names: PATIENT_TEST_NAMES, ...over };
+    test_names: PATIENT_TEST_NAMES, ...over });
 }
 
 const QUESTION = 'Add the results of this order to your ABHA record?';

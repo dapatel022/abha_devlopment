@@ -47,7 +47,7 @@ const CASES: Array<[string, string, string]> = [
   ['sessionStorage outside the token stores', 'pages/x/Page.tsx', 'sessionStorage.setItem("k", v);'],
   ['raw ${} in an api path', 'pages/x/Page.tsx', 'api("POST", `/api/v1/admin/billing/payments/${id}/reverse`);'],
   ['raw ${} in an api path', 'pages/x/Other.tsx', 'const base = `/api/v1/admin/members/${memberId}/doctors/${d.id}`;'],
-  ['href={…} outside PdfLink', 'pages/x/Page.tsx', 'export const X = () => <a href={url}>x</a>;'],
+  ['href={…} outside PdfLink or PhoneLink', 'pages/x/Page.tsx', 'export const X = () => <a href={url}>x</a>;'],
   // Plan WEB B10 (SEC-2): the invite / claim token only in a POST body.
   ['invite or claim token in a path', 'pages/x/Join.tsx', 'api("GET", apiPath`/api/v1/public/invites/${token}`);'],
   ['invite or claim token in a path', 'pages/x/Claim.tsx', 'apiPath`/api/v1/public/api-key-claims/${t}`'],
@@ -71,6 +71,7 @@ describe('check-safety', { timeout: 60_000 }, () => {
       'pages/public/linkToken.ts': 'sessionStorage.removeItem("oni.claim");\n',
       'pages/x/Page.tsx': 'api("POST", apiPath`/api/v1/admin/members/${id}/suspend`);\n',
       'ui/PdfLink.tsx': 'export const X = () => <a href={link.url} target="_blank" rel="noopener noreferrer">x</a>;\n',
+      'ui/PhoneLink.tsx': 'export const X = () => <a href={`tel:${phone}`}>x</a>;\n',
       'c.ts': 'const company = 1; const anyway = 2;\n',
     });
     expect(out).toContain('0 problems');
@@ -115,6 +116,29 @@ describe('check-safety', { timeout: 60_000 }, () => {
     });
     expect(out).toContain('0 problems');
     expect(status).toBe(0);
+  });
+
+  // Web review r2 (Z-4, UX2-4/UX2-18): Enter never sends clinical data — a <form> with onSubmit carries the Enter guard
+  // (`onKeyDown={noImplicitSubmit}`) or an explicit allow-comment naming why (single-field search / code forms).
+  test('a_form_with_on_submit_needs_the_enter_guard_or_an_allow_comment', () => {
+    const { status, out } = runOn({
+      'pages/x/Report.tsx': 'export const X = () => (\n  <form noValidate onSubmit={submit}>\n    <input />\n  </form>\n);\n',
+      'pages/x/Multi.tsx': 'export const X = () => (\n  <form noValidate\n    onSubmit={submit} aria-label="x">\n  </form>\n);\n',
+      'pages/x/Wrong.tsx': 'export const X = () => <form onSubmit={submit} onKeyDown={other}></form>;\n',
+      'pages/x/Guarded.tsx': 'export const X = () => (\n  <form noValidate onSubmit={submit}\n    onKeyDown={noImplicitSubmit}>\n  </form>\n);\n',
+      'pages/x/Search.tsx': 'export const X = () => (\n  // implicit-submit: allowed — one search field, Enter shows the list\n  <form onSubmit={show}>\n  </form>\n);\n',
+      'pages/x/NoSubmit.tsx': 'export const X = () => <form aria-label="x"></form>;\n',
+      'pages/x/BareComment.tsx': 'export const X = () => (\n  // implicit-submit: allowed\n  <form onSubmit={show}></form>\n);\n',
+    });
+    expect(status).toBe(1);
+    expect(out).toContain('pages/x/Report.tsx:2: form without the Enter guard');
+    expect(out).toContain('pages/x/Multi.tsx:2: form without the Enter guard');
+    expect(out).toContain('pages/x/Wrong.tsx:1: form without the Enter guard');
+    expect(out).toContain('pages/x/BareComment.tsx:3: form without the Enter guard');   // an allow-comment needs a reason
+    expect(out).not.toContain('Guarded.tsx');
+    expect(out).not.toContain('Search.tsx');
+    expect(out).not.toContain('NoSubmit.tsx');
+    expect(out).toContain('4 problems');
   });
 
   test('every_problem_is_listed_with_its_line', () => {

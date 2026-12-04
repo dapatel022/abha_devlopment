@@ -67,17 +67,23 @@ export function currentFirst(reports: Report[]): Report[] {
   return [...reports.filter((r) => r.status === 'CURRENT'), ...reports.filter((r) => r.status !== 'CURRENT')];
 }
 
-function Marks({ r, names }: { r: Report; names: Record<string, string> }) {
+function Repeated({ r }: { r: Report }) {
+  return r.repeated_tests.length > 0 ? <p className="value-mark">{R.repeated(r.repeated_tests.join(', '))}</p> : null;
+}
+
+/** Z-2: each value this report's PDF still prints that was withdrawn or corrected later — by NAME, beside the PDF. */
+function PdfMarks({ r, all, names }: { r: Report; all: Report[]; names: Record<string, string> }) {
+  if (r.corrected_later.length === 0) return null;
   return (
-    <>
-      {r.repeated_tests.length > 0 ? <p className="value-mark">{R.repeated(r.repeated_tests.join(', '))}</p> : null}
+    <div data-testid="pdf-marks">
       {r.corrected_later.map((m) => (
         <p key={`${m.test}-${m.change}`} className="notice tone-warning"><Icon name="alert" />{' '}
-          {m.change === 'WITHDRAWN' ? R.withdrawnLater(names[m.test] ?? m.test, dateOf(m.corrected_on))
-            : R.correctedLater(names[m.test] ?? m.test, dateOf(m.corrected_on))}
+          {m.change === 'WITHDRAWN' ? R.pdfWithdrawn(names[m.test] ?? m.test, dateOf(m.corrected_on))
+            : R.pdfCorrected(names[m.test] ?? m.test, dateOf(m.corrected_on),
+              all.find((x) => x.id === m.correction_report_id)?.version ?? null)}
         </p>
       ))}
-    </>
+    </div>
   );
 }
 
@@ -87,7 +93,7 @@ function Pdf({ orderId, report }: { orderId: string; report: Report }) {
     apiPath`/api/v1/orders/${orderId}/results/${report.id}/download-link`)} text={R.pdf} />;
 }
 
-function Body({ orderId, r, names }: { orderId: string; r: Report; names: Record<string, string> }) {
+function Body({ orderId, r, all, names }: { orderId: string; r: Report; all: Report[]; names: Record<string, string> }) {
   return (
     <>
       <p className="muted">{R.lab}: {r.lab.name} · {R.sent} {dateOf(r.created_at)} · {r.tests.map((t, i) => (
@@ -101,11 +107,12 @@ function Body({ orderId, r, names }: { orderId: string; r: Report; names: Record
           </div>
         </div>
       ) : null}
-      <Marks r={r} names={names} />
+      <Repeated r={r} />
       <div className="values">{r.values.map((v, i) => <ResultValue key={`${v.test_code}-${v.analyte ?? ''}-${i}`} value={v} />)}</div>
       {r.comment ? <p><span className="muted">{R.labComment}: </span><span dir="auto">{r.comment}</span></p> : null}
       {r.interpreter ? <p><span className="muted">{R.interpreter}: </span><span dir="auto">{r.interpreter.name}</span> ({r.interpreter.registration_number})</p> : null}
       {r.conclusion ? <p><span className="muted">{R.conclusion}: </span><span dir="auto">{r.conclusion}</span></p> : null}
+      <PdfMarks r={r} all={all} names={names} />
       <Pdf orderId={orderId} report={r} />
     </>
   );
@@ -128,7 +135,7 @@ function Version({ orderId, r, all, names }: { orderId: string; r: Report; all: 
         <summary>{next ? R.superseded(dateOf(r.superseded_at), next.version) : R.supersededNoNext(dateOf(r.superseded_at))}</summary>
         <div className="value-superseded">
           <p className="value-mark"><Icon name="cross" /> {R.replacedMark}</p>
-          <Body orderId={orderId} r={r} names={names} />
+          <Body orderId={orderId} r={r} all={all} names={names} />
         </div>
       </details>
     );
@@ -136,7 +143,7 @@ function Version({ orderId, r, all, names }: { orderId: string; r: Report; all: 
   return (
     <article className="report" data-testid={`version-${r.version}`}>
       <h3>{R.current(r.version)}</h3>
-      <Body orderId={orderId} r={r} names={names} />
+      <Body orderId={orderId} r={r} all={all} names={names} />
     </article>
   );
 }

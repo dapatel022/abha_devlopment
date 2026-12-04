@@ -140,12 +140,15 @@ describe('results on the clinic order page', () => {
 
   test('repeated_tests_and_corrected_later_marks', async () => {
     const user = userEvent.setup();
-    setup(clinicResults({ reports: [clinicReport({ repeated_tests: ['HB'], corrected_later: [
-      { test: 'HB', change: 'CORRECTED', corrected_on: '2026-12-03T09:00:00Z', correction_report_id: R2 }] })] }));
+    // API shape (web review r2): a cumulative report repeating HBA1C carries no HBA1C value; the mark names the ORDERED test.
+    setup(clinicResults({ reports: [clinicReport({ tests: ['CBC', 'HBA1C'], repeated_tests: ['HBA1C'], corrected_later: [
+      { test: 'HBA1C', change: 'CORRECTED', corrected_on: '2026-12-03T09:00:00Z', correction_report_id: R2 }] })] }));
     renderAt(PATH);
     const panel = await show(user);
-    expect(within(panel).getByText('Printed again in this report, unchanged from an earlier one: HB')).toBeInTheDocument();
-    expect(within(panel).getByText('HB: the value printed here was corrected on 3 Dec 2026 — use the newer report')).toBeInTheDocument();
+    expect(within(panel).getByText('Printed again in this report, unchanged from an earlier one: HBA1C')).toBeInTheDocument();
+    // Z-2: by the test's NAME, beside the PDF
+    expect(within(panel).getByText('This PDF also prints HbA1c, which was corrected on 3 Dec 2026 — see the newer report.'))
+      .toBeInTheDocument();
   });
 
   test('tests_not_performed_with_reasons', async () => {

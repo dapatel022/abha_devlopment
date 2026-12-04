@@ -9,7 +9,8 @@ export type ValueMark = { kind: 'corrected'; newer: string | null } | { kind: 'w
 
 /**
  * One result on the PATIENT's pages. It renders ONLY: the test (its NAME as the API sends it — `test_name`, plan WEB
- * B9 — and a panel component's analyte), the value with comparator and unit, the range, the flag as icon + colour + plain words (critical set apart),
+ * B9 — and a panel component's analyte), the value with comparator and unit, the range, the flag as icon + colour + plain words (critical set apart)
+ * — with NO flag, "the lab did not mark this value" and never a range status (web review r2, Z-1),
  * and the value's own mark when it was corrected or withdrawn later. There is deliberately no prop or branch for the
  * lab's comment, interpretation, conclusion or interpreter (design: the patient never sees lab free text) — do not add
  * one.
@@ -23,7 +24,7 @@ export function PatientResultValue({ value, name, mark, testId }: {
   const analyte = value.analyte?.trim();
   const test = analyte && analyte.toLocaleLowerCase() !== name.trim().toLocaleLowerCase() ? `${name} — ${analyte}` : name;
   const flag = value.flag ? FLAG_TEXT[value.flag] : null;
-  const critical = flag?.tone === 'critical';
+  const critical = !mark && flag?.tone === 'critical';
   return (
     <div className={`result-value${mark ? ' value-superseded' : ''}${critical ? ' value-critical' : ''}`}
       data-testid={testId}>
@@ -42,11 +43,13 @@ export function PatientResultValue({ value, name, mark, testId }: {
         {value.reference_text ? <span className="mono" dir="auto">{range ? ' · ' : ''}{value.reference_text}</span> : null}
         {!range && !value.reference_text ? <span>{TEXT.results.noRange}</span> : null}
       </div>
-      {value.flag && flag ? (
+      {mark ? null : value.flag && flag ? (
         <div className={`result-flag badge tone-${flag.tone}`}><Icon name={flag.icon} />{FLAG_PLAIN[value.flag]}</div>
-      ) : range || value.reference_text ? (
-        <div className="result-flag badge tone-neutral"><Icon name="info" />{TEXT.results.withinRange}</div>
-      ) : null}
+      ) : (
+        // Z-1: no flag = no claim about the range (only the lab's NORMAL flag says "within its usual range"). A value
+        // marked withdrawn or corrected shows no flag at all: its status is the mark (Z-2).
+        <p className="result-flag muted"><Icon name="info" />{TEXT.results.notMarked}</p>
+      )}
     </div>
   );
 }
