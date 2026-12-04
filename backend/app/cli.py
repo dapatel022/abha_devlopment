@@ -204,6 +204,13 @@ async def _phone_text_status() -> list:
                  r["state"]) for r in await status.phone_text_status(session)]
 
 
+async def _self_link_counts() -> list:
+    """Web review round 2 (Z-13 (c)): ``app.messaging.status`` (one implementation with the operator's web route)."""
+    from app.messaging import status
+    async with SessionLocal() as session:
+        return [(r["sender_member_id"], r["india_day"], r["self_links"]) for r in await status.self_link_counts(session)]
+
+
 async def _unreadable_hold_count() -> int:
     from app.messaging import status
     async with SessionLocal() as session:
@@ -564,6 +571,10 @@ def main(argv: list[str] | None = None) -> int:
         print(f"rows\t{len(rows)}")
         for digest, sender, clinic, held_on, held, state in rows:
             print(f"{digest[:12]}\tsender {sender}\tclinic {clinic}\t{held_on}\theld {held}\t{state}")
+        links = asyncio.run(_run(_self_link_counts()))       # web review round 2 (Z-13 (c))
+        print(f"self_link_rows\t{len(links)}")
+        for sender, day, n in links:
+            print(f"self links\tsender {sender}\t{day}\t{n}")
         return 0
     if args.command == "cancelled-order-status":
         if not 1 <= args.days <= 90:

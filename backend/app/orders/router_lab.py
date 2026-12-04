@@ -136,10 +136,16 @@ class LabOrderOut(BaseModel):
     reports: list[LabReportSummary] = []
     critical_alert: CriticalAlertOut | None = None
     overdue: bool = False
+    #: Web review round 2 (Z-5, UX2-7): the CLINIC's registered contact phone (a business number the clinic gave the
+    #: network) ONLY while a critical alert on your reports of this order is open — so you can phone the clinic. Null
+    #: otherwise and for a family order (no clinic: phone the patient). Never the doctor's own phone (OD-W11).
+    clinic_phone: str | None = None
 
 
 class LabOrderSummary(BaseModel):
     id: uuid.UUID
+    #: Web review round 2 (Z-5): the order's short reference (as the clinic, the patient's texts and the app show it).
+    short_ref: str
     order_kind: OrderKind
     status: OrderStatus
     status_changed_at: datetime
@@ -147,6 +153,12 @@ class LabOrderSummary(BaseModel):
     patient_name: str
     tests: list[str]
     sent_at: datetime | None
+    #: Z-5: a critical alert on your reports of this order is open (the same rule as ``alert-counts.critical_open``).
+    critical_open: bool = False
+    #: Z-5: the result is overdue (the same rule as ``alert-counts.overdue`` and the order view's ``overdue``).
+    overdue: bool = False
+    #: Z-5: a family order with no doctor and no clinic — phone the patient.
+    no_doctor: bool = False
 
 
 class LabOrderPage(BaseModel):
@@ -166,12 +178,18 @@ async def _out(db, order, caller=None) -> LabOrderOut:
 
 @router.get("/orders", response_model=LabOrderPage)
 async def incoming(caller: MemberCaller, db: DbSession, status: list[OrderStatus] | None = Query(default=None),
+                   critical: bool | None = Query(default=None), overdue: bool | None = Query(default=None),
                    limit: int = Query(default=50, ge=1, le=100), offset: int = Query(default=0, ge=0, le=10_000)):
+    """Orders at your lab, newest change first. Web review round 2 (Z-5): ``critical=true`` — a critical alert on your
+    reports is open; ``overdue=true`` — the result is overdue (``false`` for the opposite). The totals equal
+    ``GET /lab/orders/alert-counts`` (one rule)."""
     lab.require_lab(caller)
-    rows, total = await lab.lab_orders(db, caller.member_id, statuses=status, limit=limit, offset=offset)
+    rows, total = await lab.lab_orders(db, caller.member_id, statuses=status, critical=critical, overdue=overdue,
+                                       limit=limit, offset=offset)
     from app.orders.service import record_list
     await record_list(db, caller, [o.id for o in rows])
-    return LabOrderPage(items=await lab.lab_summaries(db, rows), total=total, limit=limit, offset=offset)
+    return LabOrderPage(items=await lab.lab_summaries(db, caller.member_id, rows), total=total, limit=limit,
+                        offset=offset)
 
 
 class LabAlertCounts(BaseModel):

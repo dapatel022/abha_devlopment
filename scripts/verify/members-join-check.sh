@@ -118,9 +118,10 @@ INVITE_TOKEN=$(grep -oE 'oni_[A-Za-z0-9_-]+' <<<"$TEXT" | head -1); remember "$I
 grep -q "Sahyadri" <<<"$TEXT" && fail "an unverified member's name was put in a message (ruling P-21)"
 echo "→ message delivered by local-capture; link found (hidden); no member name in it"
 
-step "opening the link twice does not use it up"
-call GET "/api/v1/public/invites/$INVITE_TOKEN" none; expect 200
-call GET "/api/v1/public/invites/$INVITE_TOKEN" none; expect 200
+step "opening the link twice does not use it up (token in the body; the GET-by-path route is retired, API2-12)"
+grep -q "/join#oni_" <<<"$TEXT" || fail "the invite link does not carry its token in the fragment"
+call POST "/api/v1/public/invites/peek" none "{\"token\":\"$INVITE_TOKEN\"}"; expect 200
+call POST "/api/v1/public/invites/peek" none "{\"token\":\"$INVITE_TOKEN\"}"; expect 200
 [[ "$(field .purpose)" == "MEMBER_JOIN" && "$(field .member_kind)" == "LAB" ]] || fail "wrong invite details"
 
 step "the lab submits its profile and first admin through the link"
@@ -355,7 +356,7 @@ while IFS= read -r secret; do
   if grep -qF -- "$secret" "$RUN_LOGS"; then echo "  leak: a secret of length ${#secret} is in the logs"; LEAKS=$((LEAKS + 1)); fi
 done < "$SECRETS"
 grep -qE '(oni|ons|onk)_[A-Za-z0-9_-]{8,}' "$RUN_LOGS" && { echo "  leak: a token-shaped string is in the logs"; LEAKS=$((LEAKS + 1)); }
-grep -q "app.access GET /api/v1/public/invites/{token} 200" "$RUN_LOGS" || fail "access log does not use route templates"
+grep -q "app.access POST /api/v1/public/invites/{token} 200" "$RUN_LOGS" || fail "access log does not use route templates"
 echo "→ $LINES log lines checked: $LEAKS leaks; access lines use route templates"
 [[ "$LEAKS" == "0" ]] || fail "secrets in the logs"
 

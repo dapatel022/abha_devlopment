@@ -467,6 +467,12 @@ the dev volume before real data (as NB-021 already says).
   (as the journey now does) or reloads; a reload of the tab also works. Fix (not built): react to `hashchange` on `/o`
   like a fresh arrival.
 
+- **(f) SEC2-2 (web review round 2), ACCEPTED as ruled for B1c:** `find` issues a new link even while the order's link
+  is live, which ends the patient's open visit on the old link. Since round 2 (Z-13) it is bounded: 2 per order per India
+  day, 6 per order in all, 4 per (sender, clinic, phone) per India day across orders, each audited with the order's
+  sender, and counted per sender per day on the operator's text-status page. Anyone holding the phone and the reference
+  can still do it within those limits.
+
 ## NB-035 — Dev database leftovers from the web journeys (2026-12-03, plan WEB D1)
 Each `web-e2e.sh` run leaves on the dev database (and MinIO): its test clinics, labs (with HFR ids), family and EHR
 apps (keys revoked, sessions signed out — teardown checks 200 then 401), orders, reports and their encrypted PDFs, texts

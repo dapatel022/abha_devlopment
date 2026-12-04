@@ -5,9 +5,12 @@
   page's answer is the same whether anything was sent or not (the routes in ``router_patient``).
 ★ ITS OWN TEXT AND ITS OWN LIMITS. A self-requested link (``patient_links.requested_by_patient``) is texted through the
   essential ``PATIENT_NEW_LINK`` (never held, merged or throttled; never a family app's budget — ``app_action`` false).
-  At most ``PATIENT_SELF_LINKS_PER_ORDER_PER_INDIA_DAY`` per ORDER per India day (database clock) and none within
-  ``PATIENT_SELF_LINK_MIN_MINUTES`` of the order's last one. Never counted per phone across senders (DONT-DO #62), and
-  never using up the clinic's resends (``service._counts_for_resend``), the lab's automatic result texts
+  At most ``PATIENT_SELF_LINKS_PER_ORDER_PER_INDIA_DAY`` per ORDER per India day (database clock), none within
+  ``PATIENT_SELF_LINK_MIN_MINUTES`` of the order's last one, and ``PATIENT_SELF_LINKS_PER_ORDER_LIFETIME`` per order in
+  all (web review round 2, Z-13). ACROSS ORDERS (Z-13, SEC2-1 — every party to an order holds its reference): at most
+  ``PATIENT_SELF_LINKS_PER_SENDER_PHONE_PER_INDIA_DAY`` per (order's sender, clinic, phone) per India day, in that
+  sender's own bucket (H-1) under an advisory lock — one sender never blocks another (DONT-DO #62). Never using up the
+  clinic's resends (``service._counts_for_resend``), the lab's automatic result texts
   (``service._automatic_result_links_today``) or the routine-text ceiling (``ceiling.texts_today``).
 ★ WHICH LINK (``self_link_purpose`` — ONE rule, also used by ``find`` and the morning summary): a RESULT link when a
   RESULT link would open the order (``patients.RESULT_STATES`` with at least one report) and its latest report is
@@ -61,18 +64,41 @@ async def self_link_purpose(db: AsyncSession, order: Order) -> LinkPurpose | Non
     return None
 
 
+def _on_india_day(today):
+    """A self link created on this India date (database clock; DONT-DO #64)."""
+    return func.timezone("Asia/Kolkata", PatientLink.created_at).cast(Date) == today
+
+
 async def _within_limits(db: AsyncSession, order: Order) -> bool:
-    """The order's own counter: per India day (database clock) and a minimum gap. Call under the order lock."""
+    """The order's own counters: per India day (database clock), a minimum gap and the lifetime cap (Z-13). Call under
+    the order lock."""
     from app.orders.family import india_today
     s = get_settings()
     mine = (PatientLink.order_id == order.id, PatientLink.requested_by_patient.is_(True))
     today = await india_today(db)
-    on_india_day = func.timezone("Asia/Kolkata", PatientLink.created_at).cast(Date) == today
-    used, recent = (await db.execute(select(
-        func.count().filter(on_india_day),
+    used, recent, ever = (await db.execute(select(
+        func.count().filter(_on_india_day(today)),
         func.count().filter(PatientLink.created_at > func.now() - func.make_interval(
-            0, 0, 0, 0, 0, s.PATIENT_SELF_LINK_MIN_MINUTES))).where(*mine))).one()
-    return used < s.PATIENT_SELF_LINKS_PER_ORDER_PER_INDIA_DAY and recent == 0
+            0, 0, 0, 0, 0, s.PATIENT_SELF_LINK_MIN_MINUTES)),
+        func.count()).where(*mine))).one()
+    return (used < s.PATIENT_SELF_LINKS_PER_ORDER_PER_INDIA_DAY and recent == 0
+            and ever < s.PATIENT_SELF_LINKS_PER_ORDER_LIFETIME)
+
+
+async def _within_sender_budget(db: AsyncSession, order: Order, phone: str) -> bool:
+    """Z-13 (SEC2-1): self links of THIS sender's (and clinic's, H-1) orders to this phone on this India day, across
+    orders, below ``PATIENT_SELF_LINKS_PER_SENDER_PHONE_PER_INDIA_DAY``. Takes a transaction advisory lock on
+    (sender, clinic, phone) — after the order lock, and only here — so two presses on two orders cannot both slip
+    under it. Another sender's orders never count (DONT-DO #62)."""
+    from app.messaging.ceiling import _lock
+    from app.orders.family import india_today
+    digests = await _lock(db, "self-links", order.sender_member_id, phone, order.clinic_member_id)
+    used = (await db.execute(select(func.count()).select_from(PatientLink).join(
+        Order, Order.id == PatientLink.order_id).where(
+        PatientLink.requested_by_patient.is_(True), Order.sender_member_id == order.sender_member_id,
+        Order.clinic_member_id.is_not_distinct_from(order.clinic_member_id), Order.phone_digest.in_(digests),
+        _on_india_day(await india_today(db))))).scalar_one()
+    return used < get_settings().PATIENT_SELF_LINKS_PER_SENDER_PHONE_PER_INDIA_DAY
 
 
 async def _has_live_link(db: AsyncSession, order_id: uuid.UUID) -> bool:
@@ -96,6 +122,9 @@ async def send_fresh_link(db: AsyncSession, order_id: uuid.UUID, *, via: Via, un
     purpose = await self_link_purpose(db, order)
     if purpose is None or not await _within_limits(db, order):
         return False
+    phone = crypto.decrypt(order.phone_encrypted)
+    if not await _within_sender_budget(db, order, phone):
+        return False
     # Rank before capping (DONT-DO #52): PATIENT_NEW_LINK is ESSENTIAL, so this is never held — asked the same way as
     # every other patient text, so a change of its class could not slip past the ceiling unnoticed.
     if await service._held(db, order, MessageTemplate.PATIENT_NEW_LINK):
@@ -103,12 +132,15 @@ async def send_fresh_link(db: AsyncSession, order_id: uuid.UUID, *, via: Via, un
     url = await patients.issue_link(db, order, purpose, by_patient=True)
     text = templates.patient_new_link(await service.orderer_for(db, order), url, service.short_ref(order.id))
     await queue_message(db, template=MessageTemplate.PATIENT_NEW_LINK, channel=Channel.SMS,
-                        destination=crypto.decrypt(order.phone_encrypted), body=text,
+                        destination=phone, body=text,
                         sender_member_id=order.sender_member_id, clinic_member_id=order.clinic_member_id,
                         app_action=False)
     await AuditService(db).record(actor_key_id=None, actor_type="PUBLIC", actor_user_id=None,
                                   action="order.link_self_requested", subject_type="order", subject_id=str(order.id),
-                                  detail={"order_id": order.id, "purpose": purpose.value, "via": via})
+                                  detail={"order_id": order.id, "purpose": purpose.value, "via": via,
+                                          # Z-13 (c): whose bucket this link used (ids only)
+                                          "sender_member_id": order.sender_member_id,
+                                          "clinic_member_id": order.clinic_member_id})
     return True
 
 

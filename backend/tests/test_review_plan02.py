@@ -127,7 +127,7 @@ async def test_public_sign_up_message_contains_no_caller_text(client, owner_conn
                                                            "destination": "9000003001"})
     assert r.status_code == 202
     body = await latest_message_body("+919000003001")
-    assert "/join/oni_" in body
+    assert "/join#oni_" in body
     for word in ("Claim", "prize", "YES"):
         assert word not in body
 
@@ -161,7 +161,7 @@ async def test_invite_to_an_unverified_member_names_no_one(client, operator_key)
                           headers={"X-API-Key": operator_key.raw, "X-Actor-Id": "ops:test"})
     assert r.status_code == 201
     body = await latest_message_body("+919000003004")
-    assert "Pending Name" not in body and "/join/oni_" in body
+    assert "Pending Name" not in body and "/join#oni_" in body
 
 
 # ---------------------------------------------------------------- follow-up to finding 5: names only when approved
@@ -278,7 +278,7 @@ async def test_revoking_a_membership_withdraws_its_staff_invites(client, make_me
     token = await _staff_token()
     admin2 = (await sign_in(client, "9000005002", "+919000005002"))["session_token"]
     assert (await client.post(f"/api/v1/members/me/memberships/{first}/revoke", headers=B(admin2))).status_code == 200
-    assert (await client.get(f"/api/v1/public/invites/{token}")).status_code == 404
+    assert (await client.post("/api/v1/public/invites/peek", json={"token": token})).status_code == 404
     revoked = (await owner_conn.execute(text("SELECT revoked_at FROM member_invites WHERE purpose = 'STAFF_JOIN'")))\
         .scalar_one()
     assert revoked is not None
@@ -311,7 +311,7 @@ async def test_admin_lists_and_revokes_pending_staff_invites(client, make_member
     r = await client.post(f"/api/v1/members/me/staff-invites/{invite['invite_id']}/revoke", headers=B(admin))
     assert r.status_code == 200
     assert (await client.get("/api/v1/members/me/staff-invites", headers=B(admin))).json()["items"] == []
-    assert (await client.get(f"/api/v1/public/invites/{token}")).status_code == 404
+    assert (await client.post("/api/v1/public/invites/peek", json={"token": token})).status_code == 404
     audit = (await owner_conn.execute(text("SELECT detail FROM audit_events WHERE action = 'staff_invite.revoked'")))\
         .scalar_one()
     assert audit == {"invite_id": invite["invite_id"]}

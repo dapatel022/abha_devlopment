@@ -704,10 +704,11 @@ round-1 owner questions Q-1..Q-4 and Q-W1).
   shorter operator idle limit) — NB-034; OD-W5 map pin; OD-W6 / O-7 "new / reviewed" marker; Q-R3-1 (a sender's
   correction of the patient's details); a view of the remaining ABHA codes (no route); the sex in the patient's results
   header (B9: no field).
-- **Backend follow-ups:** move the invite and key-claim TEXTS to the fragment form (`/join#oni_…`), then retire the
-  `/public/invites/{token}` and `/public/api-key-claims/{token}` path routes (B10) — the live checks in
-  `scripts/verify/*-check.sh` still use the path routes; the self-link timing difference (NB-034 (c)) if the owner
-  wants it gone (send from the worker).
+- **Backend follow-ups:** ~~move the invite and key-claim TEXTS to the fragment form (`/join#oni_…`), then retire the
+  `/public/invites/{token}` and `/public/api-key-claims/{token}` path routes (B10)~~ — DONE in web review round 2
+  (API2-12) for the texts and the GET routes; the POST `…/{token}` routes remain because the live checks in
+  `scripts/verify/*-check.sh` complete invites and collect keys through them (move them to the body routes, then retire
+  the POST routes too); the self-link timing difference (NB-034 (c)) if the owner wants it gone (send from the worker).
 - **Plan 08 (integrators):** the family-app developer documents and the EHR vendors' notes for
   `POST /orders/{id}/results/mark-reviewed` (coverage rows #42, #50).
 - **Messaging:** status texts to members (#10) need the messaging templates and DLT; the screens show the same facts.

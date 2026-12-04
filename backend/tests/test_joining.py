@@ -32,7 +32,7 @@ CLINIC_JOIN = {
 
 
 async def latest_token(destination: str) -> str:
-    return re.search(r"/join/(oni_[A-Za-z0-9_-]+)", await latest_message_body(destination)).group(1)
+    return re.search(r"/join#(oni_[A-Za-z0-9_-]+)", await latest_message_body(destination)).group(1)
 
 
 async def invite_lab(client, operator_key, phone=LAB_PHONE_TYPED, kind="LAB", name="Sahyadri Test Diagnostics"):
@@ -54,7 +54,7 @@ async def test_operator_invite_creates_pending_member_and_captured_message(clien
     assert member.verification_status == "PENDING" and member.channel_confirmed_at is None
     assert member.contact_channel == "SMS" and member.contact_phone_mask == "******1001"
     text_ = await latest_message_body(LAB_PHONE)
-    assert "http://localhost:5173/join/oni_" in text_ and "14 days" in text_
+    assert "http://localhost:5173/join#oni_" in text_ and "14 days" in text_
     import app.outbox.handlers  # noqa: F401
     from app.outbox.worker import run_once
     await run_once()
@@ -69,7 +69,7 @@ async def test_peek_does_not_consume(client, operator_key):
     await invite_lab(client, operator_key)
     token = await latest_token(LAB_PHONE)
     for _ in range(2):
-        r = await client.get(f"/api/v1/public/invites/{token}")
+        r = await client.post("/api/v1/public/invites/peek", json={"token": token})
         assert r.status_code == 200
     assert r.json() == {"purpose": "MEMBER_JOIN", "member_kind": "LAB",
                         "legal_name": "Sahyadri Test Diagnostics – TEST ONLY", "destination_mask": "******1001",
@@ -96,7 +96,7 @@ async def test_submit_confirms_channel_and_stores_profile(client, operator_key, 
     assert joined.actor_type == "LINK" and joined.detail == {"invite_id": invited["invite_id"], "channel": "SMS"}
     again = await client.post(f"/api/v1/public/invites/{token}", json=LAB_JOIN)
     assert again.status_code == 404 and again.json()["detail"]["code"] == "INVITE_NOT_FOUND"
-    assert (await client.get(f"/api/v1/public/invites/{token}")).status_code == 404
+    assert (await client.post("/api/v1/public/invites/peek", json={"token": token})).status_code == 404
     # the admin can now sign in by phone OTP and sees the PENDING lab (R-02)
     session = await sign_in(client, "90000 01002", ADMIN_PHONE)
     # the form named a phone the link was not sent to: that person accepts explicitly (review round 1)
@@ -146,13 +146,13 @@ async def test_expired_invite_is_404(client, operator_key, owner_conn):
     await invite_lab(client, operator_key)
     token = await latest_token(LAB_PHONE)
     await owner_conn.execute(text("UPDATE member_invites SET expires_at = now() - interval '1 second'"))
-    assert (await client.get(f"/api/v1/public/invites/{token}")).status_code == 404
+    assert (await client.post("/api/v1/public/invites/peek", json={"token": token})).status_code == 404
     assert (await client.post(f"/api/v1/public/invites/{token}", json=LAB_JOIN)).status_code == 404
 
 
 @pytest.mark.parametrize("token", ["oni_" + "x" * 43, "not-a-token", "oni_short"])
 async def test_unknown_tokens_all_look_the_same(client, token):
-    r = await client.get(f"/api/v1/public/invites/{token}")
+    r = await client.post("/api/v1/public/invites/peek", json={"token": token})
     assert r.status_code == 404 and r.json()["detail"]["code"] == "INVITE_NOT_FOUND"
 
 
@@ -180,7 +180,7 @@ async def test_reissue_burns_the_old_link(client, operator_key, owner_conn):
     assert r.status_code == 200 and r.json()["destination_mask"] == "******1001"
     new = await latest_token(LAB_PHONE)
     assert new != old
-    assert (await client.get(f"/api/v1/public/invites/{old}")).status_code == 404
+    assert (await client.post("/api/v1/public/invites/peek", json={"token": old})).status_code == 404
     assert (await client.post(f"/api/v1/public/invites/{new}", json=LAB_JOIN)).status_code == 200
     again = await client.post(f"/api/v1/admin/members/{invited['member_id']}/reissue-invite",
                               headers=OP(operator_key))
@@ -267,7 +267,7 @@ async def test_staff_invite_accept_and_sign_in(client, make_member_key, owner_co
         "role": "LAB_STAFF", "full_name": "Sam Staff", "phone": "90000 01003"}, headers=B(admin))
     assert r.status_code == 201, r.text
     token = await latest_token(STAFF_PHONE)
-    peek = (await client.get(f"/api/v1/public/invites/{token}")).json()
+    peek = (await client.post("/api/v1/public/invites/peek", json={"token": token})).json()
     assert peek["purpose"] == "STAFF_JOIN" and peek["role"] == "LAB_STAFF"
     accepted = await client.post(f"/api/v1/public/invites/{token}", json={"accept": True})
     assert accepted.status_code == 200, accepted.text

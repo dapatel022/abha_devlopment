@@ -48,7 +48,7 @@ async def claim_token(client, operator_key, member_id, phone, route="api-key-cla
     r = await client.post(f"/api/v1/admin/members/{member_id}/{route}", json={"name": "probe"},
                           headers=OP(operator_key))
     assert r.status_code == 201, r.text
-    return re.search(r"/claim-key/(oni_[A-Za-z0-9_-]+)", await latest_message_body("+91" + phone)).group(1)
+    return re.search(r"/claim-key#(oni_[A-Za-z0-9_-]+)", await latest_message_body("+91" + phone)).group(1)
 
 
 async def app_key(client, operator_key, phone):
@@ -131,7 +131,7 @@ async def test_operator_key_route_sends_a_claim_link_instead_of_a_key(client, op
                           headers=OP(operator_key))
     assert r.status_code == 201 and "onk_" not in r.text and "oni_" not in r.text
     assert set(r.json()) == {"member_id", "claim_id", "expires_at", "destination_mask"}
-    claim = re.search(r"/claim-key/(oni_[A-Za-z0-9_-]+)", await latest_message_body("+919000020001")).group(1)
+    claim = re.search(r"/claim-key#(oni_[A-Za-z0-9_-]+)", await latest_message_body("+919000020001")).group(1)
     got = await client.post(f"/api/v1/public/api-key-claims/{claim}", json={"claim": True})
     assert got.status_code == 201 and got.json()["key"].startswith("onk_")
 

@@ -1350,12 +1350,15 @@ def _lab(lab_id, names) -> LabRef | None:
 
 
 async def _open_critical(db: AsyncSession, order_ids: list[uuid.UUID]) -> set[uuid.UUID]:
-    """Plan 04B: which of these orders have a critical result nobody acknowledged yet."""
+    """Plan 04B: which of these orders have a critical result nobody acknowledged yet. Web review round 2 (Z-8, DONT-DO
+    #100): the ONE open-alert rule (``results.service.open_alert_conditions`` — a withdrawn report's alert is not open),
+    as ``/seq``, the ``critical`` filter and the counts use it."""
     from app.results.models import CriticalAlert
+    from app.results.service import open_alert_conditions
     if not order_ids:
         return set()
     return set((await db.execute(select(CriticalAlert.order_id).where(
-        CriticalAlert.order_id.in_(order_ids), CriticalAlert.acknowledged_at.is_(None)))).scalars())
+        CriticalAlert.order_id.in_(order_ids), *open_alert_conditions()))).scalars())
 
 
 async def summaries(db: AsyncSession, orders: list[Order]) -> list[OrderSummary]:

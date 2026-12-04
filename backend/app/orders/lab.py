@@ -25,7 +25,7 @@ import hmac
 import uuid
 from typing import Any
 
-from sqlalchemy import and_, func, select, text, update
+from sqlalchemy import and_, func, not_, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.audit.service import actor_handle
@@ -64,11 +64,17 @@ def _lab_clauses(lab_id: uuid.UUID) -> list:
     return [Order.lab_member_id == lab_id, Order.status.in_(sorted(AT_LAB | {OrderStatus.CANCELLED}))]
 
 
-def lab_list_clauses(lab_id: uuid.UUID, statuses: list[OrderStatus] | None = None) -> list:
-    """The lab's list filter — ONE rule for the list and its count-only route (plan WEB B3)."""
+def lab_list_clauses(lab_id: uuid.UUID, statuses: list[OrderStatus] | None = None, *, critical: bool | None = None,
+                     overdue: bool | None = None) -> list:
+    """The lab's list filter — ONE rule for the list and its count-only route (plan WEB B3); web review round 2 (Z-5):
+    the ``critical`` and ``overdue`` filters are the counts' own clauses (``open_alert_clause``, ``overdue_clause``)."""
     clauses = _lab_clauses(lab_id)
     if statuses:
         clauses.append(Order.status.in_(statuses))
+    if critical is not None:
+        clauses.append(open_alert_clause(lab_id) if critical else not_(open_alert_clause(lab_id)))
+    if overdue is not None:
+        clauses.append(overdue_clause() if overdue else not_(overdue_clause()))
     return clauses
 
 
@@ -78,9 +84,33 @@ def overdue_clause():
     return and_(Order.status.in_(sorted(REPORTABLE)), Order.stall_alerted_at.is_not(None))
 
 
+def open_alert_clause(lab_id: uuid.UUID):
+    """An open critical alert on one of THIS lab's reports of the order (the lab view's ``critical_alert`` not yet
+    acknowledged; ``results.service.open_alert_conditions`` — a withdrawn report's alert is not open). ONE rule for the
+    lab's list marks and filter, its count (plan WEB B3) and the clinic's phone in its order view (Z-5)."""
+    from sqlalchemy import exists
+    from sqlalchemy.orm import aliased
+
+    from app.results.models import CriticalAlert, OrderReport
+    from app.results.service import open_alert_conditions
+    mine = aliased(OrderReport)     # open_alert_conditions has its own OrderReport subquery: never correlate into it
+    return exists(select(CriticalAlert.id).join(mine, mine.id == CriticalAlert.report_id).where(
+        CriticalAlert.order_id == Order.id, mine.lab_member_id == lab_id, *open_alert_conditions()))
+
+
+async def _marks(db: AsyncSession, lab_id: uuid.UUID, order_ids: list[uuid.UUID]) -> dict:
+    """{order id: (critical_open, overdue)} — the SQL clauses themselves, never a Python copy of them."""
+    if not order_ids:
+        return {}
+    rows = await db.execute(select(Order.id, open_alert_clause(lab_id), overdue_clause()).where(
+        Order.id.in_(order_ids)))
+    return {order_id: (bool(critical), bool(late)) for order_id, critical, late in rows.all()}
+
+
 async def lab_orders(db: AsyncSession, lab_id: uuid.UUID, *, statuses: list[OrderStatus] | None, limit: int,
-                     offset: int) -> tuple[list[Order], int]:
-    clauses = lab_list_clauses(lab_id, statuses)
+                     offset: int, critical: bool | None = None, overdue: bool | None = None
+                     ) -> tuple[list[Order], int]:
+    clauses = lab_list_clauses(lab_id, statuses, critical=critical, overdue=overdue)
     total = (await db.execute(select(func.count()).select_from(Order).where(*clauses))).scalar_one()
     rows = list((await db.execute(select(Order).where(*clauses).order_by(Order.status_changed_at.desc(), Order.id)
                                   .limit(limit).offset(offset))).scalars())
@@ -454,8 +484,22 @@ async def lab_view(db: AsyncSession, order: Order) -> dict:
         "recollection_reason": send.recollection_reason if send else None,
         "recollection_note": send.recollection_note if send else None,
         "recollections": send.recollections if send else 0,
+        "clinic_phone": await _clinic_phone_while_alert_open(db, order, clinic),
         **await _result_view(db, order),
     }
+
+
+async def _clinic_phone_while_alert_open(db: AsyncSession, order: Order, clinic: Member | None) -> str | None:
+    """Web review round 2 (Z-5, UX2-7): the CLINIC's registered contact phone (a business number the clinic gave the
+    network) while a critical alert on this lab's reports of the order is open — so the lab can phone the clinic, design
+    §4.2a. Never the doctor's own phone (owner question OD-W11); null for a family order (no clinic: the lab phones the
+    patient, whose number it already sees)."""
+    if clinic is None or order.lab_member_id is None:
+        return None
+    from app.results.critical import member_contact_phone
+    open_ = (await db.execute(select(Order.id).where(Order.id == order.id, open_alert_clause(order.lab_member_id))
+                              )).first() is not None
+    return member_contact_phone(clinic) if open_ else None
 
 
 async def _result_view(db: AsyncSession, order: Order) -> dict:
@@ -472,7 +516,9 @@ async def _result_view(db: AsyncSession, order: Order) -> dict:
             "overdue": order.status in REPORTABLE and order.stall_alerted_at is not None}
 
 
-async def lab_summaries(db: AsyncSession, orders: list[Order]) -> list[dict]:
+async def lab_summaries(db: AsyncSession, lab_id: uuid.UUID, orders: list[Order]) -> list[dict]:
+    """Web review round 2 (Z-5): each row also carries its reference, whether a critical alert on this lab's reports is
+    open, whether it is overdue (the counts' clauses) and whether it has no doctor (a family order: phone the patient)."""
     if not orders:
         return []
     from app.catalogue.models import CatalogueTest
@@ -483,7 +529,10 @@ async def lab_summaries(db: AsyncSession, orders: list[Order]) -> list[dict]:
         codes[order_id].append(code)
     sent = dict((await db.execute(select(OrderSend.id, OrderSend.sent_at).where(
         OrderSend.id.in_({o.current_send_id for o in orders if o.current_send_id})))).all())
-    return [{"id": o.id, "order_kind": o.order_kind, "status": o.status, "status_changed_at": o.status_changed_at,
-             "urgency": o.urgency, "patient_name": o.patient_name, "tests": codes[o.id],
-             "sent_at": sent.get(o.current_send_id)} for o in orders]
+    marks = await _marks(db, lab_id, [o.id for o in orders])
+    return [{"id": o.id, "short_ref": service.short_ref(o.id), "order_kind": o.order_kind, "status": o.status,
+             "status_changed_at": o.status_changed_at, "urgency": o.urgency, "patient_name": o.patient_name,
+             "tests": codes[o.id], "sent_at": sent.get(o.current_send_id),
+             "critical_open": marks[o.id][0], "overdue": marks[o.id][1], "no_doctor": o.doctor_id is None}
+            for o in orders]
 

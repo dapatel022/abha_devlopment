@@ -455,6 +455,9 @@ class SelfLinkDetail(Payload):
     order_id: uuid.UUID
     purpose: Literal["CHOICE", "RESULT"]
     via: Literal["RENEW", "FIND"]
+    #: Web review round 2 (Z-13 (c)): the order's sender and clinic — whose budget the link used (ids only).
+    sender_member_id: uuid.UUID
+    clinic_member_id: uuid.UUID | None
 
 
 register_audit("order.link_self_requested", SelfLinkDetail)

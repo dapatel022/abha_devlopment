@@ -90,8 +90,9 @@ async def test_consent_basis_text_for_each_basis_and_none_for_clinic_orders(clie
 
 
 async def test_get_new_link_text_names_the_self_service_once_renew_exists(client, make_member_key, owner_conn):
-    """The page AND the texts (the morning summary's lines) name the self-service button, and the route that button
-    calls exists. *Kills:* the page and texts sending people only to the clinic or the app."""
+    """The PAGE names the self-service button, and the route that button calls exists. *Kills:* the page sending people
+    only to the clinic or the app. Web review round 2 (API2-10): the TEXTS no longer name it — their reader may have
+    lost the link that opens that page (``test_web_r2_backend``)."""
     from app.main import create_app
     from app.messaging import templates
     from tests.abdm_helpers import all_routes
@@ -101,7 +102,7 @@ async def test_get_new_link_text_names_the_self_service_once_renew_exists(client
               templates.Orderer(app=APP, relative=True)):
         for kind in ("choose", "not_accepted", "results"):
             line = templates.summary_line(kind, "ABCD-EFGH", o, "City Lab", live_link=False)
-            assert '"Text me a new link"' in line, (kind, line)
+            assert '"Text me a new link"' not in line, (kind, line)
     phone = "+919812365041"
     w = await world(client, make_member_key, owner_conn)
     await place(client, key_headers(w.clinic), body(w.doctor_id, phone=phone))

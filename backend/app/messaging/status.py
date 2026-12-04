@@ -6,6 +6,9 @@ and counts only — never a phone number, a name or a text.
   summary's state; EVERY unreadable row first (however old), then the newest 200 others (review round 2, data I-2).
 ★ ``cancelled_order_status``: review round 1 (G-1) — orders CANCELLED before any lab acted, per (sender, phone digest),
   in the last ``days`` days (an app spraying a phone with orders and cancelling them shows up here). Most first.
+★ ``self_link_counts``: web review round 2 (Z-13 (c), SEC2-1) — links the PATIENT asked for ("Text me a new link"),
+  per (order's sender, India day), for the last ``SELF_LINK_DAYS`` India days: a sender's staff farming ``find`` with
+  the references they hold shows up here. Counts only — no phone digest, no order.
 """
 
 from __future__ import annotations
@@ -49,6 +52,22 @@ async def key_not_loaded_hold_count(db: AsyncSession) -> int:
     return (await db.execute(select(func.count()).select_from(PhoneTextHold).where(
         PhoneTextHold.unreadable_at.is_(None), PhoneTextHold.summary_sent_at.is_(None),
         PhoneTextHold.enc_key_fp.not_in(sorted(loaded_encryption_fingerprints()))))).scalar_one()
+
+
+#: Z-13 (c): how many India days (today included) the self-link counts cover.
+SELF_LINK_DAYS = 7
+
+
+async def self_link_counts(db: AsyncSession) -> list[dict]:
+    """Self-requested links per (order's sender, India day), today first, most first (database clock)."""
+    return [{"sender_member_id": r.sender_member_id, "india_day": r.india_day, "self_links": r.self_links}
+            for r in (await db.execute(text(
+                "SELECT o.sender_member_id, (pl.created_at AT TIME ZONE 'Asia/Kolkata')::date AS india_day, "
+                "count(*) AS self_links FROM patient_links pl JOIN orders o ON o.id = pl.order_id "
+                "WHERE pl.requested_by_patient AND pl.created_at > now() - make_interval(days => :d + 1) "
+                "AND (pl.created_at AT TIME ZONE 'Asia/Kolkata')::date > (now() AT TIME ZONE 'Asia/Kolkata')::date - :d "
+                "GROUP BY 1, 2 ORDER BY india_day DESC, self_links DESC, o.sender_member_id LIMIT 200"),
+                {"d": SELF_LINK_DAYS})).all()]
 
 
 async def cancelled_order_status(db: AsyncSession, days: int) -> list[dict]:
