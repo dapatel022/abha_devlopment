@@ -1106,3 +1106,27 @@ instruction exist in that state?
 phone checks — and passed. web-e2e.sh also ran `--project=main` only. **Do instead:** test the runner's own
 configuration against the real file names (`web/scripts/e2e-config.test.ts`: which project picks up which file) and
 run every project the plan names.
+
+## 132. A public "send" route limited per record only, when every party to the record holds its reference (2026-12-04, web review round 2, SEC2-1 / ruling Z-13)
+**What happened:** `POST /patient-links/find {phone, short_ref}` texted the order's phone at most 2 times a day PER
+ORDER. The 8-hex reference is not a secret from the order's parties: every clinic, lab and app that handled the order
+holds it (and labs see the full phone once they accept). A lab gone bad could make the network text every patient it
+ever served twice a day for 90 days, outside every per-phone and per-sender ceiling, with an audit row that named
+nobody. Every test passed: each limit was tested on one order.
+**Do instead:** a public route that makes the network SEND needs a ceiling per (sender's bucket, recipient) ACROSS
+records, a lifetime cap per record, and an audit row naming whose bucket it used — under one advisory lock so two
+presses cannot both slip under it. Keep DONT-DO #62: each sender (and each clinic behind an EHR, H-1) its own bucket.
+Test it by sweeping the route across MANY records of one sender to one recipient, and across two senders.
+**Check elsewhere:** every unauthenticated route that queues a text, a mail or a webhook (renew, find, OTP requests,
+sign-up): what bounds the total to one recipient across records, and who can supply the record's "secret"?
+
+## 133. Two expressions of "critical alert open", again (2026-12-04, web review round 2, API2-1 / ruling Z-8 — a repeat of #100)
+**What happened:** `_open_critical` (the clinic's list row and `GET /orders/{id}`) counted every alert with
+`acknowledged_at IS NULL`, while `/seq`, `?critical=true` and the counts used `open_alert_conditions()` (which also
+excludes a withdrawn report's alert). A critical report withdrawn before anyone acknowledged it left a red row and an
+"order changed" banner that came back every 30 seconds for ever. **Do instead:** one function per rule, called by
+every reader — here `results.service.open_alert_conditions()` and, for a lab, `lab.open_alert_clause(lab_id)` (now
+also the lab list's marks, its filter, its count and the clinic phone in its view). A test reads every surface after
+the edge case (withdrawal) and expects one answer. **Check elsewhere:** `grep acknowledged_at.is_(None)` outside
+`open_alert_conditions`; any Python copy of a SQL rule (`overdue` in `lab._result_view` is still one — guarded by the
+B3 equality test).

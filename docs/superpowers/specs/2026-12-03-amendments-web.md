@@ -12,7 +12,8 @@ measured by a test named beside it (DONT-DO #71).
 >   new one — texted ONLY to the phone the order was placed with. Built with the recommended answers to **OD-W3**:
 >   at most **2 per order per India day, 10 minutes apart**; a results link only while the latest report is younger
 >   than **90 days** (`PATIENT_SELF_LINK_RESULTS_WINDOW_DAYS`). It never uses up the clinic's resends, the lab's result
->   texts, the routine-text ceiling or a family app's budget.
+>   texts, the routine-text ceiling or a family app's budget. **Since web review round 2 also:** at most **4 per
+>   (sender, phone) per India day across orders** and **6 per order in all** — see "Round 2 changes" at the end.
 > - **It needs a new text registered with DLT before real patients** (`PATIENT_NEW_LINK`, wording in §1.2).
 > - **Go-live gate (NB-022):** the hosting proxy MUST rate-limit `/api/v1/patient-links/renew` and `/find` per IP.
 >   Without it, anyone can make the network text a known phone up to 2 links per order per day.
@@ -44,13 +45,16 @@ measured by a test named beside it (DONT-DO #71).
   phone, no name, no token).
 
 ### 1.2 The new text (needs DLT registration)
-"Here is the new link you asked for to your lab order ABCD-EFGH from Dr. Rao: <link> If you did not ask for it, ignore
-this message; your earlier link no longer works." (A family order: "… lab order ABCD-EFGH placed through <app>: …".)
+"Here is the new link you asked for to your lab order ABCD-EFGH from Dr. Rao: <link> If you did not ask for it, you can
+still use this link; your earlier link no longer works. Never share it." (A family order: "… lab order ABCD-EFGH placed
+through <app>: …".) Web review round 2 (UX2-15) replaced "ignore this message": a person who ignored it had no working
+link.
 
 - It names the order's short reference (a family sharing one phone can tell which order) and who ordered it. It never
   names a test, a value, the patient or a lab.
 - **Measured length:** 236–306 characters, **2 SMS segments** (GSM-7) with the longest allowed doctor or app name (60
-  characters) and a 40-character web address. A Hindi app or doctor name makes the text UCS-2: about 5 segments.
+  characters) and a 40-character web address. **Since round 2:** 25 characters longer — 260 characters / 2 segments
+  with a short doctor name, 313–323 characters / **3 segments** with a 60-character doctor or app name. A Hindi app or doctor name makes the text UCS-2: about 5 segments.
 
 ### 1.3 Costs and failure cases
 - **No link for an order that is at a lab after it accepted** (ACCEPTED, SAMPLE_COLLECTED, IN_TESTING without a report):
@@ -58,7 +62,8 @@ this message; your earlier link no longer works." (A family order: "… lab orde
   to ask. Cost if wrong: a patient who wants to cancel or see the lab's address cannot get a link themselves.
 - **After 90 days** a results link is not sent; the patient asks the clinic or app (which can still resend).
 - A stranger who knows a phone number and an order reference can make the network text that phone (at most 2 a day per
-  order). The text says "if you did not ask for it, ignore this message". The proxy limit is the go-live gate.
+  order; since round 2 at most 4 a day across one sender's orders, 6 per order in all). The text says the link can
+  still be used. The proxy limit is the go-live gate.
 - Every new link replaces the previous one (one live link per order): a stranger's press means the patient must use
   the newest text.
 
@@ -101,8 +106,10 @@ clinic or app), `for_adult_relative`, and for family orders `consent_basis_text`
 "You placed this order for yourself through <app>." / "A parent or guardian placed this order for a child through
 <app>." / "A family member placed this order for you through <app> and said that you agreed to these tests." / "A
 family member placed this order for you through <app> and said that they are your lawful guardian." **OD-W4: show
-these, re-word them, or hide them (with the lawyer, OD-2).** The texts' "get a new link" wording now names the button
-too (the morning summary: "press "Text me a new link" on your order page, or ask your clinic for a new link").
+these, re-word them, or hide them (with the lawyer, OD-2).** The texts' "get a new link" wording named the button
+too (the morning summary: "press "Text me a new link" on your order page, or ask your clinic for a new link") —
+**removed from the texts in web review round 2 (API2-10)**: the page opens only through the link the reader may have
+lost, and a live page has no such button. The page itself still names it.
 **Cost, measured:** the button's words add 50 characters to each summary line that tells the patient how to get a new
 link — a three-order summary (waiting for a lab, not yet accepted, part results; "Near Lab - TEST ONLY") grows from 418
 characters / 3 SMS segments to 568 characters / 4 segments.
@@ -145,6 +152,8 @@ never the patient, tests, notes or prices; every view audited. `GET /admin/texts
 - **OD-W4:** the four consent-basis sentences on the patient's page (§4).
 - **OD-W9:** 10 idle minutes on a patient's results visit (§10).
 - **OD-W10:** a PDF already open in another tab stays visible after an idle sign-out — accept? (§10)
+- **OD-W11 (web review round 2):** while a critical alert is open, the lab's order page shows the CLINIC's registered
+  contact phone. Should it also show the ordering doctor's own phone? (See "Round 2 changes".)
 
 ## 10. The web pages as built — the owner decisions (plan WEB A1–C4, D1)
 Each was built with the recommended answer; each can be reversed.
@@ -182,3 +191,44 @@ check, the page shows "Confirm the ABHA on this order" — one press asks ABDM f
 the order's), then the code. No answer is sent with the code (the question above was already answered). The ABDM
 journey (`web/e2e/abdm.spec.ts`) follows it to "added".
 
+## Round 2 changes (web code review round 2 — the backend half)
+Coordinator rulings Z-5, Z-8, Z-13, API2-10, UX2-15 and API2-12 (`fix-r2-code.md`). Each was written test-first
+(`backend/tests/test_web_r2_backend.py`).
+
+- **A change EHRs see (Z-8):** `critical_unacknowledged` in `GET /orders` and `GET /orders/{id}` used to stay `true` for
+  ever when the lab withdrew a critical report as entered in error before anyone acknowledged it (a withdrawal never
+  acknowledges). It now follows the one open-alert rule the order page's `/seq`, the `?critical=true` filter and the
+  counts already used: **a withdrawn report's alert is not "unacknowledged"**. An EHR that copied the old field will see
+  such orders turn `false`. Cost if wrong: none known — the critical panel already said "closed: its report was
+  withdrawn", and a permanent banner taught people to ignore it.
+- **Limits on "Text me a new link" (Z-13, security finding SEC2-1):** every clinic, lab and app that handled an order
+  knows its reference, so per-order limits alone let one of them make the network text a patient twice a day for every
+  order. Now, on top of 2 per order per India day and 10 minutes apart:
+  - at most **4 self-requested links per (order's sender, clinic, phone) per India day**, across all that sender's orders
+    (`PATIENT_SELF_LINKS_PER_SENDER_PHONE_PER_INDIA_DAY`). Each sender has its own count — and two clinics behind one
+    EHR have one each — so one sender never blocks another. Beyond it the page's answer is the same and nothing is sent.
+  - at most **6 per order over its whole life** (`PATIENT_SELF_LINKS_PER_ORDER_LIFETIME`).
+  - the operator's text-status page shows self links per sender per India day (last 7 days, counts only), and each
+    self link's audit row names the order's sender and clinic.
+  - **Cost if wrong:** a family with 5+ orders from one clinic on one shared phone who lose all the texts on one day can
+    self-serve only 4 links that day; the clinic can still resend. A patient who asked 6 times for one order must ask
+    the clinic or app. Bad actors can still send 4 a day per sender per phone (the proxy limit, NB-022, stays the gate).
+- **The lab can phone the clinic (Z-5):** while a critical alert on the lab's own report is open, the lab's order page
+  carries the **clinic's registered contact phone** — the business number the clinic gave the network, already used to
+  text the clinic about critical results. It disappears when the alert is acknowledged, closed or its report withdrawn,
+  and is never shown for family orders (no clinic: the lab phones the patient, whose number it already sees). The
+  ordering **doctor's own phone is NOT shown — owner question OD-W11.** The lab's list also marks critical, overdue and
+  no-doctor orders, shows each order's reference, and can be filtered to critical or overdue orders only (the same rule
+  as the lab's banner counts).
+- **Words (UX2-15, API2-10):** the new-link text now ends "If you did not ask for it, you can still use this link; your
+  earlier link no longer works. Never share it." (DLT wording remains yours, OD-W3; measured in §1.2). The morning summary
+  no longer tells the reader to press a button on a page they can only open through the link they may have lost: it
+  names who sends a new link (the clinic, the app, or the family member). Measured: a three-order summary is now 404
+  characters / 3 segments with the "Lost your link?" sentence switched off.
+- **Joining and key links (API2-12):** invite and key-claim texts now carry the token after `#` (`…/join#<token>`,
+  `…/claim-key#<token>`): a browser never sends that part to a server, so no proxy log sees it. The old
+  `GET …/public/invites/<token>` and `GET …/public/api-key-claims/<token>` routes are retired (the web reads the token
+  and posts it). Links texted before this change still open (the web reads both forms); the proxy must still not log
+  those paths.
+- **NOT tested:** a real SMS provider; the live checks after this change (`members-join-check.sh` was moved to the body
+  route but not run — the dev stack was not touched); the web pages using the new fields (the web builder's half).
