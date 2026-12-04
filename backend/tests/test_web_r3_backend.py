@@ -143,6 +143,12 @@ async def test_operator_sees_a_phone_swept_across_senders(client, make_member_ke
             ).scalar_one()
     mine = [p for p in out["self_link_phones"] if p["india_day"] == today and p["phone_mask"] == mask]
     assert mine == [{"phone_mask": mask, "india_day": today, "self_links": 5, "senders": 2}]
+    # The phone with 2 links (within one sender's budget) is not listed (kills a threshold of "any link").
+    other = (await owner_conn.execute(text("SELECT phone_mask FROM orders WHERE phone_digest = (SELECT phone_digest FROM "
+                                           "orders o JOIN patient_links pl ON pl.order_id = o.id WHERE pl.requested_by_patient "
+                                           "AND o.phone_mask <> :m AND o.sender_member_id = :s ORDER BY pl.created_at DESC "
+                                           "LIMIT 1) LIMIT 1"), {"m": mask, "s": str(w.clinic.member_id)})).scalar_one()
+    assert other not in [p["phone_mask"] for p in out["self_link_phones"] if p["india_day"] == today]
     assert all(set(p) == {"phone_mask", "india_day", "self_links", "senders"} for p in out["self_link_phones"])
     assert "9812370201" not in str(out) and "9812370202" not in str(out)
     cli = _cli("phone-text-status")

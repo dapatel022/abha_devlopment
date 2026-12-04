@@ -14,6 +14,10 @@ measured by a test named beside it (DONT-DO #71).
 >   than **90 days** (`PATIENT_SELF_LINK_RESULTS_WINDOW_DAYS`). It never uses up the clinic's resends, the lab's result
 >   texts, the routine-text ceiling or a family app's budget. **Since web review round 2 also:** at most **4 per
 >   (sender, phone) per India day across orders** and **6 per order in all** — see "Round 2 changes" at the end.
+>   **Since round 3:** the patient's own "Text me a new link" from an old link never uses that 4-a-day budget (only
+>   someone typing a phone and a reference does) — §14.
+> - **Correction to §13 (round 3):** the "clinic phone" a lab sees during an open critical alert is the clinic's ONE
+>   registered contact — for a one-doctor clinic usually the doctor's own mobile. **OD-W11 is asked again** (§9).
 > - **It needs a new text registered with DLT before real patients** (`PATIENT_NEW_LINK`, wording in §1.2).
 > - **Go-live gate (NB-022):** the hosting proxy MUST rate-limit `/api/v1/patient-links/renew` and `/find` per IP.
 >   Without it, anyone can make the network text a known phone up to 2 links per order per day.
@@ -152,8 +156,12 @@ never the patient, tests, notes or prices; every view audited. `GET /admin/texts
 - **OD-W4:** the four consent-basis sentences on the patient's page (§4).
 - **OD-W9:** 10 idle minutes on a patient's results visit (§10).
 - **OD-W10:** a PDF already open in another tab stays visible after an idle sign-out — accept? (§10)
-- **OD-W11 (web review round 2):** while a critical alert is open, the lab's order page shows the CLINIC's registered
-  contact phone. Should it also show the ordering doctor's own phone? (See "Round 2 changes".)
+- **OD-W11 (web review round 2; reworded in round 3, AA-7):** should labs see the clinic's registered contact number
+  during an open critical alert — **today YES** — and should the ordering doctor's number be added? Know first: that
+  number is the clinic's ONE contact given at joining. It is also where the network sends the clinic's security notices
+  (invitations, key-claim links, contact-change warnings), it is already texted about critical results, and for a
+  one-doctor clinic it is usually the doctor's own mobile. A lab sees it only while an alert on ITS OWN report is open.
+  A separate "phone for labs about critical results" set by the clinic is possible later (not built).
 
 ## 10. The web pages as built — the owner decisions (plan WEB A1–C4, D1)
 Each was built with the recommended answer; each can be reversed.
@@ -255,10 +263,12 @@ Coordinator rulings Z-5, Z-8, Z-13, API2-10, UX2-15 and API2-12 (`fix-r2-code.md
     self-serve only 4 links that day; the clinic can still resend. A patient who asked 6 times for one order must ask
     the clinic or app. Bad actors can still send 4 a day per sender per phone (the proxy limit, NB-022, stays the gate).
 - **The lab can phone the clinic (Z-5):** while a critical alert on the lab's own report is open, the lab's order page
-  carries the **clinic's registered contact phone** — the business number the clinic gave the network, already used to
-  text the clinic about critical results. It disappears when the alert is acknowledged, closed or its report withdrawn,
-  and is never shown for family orders (no clinic: the lab phones the patient, whose number it already sees). The
-  ordering **doctor's own phone is NOT shown — owner question OD-W11.** The lab's list also marks critical, overdue and
+  carries the **clinic's registered contact number**. *Corrected in round 3 (AA-7, security finding SEC3-2):* this is
+  NOT a separate business number — it is the clinic's one contact given at joining, also its security contact
+  (invitations, key-claim links and contact-change warnings go there), and **for a one-doctor clinic usually the doctor's
+  own mobile**; it is already texted about critical results. It disappears when the alert is acknowledged, closed or its
+  report withdrawn, and is never shown for family orders (no clinic: the lab phones the patient, whose number it already
+  sees). The doctor's LOGIN phone is never read for it. **OD-W11 is reworded in §9.** The lab's list also marks critical, overdue and
   no-doctor orders, shows each order's reference, and can be filtered to critical or overdue orders only (the same rule
   as the lab's banner counts).
 - **Words (UX2-15, API2-10):** the new-link text now ends "If you did not ask for it, you can still use this link; your
@@ -301,8 +311,9 @@ Each change was written test-first (the failing runs are kept by the builder); t
   filtered by the API ("Show the orders with an open critical result", "Show the overdue orders", "Show the new
   orders"); the list can also show cancelled orders. The banner no longer says "phone the clinic" (a family app's order
   has no clinic): "1 critical result not acknowledged yet — open the order: it says whom to phone now".
-- **The critical box** on the order page gives a number to call: "Phone Sunrise Clinic: +91 80123 45678" (the clinic's
-  registered phone, sent only while the alert is open), or for a family app's order "Phone the patient: …".
+- **The critical box** on the order page gives a number to call: since round 3 "Phone Sunrise Clinic — the clinic's
+  registered contact number: +91 80123 45678" (sent only while the alert is open; see the correction above), or for a
+  family app's order "Phone the patient: …".
 - **"Sample collected" asks first**, naming the patient and the reference, with the fasting / pregnancy / last-period /
   clinical-note facts to check; the facts now come before the actions. Decline, give back and new-sample dialogs name
   the patient and the reference too.
@@ -336,4 +347,75 @@ the links patients asked for per sender per India day (counts only).
 
 **Cost if wrong:** one more press for sample collection, ABHA saves, operator acts and a changed order after a lost
 answer; none for the wording changes.
+
+## 14. Round 3 changes (web code review round 3, rulings AA-1..AA-9)
+Every finding of the three round-3 reports was fixed test-first (the failing runs are kept by the builder). What changes
+for people, the cost if a choice is wrong, and what was NOT tested.
+
+**Clinics**
+- **Results on screen are never older than the order (AA-1, UX3-1 — was Critical).** If the order shows that its results
+  changed since the doctor pressed "Show results" (a new report, a correction, a withdrawal, a test marked not
+  performed), the old results go and the page says "The results were updated — read them again." (focus moves there).
+  The page never reads them again by itself: a clinic person's read is their review and clears flags for everyone.
+- **"Acknowledge" only with the value on screen.** The red panel offers it only when the report the alert was raised on
+  is in what was read and its current version is shown: its critical values; or "This report has no typed values — open
+  its PDF before acknowledging." with the PDF button; or, when a correction replaced it with no critical value,
+  "Version 2 replaced the version this alert was raised on (version 1) and holds no critical value (reason: A value was
+  wrong). Read both before acknowledging.", the old critical value struck through as replaced.
+- Confirmations name what they act on: "Acknowledge the critical result?" (the order, the patient and the tests),
+  "Text the patient a new link?" (the order, the patient and the phone's mask), "Cancel order ABCD-1234 for Meera Iyer?".
+- An order back IN TESTING because its only report was withdrawn now offers "Text the patient a new link" (a results
+  link, as the API sends one then). *EHR-visible:* `GET /orders/{id}` carries its `results` summary in that state.
+
+**Labs**
+- **Flags agree with the numbers (AA-2, UX3-2 — was Critical; UX3-3; API3-1).** In the report AND the correction form:
+  changing a pre-filled value or range clears its flag ("Choose the flag again: the value changed (was: Normal)."); a
+  flag that contradicts the typed range is asked about before sending — "Value 1 — Potassium: 7.2 is above the range you
+  typed (3.5–5.0), but its flag is Normal. Change the flag, or send as typed." (also a low flag above the range, a high
+  flag below it, and no flag outside it); "Go back and choose the flag" puts the cursor on that value's flag. A report
+  with a critical flag and the box unticked, or a correction answered "No critical result" with a critical flag, is
+  refused: "Potassium is flagged Critical high — change its flag or answer Yes." (the network counts a critical flag as a
+  critical result whatever the tick says; before, a "No" was silently overridden and the doctor was texted).
+- **A typed report is reconciled with the order (AA-3).** If a colleague reports a test while you type, that test leaves
+  your report: "Complete blood count was reported at 12:05 IST by your lab — your typed values for it are not sent and
+  are shown here to compare." The "this is the patient's report" tick is asked again. If every test is now reported,
+  the page says "Your typed report could not be sent" and shows your values (nothing is dropped silently).
+- **A correction confirms its target (AA-4):** "Send the correction for Meera Iyer, order ABCD-1234, replacing report
+  version 1?" with the PDF's name and the reason.
+- **Leaving with typing asks first (AA-5):** a typed report or correction survives every re-read and asks "Leave without
+  saving?" before any link — the banner's links included — takes you away. A correction refused because a colleague
+  changed the report meanwhile keeps your typing and offers "Correct report version 2 with your typed values".
+- The changed banner stays, saying "Reading the order again…", until the new reading arrives.
+- The critical box: "Phone Sunrise Clinic — the clinic's registered contact number: …" (AA-7); "Record that you phoned the
+  patient?" names the order and the patient. On a family app's order the critical hint says the patient and the app are
+  told and the lab must phone the patient (no doctor is texted).
+- Prices: re-offering a withdrawn test never sends its old own code back (that code may belong to another test now); a
+  bulk line never keeps a code another line of the same upload takes. A banner link from page 3 of the list opens page 1.
+
+**Patients**
+- A value the lab did not mark, on a family app's order: "…ask a doctor what it means" (there is no "your doctor").
+
+**Security and privacy**
+- **API keys and the Back button (AA-6, SEC3-1):** a shown API key leaves the page at the moment the page is put away
+  (before the browser freezes it), and every area hides the whole page as it goes into the back/forward cache, showing it
+  again only after it was redrawn. *Cost if wrong:* a restored page flashes blank for two frames.
+- **"Text me a new link" (AA-8, SEC3-3):** the patient's own request from an old link ("renew") no longer counts against
+  the 4-a-day per (sender, clinic, phone) budget — only "find" (a phone and a reference, which every party to the order
+  holds) does. *Cost if wrong:* a phone holder with many orders from one sender can renew each order's link up to its
+  own limits (2 a day, 6 in all) on one day. *Residual (NB-034):* an order's party can still use up an order's own
+  limits with "find" (6 in all), after which "renew" sends nothing for that order — the clinic or app can still resend.
+- **The operator sees a sweep (AA-8, SEC3-4, API3-7):** the texts page now counts self links per sender AND clinic with
+  how many came through "find"; "find" per lab (the order's lab at that moment — a lab holds the references of every
+  order it accepted, from many senders); and phones that got more links on one day than one sender may send, across all
+  senders (the phone's mask only). Migration 0078 records each self link's door and lab (ids only).
+- **Old token routes retired (AA-9, API3-5):** `POST /api/v1/public/invites/<token>` and
+  `POST /api/v1/public/api-key-claims/<token>` now answer 405; the token goes only in the request body. Our own live
+  checks moved to the body routes. *Cost if wrong:* an outside client still using the path form must change.
+
+**Operators:** the irreversible wrong-ABHA mark first reads the order and names its reference, state and date ("Order
+0A0A-0A0A — Completed, placed …"); an unknown id never opens the confirmation. The operator's support view stays
+patient-free by design, so no name or ABHA mask is shown there.
+
+**NOT tested (round 3):** a real browser's back/forward cache (jsdom events only; the live journeys do not press Back);
+the operator's new counts against real traffic; a real SMS provider; outside API clients of the retired path routes.
 

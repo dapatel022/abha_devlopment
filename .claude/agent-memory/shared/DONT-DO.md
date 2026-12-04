@@ -1211,3 +1211,53 @@ service role that were idle in a transaction — on the whole PostgreSQL server.
 at the same time) use the same role on the same server, so one of their sessions failed the test although the code was
 right. **Do instead:** every `pg_stat_activity` / `pg_locks` check in a test adds `datname = current_database()` (or
 the database's oid); grep `pg_stat_activity` in tests after adding one.
+
+## 143. A view kept "for the person" that outlives the data it shows (2026-12-04, web review round 3, UX3-1 / ruling AA-1)
+**What happened:** round 2 held the clinic's results above the order's re-reads so an acknowledgement would not need a
+second review (#132). The hold was keyed by order id only: after "Reload order" a NEW critical report raised an alert,
+the panel looked for it in the held (older) results, did not find it, said "the lab ticked this report as critical
+without flagging a single value" and offered "acknowledge" — the value was never on screen. A withdrawn version stayed
+"Current version 1". Every test passed: the fixtures never paired the order with the results summary the API sends.
+**Do instead:** a held view carries the version marker of what it shows (here the order's `results` summary: report
+count, current ids, pending tests) and is dropped — said, focus moved — when a newer read of its source differs; an
+action that needs something on screen (acknowledge) checks that THAT thing is in what was read. Fixtures pair the
+parent and child reads as the API builds them (`orderWith` in `src/test/clinic.ts`).
+**Check elsewhere:** every state "kept across re-reads" — what makes it stale, and who says so?
+
+## 144. A pre-filled field that keeps its judgement after what it judged changed (2026-12-04, web review round 3, UX3-2 / API3-1 / ruling AA-2)
+**What happened:** the correction form pre-filled the replaced version's values WITH their flags. A lab correcting 4.2
+to 7.2 sent "NORMAL" (the patient read "Within the lab's usual range"); a lab correcting a CRITICAL_HIGH value and
+answering "No critical result" still sent the critical flag — the API counts flags, raised a new alert and texted the
+doctor against the person's explicit answer. The range question (Z-1) existed in ONE of the two lab forms.
+**Do instead:** a pre-filled judgement (flag, tick, answer) is cleared when what it judges changes, and shown as "was:
+…"; two answers that the server combines (tick and flags) are checked for contradiction on the page, naming the value;
+one helper for every form that sends the same thing (`valueQuestions`, `criticalFlagged`).
+**Check elsewhere:** any "edit starts from the old record" form — which fields are conclusions about other fields?
+
+## 145. A draft kept across re-reads but never reconciled with them (2026-12-04, web review round 3, UX3-4 / ruling AA-3)
+**What happened:** Z-3 kept the lab's typed report through every re-read; a colleague's report meanwhile took a test
+off the list, so its tick disappeared — but the test stayed in the draft and was sent (a "repeat" of a report the PDF
+may not contain, or a 409 the person could not resolve: no tick to remove). The identity confirmation stood for a set
+of tests that had changed. **Do instead:** after every re-read, reconcile the draft with what the page now offers:
+take out what the person can no longer see, SAY so, keep their typing to compare, ask the confirmation again; never
+send a field that has no visible control. **Check elsewhere:** every draft kept above a read (#132) — what in it can a
+re-read invalidate?
+
+## 146. A screen change from `pagehide` queued for a render that never comes (2026-12-04, web review round 3, SEC3-1 / ruling AA-6)
+**What happened:** the claim page dropped a shown API key on `pagehide` (persisted) through React state. React renders
+such an update from a scheduler task after the handler — but the browser freezes the page into the back/forward cache
+right after `pagehide`, so the cached page kept the key in its DOM until the first render after a restore. The test
+wrapped the event in `act()`, which flushed the render synchronously and hid the gap.
+**Do instead:** a handler that must change the screen before a freeze or unload uses `flushSync` (or a direct DOM step
+that React does not own, like hiding `document.documentElement`); its test dispatches the event WITHOUT `act()` and
+asserts at once (`src/pages/public/r3.test.tsx`). **Check elsewhere:** `beforeunload`, `visibilitychange` and
+`pagehide` handlers that set state.
+
+## 147. A limit shared by a strong door and a weak door (2026-12-04, web review round 3, SEC3-3 / SEC3-4 / ruling AA-8)
+**What happened:** the patient's own "Text me a new link" from an old link (`renew` — proves possession) and `find` (a
+phone and a reference — known to every clinic, lab and app on the order) drew on the same per-(sender, clinic, phone)
+day bucket, so a third party could spend the patient's self-service. The operator's count was keyed on the sender only,
+so a lab sweeping orders from many senders was spread thin and invisible. **Do instead:** the weaker door must not
+spend the stronger door's allowance (record the door — `patient_links.self_via`); count abuse per EVERY party that holds
+the secret (sender, clinic, lab, the recipient across senders). **Check elsewhere:** every limit shared by two routes of
+different strength; every operator count keyed on one party.
