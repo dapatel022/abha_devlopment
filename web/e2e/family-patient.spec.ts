@@ -70,10 +70,15 @@ test('2. the app\'s cancel at its text budget goes through without a text; the h
   const first = await appAs(app).must(201, 'POST', '/api/v1/orders', familyOrderBody({ phone, name: freshName('Family Budget'),
     ref: `web-bb1-${runId()}`, account: account(), relationship: 'SELF', basis: 'SELF', age: 39, mode: 'ASK_PATIENT',
     tests: ['CBC'] }), { 'Idempotency-Key': `web-e2e-bb1-${runId()}` });
+  await latestLink(phone, 'ORDER_LINK', before);
+  // Each resend REPLACES the order's link (one live link per order), so the holder opens the newest one (first live
+  // run, D1: a page opened on the first link was "This link cannot be opened" after the resends).
+  await appAs(app).must(202, 'POST', `/api/v1/orders/${String(first.id)}/resend-link`, {});
+  before = await markMessages(phone);
+  await appAs(app).must(202, 'POST', `/api/v1/orders/${String(first.id)}/resend-link`, {});
   const link = await latestLink(phone, 'ORDER_LINK', before);
   await openPatientLink(page, link, phone);        // the codes the holder asks for never count (J-1)
   await expect(page.getByTestId('patient-status')).toHaveText('Waiting for you to choose a lab');
-  for (let i = 0; i < 2; i += 1) await appAs(app).must(202, 'POST', `/api/v1/orders/${String(first.id)}/resend-link`, {});
   const second = await appAs(app).must(201, 'POST', '/api/v1/orders', familyOrderBody({ phone, name: freshName('Family Budget'),
     ref: `web-bb2-${runId()}`, account: account(), relationship: 'SELF', basis: 'SELF', age: 39, mode: 'ASK_PATIENT',
     tests: ['CBC'] }), { 'Idempotency-Key': `web-e2e-bb2-${runId()}` });

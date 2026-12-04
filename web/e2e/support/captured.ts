@@ -100,3 +100,30 @@ export async function latestToken(phone: string, template: string, before?: Set<
   if (!token) throw new Error(`no token in the ${template} link`);
   return token;
 }
+
+/**
+ * The newest patient link texted to `phone` in ANY message (not one of `before`). Each new link of an order replaces
+ * the older ones (one live link per order — backend `orders/patients.py:issue_link`), and corrections and withdrawals
+ * text links under their own templates: a journey that needs the order's live link takes the newest of all (D1).
+ */
+export async function latestPatientLink(phone: string, before: Set<string> = new Set()): Promise<string> {
+  const deadline = Date.now() + 60_000;
+  while (Date.now() < deadline) {
+    const rows = (await messagesTo(phone, 20)).filter((r) => !before.has(r.id));
+    // A text still on its way may carry the newest link: wait until every new one was delivered (or failed).
+    if (rows.some((r) => r.status !== 'DELIVERED' && r.status !== 'FAILED')) { await sleep(500); continue; }
+    for (const row of rows.filter((r) => r.status === 'DELIVERED')) {
+      const text = (await cliRead(['messages-show', row.id])).trim();
+      const url = /https?:\/\/[^\s]+/.exec(text)?.[0];
+      const token = url ? /onp_[A-Za-z0-9_-]+/.exec(url)?.[0] : undefined;
+      if (url && token) {
+        remember(token);
+        const parsed = new URL(url);
+        return `${parsed.pathname}${parsed.hash}`;
+      }
+    }
+    await sleep(500);
+  }
+  throw new Error(`no patient link texted to the phone ending ${phone.slice(-4)}`);
+}
+

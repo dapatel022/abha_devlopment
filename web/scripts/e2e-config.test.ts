@@ -28,6 +28,10 @@ describe('the e2e harness keeps the operator key to itself', () => {
     expect(script).toMatch(/cleanup\(\) \{ retire_operator_user; stop_backend;/);
     expect(script).toMatch(/RESULT=\$\?\nretire_operator_user \|\| RESULT=1/);
     expect(script).toMatch(/E2E_OPERATOR_SESSION_FILE="\$OP_SESSION_FILE"/);
+    // The CLI's operator membership is PENDING until its person accepts it (`create-operator-user`: active=False —
+    // the CLI proved nothing about the phone; sign-in never accepts): the run accepts it with the person's own session
+    // (found by the D1 live run: "no single OPERATOR membership").
+    expect(script).toMatch(/\/api\/v1\/auth\/pending-memberships\/\$OP_PENDING_ID\/accept/);
     // The session token is read by curl from a header FILE, never put on a command line.
     expect(script).toMatch(/-H @"\$OP_AUTH"/);
     expect(script).not.toMatch(/Authorization: Bearer \$/);

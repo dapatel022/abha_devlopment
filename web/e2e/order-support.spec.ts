@@ -38,7 +38,8 @@ test('an order by id: ids, status and timeline, no patient detail; the text-stat
   await page.getByRole('button', { name: 'Open the order' }).click();
   await expect(page).toHaveURL(new RegExp(`/operator/orders/${orderId}$`));
   await expect(page.getByRole('heading', { level: 1, name: 'Order support' })).toBeVisible();
-  const ref = String(order.short_ref);
+  // The API's short_ref already carries its dash ("ABCD-EFGH"); compare on the 8 characters (first live run, D1).
+  const ref = String(order.short_ref).replace(/[^0-9A-Za-z]/g, '');
   await expect(page.getByText(new RegExp(`^${ref.slice(0, 4)}-${ref.slice(4)}$`, 'i'))).toBeVisible();
   await expect(page.getByTestId('support-status')).toContainText('Accepted by the lab');
   await expect(page.getByRole('link', { name: lab.id }).first()).toHaveAttribute('href', `/operator/members/${lab.id}`);

@@ -461,6 +461,11 @@ the dev volume before real data (as NB-021 already says).
   keeps probing slow; moving the send to the worker would remove it (not built).
 - **(d) OD-W10:** a report PDF already open in another tab stays visible after an idle sign-out (the browser owns
   that tab; its download link expires after 5 minutes). Documented in `web/README.md`; accept or not.
+- **(e) A new patient link opened in the SAME tab (found by the first live run, 2026-12-04):** a tab already on `/o`
+  that is sent to `/o#onp_<new>` changes only the fragment — the browser does not load the page again and the app keeps
+  showing what it showed (it reads the link only when the page loads). A link tapped in an SMS app opens a new tab
+  (as the journey now does) or reloads; a reload of the tab also works. Fix (not built): react to `hashchange` on `/o`
+  like a fresh arrival.
 
 ## NB-035 — Dev database leftovers from the web journeys (2026-12-03, plan WEB D1)
 Each `web-e2e.sh` run leaves on the dev database (and MinIO): its test clinics, labs (with HFR ids), family and EHR

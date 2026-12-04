@@ -176,13 +176,14 @@ test('the patient and public pages in each state', async ({ browser }) => {
   await expect(page.getByTestId('patient-status')).toHaveText(/Sent to the lab/);
   await crawl(page, 'patient order sent');
 
-  // Results arrive: the order link's visit is told to open the results link; the results link shows them.
+  // Results arrive: the results text REPLACES the order's link (one live link per order), so the open order page says
+  // a newer link may have been sent (first live run, D1); the results link shows the results.
   before = await markMessages(phone);
   await reportOn(chosen);
   const resultLink = await latestLink(phone, 'RESULT_READY', before);
   await page.reload();
-  await expect(page.getByText(/results link/i).first()).toBeVisible();
-  await crawl(page, 'patient order link after results (open the results link)');
+  await expect(page.getByText('A newer link may have been sent to your phone — use the latest text.')).toBeVisible();
+  await crawl(page, 'patient order link replaced by the results link');
   await expectNoPatientDataInBrowser(page, remembered().filter((s) => !s.startsWith('onp')));
   expectCleanNavigations(page);
   await tab.close();

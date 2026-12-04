@@ -65,17 +65,23 @@ test('an expired RESULT link → "Text me a new link" → the new link opens the
   const fresh = await latestLink(o.phone, 'PATIENT_NEW_LINK', before);
   expect(fresh).toMatch(/^\/o#onp_/);
   expect(await ownerSql(`SELECT purpose || '|' || requested_by_patient FROM patient_links WHERE order_id = '${o.orderId}' `
-    + 'ORDER BY created_at DESC LIMIT 1')).toBe('RESULT|t');
+    + 'ORDER BY created_at DESC LIMIT 1')).toBe('RESULT|true');   // boolean || text is 'true' in PostgreSQL (first live run, D1)
 
-  await page.goto(fresh);
-  const codeBefore = await markMessages(o.phone);
-  await page.getByRole('button', { name: 'Send me the code' }).click();
-  await page.getByLabel(/6-digit code/).fill(await latestCode(o.phone, 'OTP', codeBefore));
-  await page.getByRole('button', { name: 'Open my order' }).click();
-  await expect(page.getByRole('heading', { name: 'Your results' })).toBeVisible();
-  await rememberPatientSession(page);
-  await expect(page.locator('.result-value', { hasText: '13.2 g/dL' })).toContainText('Haemoglobin');
+  // The new text's link is opened as the SMS app opens it: a new tab. (In the SAME tab, `/o` → `/o#onp_…` changes only
+  // the fragment — no page load, so the app never reads the new link: KNOWN-BUGS NB-034 (e), found by the first run.)
   expectCleanNavigations(page);
+  const tab = await page.context().newPage();
+  watchNavigations(tab);
+  await tab.goto(fresh);
+  const codeBefore = await markMessages(o.phone);
+  await tab.getByRole('button', { name: 'Send me the code' }).click();
+  await tab.getByLabel(/6-digit code/).fill(await latestCode(o.phone, 'OTP', codeBefore));
+  await tab.getByRole('button', { name: 'Open my order' }).click();
+  await expect(tab.getByRole('heading', { name: 'Your results' })).toBeVisible();
+  await rememberPatientSession(tab);
+  await expect(tab.locator('.result-value', { hasText: '13.2 g/dL' })).toContainText('Haemoglobin');
+  expectCleanNavigations(tab);
+  await tab.close();
 });
 
 test('/o/new with the phone and reference texts a link to that phone; a wrong reference sends nothing', async ({ page }) => {

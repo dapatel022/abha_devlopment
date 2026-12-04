@@ -185,17 +185,30 @@ python3 -I -c 'import json,sys;print(json.dumps({"challenge_id": json.load(open(
   "$WORK/otp.json" "$CODE" > "$WORK/otp-verify.json"
 curl -s -o "$WORK/signed.json" -H 'Content-Type: application/json' --data-binary @"$WORK/otp-verify.json" \
   http://127.0.0.1:8300/api/v1/auth/otp/verify
-python3 -I - "$WORK/signed.json" "$OP_SESSION_FILE" "$OP_AUTH" "$SECRETS" <<'PY' || { echo "the operator could not sign in" >&2; exit 1; }
+# The CLI made the OPERATOR membership PENDING (it proved nothing about the phone) and sign-in never accepts one: the
+# person accepts it with their own session (POST /auth/pending-memberships/{id}/accept), as any invited person does.
+OP_PENDING_ID="$(python3 -I - "$WORK/signed.json" "$OP_AUTH" "$SECRETS" <<'PY'
 import json, sys
 signed = json.load(open(sys.argv[1]))
-ops = [m["id"] for m in signed["memberships"] if m.get("role") == "OPERATOR"]
-assert signed.get("session_token") and len(ops) == 1, "no single OPERATOR membership"
-json.dump({"token": signed["session_token"], "expiresAt": signed["expires_at"], "membershipId": ops[0]},
-          open(sys.argv[2], "w"))
-open(sys.argv[3], "w").write("Authorization: Bearer %s\n" % signed["session_token"])
-open(sys.argv[4], "a").write(signed["session_token"] + "\n")
+assert signed.get("session_token"), "no session"
+open(sys.argv[2], "w").write("Authorization: Bearer %s\n" % signed["session_token"])
+open(sys.argv[3], "a").write(signed["session_token"] + "\n")
+pending = [m["id"] for m in signed.get("pending_memberships", []) if m.get("role") == "OPERATOR"]
+print(pending[0] if len(pending) == 1 else "")
 PY
-rm -f "$WORK/signed.json" "$WORK/otp-verify.json"
+)" || { echo "the operator could not sign in" >&2; exit 1; }
+[[ "$OP_PENDING_ID" =~ ^[0-9a-f-]{36}$ ]] || { echo "the run's operator membership is not pending as expected" >&2; exit 1; }
+ACCEPT_CODE=$(curl -s -o "$WORK/accepted.json" -w '%{http_code}' -X POST -H @"$OP_AUTH" \
+  "http://127.0.0.1:8300/api/v1/auth/pending-memberships/$OP_PENDING_ID/accept")
+[[ "$ACCEPT_CODE" == "200" ]] || { echo "accepting the operator membership answered $ACCEPT_CODE" >&2; exit 1; }
+python3 -I - "$WORK/signed.json" "$WORK/accepted.json" "$OP_SESSION_FILE" <<'PY' || { echo "the operator membership was not accepted" >&2; exit 1; }
+import json, sys
+signed, accepted = json.load(open(sys.argv[1])), json.load(open(sys.argv[2]))
+assert accepted.get("role") == "OPERATOR" and accepted.get("id"), "no OPERATOR membership after accepting"
+json.dump({"token": signed["session_token"], "expiresAt": signed["expires_at"], "membershipId": accepted["id"]},
+          open(sys.argv[3], "w"))
+PY
+rm -f "$WORK/signed.json" "$WORK/otp-verify.json" "$WORK/accepted.json"
 echo "→ operator user created and signed in once (its session handed to the journeys in a private file)"
 
 echo "== building the web app"

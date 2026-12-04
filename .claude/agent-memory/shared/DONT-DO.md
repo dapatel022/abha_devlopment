@@ -1106,3 +1106,23 @@ instruction exist in that state?
 phone checks — and passed. web-e2e.sh also ran `--project=main` only. **Do instead:** test the runner's own
 configuration against the real file names (`web/scripts/e2e-config.test.ts`: which project picks up which file) and
 run every project the plan names.
+
+## 132. A re-read that unmounts what the person was looking at — hidden by instant test fakes (2026-12-04, web plan D1, found by the first live run)
+**What happened:** after acknowledging a critical result, the clinic's order page re-read the ORDER; while that read
+took real network time `StateView` showed "Loading…" and unmounted the order view, so the results the doctor had just
+reviewed vanished (a second "Show results" — a second review — was needed). The lab profile lost its "Saved." the same
+way. Every unit test passed: the fake server answered within the same tick, React batched the "loading" and "ready"
+states, and "Loading…" was never drawn.
+**Do instead:** keep what a person asked to see ABOVE the read that can be redone (the results are held by the page,
+per order id), or keep the data on screen during a reload of the SAME read (`useApi(..., { keepOnReload: true })` —
+never across a change of record). Unit tests of any "act, then re-read" flow give the re-read a real delay (50 ms).
+**Check elsewhere:** every `onSaved={x.reload}` / `onChanged={reload}` whose child shows a message or holds a draft.
+
+## 133. A harness step written but never run is not a harness (2026-12-04, web plan D1, found by the first live run)
+**What happened:** web-e2e.sh's operator person (C4) looked for an ACTIVE OPERATOR membership right after sign-in, but
+`create-operator-user` makes it PENDING (the CLI proved nothing about the phone) and sign-in never accepts one — the
+first real run stopped at "no single OPERATOR membership". Seven older journeys written "type-checked, NOT run" also
+failed on their first run (wrong labels, a dashed reference sliced again, `boolean || text` read as 't', links
+replaced by newer texts).
+**Do instead:** run every new harness step and journey once before handing it over; when a hold forbids it, say "NOT
+run" next to each, and budget the first run's fixes into the next task.

@@ -61,9 +61,14 @@ test('a lab joins in the browser with its location from the pincode and appears 
 
   // Two prices and the accepting switch, in the browser.
   await page.goto('/lab/tests');
-  for (const [name, rupees] of [['Complete blood count (CBC)', '310'], ['HbA1c (glycated haemoglobin)', '520']] as const) {
-    await page.getByLabel(`New price for ${name} (₹)`).fill(rupees);
-    await page.getByRole('button', { name: `Save the price of ${name}` }).click();
+  // A new lab offers nothing yet: each test is added through "Offer a test" (the per-row "New price" boxes exist only for
+  // tests already offered — the first live run, plan WEB D1, found the journey looking for them).
+  const offer = page.getByRole('form', { name: 'Offer a test' });
+  for (const [code, rupees] of [['CBC', '310'], ['HBA1C', '520']] as const) {
+    await offer.getByLabel(/^Test/).selectOption(code);
+    await offer.getByLabel(/^Price in rupees/).fill(rupees);
+    await offer.getByRole('button', { name: 'Save the price' }).click();
+    await expect(offer.getByRole('status')).toContainText(`at ₹${rupees}`);
   }
   await expect.poll(async () => {
     const list = await sessionCaller(token).must(200, 'GET', '/api/v1/members/me/tests');
@@ -71,13 +76,16 @@ test('a lab joins in the browser with its location from the pincode and appears 
       .map((i) => `${i.code}:${i.price_paise}`).sort();
   }).toEqual(['CBC:31000', 'HBA1C:52000']);
   await page.goto('/lab/profile');
-  await page.getByRole('checkbox', { name: 'Accept new orders' }).check();
+  // The box shows the SERVER's state: it ticks once the change is saved (Playwright's check() wants it at once — D1).
+  const accepting = page.getByRole('checkbox', { name: 'Accept new orders' });
+  await accepting.click();
+  await expect(accepting).toBeChecked();
   await expect.poll(async () => (await sessionCaller(token).must(200, 'GET', '/api/v1/members/me')).accepting_orders)
     .toBe(true);
 
   // A clinic's list for the same pincode shows the lab at the pincode's centre: 0 km.
   const list = await apiAs(clinic).must(200, 'GET',
-    `/api/v1/lab-list?tests=CBC&tests=HBA1C&pincode=${PINCODE}&name=${encodeURIComponent('Join Lab')}&limit=20`);
+    `/api/v1/lab-list?tests=CBC,HBA1C&pincode=${PINCODE}&name=${encodeURIComponent('Join Lab')}&limit=20`);
   const row = (list.items as Array<{ lab_id: string; distance_km: number; total_price_paise: number }>)
     .find((r) => r.lab_id === labId);
   expect(row).toBeDefined();

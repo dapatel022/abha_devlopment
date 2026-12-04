@@ -5,7 +5,7 @@
  * no values) and the PATIENT's view (a withdrawn report is not there at all).
  */
 import { expect, test } from '@playwright/test';
-import { latestCode, latestLink, markMessages } from './support/captured';
+import { latestCode, latestPatientLink, markMessages } from './support/captured';
 import { expectAxeClean, expectCleanNavigations, watchNavigations } from './support/leaks';
 import { remember } from './support/secrets';
 import { apiAs, call, freshName, freshPhone, makeClinic, makeLab, must, runId, signIn, teardown, testPdf,
@@ -21,7 +21,8 @@ test.afterAll(async () => { await teardown(); });
 
 /** The patient's own view of the results, through the RESULT link's code (as results-check.sh does). */
 async function patientResults(phone: string, before: Set<string>): Promise<Json> {
-  const link = await latestLink(phone, 'RESULT_READY', before);
+  // The order's LIVE link: corrections and withdrawals text newer links that replace the first results link (D1).
+  const link = await latestPatientLink(phone, before);
   const token = decodeURIComponent(link.split('#')[1] ?? '');
   remember(token);
   const codeBefore = await markMessages(phone);
