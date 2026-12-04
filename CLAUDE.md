@@ -369,7 +369,7 @@ doctor and the patient, and — if the patient agrees — into the patient's ABH
   through the HL7 validator (need the owner's permission to download them); more than one worker; ABDM's real KYC field,
   one-token-per-callback, signed bodies (B8 e–g); un-linking at ABDM (B12).
 - **2026-12-03: Web app (plan `docs/superpowers/plans/2026-12-03-plan-web-dashboards.md`, 43 tasks, plan reviewed by 3
-  reviewers, rulings W-1..W-15) IN PROGRESS** — `web/` (React + TypeScript + Vite). Built: A1–A11, A14, A20–A25b
+  reviewers, rulings W-1..W-15) IN PROGRESS** (superseded by the 2026-12-04 entry) — `web/` (React + TypeScript + Vite). Built: A1–A11, A14, A20–A25b
   (scaffold + security headers, API client, display primitives, sign-in/roles/idle sign-out, Playwright harness
   `scripts/verify/web-e2e.sh` with the installed Chrome, join/claim, member settings, clinic orders/new order/settings,
   patient link/results/ABHA, operator queue/members/catalogue/critical/ABDM/billing). At 1d15be8: 397 unit tests,
@@ -377,6 +377,27 @@ doctor and the patient, and — if the patient agrees — into the patient's ABH
   Important, 54 Minor) — fixes in progress under rulings Y-1..Y-14
   (`.superpowers/sdd/2026-12-03-plan-web-dashboards/fix-r1-code.md`). **NOT built:** lab pages (A12, A13, A15–A19),
   backend additions B1–B10, C1–C4, D1; review rounds 2–3.
+- **2026-12-04: Web app — every task built (A1–A25b, B1–B10, C1–C4, D1); code review rounds 1 and 2 fixed; round 3
+  found 2 Critical (fixes in progress, rulings AA-1..AA-9 in `.superpowers/sdd/2026-12-03-plan-web-dashboards/
+  fix-r3-code.md`).** Round 1 (1 C / 25 I / 54 M, rulings Y-1..Y-14) and round 2 (2 C / 15 I / 37 M, rulings Z-1..Z-16 in
+  `fix-r2-code.md`: an unflagged value never says "within range", the PDF names a withdrawn or corrected value it still
+  prints, re-reads keep typing and messages, Enter never sends clinical data, the lab list marks and filters critical
+  and overdue orders and shows the clinic's contact number while an alert is open, one rule for "critical
+  unacknowledged", self-requested link texts capped per (sender, clinic, phone) per India day and per order, invite and
+  key-claim tokens only after `#`) all fixed test-first. Backend migrations 0076–0077. Owner note
+  `docs/superpowers/specs/2026-12-03-amendments-web.md` (OD-W2..OD-W11; §12 tested / NOT tested).
+  **Tested (at c3801e0):** backend 2402 passed + 1 skipped in two full runs (N1 14:01–14:27, N3 15:20–15:45 UTC; host,
+  database and MinIO clocks equal at each start and end; a run between them under host load ~55 had 8 database
+  timeouts in one file, which passed 17/17 twice alone — not counted), ruff clean; web 916 unit tests, typecheck,
+  safety scan, build, patient bundle 139.1 KB ≤ 150 KB; `web-e2e.sh` 48 journeys (47 desktop + 1 phone) and `--abdm` 4
+  journeys (FAKE gateway only) passed in the installed Chrome, 0 ERROR lines, 0 leaks (520 run secrets checked), every
+  key revoked (200 → 401), the run's operator person deactivated; the 8 live checks (foundation 14, members-join 27,
+  catalogue 16, orders 25, results 28, family 29, money 35, abdm 27) passed on a fresh API + worker at D1 (members-join
+  re-run after round 2); accessibility crawl of every route as all six roles: 0 serious/critical (axe, WCAG 2.2 AA);
+  phone (360×640, Slow 3G, 4× CPU): texted link → code step in 11.4 s / 11.5 s (limit 20 s).
+  **NOT tested:** browsers other than Chrome, a real phone, a screen reader, a real SMS provider, the hosting proxy and
+  its headers, Linux/hosting, real ABDM; a new patient link opened in the SAME tab as an old one is not read (NB-034
+  (e)); round-3 fixes (in progress).
 - **No ABDM sandbox access yet** — the owner's company applies for it. Part B (B1–B11) waits for it.
 - Copying from `../online-clinic/abha-identity-service` and `pharmacy-network-service` is now allowed **as the
   approved design lists** (read only there; copy, never link).
