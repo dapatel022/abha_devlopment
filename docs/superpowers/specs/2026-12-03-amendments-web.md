@@ -169,7 +169,7 @@ Each was built with the recommended answer; each can be reversed.
   signs in again; three tabs use the 3 sign-in codes a phone gets per 15 minutes.
 - **Phones (D1 Step 4):** the patient pages load 138.2 KB of compressed JavaScript (the limit is 150 KB; measured by
   `npm run check:bundle` on 2026-12-03). The time from opening the texted link to the "send me the code" step on a
-  360×640 phone with Chrome's "Slow 3G" and a 4× slower processor: see §12 (measured by `e2e/mobile.spec.ts`).
+  360×640 phone with Chrome's "Slow 3G" and a 4× slower processor: **11.4–11.5 s** (limit 20 s; §12).
 - **What the hosting proxy must do** (headers, caching per path, paths never logged, rate limits): `web/README.md`.
   The rate limits on `/patient-links/renew|find` are a go-live gate (NB-022).
 
@@ -181,4 +181,45 @@ added. **Fixed** (test-first, `web/src/pages/patient/d1.test.tsx`, DONT-DO #130)
 check, the page shows "Confirm the ABHA on this order" — one press asks ABDM for the code (nothing to type: the ABHA is
 the order's), then the code. No answer is sent with the code (the question above was already answered). The ABDM
 journey (`web/e2e/abdm.spec.ts`) follows it to "added".
+
+## 12. What was tested, and what was NOT (plan WEB D1, 2026-12-04)
+All on the developer's Mac against the dev database, with the host quiet (load 3–10) and the host, database and MinIO
+clocks equal (to the second) at the start and end of every run.
+- **Unit tests:** 82 files, **795 passed**; TypeScript clean; the safety scan 0 problems in 228 files; the patient
+  pages' JavaScript **138.3 KB** compressed (limit 150 KB); the API types match the backend.
+- **Every journey in a real browser** (`scripts/verify/web-e2e.sh`, the installed Google Chrome): **48 passed**, 0 failed
+  — 47 on a desktop screen and 1 on a 360×640 phone — in 16.1 minutes. The API, worker and web server logs had 0 error
+  lines and none of the run's 520 phones, names, codes, tokens or keys. The run's operator person was deactivated at
+  the end (its session then refused: 401); every session the journeys made was signed out and every key revoked (each
+  then refused).
+- **The ABDM journey** (`web-e2e.sh --abdm`, against the FAKE ABDM gateway only — no call reached ABDM): **4 passed** —
+  the operator makes a lab ready on the ABDM page; a patient says "yes" and confirms the ABHA on the order with ABDM's
+  code (the step §11 added) → "added"; a patient names their own ABHA → "added"; the operator's wrong-patient list and
+  the wrong-ABHA mark. 0 error lines, 0 leaks (the fake's log included).
+- **The accessibility crawl:** every page of the router table as each of the six roles (plus each role's account page,
+  start page, a page of another role and an unknown address) and the patient and public pages in each state: **0
+  serious or critical problems** (WCAG 2.2 AA rules of axe-core).
+- **Phones (measured, Slow 3G + 4× slower processor, 360×640):** the texted link → the "send me the code" step
+  visible after **11.4 s** and **11.5 s** in two runs (limit 20 s); the code box 2.4 s after pressing "Send me the
+  code"; the order page 4.4 s after "Open my order"; the lab list 2.4 s after "Show labs"; no page of the flow scrolls
+  sideways.
+- **R-01:** a suspended clinic could not place a new order (refused) but its doctor opened and acknowledged a critical
+  result; a suspended lab disappeared from the lab list but attached a report to an order it had accepted. Both
+  suspensions were lifted afterwards.
+- **Family orders:** an adult relative's page says who ordered and on what basis in the network's own sentences; the
+  app's cancel at its text limit went through without a text and the holder's page said "cancelled"; a critical
+  result with no doctor told the lab to phone the PATIENT, reached the operator's list after the shortened window, and
+  closed when the lab recorded "Patient contacted".
+- **The existing live checks** on a fresh API and worker: foundation 14, members-join 27, catalogue 16, orders 25,
+  results 28, family 29, money 35 steps — all PASSED, 0 error and 0 warning lines; then abdm-check 27 steps PASSED
+  (its own fake gateway, API and worker; 0 error lines, 0 leaks).
+- **The first live run found five things, all fixed or recorded:** the "Confirm the ABHA on this order" step (§11,
+  found while writing the journey); acknowledging a critical result wiped the results the doctor had just reviewed (a
+  second review was needed) and the lab profile lost its "Saved." — both fixed; the test harness could not start its
+  operator person — fixed; a new link opened in the SAME tab as the old page is not read (NB-034 (e), not fixed: a link
+  tapped in a text message opens a new tab, which works).
+- **NOT tested:** any browser other than Google Chrome (Safari, Firefox), a real phone (only Chrome's phone profile),
+  a real SMS provider (texts are captured locally), the hosting proxy and its limits, headers and caching (only `vite
+  preview`), Linux or the hosting, any real ABDM system, real patients; the "open your results link" page and the
+  family "paused" notice in a live journey (unit tests only); OD-W7/OD-W8 (not built).
 
