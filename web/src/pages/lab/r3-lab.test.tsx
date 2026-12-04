@@ -2,13 +2,15 @@
  * Web review round 3 — the lab's order page, report and correction forms (rulings AA-2..AA-5, AA-7, AA-9; UX3-2..UX3-6,
  * UX3-8..UX3-13, API3-1, API3-8). Fixtures follow the API's real shapes; re-reads answer LATE (DONT-DO #132).
  */
-import { screen, waitFor, within } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, test, vi } from 'vitest';
+import { setCredentialSource } from '../../api/client';
 import type { Schemas } from '../../api/types';
 import { criticalAlert, LAB_ORDER_ID, labOrder, labReport, labResults, labServer } from '../../test/lab';
 import { renderAt } from '../../test/render';
 import { json, refusal, type Handler } from '../../test/server';
+import { emptyDraft, ReportForm } from './ReportForm';
 
 afterEach(() => { vi.unstubAllGlobals(); });
 
@@ -469,4 +471,22 @@ test('correction_409_on_a_report_no_longer_current_keeps_the_message', async () 
   const moved = await screen.findByRole('form', { name: 'Correct report version 2' });
   expect(within(moved).getByLabelText(/^Note/)).toHaveValue('Wrong unit typed');
   expect(server.called(`POST ${BASE}/reports/${R1}/correction`)).toHaveLength(1);
+});
+
+// =================================================================================================== AA-3 (second wall)
+test('report_never_sends_a_test_without_a_visible_tick', async () => {
+  // The form itself, given a draft that still holds a test the order no longer offers (before any reconciliation):
+  // the body carries only the ticked tests it shows (kills R3-B9: the send's own filter removed).
+  const user = userEvent.setup();
+  const server = labServer({ [`POST ${BASE}/reports`]: () => json(201, labReport()) });
+  // The form alone (no session provider): the API client is given a session the way the provider gives it.
+  setCredentialSource({ session: () => ({ token: 'ons_test', membershipId: null }), patient: () => null });
+  const order = labOrder({ status: 'REPORT_READY', tests_reported: ['CBC'], tests_pending: ['HBA1C'] });
+  const draft = { ...emptyDraft(), file: { file_id: FILE_ID, size_bytes: 2048, sha256: 'ab' }, fileName: 'report.pdf',
+    tests: ['CBC', 'HBA1C'], confirmed: true };
+  render(<ReportForm order={order} ageSex="41 years, female" catalogue={CATALOGUE} hfr={false} draft={draft}
+    onDraft={() => undefined} onSent={() => undefined} onConflict={() => undefined} />);
+  await user.click(screen.getByRole('button', { name: 'Attach the report to this order' }));
+  await waitFor(() => expect(server.called(`POST ${BASE}/reports`)).toHaveLength(1));
+  expect((server.called(`POST ${BASE}/reports`)[0]!.body as Schemas['ReportIn']).tests).toEqual(['HBA1C']);
 });
