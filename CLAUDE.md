@@ -378,7 +378,7 @@ doctor and the patient, and — if the patient agrees — into the patient's ABH
   (`.superpowers/sdd/2026-12-03-plan-web-dashboards/fix-r1-code.md`). **NOT built:** lab pages (A12, A13, A15–A19),
   backend additions B1–B10, C1–C4, D1; review rounds 2–3.
 - **2026-12-04: Web app — every task built (A1–A25b, B1–B10, C1–C4, D1); code review rounds 1 and 2 fixed; round 3
-  found 2 Critical (fixes in progress, rulings AA-1..AA-9 in `.superpowers/sdd/2026-12-03-plan-web-dashboards/
+  found 2 Critical** (superseded by the next entry: round 3 DONE) **(fixes then in progress, rulings AA-1..AA-9 in `.superpowers/sdd/2026-12-03-plan-web-dashboards/
   fix-r3-code.md`).** Round 1 (1 C / 25 I / 54 M, rulings Y-1..Y-14) and round 2 (2 C / 15 I / 37 M, rulings Z-1..Z-16 in
   `fix-r2-code.md`: an unflagged value never says "within range", the PDF names a withdrawn or corrected value it still
   prints, re-reads keep typing and messages, Enter never sends clinical data, the lab list marks and filters critical
@@ -398,6 +398,27 @@ doctor and the patient, and — if the patient agrees — into the patient's ABH
   **NOT tested:** browsers other than Chrome, a real phone, a screen reader, a real SMS provider, the hosting proxy and
   its headers, Linux/hosting, real ABDM; a new patient link opened in the SAME tab as an old one is not read (NB-034
   (e)); round-3 fixes (in progress).
+- **2026-12-04: Web app (plan `2026-12-03-plan-web-dashboards.md`) DONE — 3 code review rounds (3 reviewers each), all
+  fixed.** Round 3 (0 C / 0 I / 4 M security, 2 C / 4 I / 7 M UX, 0 C / 1 I / 7 M API; rulings AA-1..AA-9 in
+  `fix-r3-code.md`; builder rulings `Task R3:` in the ledger; owner note §13 corrected and §14): results held on screen are
+  dropped when the order's results change, and "Acknowledge" is offered only with the critical value (or "no typed
+  values — open its PDF") on screen; flags must agree with the numbers and with the critical answer (a changed value
+  clears its flag, a contradicting flag is questioned, "No critical" with a critical flag refused naming the value); a
+  kept draft drops tests a colleague reported meanwhile and names them; a correction confirms patient, order and
+  version; typed reports guarded on leaving; a shown API key leaves the page on `pagehide`; the clinic's number labelled
+  "the clinic's registered contact number" (OD-W11 reworded); `renew` no longer spends the `find` budget and the operator
+  sees sweeps per sender, clinic, lab and phone (migration 0078); the path-form POST token routes answer 405.
+  **Tested:** RED first (web new tests on c3801e0; backend 9 of 9 failed), mutations 46 run — all killed (web 36, backend
+  10, plus the reviewers' R3-M1 and R3-M4's replacement); backend two full runs at 12707ed: **2411 passed + 1 skipped,
+  both** (Q1 17:26–17:56, Q2 17:59–18:27 UTC; host, database and MinIO clocks within 1 s at each start and end; an
+  earlier run P1 failed one EXPLAIN test that asserted the planner's index choice — fixed to assert the rule, re-proved
+  against its mutant, DONT-DO #148), ruff clean; web 968 unit tests, lint, build, patient bundle 139.3 KB,
+  `api:types:check`; `web-e2e.sh` 48 journeys + `--abdm` 4 (FAKE gateway) in the installed Chrome, 0 ERROR lines, 0
+  leaks; the 8 live checks (foundation 14, members-join 27 incl. the 405 step, catalogue 16, orders 25, results 28,
+  family 29, money 35, abdm 27) on fresh API + worker processes, dev DB at 0078, 0 ERROR / 0 Traceback lines; every key
+  revoked (200 → 401). **NOT tested:** a real browser's back/forward cache (jsdom only); browsers other than Chrome, a
+  real phone, a screen reader; a real SMS provider; the hosting proxy; real ABDM; outside clients of the retired path
+  routes; the operator's new counts against real traffic; NB-034 (e) and (g) remain open.
 - **No ABDM sandbox access yet** — the owner's company applies for it. Part B (B1–B11) waits for it.
 - Copying from `../online-clinic/abha-identity-service` and `pharmacy-network-service` is now allowed **as the
   approved design lists** (read only there; copy, never link).
