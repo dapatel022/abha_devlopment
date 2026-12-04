@@ -11,7 +11,7 @@
  * or file: ruling E-2); correction notices, repeated tests, values corrected later and tests not performed — all from
  * the REPORT DATA, so they survive the flags being cleared. PDFs through PdfLink (5-minute link, new tab).
  */
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { api, serverNow } from '../../api/client';
 import { apiPath } from '../../api/path';
 import type { Schemas } from '../../api/types';
@@ -32,27 +32,57 @@ type Report = Schemas['ReportOut'];
 
 export interface ResultsRead {
   shown: { data: Schemas['ResultsOut']; at: string } | null;
+  /** Web review r3 (AA-1): results were read on this page, but the order now says its results changed since. */
+  updated: boolean;
   busy: boolean;
   error: ApiError | null;
   /** The person's press: reads the results (their review). */
   read(): void;
 }
 
-/** The one place the clinic reads results — called only from a person's press. */
+/** Statuses in which the API sends the order's results summary (orders/service.py _results_summary). */
+const SUMMARY_STATES = new Set<Schemas['OrderStatus']>(['REPORT_READY', 'COMPLETED']);
+
+function marker(status: Schemas['OrderStatus'], count: number, current: string[], pending: string[]): string {
+  const sent = SUMMARY_STATES.has(status) || (status === 'IN_TESTING' && count > 0);
+  return sent ? `${count}|${current.join(',')}|${pending.join(',')}` : 'none';
+}
+
+/**
+ * Web review r3 (AA-1): the results' version marker as the ORDER states it (its `results` summary: every report row
+ * counted, the current ones by id, the tests pending) — and the same marker computed from a results read, so the two
+ * compare (backend/app/results/service.py results_summary builds the summary from the very rows the read returns).
+ */
+export function orderResultsMarker(o: Pick<Schemas['OrderOut'], 'status' | 'results'>): string {
+  const s = o.results;
+  return s ? marker(o.status, s.report_count, s.current_report_ids, s.tests_pending) : 'none';
+}
+
+export function readResultsMarker(r: Schemas['ResultsOut']): string {
+  const byVersion = [...r.reports].sort((a, b) => a.version - b.version);
+  return marker(r.status, byVersion.length, byVersion.filter((x) => x.status === 'CURRENT').map((x) => x.id), r.tests_pending);
+}
+
 /**
  * The results a person asked to see. Held by the PAGE (above the order's re-reads), so re-reading the order after an
  * action — acknowledging a critical result, cancelling, resending — keeps the results on screen instead of asking for a
  * second review (plan WEB D1, found by the first live run). Kept per order id: another order's page never shows them.
+ * Web review r3 (AA-1, UX3-1): kept ONLY while the order's results have not changed — the hold also carries the
+ * results' marker (as the order stated it when they were read, and as the read itself gives it); an order read whose
+ * marker is neither drops them (`updated`). Never read again by itself: a clinic person's read is their REVIEW (W-1).
  */
-export function useResultsOnPress(orderId: string): ResultsRead {
-  const [held, setHeld] = useState<{ orderId: string; shown: NonNullable<ResultsRead['shown']> } | null>(null);
+export function useResultsOnPress(orderId: string, orderMarker: string): ResultsRead {
+  const [held, setHeld] = useState<{ orderId: string; shown: NonNullable<ResultsRead['shown']>; markers: string[] } | null>(null);
   const write = useWrite();
+  const mine = held && held.orderId === orderId ? held : null;
+  const current = mine !== null && mine.markers.includes(orderMarker);
   return {
-    shown: held && held.orderId === orderId ? held.shown : null, busy: write.busy, error: write.error,
+    shown: mine && current ? mine.shown : null, updated: mine !== null && !current, busy: write.busy, error: write.error,
     read() {
+      const atRead = orderMarker;
       void write.run(async () => {
         const data = await api<Schemas['ResultsOut']>('GET', apiPath`/api/v1/orders/${orderId}/results`);
-        setHeld({ orderId, shown: { data, at: new Date(serverNow()).toISOString() } });
+        setHeld({ orderId, shown: { data, at: new Date(serverNow()).toISOString() }, markers: [atRead, readResultsMarker(data)] });
       });
     },
   };
@@ -151,11 +181,19 @@ function Version({ orderId, r, all, names }: { orderId: string; r: Report; all: 
 export function ResultsPanel({ order, results, ageSex }: { order: Schemas['OrderOut']; results: ResultsRead; ageSex: string }) {
   const names = Object.fromEntries(order.tests.map((t) => [t.code, t.name]));
   const shown = results.shown;
+  const updatedRef = useRef<HTMLDivElement>(null);
+  // AA-1: when the order says its results changed, the old ones go and the page says so — focus moves there.
+  useEffect(() => { if (results.updated) updatedRef.current?.focus(); }, [results.updated]);
   return (
     <section aria-labelledby="results-title">
       <h2 id="results-title">{R.title}</h2>
       {!shown ? (
         <>
+          {results.updated ? (
+            <div ref={updatedRef} tabIndex={-1} role="alert" className="notice tone-warning">
+              <Icon name="alert" /><p>{R.updated}</p>
+            </div>
+          ) : null}
           <p className="hint">{R.showHint}</p>
           <button type="button" className="primary" disabled={results.busy} onClick={results.read}>{R.show}</button>
         </>

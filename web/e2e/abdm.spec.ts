@@ -232,6 +232,9 @@ test('4. the operator: linked-then-withdrawn lists a wrong-patient withdrawal fi
   await page.getByRole('button', { name: 'Mark the ABHA as wrong' }).click();
   const dialog = page.getByRole('dialog');
   await expect(dialog).toContainText(withoutAbha);
+  // Web review r3 (UX3-10): the order was read first — its reference is in the dialog.
+  const ref = withoutAbha.replace(/-/g, '').slice(0, 8).toUpperCase();
+  await expect(dialog).toContainText(`Order ${ref.slice(0, 4)}-${ref.slice(4)}`);
   await dialog.getByRole('button', { name: 'Mark the ABHA as wrong' }).click();
   await expect(page.getByText(/Done: 1 links marked/)).toBeVisible();
   expect(await linkedState(withoutAbha)).toBe('WRONG_PATIENT');

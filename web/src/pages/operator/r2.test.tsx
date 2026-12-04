@@ -198,8 +198,9 @@ describe('text status: self links (Z-13 c)', () => {
     const SENDER = 'e1100000-0000-4000-8000-0000000000e1';
     operatorServer({
       'GET /api/v1/admin/texts/phone-status': () => json(200, { unreadable: 0, key_not_available: 0, rows: [],
-        self_links: [{ sender_member_id: SENDER, india_day: '2026-12-03', self_links: 4 },
-          { sender_member_id: SENDER, india_day: '2026-12-02', self_links: 1 }] } satisfies Op['PhoneTextStatus']),
+        self_links: [{ sender_member_id: SENDER, clinic_member_id: SENDER, india_day: '2026-12-03', self_links: 4, found: 4 },
+          { sender_member_id: SENDER, clinic_member_id: SENDER, india_day: '2026-12-02', self_links: 1, found: 0 }],
+        self_link_labs: [], self_link_phones: [] } satisfies Op['PhoneTextStatus']),
       'GET /api/v1/admin/texts/cancelled-orders': () => json(200, { days: 7, rows: [] } satisfies Op['CancelledOrderStatus']),
     });
     renderAt('/operator/texts');
@@ -208,13 +209,13 @@ describe('text status: self links (Z-13 c)', () => {
     expect(rows).toHaveLength(2);
     expect(rows[0]).toHaveTextContent('3 Dec 2026');
     expect(rows[0]).toHaveTextContent('4');
-    expect(within(rows[0]!).getByRole('link', { name: SENDER })).toHaveAttribute('href', `/operator/members/${SENDER}`);
+    expect(within(rows[0]!).getAllByRole('link', { name: SENDER })[0]).toHaveAttribute('href', `/operator/members/${SENDER}`);
   });
 
   test('texts_page_says_when_no_self_link_was_asked_for', async () => {
     operatorServer({
       'GET /api/v1/admin/texts/phone-status': () => json(200, { unreadable: 0, key_not_available: 0, rows: [],
-        self_links: [] } satisfies Op['PhoneTextStatus']),
+        self_links: [], self_link_labs: [], self_link_phones: [] } satisfies Op['PhoneTextStatus']),
       'GET /api/v1/admin/texts/cancelled-orders': () => json(200, { days: 7, rows: [] } satisfies Op['CancelledOrderStatus']),
     });
     renderAt('/operator/texts');
@@ -526,6 +527,11 @@ describe('lost answers and re-reads (Z-15)', () => {
       'GET /api/v1/admin/abdm/labs': () => json(200, { items: [], total: 0 } satisfies AbdmLabs),
       'GET /api/v1/admin/abdm/linked-then-withdrawn': () => json(200, { items: [], total: 0 } satisfies AbdmLinkedThenWithdrawn),
       'GET /api/v1/admin/abdm/declined-after-link': () => json(200, { items: [], total: 0 } satisfies AbdmDeclinedAfterLink),
+      // Web review r3 (UX3-10): the mark reads the order first.
+      [`GET /api/v1/admin/orders/${ORDER}`]: () => json(200, { id: ORDER, short_ref: '0D0D0D0D', order_kind: 'LAB',
+        status: 'COMPLETED', status_changed_at: '2026-12-03T05:00:00Z', created_at: '2026-12-02T05:00:00Z', door: 'DASHBOARD',
+        attention: null, sender_member_id: ORDER, clinic_member_id: null, lab_member_id: null, critical_alert: null, sends: [],
+        events: [] } satisfies Op['SupportOrder']),
       [url]: lost,
     });
     renderAt('/operator/abdm');
@@ -533,7 +539,7 @@ describe('lost answers and re-reads (Z-15)', () => {
     await user.type(within(b).getByLabelText(/^Order id/), ORDER);
     await user.selectOptions(within(b).getByLabelText(/^Reason/), within(within(b).getByLabelText(/^Reason/)).getAllByRole('option')[1]!.getAttribute('value')!);
     await user.click(within(b).getByRole('button', { name: 'Mark the ABHA as wrong' }));
-    await user.click(within(dlg()).getByRole('button', { name: 'Mark the ABHA as wrong' }));
+    await user.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Mark the ABHA as wrong' }));
     expect(await within(b).findByText(/We could not confirm whether the mark was recorded/)).toBeInTheDocument();
   });
 

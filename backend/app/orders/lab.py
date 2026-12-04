@@ -490,10 +490,12 @@ async def lab_view(db: AsyncSession, order: Order) -> dict:
 
 
 async def _clinic_phone_while_alert_open(db: AsyncSession, order: Order, clinic: Member | None) -> str | None:
-    """Web review round 2 (Z-5, UX2-7): the CLINIC's registered contact phone (a business number the clinic gave the
-    network) while a critical alert on this lab's reports of the order is open — so the lab can phone the clinic, design
-    §4.2a. Never the doctor's own phone (owner question OD-W11); null for a family order (no clinic: the lab phones the
-    patient, whose number it already sees)."""
+    """Web review round 2 (Z-5, UX2-7): the CLINIC's registered contact number while a critical alert on this lab's
+    reports of the order is open — so the lab can phone the clinic, design §4.2a. Round 3 (AA-7, SEC3-2): that number is
+    the clinic's ONE contact given at joining — its security contact (invites, key claims, contact-change warnings go
+    there) and, for a one-doctor clinic, often the doctor's own mobile; it is already texted about critical results.
+    The doctor's LOGIN phone is never read here (owner question OD-W11, reworded); null for a family order (no clinic:
+    the lab phones the patient, whose number it already sees)."""
     if clinic is None or order.lab_member_id is None:
         return None
     from app.results.critical import member_contact_phone

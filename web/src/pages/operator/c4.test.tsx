@@ -112,7 +112,7 @@ describe('text status pages', () => {
           held_count: 3, state: 'unreadable' },
         { phone_digest: 'f6e5d4c3b2a1', sender_member_id: SENDER, clinic_member_id: null, held_on: '2026-12-03',
           held_count: 1, state: 'summary pending' },
-      ], self_links: [] } satisfies Op['PhoneTextStatus']),
+      ], self_links: [], self_link_labs: [], self_link_phones: [] } satisfies Op['PhoneTextStatus']),
       [CANCELLED]: (c) => json(200, { days: Number(new URL(c.url, 'http://x').searchParams.get('days') ?? 7), rows: [
         { sender_member_id: SENDER, phone_digest: '0a1b2c3d4e5f', cancelled: 4 }] } satisfies Op['CancelledOrderStatus']),
     });

@@ -79,7 +79,7 @@ async def test_peek_does_not_consume(client, operator_key):
 async def test_submit_confirms_channel_and_stores_profile(client, operator_key, owner_conn):
     invited = await invite_lab(client, operator_key)
     token = await latest_token(LAB_PHONE)
-    r = await client.post(f"/api/v1/public/invites/{token}", json=LAB_JOIN)
+    r = await client.post("/api/v1/public/invites/complete", json={"token": token, "data": LAB_JOIN})
     assert r.status_code == 200, r.text
     assert r.json()["member_id"] == invited["member_id"] and r.json()["channel_confirmed"] is True
     row = (await owner_conn.execute(text(
@@ -94,7 +94,7 @@ async def test_submit_confirms_channel_and_stores_profile(client, operator_key, 
     joined = (await owner_conn.execute(text(
         "SELECT actor_type, detail FROM audit_events WHERE action = 'member.joined'"))).one()
     assert joined.actor_type == "LINK" and joined.detail == {"invite_id": invited["invite_id"], "channel": "SMS"}
-    again = await client.post(f"/api/v1/public/invites/{token}", json=LAB_JOIN)
+    again = await client.post("/api/v1/public/invites/complete", json={"token": token, "data": LAB_JOIN})
     assert again.status_code == 404 and again.json()["detail"]["code"] == "INVITE_NOT_FOUND"
     assert (await client.post("/api/v1/public/invites/peek", json={"token": token})).status_code == 404
     # the admin can now sign in by phone OTP and sees the PENDING lab (R-02)
@@ -109,7 +109,7 @@ async def test_submit_confirms_channel_and_stores_profile(client, operator_key, 
 
 async def test_clinic_join_creates_doctors(client, operator_key, owner_conn):
     invited = await invite_lab(client, operator_key, kind="CLINIC", name="Rao Test Clinic")
-    r = await client.post(f"/api/v1/public/invites/{await latest_token(LAB_PHONE)}", json=CLINIC_JOIN)
+    r = await client.post("/api/v1/public/invites/complete", json={"token": await latest_token(LAB_PHONE), "data": CLINIC_JOIN})
     assert r.status_code == 200, r.text
     doctors = (await owner_conn.execute(text("SELECT full_name, verification_status FROM doctors "
                                              "WHERE member_id = :id"), {"id": invited["member_id"]})).all()
@@ -118,9 +118,9 @@ async def test_clinic_join_creates_doctors(client, operator_key, owner_conn):
 
 async def test_app_join_has_no_dashboard_user(client, operator_key, owner_conn):
     await invite_lab(client, operator_key, kind="APP", name="Family Test App")
-    r = await client.post(f"/api/v1/public/invites/{await latest_token(LAB_PHONE)}", json={
+    r = await client.post("/api/v1/public/invites/complete", json={"token": await latest_token(LAB_PHONE), "data": {
         "kind": "APP", "legal_name": "Family Test App – TEST ONLY", "app_kind": "PHR",
-        "webhook_url": "https://family.test/hooks"})
+        "webhook_url": "https://family.test/hooks"}})
     assert r.status_code == 200, r.text
     assert (await owner_conn.execute(text("SELECT count(*) FROM users"))).scalar_one() == 0
 
@@ -128,7 +128,7 @@ async def test_app_join_has_no_dashboard_user(client, operator_key, owner_conn):
 async def test_invite_submit_is_single_use_under_concurrency(client, operator_key):
     await invite_lab(client, operator_key)
     token = await latest_token(LAB_PHONE)
-    results = await asyncio.gather(*[client.post(f"/api/v1/public/invites/{token}", json=LAB_JOIN)
+    results = await asyncio.gather(*[client.post("/api/v1/public/invites/complete", json={"token": token, "data": LAB_JOIN})
                                      for _ in range(3)])
     assert sorted(r.status_code for r in results) == [200, 404, 404]
 
@@ -136,10 +136,10 @@ async def test_invite_submit_is_single_use_under_concurrency(client, operator_ke
 async def test_failed_submit_does_not_use_up_the_link(client, operator_key):
     await invite_lab(client, operator_key)
     token = await latest_token(LAB_PHONE)
-    bad = await client.post(f"/api/v1/public/invites/{token}", json={**LAB_JOIN, "location": {"latitude": 1,
-                                                                                               "longitude": 1}})
+    bad = await client.post("/api/v1/public/invites/complete", json={"token": token, "data": {**LAB_JOIN, "location": {"latitude": 1,
+                                                                                               "longitude": 1}}})
     assert bad.status_code == 422
-    assert (await client.post(f"/api/v1/public/invites/{token}", json=LAB_JOIN)).status_code == 200
+    assert (await client.post("/api/v1/public/invites/complete", json={"token": token, "data": LAB_JOIN})).status_code == 200
 
 
 async def test_expired_invite_is_404(client, operator_key, owner_conn):
@@ -147,7 +147,7 @@ async def test_expired_invite_is_404(client, operator_key, owner_conn):
     token = await latest_token(LAB_PHONE)
     await owner_conn.execute(text("UPDATE member_invites SET expires_at = now() - interval '1 second'"))
     assert (await client.post("/api/v1/public/invites/peek", json={"token": token})).status_code == 404
-    assert (await client.post(f"/api/v1/public/invites/{token}", json=LAB_JOIN)).status_code == 404
+    assert (await client.post("/api/v1/public/invites/complete", json={"token": token, "data": LAB_JOIN})).status_code == 404
 
 
 @pytest.mark.parametrize("token", ["oni_" + "x" * 43, "not-a-token", "oni_short"])
@@ -158,7 +158,7 @@ async def test_unknown_tokens_all_look_the_same(client, token):
 
 async def test_kind_mismatch_is_422(client, operator_key):
     await invite_lab(client, operator_key)
-    r = await client.post(f"/api/v1/public/invites/{await latest_token(LAB_PHONE)}", json=CLINIC_JOIN)
+    r = await client.post("/api/v1/public/invites/complete", json={"token": await latest_token(LAB_PHONE), "data": CLINIC_JOIN})
     assert r.status_code == 422 and r.json()["detail"]["code"] == "KIND_MISMATCH"
 
 
@@ -181,7 +181,7 @@ async def test_reissue_burns_the_old_link(client, operator_key, owner_conn):
     new = await latest_token(LAB_PHONE)
     assert new != old
     assert (await client.post("/api/v1/public/invites/peek", json={"token": old})).status_code == 404
-    assert (await client.post(f"/api/v1/public/invites/{new}", json=LAB_JOIN)).status_code == 200
+    assert (await client.post("/api/v1/public/invites/complete", json={"token": new, "data": LAB_JOIN})).status_code == 200
     again = await client.post(f"/api/v1/admin/members/{invited['member_id']}/reissue-invite",
                               headers=OP(operator_key))
     assert again.status_code == 409 and again.json()["detail"]["code"] == "CHANNEL_ALREADY_CONFIRMED"
@@ -237,8 +237,8 @@ async def test_public_sign_up_is_generic_and_limited(client, owner_conn):
         "SELECT DISTINCT actor_type FROM audit_events WHERE action = 'member.signed_up'"))).scalars().all()
     assert audit == ["PUBLIC"]
     token = await latest_token(LAB_PHONE)
-    assert (await client.post(f"/api/v1/public/invites/{token}", json={
-        **LAB_JOIN, "legal_name": "Self Signed Lab – TEST ONLY"})).status_code == 200
+    assert (await client.post("/api/v1/public/invites/complete", json={"token": token, "data": {
+        **LAB_JOIN, "legal_name": "Self Signed Lab – TEST ONLY"}})).status_code == 200
 
 
 async def test_public_sign_up_global_cap(client, monkeypatch):
@@ -269,7 +269,7 @@ async def test_staff_invite_accept_and_sign_in(client, make_member_key, owner_co
     token = await latest_token(STAFF_PHONE)
     peek = (await client.post("/api/v1/public/invites/peek", json={"token": token})).json()
     assert peek["purpose"] == "STAFF_JOIN" and peek["role"] == "LAB_STAFF"
-    accepted = await client.post(f"/api/v1/public/invites/{token}", json={"accept": True})
+    accepted = await client.post("/api/v1/public/invites/complete", json={"token": token, "data": {"accept": True}})
     assert accepted.status_code == 200, accepted.text
     staff = (await sign_in(client, "9000001003", STAFF_PHONE))
     assert [m["role"] for m in staff["memberships"]] == ["LAB_STAFF"]
@@ -301,7 +301,7 @@ async def test_doctor_invite_links_the_doctor_record(client, make_member_key, ow
         "role": "DOCTOR", "full_name": "Dr. Test Rao", "phone": "9000001003", "doctor_id": doctor["id"]},
         headers=H(clinic))
     assert r.status_code == 201, r.text
-    await client.post(f"/api/v1/public/invites/{await latest_token(STAFF_PHONE)}", json={"accept": True})
+    await client.post("/api/v1/public/invites/complete", json={"token": await latest_token(STAFF_PHONE), "data": {"accept": True}})
     linked = (await owner_conn.execute(text(
         "SELECT d.user_id = u.id FROM doctors d, users u WHERE d.id = :id AND u.phone_mask = '******1003'"),
         {"id": doctor["id"]})).scalar_one()
@@ -321,7 +321,7 @@ async def test_pending_member_cannot_invite_staff(client, make_member_key):
 async def test_no_plaintext_phone_or_token_in_any_table(client, operator_key, owner_conn):
     await invite_lab(client, operator_key)
     token = await latest_token(LAB_PHONE)
-    await client.post(f"/api/v1/public/invites/{token}", json=LAB_JOIN)
+    await client.post("/api/v1/public/invites/complete", json={"token": token, "data": LAB_JOIN})
     tables = (await owner_conn.execute(text(
         "SELECT tablename FROM pg_tables WHERE schemaname = 'public'"))).scalars().all()
     for table in tables:

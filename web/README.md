@@ -69,7 +69,34 @@ Traces, videos and screenshots are off (they would store patient data). See `scr
   `src/pages/clinic/resendStates.ts`, pinned to `backend/app/orders/states.py` by `resendStates.test.ts` (it reads the
   Python).
 - **A lost answer followed by an edit never makes a second object silently** (`src/ui/lostAnswer.ts`): the changed
-  press is held once with "We could not confirm whether … — check … first".
+  press is held once with "We could not confirm whether … — check … first". Round 3 (API3-6): a body whose answer was
+  lost keeps its Idempotency-Key until a known answer for THAT body, so restoring it after a refused edit is replayed,
+  never made twice (`src/ui/intent.ts`).
+
+## Rules added by web review round 3 (rulings AA-1..AA-9)
+
+- **What the clinic sees is never older than what the order says (AA-1).** Results held by the order page are kept
+  only while the order's results marker (`results`: report count, current report ids, tests pending) matches the
+  marker when they were read or the read's own; otherwise they are dropped and the page says "The results were updated
+  — read them again." (never re-read by itself: a clinic person's read is their review). The critical panel offers
+  "acknowledge" only with the alert's report CURRENT in the read, its values (or "This report has no typed values — open
+  its PDF before acknowledging") in the panel.
+- **Flags agree with the numbers and the critical answer (AA-2).** A changed pre-filled value or range clears its flag
+  ("Choose the flag again … (was: High)"); a flag that contradicts the typed range is questioned (NORMAL outside it, a
+  low flag above it, a high flag below it), each value named by its row, "go back" focusing its flag; "not critical"
+  with a critical flag is refused, naming the value. Never a flag derived on the client.
+- **The lab's typing lives above every read and is guarded (AA-3, AA-5).** The report draft and every open correction
+  are kept by `LabOrder` per order (memory only); after each re-read a test reported meanwhile leaves the draft, named,
+  its values shown to compare and never sent, and the identity tick is asked again; leaving with typed work asks first
+  (`useDirtyGuard`, also for the banner's links). A correction refused because its report changed keeps its typing.
+- **A correction confirms its target (AA-4):** "Send the correction for <name>, order <ref>, replacing report version
+  N?". Confirmations that close or change something name the order and the patient (UX3-10).
+- **The back/forward cache (AA-6):** `src/ui/bfcacheCurtain.ts` hides the page synchronously in `pagehide` (persisted)
+  in the public, dashboard and patient areas; a shown API key is dropped with `flushSync` in the handler. Tests of such
+  handlers dispatch the event WITHOUT `act()` and assert at once.
+- **A re-read on its way is said:** `useApi` reports `refreshing`; the lab's changed banner stays with "Reading the order
+  again…" until the answer comes (UX3-8).
+- **A list's page belongs to its filter (API3-4):** a new filter — the select or a banner link — starts on page 1.
 
 ## What the hosting proxy must do (go-live gates)
 

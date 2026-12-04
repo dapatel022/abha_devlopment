@@ -217,11 +217,11 @@ join_lab() {  # join_lab NAME PHONE LAT LON [HFR_ID] → LAB_ID LAB_TOKEN
   call POST /api/v1/admin/invites op "{\"kind\":\"LAB\",\"legal_name\":\"$1\",\"channel\":\"SMS\",\"destination\":\"$2\"}"
   expect 201; LAB_ID=$(field .member_id)
   local link; link=$(latest_message_text "$2" MEMBER_INVITE | grep -oE 'oni_[A-Za-z0-9_-]+' | head -1); remember "$link"
-  call POST "/api/v1/public/invites/$link" none "{\"kind\":\"LAB\",\"legal_name\":\"$1\",
+  call POST "/api/v1/public/invites/complete" none "{\"token\":\"$link\",\"data\":{\"kind\":\"LAB\",\"legal_name\":\"$1\",
     \"address\":{\"line1\":\"5 Family Check Road\",\"city\":\"Bengaluru\",\"district\":\"Bengaluru Urban\",\"state\":\"KA\",\"pincode\":\"560034\"},
     \"ce_registration\":{\"number\":\"KA/CE/FAM/$(rnd)\",\"state\":\"KA\"},\"location\":{\"latitude\":$3,\"longitude\":$4},
     \"opening_hours\":[{\"day\":\"MON\",\"opens\":\"07:00\",\"closes\":\"20:00\"}],
-    \"admin\":{\"full_name\":\"Lab Admin Family Check\",\"phone\":\"$2\"}}"
+    \"admin\":{\"full_name\":\"Lab Admin Family Check\",\"phone\":\"$2\"}}}"
   expect 200
   sign_in "$2"; LAB_TOKEN="$SESSION"
   if [[ -n "${5:-}" ]]; then call PATCH /api/v1/members/me "bearer:$LAB_TOKEN" "{\"hfr_id\":\"$5\"}"; expect 200; fi
@@ -242,7 +242,7 @@ join_app() {  # join_app NAME PHONE HOOK_PATH → APP_ID APP_KEY APP_KEY_ID APP_
   call POST /api/v1/admin/invites op "{\"kind\":\"APP\",\"legal_name\":\"$1\",\"channel\":\"SMS\",\"destination\":\"$2\"}"
   expect 201; APP_ID=$(field .member_id)
   local link; link=$(latest_message_text "$2" MEMBER_INVITE | grep -oE 'oni_[A-Za-z0-9_-]+' | head -1); remember "$link"
-  call POST "/api/v1/public/invites/$link" none "{\"kind\":\"APP\",\"legal_name\":\"$1\",\"app_kind\":\"PHR\",\"webhook_url\":\"http://127.0.0.1:$HOOK_PORT/$3\"}"
+  call POST "/api/v1/public/invites/complete" none "{\"token\":\"$link\",\"data\":{\"kind\":\"APP\",\"legal_name\":\"$1\",\"app_kind\":\"PHR\",\"webhook_url\":\"http://127.0.0.1:$HOOK_PORT/$3\"}}"
   expect 200
   call POST "/api/v1/admin/members/$APP_ID/evidence" op '{"kind":"COMPANY_REGISTRATION","document_name":"mca.pdf","content_type":"application/pdf","size_bytes":100}'
   expect 201; local evidence; evidence=$(field .id)
@@ -250,7 +250,7 @@ join_app() {  # join_app NAME PHONE HOOK_PATH → APP_ID APP_KEY APP_KEY_ID APP_
   expect 200
   call POST "/api/v1/admin/members/$APP_ID/api-keys" op '{"name":"family"}'; expect 201
   local claim; claim=$(latest_message_text "$2" KEY_CLAIM | grep -oE 'oni_[A-Za-z0-9_-]+' | head -1); remember "$claim"
-  call POST "/api/v1/public/api-key-claims/$claim" none '{"claim":true}'; expect 201
+  call POST "/api/v1/public/api-key-claims/collect" none "{\"token\":\"$claim\",\"claim\":true}"; expect 201
   APP_KEY=$(field .key); APP_KEY_ID=$(field .id); remember "$APP_KEY"
   call POST /api/v1/members/me/webhook-secret "key:$APP_KEY"; expect 201
   APP_SECRET=$(field .secret); remember "$APP_SECRET"
@@ -500,7 +500,7 @@ expect 201; OB=$(field .id)
 call POST /api/v1/public/sign-up none "{\"kind\":\"CLINIC\",\"legal_name\":\"Family Check Clinic – TEST ONLY\",\"channel\":\"SMS\",\"destination\":\"$CLINIC_PHONE\"}"
 expect 202
 LINK=$(latest_message_text "$CLINIC_PHONE" MEMBER_INVITE | grep -oE 'oni_[A-Za-z0-9_-]+' | head -1); remember "$LINK"
-call POST "/api/v1/public/invites/$LINK" none "{\"kind\":\"CLINIC\",\"legal_name\":\"Family Check Clinic – TEST ONLY\",\"address\":{\"line1\":\"9 Test Lane\",\"city\":\"Bengaluru\",\"state\":\"KA\",\"pincode\":\"560034\"},\"doctors\":[{\"full_name\":\"Dr. Family Check\",\"council\":\"SMC-KA\",\"registration_number\":\"KA/FAM/$(rnd)\"}],\"admin\":{\"full_name\":\"Dr. Family Check\",\"phone\":\"$CLINIC_PHONE\",\"doctor_index\":0}}"
+call POST "/api/v1/public/invites/complete" none "{\"token\":\"$LINK\",\"data\":{\"kind\":\"CLINIC\",\"legal_name\":\"Family Check Clinic – TEST ONLY\",\"address\":{\"line1\":\"9 Test Lane\",\"city\":\"Bengaluru\",\"state\":\"KA\",\"pincode\":\"560034\"},\"doctors\":[{\"full_name\":\"Dr. Family Check\",\"council\":\"SMC-KA\",\"registration_number\":\"KA/FAM/$(rnd)\"}],\"admin\":{\"full_name\":\"Dr. Family Check\",\"phone\":\"$CLINIC_PHONE\",\"doctor_index\":0}}}"
 expect 200; CLINIC_ID=$(field .member_id)
 sign_in "$CLINIC_PHONE"; CLINIC_TOKEN="$SESSION"
 approve "$CLINIC_ID" "bearer:$CLINIC_TOKEN" OTHER

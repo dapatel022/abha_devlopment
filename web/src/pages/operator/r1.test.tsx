@@ -231,12 +231,18 @@ describe('confirmations name what they act on (Y-7)', () => {
         host_db_clock_gap_seconds: 0, callback_token_verify: false, waiting_publications: 0, dropped_last_24h: {},
         requests: { QUEUED: 0, SENDING: 0, ACCEPTED: 0, ANSWERED: 0, DONE: 0, FAILED: 0,
         DROPPED_BY_GATE: 0, NO_ANSWER: 0, EXPIRED_THROTTLED: 0 } } satisfies AbdmStatus),
+      // Web review r3 (UX3-10): the mark reads the order first.
+      [`GET /api/v1/admin/orders/${ORDER}`]: () => json(200, { id: ORDER, short_ref: '0D000000', order_kind: 'LAB',
+        status: 'COMPLETED', status_changed_at: '2026-12-03T05:00:00Z', created_at: '2026-12-02T05:00:00Z', door: 'DASHBOARD',
+        attention: null, sender_member_id: ORDER, clinic_member_id: null, lab_member_id: null, critical_alert: null, sends: [],
+        events: [] } satisfies Op['SupportOrder']),
     });
     renderAt('/operator/abdm');
     const box = (await screen.findByRole('heading', { name: /another person's/ })).closest('section')!;
     await user.type(within(box).getByLabelText(/^Order id/), ORDER);
     await user.selectOptions(within(box).getByLabelText(/^Reason/), 'PATIENT_REPORTED');
     await user.click(within(box).getByRole('button', { name: /Mark the ABHA as wrong/ }));
+    await screen.findByRole('dialog');
     expect(dlg()).toHaveTextContent(ORDER);
     expect(dlg()).toHaveTextContent('The patient reported it');
   });

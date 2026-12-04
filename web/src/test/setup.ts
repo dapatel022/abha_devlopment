@@ -9,5 +9,7 @@ afterEach(() => {
   cleanup();
   if (typeof sessionStorage !== 'undefined') sessionStorage.clear();
   if (typeof localStorage !== 'undefined') localStorage.clear();
+  // Web review r3 (AA-6): a test that sent the page into the back/forward cache leaves the document hidden.
+  if (typeof document !== 'undefined') document.documentElement.style.visibility = '';
   vi.useRealTimers();
 });

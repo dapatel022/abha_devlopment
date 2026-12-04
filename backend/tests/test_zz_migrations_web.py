@@ -70,3 +70,30 @@ async def test_0077_round_trip_keeps_sessions(client, make_member_key, owner_con
         assert idle_ok is True
     finally:
         await _back_to_head()
+
+
+async def test_0078_round_trip_keeps_self_links(client, make_member_key, owner_conn):
+    """Web review round 3 (AA-8): 0078 down and up with a self link recorded as FIND: the link row stays (its door and
+    lab are bookkeeping and come back NULL — counted as FIND, never fewer limits), both CHECKs come back VALID and the
+    partial index exists. No refusal (loses nothing that matters)."""
+    from app.db import dispose_engines
+    _w, order_id = await choice_order(client, make_member_key, owner_conn, "+919812370401")
+    assert await self_link(order_id)
+    await dispose_engines()
+    try:
+        down = _alembic("downgrade", "0077_session_idle")
+        assert down.returncode == 0, down.stderr[-800:]
+        assert await _version(owner_conn) == "0077_session_idle"
+        up = _alembic("upgrade", "head")
+        assert up.returncode == 0, up.stderr[-800:]
+        await dispose_engines()
+        row = (await owner_conn.execute(text("SELECT requested_by_patient, self_via FROM patient_links WHERE order_id = "
+                                             ":o AND requested_by_patient"), {"o": order_id})).one()
+        assert tuple(row) == (True, None)
+        assert (await owner_conn.execute(text("SELECT bool_and(convalidated) FROM pg_constraint WHERE conname IN "
+                                              "('ck_patient_links_self_via', 'ck_patient_links_self_lab')"))
+                ).scalar_one() is True
+        assert (await owner_conn.execute(text("SELECT count(*) FROM pg_indexes WHERE indexname = "
+                                              "'ix_patient_links_self_created'"))).scalar_one() == 1
+    finally:
+        await _back_to_head()

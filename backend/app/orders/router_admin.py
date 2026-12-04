@@ -122,10 +122,29 @@ class HeldTextRow(BaseModel):
 
 
 class SelfLinkRow(BaseModel):
-    """Web review round 2 (Z-13 (c)): links the patient asked for, per (order's sender, India day). Counts only."""
+    """Web review round 2 (Z-13 (c)): links the patient asked for, per (order's sender, India day). Counts only.
+    Round 3 (API3-7, AA-8): per CLINIC too (the budget's own key), and how many came through FIND."""
     sender_member_id: uuid.UUID
+    clinic_member_id: uuid.UUID | None
     india_day: date
     self_links: int
+    found: int
+
+
+class SelfLinkLabRow(BaseModel):
+    """Web review round 3 (AA-8, SEC3-4): links asked through FIND per (the order's lab then, India day). Counts only."""
+    lab_member_id: uuid.UUID
+    india_day: date
+    found: int
+
+
+class SelfLinkPhoneRow(BaseModel):
+    """Web review round 3 (AA-8): a phone with more self links on an India day than one sender's budget, across all
+    senders — its MASK, the count and how many senders. Never the number."""
+    phone_mask: str
+    india_day: date
+    self_links: int
+    senders: int
 
 
 class PhoneTextStatus(BaseModel):
@@ -134,6 +153,9 @@ class PhoneTextStatus(BaseModel):
     rows: list[HeldTextRow]
     #: Z-13 (c): the last ``status.SELF_LINK_DAYS`` India days, today first.
     self_links: list[SelfLinkRow] = []
+    #: AA-8: the same window — FIND per lab, and phones swept across senders.
+    self_link_labs: list[SelfLinkLabRow] = []
+    self_link_phones: list[SelfLinkPhoneRow] = []
 
 
 class CancelledRow(BaseModel):
@@ -156,7 +178,9 @@ async def phone_text_status(caller: OperatorCaller, db: DbSession):
     out = PhoneTextStatus(unreadable=await status.unreadable_hold_count(db),
                           key_not_available=await status.key_not_loaded_hold_count(db),
                           rows=[HeldTextRow(**r) for r in rows],
-                          self_links=[SelfLinkRow(**r) for r in await status.self_link_counts(db)])
+                          self_links=[SelfLinkRow(**r) for r in await status.self_link_counts(db)],
+                          self_link_labs=[SelfLinkLabRow(**r) for r in await status.self_link_lab_counts(db)],
+                          self_link_phones=[SelfLinkPhoneRow(**r) for r in await status.self_link_phone_counts(db)])
     await record_for(db, caller, action="texts.status_viewed", subject_type="phone_text_holds",
                      subject_id="phone_text_holds", detail={"view": "PHONE_STATUS", "rows": len(rows)})
     return out

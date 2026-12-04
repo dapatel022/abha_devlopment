@@ -7,6 +7,7 @@
  * (web review r2, SEC2-3). A lost collect answer retries the same claim (API2-22).
  */
 import { useEffect, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import { api } from '../../api/client';
 import { ApiError, kindOf } from '../../api/errors';
 import type { Schemas } from '../../api/types';
@@ -46,7 +47,9 @@ export default function ClaimKey() {
   const shown = useRef({ issued, gone });
   shown.current = { issued, gone };
   const dropKey = () => { if (shown.current.issued) { setIssued(null); setGone(true); return true; } return false; };
-  useBfcacheForget(() => { dropKey(); forget(); }, () => {
+  // AA-6 (SEC3-1): drawn SYNCHRONOUSLY in the handler (flushSync) — a page entering the cache is frozen right after
+  // `pagehide`, so a queued render would leave the key in the cached page.
+  useBfcacheForget(() => { flushSync(() => { dropKey(); }); forget(); }, () => {
     // Back from the cache: the key is never on screen again; before any key was shown, the claim is closed (the
     // forgotten token cannot be used) — "gone" stays "gone".
     if (!dropKey() && !shown.current.gone) setDead(true);

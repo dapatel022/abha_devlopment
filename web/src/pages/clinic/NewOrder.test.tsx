@@ -360,4 +360,40 @@ describe('web review r2 (API2-9): a lost answer, then an edit', () => {
     const [a, b] = server.called('POST /api/v1/orders');
     expect(b!.headers.get('Idempotency-Key')).not.toBe(a!.headers.get('Idempotency-Key'));
   });
+
+  test('restoring_the_lost_body_after_a_refused_edit_reuses_its_key', async () => {
+    // Web review r3 (API3-6): order A's answer is lost (it may exist); the edited order B is refused (422); the person
+    // restores A exactly — it goes under A's FIRST key, so a landed A is replayed by the server, never made twice.
+    const user = userEvent.setup();
+    let n = 0;
+    const server = setup(DOCTOR_M, () => {
+      n += 1;
+      if (n === 1) return json(503, { detail: { code: 'UNAVAILABLE', message: 'x', field: null } });
+      if (n === 2) return refusal(422, 'VALIDATION_ERROR', 'The name is not accepted', null);
+      return json(201, created());
+    });
+    renderAt('/orders/new');
+    await fillAll(user);
+    await user.click(screen.getByRole('button', { name: 'Review order' }));
+    await user.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Place order' }));
+    await waitFor(() => expect(server.called('POST /api/v1/orders')).toHaveLength(1));
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Go back and change' }));
+    await user.type(screen.getByLabelText(/Patient's full name/), 'n');
+    await user.click(screen.getByRole('button', { name: 'Review order' }));
+    let dialog = await screen.findByRole('dialog');
+    await user.click(within(dialog).getByRole('button', { name: 'Place order' }));          // held once (the warning)
+    await within(dialog).findByText(/We could not confirm whether the first order was placed/);
+    await user.click(within(dialog).getByRole('button', { name: 'Place order' }));          // B, deliberately: refused
+    await waitFor(() => expect(server.called('POST /api/v1/orders')).toHaveLength(2));
+    await within(dialog).findByText('The name is not accepted');
+    await user.click(within(dialog).getByRole('button', { name: 'Go back and change' }));
+    await user.type(screen.getByLabelText(/Patient's full name/), '{Backspace}');          // A again, exactly
+    await user.click(screen.getByRole('button', { name: 'Review order' }));
+    dialog = await screen.findByRole('dialog');
+    await user.click(within(dialog).getByRole('button', { name: 'Place order' }));
+    await waitFor(() => expect(server.called('POST /api/v1/orders')).toHaveLength(3));
+    const [a, , again] = server.called('POST /api/v1/orders');
+    expect(again!.body).toEqual(a!.body);
+    expect(again!.headers.get('Idempotency-Key')).toBe(a!.headers.get('Idempotency-Key'));
+  });
 });

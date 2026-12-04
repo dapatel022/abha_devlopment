@@ -93,6 +93,8 @@ describe('the report form (round 2)', () => {
     const box = await screen.findByRole('form', { name: 'Send a report' });
     await uploaded(user, box);
     await potassium(user, box, 'CRITICAL_HIGH');
+    // Web review r3 (AA-2 (c)): a critical flag needs the critical tick (else the form refuses, naming the value).
+    await user.click(within(box).getByRole('checkbox', { name: /holds a CRITICAL result/ }));
     await user.click(within(box).getByRole('checkbox', { name: /This report is for/ }));
     await user.click(within(box).getByRole('button', { name: 'Attach the report to this order' }));
     await waitFor(() => expect(server.called(`POST ${BASE}/reports`)).toHaveLength(1));
@@ -209,6 +211,7 @@ describe('the correction form (Z-6)', () => {
     await user.selectOptions(within(box).getByRole('combobox', { name: /Why is it corrected/ }), 'VALUE_ERROR');
     await user.click(within(box).getByRole('radio', { name: /Yes — it holds a critical result/ }));
     await user.click(within(box).getByRole('button', { name: 'Send the correction' }));
+    await user.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Yes, send the correction' }));
     await waitFor(() => expect(server.called(`POST ${BASE}/reports/${R1}/correction`)).toHaveLength(1));
     const body = server.called(`POST ${BASE}/reports/${R1}/correction`)[0]!.body as Schemas['CorrectionIn'];
     // kills: a correction that sends no values (the current version loses them)
@@ -248,10 +251,14 @@ describe('the correction form (Z-6)', () => {
     const box = await openCorrection(user);
     await uploaded(user, box, 'fixed.pdf');
     await user.selectOptions(within(box).getByRole('combobox', { name: /Why is it corrected/ }), 'VALUE_ERROR');
-    await user.click(within(box).getByRole('radio', { name: /No critical result/ }));
+    // Web review r3 (AA-2 (c)): v1's value is flagged critical high — "No" would be refused, so the answer is Yes.
+    await user.click(within(box).getByRole('radio', { name: /Yes — it holds a critical result/ }));
     await user.click(within(box).getByRole('button', { name: 'Send the correction' }));
-    expect(await within(box).findByRole('alert')).toBeInTheDocument();
-    await user.click(within(box).getByRole('button', { name: 'Send the correction' }));
+    // Web review r3 (AA-4): sent from the confirmation, whose error stays inside it for a retry.
+    const dialog = await screen.findByRole('dialog');
+    await user.click(within(dialog).getByRole('button', { name: 'Yes, send the correction' }));
+    expect(await within(dialog).findByRole('alert')).toBeInTheDocument();
+    await user.click(within(dialog).getByRole('button', { name: 'Yes, send the correction' }));
     await waitFor(() => expect(server.called(`POST ${BASE}/reports/${R1}/correction`)).toHaveLength(2));
     const [a, b] = server.called(`POST ${BASE}/reports/${R1}/correction`);
     expect(b!.headers.get('Idempotency-Key')).toBe(a!.headers.get('Idempotency-Key'));

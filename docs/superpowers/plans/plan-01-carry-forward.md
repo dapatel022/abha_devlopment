@@ -706,9 +706,9 @@ round-1 owner questions Q-1..Q-4 and Q-W1).
   header (B9: no field).
 - **Backend follow-ups:** ~~move the invite and key-claim TEXTS to the fragment form (`/join#oni_…`), then retire the
   `/public/invites/{token}` and `/public/api-key-claims/{token}` path routes (B10)~~ — DONE in web review round 2
-  (API2-12) for the texts and the GET routes; the POST `…/{token}` routes remain because the live checks in
-  `scripts/verify/*-check.sh` complete invites and collect keys through them (move them to the body routes, then retire
-  the POST routes too); the self-link timing difference (NB-034 (c)) if the owner wants it gone (send from the worker).
+  (API2-12) for the texts and the GET routes; ~~the POST `…/{token}` routes~~ — RETIRED in web review round 3
+  (API3-5, AA-9: 405 `ROUTE_RETIRED`; every `scripts/verify/*-check.sh` and backend test moved to the body routes);
+  a per-door lifetime allowance for the patient's own `renew` (NB-034 (g)); the self-link timing difference (NB-034 (c)) if the owner wants it gone (send from the worker).
 - **Plan 08 (integrators):** the family-app developer documents and the EHR vendors' notes for
   `POST /orders/{id}/results/mark-reviewed` (coverage rows #42, #50).
 - **Messaging:** status texts to members (#10) need the messaging templates and DLT; the screens show the same facts.

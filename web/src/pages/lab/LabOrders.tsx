@@ -46,7 +46,11 @@ function fromAddress(params: URLSearchParams): Shown {
 export default function LabOrders({ title }: { title: string }) {
   const [params, setParams] = useSearchParams();
   const shown = fromAddress(params);
-  const [offset, setOffset] = useState(0);
+  // API3-4: the page offset belongs to ONE filter — a new filter (the select OR a banner link changing the address)
+  // starts on its first page, with no read of the old offset first.
+  const [paging, setPaging] = useState<{ shown: Shown; offset: number }>({ shown, offset: 0 });
+  const offset = paging.shown === shown ? paging.offset : 0;
+  const setOffset = (next: number) => setPaging({ shown, offset: next });
   const query = shown === 'critical' ? { critical: true } : shown === 'overdue' ? { overdue: true }
     : { status: shown || undefined };
   const list = useApi<Schemas['LabOrderPage']>((signal) => api('GET', withQuery('/api/v1/lab/orders',
@@ -62,7 +66,6 @@ export default function LabOrders({ title }: { title: string }) {
     setOffset(Math.min(Math.floor((data.total - 1) / LIMIT) * LIMIT, MAX_OFFSET));
   }, [data, offset]);
   function show(next: Shown) {
-    setOffset(0);
     setParams(next === 'critical' ? { critical: '1' } : next === 'overdue' ? { overdue: '1' } : next ? { status: next } : {});
   }
   return (

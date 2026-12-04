@@ -2118,7 +2118,7 @@ export interface components {
         };
         /**
          * InviteCompleteIn
-         * @description ``data``: exactly what ``POST /public/invites/{token}`` takes (the profile by kind, or ``{"accept": true}``, or
+         * @description ``data``: exactly what the retired ``POST /public/invites/{token}`` took (the profile by kind, or ``{"accept": true}``, or
          *     the contact-change confirmation).
          */
         InviteCompleteIn: {
@@ -2211,14 +2211,6 @@ export interface components {
         IssueResultsOut: {
             /** Results */
             results: components["schemas"]["IssueResultOut"][];
-        };
-        /** KeyClaimCollect */
-        KeyClaimCollect: {
-            /**
-             * Claim
-             * @constant
-             */
-            claim: true;
         };
         /** KeyClaimCollectIn */
         KeyClaimCollectIn: {
@@ -3624,6 +3616,16 @@ export interface components {
             /** Rows */
             rows: components["schemas"]["HeldTextRow"][];
             /**
+             * Self Link Labs
+             * @default []
+             */
+            self_link_labs: components["schemas"]["SelfLinkLabRow"][];
+            /**
+             * Self Link Phones
+             * @default []
+             */
+            self_link_phones: components["schemas"]["SelfLinkPhoneRow"][];
+            /**
              * Self Links
              * @default []
              */
@@ -3964,10 +3966,51 @@ export interface components {
             signature_header: string;
         };
         /**
+         * SelfLinkLabRow
+         * @description Web review round 3 (AA-8, SEC3-4): links asked through FIND per (the order's lab then, India day). Counts only.
+         */
+        SelfLinkLabRow: {
+            /** Found */
+            found: number;
+            /**
+             * India Day
+             * Format: date
+             */
+            india_day: string;
+            /**
+             * Lab Member Id
+             * Format: uuid
+             */
+            lab_member_id: string;
+        };
+        /**
+         * SelfLinkPhoneRow
+         * @description Web review round 3 (AA-8): a phone with more self links on an India day than one sender's budget, across all
+         *     senders — its MASK, the count and how many senders. Never the number.
+         */
+        SelfLinkPhoneRow: {
+            /**
+             * India Day
+             * Format: date
+             */
+            india_day: string;
+            /** Phone Mask */
+            phone_mask: string;
+            /** Self Links */
+            self_links: number;
+            /** Senders */
+            senders: number;
+        };
+        /**
          * SelfLinkRow
          * @description Web review round 2 (Z-13 (c)): links the patient asked for, per (order's sender, India day). Counts only.
+         *     Round 3 (API3-7, AA-8): per CLINIC too (the budget's own key), and how many came through FIND.
          */
         SelfLinkRow: {
+            /** Clinic Member Id */
+            clinic_member_id: string | null;
+            /** Found */
+            found: number;
             /**
              * India Day
              * Format: date

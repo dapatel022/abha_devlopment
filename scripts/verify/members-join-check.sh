@@ -134,9 +134,12 @@ JOIN=$(cat <<JSON
  "admin":{"full_name":"Asha Live Check","phone":"$ADMIN_PHONE"}}
 JSON
 )
-call POST "/api/v1/public/invites/$INVITE_TOKEN" none "$JOIN"; expect 200
+call POST "/api/v1/public/invites/complete" none "{\"token\":\"$INVITE_TOKEN\",\"data\":$JOIN}"; expect 200
 [[ "$(field .channel_confirmed)" == "true" ]] || fail "channel not confirmed"
-call POST "/api/v1/public/invites/$INVITE_TOKEN" none "$JOIN"; expect 404
+call POST "/api/v1/public/invites/complete" none "{\"token\":\"$INVITE_TOKEN\",\"data\":$JOIN}"; expect 404
+# Web review round 3 (API3-5, AA-9): the path form is retired — 405 ROUTE_RETIRED, the token never read.
+call POST "/api/v1/public/invites/$INVITE_TOKEN" none "$JOIN"; expect 405
+[[ "$(field .detail.code)" == "ROUTE_RETIRED" ]] || fail "the path-form invite route still answers"
 
 step "stored member row: channel confirmed by the link, contact protected, profile exact"
 ROW=$(owner_sql "SELECT verification_status || '|' || (channel_confirmed_at IS NOT NULL) || '|' || contact_channel || '|' || contact_phone_mask || '|' || length(contact_phone_digest) || '|' || address_line1 || '|' || ce_registration_number FROM members WHERE id = '$MEMBER_ID'")
@@ -198,7 +201,7 @@ expect 201
 STAFF_TEXT=$(latest_message_text "$STAFF_PHONE" STAFF_INVITE)
 STAFF_INVITE=$(grep -oE 'oni_[A-Za-z0-9_-]+' <<<"$STAFF_TEXT" | head -1); remember "$STAFF_INVITE"
 grep -q "Sam Live Check" <<<"$STAFF_TEXT" && fail "the invitee name typed by the admin was put in the message"
-call POST "/api/v1/public/invites/$STAFF_INVITE" none '{"accept":true}'; expect 200
+call POST "/api/v1/public/invites/complete" none "{\"token\":\"$STAFF_INVITE\",\"data\":{\"accept\":true}}"; expect 200
 sign_in "$STAFF_PHONE"; STAFF_TOKEN="$SESSION"
 [[ "$(jq -r '.memberships[0].role' <<<"$SIGNED")" == "LAB_STAFF" ]] || fail "staff membership not active (the link proved the phone)"
 
@@ -225,7 +228,7 @@ call POST /api/v1/public/sign-up none "{\"kind\":\"CLINIC\",\"legal_name\":\"Rao
 expect 202
 CLINIC_TOKEN_LINK=$(latest_message_text "$CLINIC_PHONE" MEMBER_INVITE | grep -oE 'oni_[A-Za-z0-9_-]+' | head -1)
 remember "$CLINIC_TOKEN_LINK"
-call POST "/api/v1/public/invites/$CLINIC_TOKEN_LINK" none "{\"kind\":\"CLINIC\",\"legal_name\":\"Rao Live Check Clinic – TEST ONLY\",\"address\":{\"line1\":\"4 Test Lane\",\"city\":\"Nashik\",\"state\":\"MH\",\"pincode\":\"422001\"},\"doctors\":[{\"full_name\":\"Dr. Live Rao\",\"council\":\"SMC-MH\",\"registration_number\":\"LIVE/2004/1\"}],\"admin\":{\"full_name\":\"Dr. Live Rao\",\"phone\":\"$CLINIC_PHONE\",\"doctor_index\":0}}"
+call POST "/api/v1/public/invites/complete" none "{\"token\":\"$CLINIC_TOKEN_LINK\",\"data\":{\"kind\":\"CLINIC\",\"legal_name\":\"Rao Live Check Clinic – TEST ONLY\",\"address\":{\"line1\":\"4 Test Lane\",\"city\":\"Nashik\",\"state\":\"MH\",\"pincode\":\"422001\"},\"doctors\":[{\"full_name\":\"Dr. Live Rao\",\"council\":\"SMC-MH\",\"registration_number\":\"LIVE/2004/1\"}],\"admin\":{\"full_name\":\"Dr. Live Rao\",\"phone\":\"$CLINIC_PHONE\",\"doctor_index\":0}}}"
 expect 200; CLINIC_ID=$(field .member_id)
 sign_in "$CLINIC_PHONE"; CLINIC_ADMIN_TOKEN="$SESSION"
 [[ "$(jq -r '.memberships[0].role' <<<"$SIGNED")" == "CLINIC_ADMIN" ]] || fail "clinic admin not active (the link proved the phone)"
@@ -255,7 +258,7 @@ idem_call() {
 idem_call; expect 201; APP_ID=$(field .member_id)
 idem_call; expect 201; [[ "$(field .member_id)" == "$APP_ID" ]] || fail "the retry created a second member"
 APP_LINK=$(latest_message_text "$APP_PHONE" MEMBER_INVITE | grep -oE 'oni_[A-Za-z0-9_-]+' | head -1); remember "$APP_LINK"
-call POST "/api/v1/public/invites/$APP_LINK" none '{"kind":"APP","legal_name":"Live Check EHR – TEST ONLY","app_kind":"EHR","webhook_url":"https://ehr.example/hooks"}'
+call POST "/api/v1/public/invites/complete" none "{\"token\":\"$APP_LINK\",\"data\":{\"kind\":\"APP\",\"legal_name\":\"Live Check EHR – TEST ONLY\",\"app_kind\":\"EHR\",\"webhook_url\":\"https://ehr.example/hooks\"}}"
 expect 200
 call POST "/api/v1/admin/members/$APP_ID/evidence" op '{"kind":"COMPANY_REGISTRATION","document_name":"mca-record.pdf","content_type":"application/pdf","size_bytes":100}'
 expect 201; APP_EVIDENCE=$(field .id)
@@ -266,9 +269,9 @@ step "the app collects its API key through a one-time link the operator never se
 call POST "/api/v1/admin/members/$APP_ID/api-keys" op '{"name":"ehr production"}'; expect 201  # round 2: a claim link
 grep -qE '(oni|onk)_' <<<"$BODY" && fail "the operator's response contains a token or key"
 CLAIM=$(latest_message_text "$APP_PHONE" KEY_CLAIM | grep -oE 'oni_[A-Za-z0-9_-]+' | head -1); remember "$CLAIM"
-call POST "/api/v1/public/api-key-claims/$CLAIM" none '{"claim":true}'; expect 201
+call POST "/api/v1/public/api-key-claims/collect" none "{\"token\":\"$CLAIM\",\"claim\":true}"; expect 201
 APP_KEY=$(field .key); APP_KEY_ID=$(field .id); remember "$APP_KEY"
-call POST "/api/v1/public/api-key-claims/$CLAIM" none '{"claim":true}'; expect 404
+call POST "/api/v1/public/api-key-claims/collect" none "{\"token\":\"$CLAIM\",\"claim\":true}"; expect 404
 
 step "the clinic authorises the app: sendable for that clinic and doctor, not for another"
 call GET "/api/v1/members/me/sendability?clinic_id=$CLINIC_ID&doctor_id=$DOCTOR_ID" "key:$APP_KEY"; expect 200
@@ -291,12 +294,12 @@ for _ in $(seq 1 20); do  # the newest DELIVERED one is the old link until the w
 done
 remember "$SPARE"; [[ "$SPARE" != "$CLAIM" ]] || fail "no new claim link was sent"
 call POST "/api/v1/admin/members/$APP_ID/channel/revoke" op; expect 200
-call POST "/api/v1/public/api-key-claims/$SPARE" none '{"claim":true}'; expect 404
+call POST "/api/v1/public/api-key-claims/collect" none "{\"token\":\"$SPARE\",\"claim\":true}"; expect 404
 
 step "a contact change warns the old contact and holds new keys for the cooling-off (round 3, R3-2)"
 call POST "/api/v1/admin/members/$APP_ID/contact-change" op "{\"channel\":\"SMS\",\"destination\":\"$APP2_PHONE\"}"; expect 201
 MOVE=$(latest_message_text "$APP2_PHONE" CONTACT_CHANGE | grep -oE 'oni_[A-Za-z0-9_-]+' | head -1); remember "$MOVE"
-call POST "/api/v1/public/invites/$MOVE" none '{"confirm":true}'; expect 200
+call POST "/api/v1/public/invites/complete" none "{\"token\":\"$MOVE\",\"data\":{\"confirm\":true}}"; expect 200
 call POST "/api/v1/admin/members/$APP_ID/api-keys" op '{"name":"after move"}'; expect 409
 [[ "$(field .detail.code)" == "CONTACT_RECENTLY_CHANGED" ]] || fail "a key was possible right after a contact change"
 NOTICE=""
@@ -356,7 +359,9 @@ while IFS= read -r secret; do
   if grep -qF -- "$secret" "$RUN_LOGS"; then echo "  leak: a secret of length ${#secret} is in the logs"; LEAKS=$((LEAKS + 1)); fi
 done < "$SECRETS"
 grep -qE '(oni|ons|onk)_[A-Za-z0-9_-]{8,}' "$RUN_LOGS" && { echo "  leak: a token-shaped string is in the logs"; LEAKS=$((LEAKS + 1)); }
-grep -q "app.access POST /api/v1/public/invites/{token} 200" "$RUN_LOGS" || fail "access log does not use route templates"
+# The body route, and the retired path route logged by its TEMPLATE (never the token in the request line).
+grep -q "app.access POST /api/v1/public/invites/complete 200" "$RUN_LOGS" || fail "access log lacks the body route"
+grep -q "app.access POST /api/v1/public/invites/{token} 405" "$RUN_LOGS" || fail "access log does not use route templates"
 echo "→ $LINES log lines checked: $LEAKS leaks; access lines use route templates"
 [[ "$LEAKS" == "0" ]] || fail "secrets in the logs"
 

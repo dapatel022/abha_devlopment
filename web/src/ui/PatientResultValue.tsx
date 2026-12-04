@@ -15,8 +15,10 @@ export type ValueMark = { kind: 'corrected'; newer: string | null } | { kind: 'w
  * lab's comment, interpretation, conclusion or interpreter (design: the patient never sees lab free text) — do not add
  * one.
  */
-export function PatientResultValue({ value, name, mark, testId }: {
+export function PatientResultValue({ value, name, mark, testId, noDoctor = false }: {
   value: ValueOut; name: string; mark?: ValueMark | null; testId?: string;
+  /** Web review r3 (UX3-11): the order has no doctor (a family app's order) — never "ask your doctor". */
+  noDoctor?: boolean;
 }) {
   const range = numericRange(value);
   // A component's analyte adds to the test's name ("Complete blood count — Neutrophils"); one equal to the name (HB
@@ -48,7 +50,7 @@ export function PatientResultValue({ value, name, mark, testId }: {
       ) : (
         // Z-1: no flag = no claim about the range (only the lab's NORMAL flag says "within its usual range"). A value
         // marked withdrawn or corrected shows no flag at all: its status is the mark (Z-2).
-        <p className="result-flag muted"><Icon name="info" />{TEXT.results.notMarked}</p>
+        <p className="result-flag muted"><Icon name="info" />{noDoctor ? TEXT.results.notMarkedNoDoctor : TEXT.results.notMarked}</p>
       )}
     </div>
   );

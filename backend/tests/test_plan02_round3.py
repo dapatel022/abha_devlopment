@@ -49,8 +49,8 @@ async def _operator_chain(client, operator_key, owner_conn):
     member_id = await approved_app_with_contact(client, operator_key, "9000041001")
     await client.post(f"/api/v1/admin/members/{member_id}/contact-change",
                       json={"channel": "SMS", "destination": "9000041002"}, headers=OP(operator_key))
-    assert (await client.post(f"/api/v1/public/invites/{await latest_token('+919000041002')}",
-                              json={"confirm": True})).status_code == 200
+    assert (await client.post("/api/v1/public/invites/complete",
+                              json={"token": await latest_token('+919000041002'), "data": {"confirm": True}})).status_code == 200
     ev = (await client.post(f"/api/v1/admin/members/{member_id}/evidence",
                             json={**CE_EVIDENCE, "kind": "COMPANY_REGISTRATION"}, headers=OP(operator_key))).json()
     assert (await decide(client, operator_key, member_id, evidence_ids=[ev["id"]])).status_code == 200
@@ -71,7 +71,7 @@ async def test_a_claim_link_issued_before_the_change_cannot_be_used_in_the_windo
                              {"i": member_id})
     claim = await claim_token(client, operator_key, member_id, "9000041002")
     await owner_conn.execute(text("UPDATE members SET contact_changed_at = now() WHERE id = :i"), {"i": member_id})
-    assert (await client.post(f"/api/v1/public/api-key-claims/{claim}", json={"claim": True})).status_code == 404
+    assert (await client.post("/api/v1/public/api-key-claims/collect", json={"token": claim, "claim": True})).status_code == 404
 
 
 async def test_key_claim_allowed_after_the_cooling_off(client, operator_key, owner_conn):
@@ -79,7 +79,7 @@ async def test_key_claim_allowed_after_the_cooling_off(client, operator_key, own
     await owner_conn.execute(text("UPDATE members SET contact_changed_at = now() - interval '73 hours' WHERE id = :i"),
                              {"i": member_id})
     claim = await claim_token(client, operator_key, member_id, "9000041002")
-    assert (await client.post(f"/api/v1/public/api-key-claims/{claim}", json={"claim": True})).status_code == 201
+    assert (await client.post("/api/v1/public/api-key-claims/collect", json={"token": claim, "claim": True})).status_code == 201
 
 
 async def test_self_service_keys_wait_out_the_cooling_off(client, make_member_key, owner_conn):
@@ -118,8 +118,8 @@ async def _clinic_with_real_doctor_login(client, operator_key, make_member_key, 
     clinic, doctor_id = await approved_clinic_with_doctor(client, operator_key, make_member_key, owner_conn)
     await client.post("/api/v1/members/me/staff-invites", json={
         "role": "DOCTOR", "full_name": "Dr. Test Rao", "phone": "9000041301", "doctor_id": doctor_id}, headers=H(clinic))
-    assert (await client.post(f"/api/v1/public/invites/{await latest_token('+919000041301')}",
-                              json={"accept": True})).status_code == 200
+    assert (await client.post("/api/v1/public/invites/complete",
+                              json={"token": await latest_token('+919000041301'), "data": {"accept": True}})).status_code == 200
     await make_user(clinic.member_id, role="CLINIC_ADMIN", phone="+919000041302", full_name="Admin Person")
     admin = (await sign_in(client, "9000041302", "+919000041302"))["session_token"]
     return clinic, doctor_id, admin
@@ -141,8 +141,8 @@ async def test_a_previously_linked_doctor_is_relinked_by_a_doctor_invite(client,
     r = await client.post("/api/v1/members/me/staff-invites", json={
         "role": "DOCTOR", "full_name": "Dr. Test Rao", "phone": "9000041301", "doctor_id": doctor_id}, headers=B(admin))
     assert r.status_code == 201
-    assert (await client.post(f"/api/v1/public/invites/{await latest_token('+919000041301')}",
-                              json={"accept": True})).status_code == 200
+    assert (await client.post("/api/v1/public/invites/complete",
+                              json={"token": await latest_token('+919000041301'), "data": {"accept": True}})).status_code == 200
     assert (await owner_conn.execute(text("SELECT user_id IS NOT NULL FROM doctors WHERE id = :d"),
                                      {"d": doctor_id})).scalar_one() is True
 
@@ -150,14 +150,14 @@ async def test_a_previously_linked_doctor_is_relinked_by_a_doctor_invite(client,
 async def test_every_link_and_unlink_is_audited(client, operator_key, make_member_key, owner_conn):
     # join (proven phone) → JOIN
     await invite_lab(client, operator_key, phone="9000041401", kind="CLINIC", name="Solo Clinic")
-    await client.post(f"/api/v1/public/invites/{await latest_token('+919000041401')}", json={
+    await client.post("/api/v1/public/invites/complete", json={"token": await latest_token('+919000041401'), "data": {
         **CLINIC_JOIN, "legal_name": "Solo Clinic – TEST ONLY",
-        "admin": {"full_name": "Dr. Test Rao", "phone": "9000041401", "doctor_index": 0}})
+        "admin": {"full_name": "Dr. Test Rao", "phone": "9000041401", "doctor_index": 0}}})
     # held, then accepted → ACCEPT
     await invite_lab(client, operator_key, phone="9000041402", kind="CLINIC", name="Held Clinic")
-    await client.post(f"/api/v1/public/invites/{await latest_token('+919000041402')}", json={
+    await client.post("/api/v1/public/invites/complete", json={"token": await latest_token('+919000041402'), "data": {
         **CLINIC_JOIN, "legal_name": "Held Clinic – TEST ONLY",
-        "admin": {"full_name": "Dr. Test Rao", "phone": "9000041403", "doctor_index": 0}})
+        "admin": {"full_name": "Dr. Test Rao", "phone": "9000041403", "doctor_index": 0}}})
     s = await sign_in(client, "9000041403", "+919000041403")
     await client.post(f"/api/v1/auth/pending-memberships/{s['pending_memberships'][0]['id']}/accept",
                       headers=B(s["session_token"]))
@@ -204,8 +204,8 @@ def test_webhook_real_names_and_global_addresses_are_allowed(monkeypatch, url):
 # =========================================================================== R3-5 reissue with an admin present
 async def test_no_new_join_link_while_an_admin_exists_even_if_incomplete(client, operator_key, owner_conn):
     invited = await invite_lab(client, operator_key, phone="9000041501", kind="CLINIC", name="Gap Clinic")
-    await client.post(f"/api/v1/public/invites/{await latest_token('+919000041501')}", json={
-        **CLINIC_JOIN, "legal_name": "Gap Clinic – TEST ONLY", "admin": {"full_name": "Ravi Test", "phone": "9000041501"}})
+    await client.post("/api/v1/public/invites/complete", json={"token": await latest_token('+919000041501'), "data": {
+        **CLINIC_JOIN, "legal_name": "Gap Clinic – TEST ONLY", "admin": {"full_name": "Ravi Test", "phone": "9000041501"}}})
     s = await sign_in(client, "9000041501", "+919000041501")
     doctor_id = (await owner_conn.execute(text("SELECT id FROM doctors WHERE member_id = :m"),
                                           {"m": invited["member_id"]})).scalar_one()
@@ -232,10 +232,10 @@ async def test_unlink_is_for_admins_only(client, operator_key, make_member_key, 
 # =========================================================================== minors
 async def _held_join(client, operator_key, phone_member, phone_admin, name):
     invited = await invite_lab(client, operator_key, phone=phone_member, kind="CLINIC", name=name)
-    await client.post(f"/api/v1/public/invites/{await latest_token('+91' + phone_member)}", json={
+    await client.post("/api/v1/public/invites/complete", json={"token": await latest_token('+91' + phone_member), "data": {
         **CLINIC_JOIN, "legal_name": f"{name} – TEST ONLY",
         "admin": {"full_name": "Dr. Test Rao", "phone": phone_admin, "doctor_index": 0},
-        "doctors": [CLINIC_JOIN["doctors"][0], {**CLINIC_JOIN["doctors"][0], "registration_number": "X/2"}]})
+        "doctors": [CLINIC_JOIN["doctors"][0], {**CLINIC_JOIN["doctors"][0], "registration_number": "X/2"}]}})
     s = await sign_in(client, phone_admin, "+91" + phone_admin)
     return invited["member_id"], s
 

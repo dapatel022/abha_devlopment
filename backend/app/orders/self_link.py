@@ -95,7 +95,10 @@ async def _within_sender_budget(db: AsyncSession, order: Order, phone: str) -> b
     digests = await _lock(db, "self-links", order.sender_member_id, phone, order.clinic_member_id)
     used = (await db.execute(select(func.count()).select_from(PatientLink).join(
         Order, Order.id == PatientLink.order_id).where(
-        PatientLink.requested_by_patient.is_(True), Order.sender_member_id == order.sender_member_id,
+        PatientLink.requested_by_patient.is_(True),
+        # AA-8 (SEC3-3): only FIND draws on the bucket — a RENEW (the patient's own old link) never uses it up. Rows
+        # from before 0078 (NULL) count: never fewer limits.
+        PatientLink.self_via.is_distinct_from("RENEW"), Order.sender_member_id == order.sender_member_id,
         Order.clinic_member_id.is_not_distinct_from(order.clinic_member_id), Order.phone_digest.in_(digests),
         _on_india_day(await india_today(db))))).scalar_one()
     return used < get_settings().PATIENT_SELF_LINKS_PER_SENDER_PHONE_PER_INDIA_DAY
@@ -123,13 +126,15 @@ async def send_fresh_link(db: AsyncSession, order_id: uuid.UUID, *, via: Via, un
     if purpose is None or not await _within_limits(db, order):
         return False
     phone = crypto.decrypt(order.phone_encrypted)
-    if not await _within_sender_budget(db, order, phone):
+    # AA-8 (SEC3-3): RENEW proves an earlier link of THIS order (only the phone's holder has one): the per-order
+    # limits only. FIND (a reference every party to the order holds) keeps every limit, the sender bucket included.
+    if via == "FIND" and not await _within_sender_budget(db, order, phone):
         return False
     # Rank before capping (DONT-DO #52): PATIENT_NEW_LINK is ESSENTIAL, so this is never held — asked the same way as
     # every other patient text, so a change of its class could not slip past the ceiling unnoticed.
     if await service._held(db, order, MessageTemplate.PATIENT_NEW_LINK):
         return False
-    url = await patients.issue_link(db, order, purpose, by_patient=True)
+    url = await patients.issue_link(db, order, purpose, by_patient=True, self_via=via)
     text = templates.patient_new_link(await service.orderer_for(db, order), url, service.short_ref(order.id))
     await queue_message(db, template=MessageTemplate.PATIENT_NEW_LINK, channel=Channel.SMS,
                         destination=phone, body=text,
@@ -140,7 +145,9 @@ async def send_fresh_link(db: AsyncSession, order_id: uuid.UUID, *, via: Via, un
                                   detail={"order_id": order.id, "purpose": purpose.value, "via": via,
                                           # Z-13 (c): whose bucket this link used (ids only)
                                           "sender_member_id": order.sender_member_id,
-                                          "clinic_member_id": order.clinic_member_id})
+                                          "clinic_member_id": order.clinic_member_id,
+                                          # AA-8 (SEC3-4): and the order's lab at that moment
+                                          "lab_member_id": order.lab_member_id})
     return True
 
 

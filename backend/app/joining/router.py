@@ -13,7 +13,7 @@ from __future__ import annotations
 import uuid
 from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, Body
+from fastapi import APIRouter
 from pydantic import BaseModel, ConfigDict, StringConstraints
 
 from app.auth.deps import (
@@ -25,6 +25,7 @@ from app.auth.deps import (
     open_to_every_role,
 )
 from app.db import DbSession
+from app.errors import ApiError
 from app.idempotency import IdempotencyDep
 from app.joining import service
 from app.joining.models import InvitePurpose
@@ -142,7 +143,7 @@ class TokenIn(BaseModel):
 
 
 class InviteCompleteIn(TokenIn):
-    """``data``: exactly what ``POST /public/invites/{token}`` takes (the profile by kind, or ``{"accept": true}``, or
+    """``data``: exactly what the retired ``POST /public/invites/{token}`` took (the profile by kind, or ``{"accept": true}``, or
     the contact-change confirmation)."""
     data: Any
 
@@ -161,7 +162,7 @@ async def peek_invite(body: TokenIn, db: DbSession):
 @router.post("/public/invites/complete", response_model=InviteCompleted, tags=["joining"])
 @open_to_every_role
 async def complete_invite_by_body(body: InviteCompleteIn, db: DbSession):
-    """Use an invite link (the token in the BODY, the form in ``data``). The same as ``POST /public/invites/{token}``."""
+    """Use an invite link (the token in the BODY, the form in ``data``); the path form is retired (API3-5)."""
     return await complete_invite(body.token, db, body.data)
 
 
@@ -175,8 +176,7 @@ async def peek_key_claim(body: TokenIn, db: DbSession):
 @router.post("/public/api-key-claims/collect", status_code=201, response_model=ApiKeyIssued, tags=["joining"])
 @open_to_every_role
 async def collect_key_by_body(body: KeyClaimCollectIn, db: DbSession):
-    """Collect the key (the token in the BODY): shown once, here, and never again. The same as
-    ``POST /public/api-key-claims/{token}``."""
+    """Collect the key (the token in the BODY): shown once, here, and never again (the path form is retired, API3-5)."""
     return await collect_key(body.token, KeyClaimCollect(claim=body.claim), db)
 
 
@@ -189,10 +189,30 @@ async def open_invite(token: str, db: DbSession) -> InvitePeek:
                       role=invite.role.value if invite.role else None)
 
 
-@router.post("/public/invites/{token}", response_model=InviteCompleted, tags=["joining"])
+#: Web review round 3 (API3-5, AA-9): the path-form POST routes are RETIRED like the GET ones (API2-12) — a token in the
+#: request line reaches proxy and access logs. Their paths answer 405 ``ROUTE_RETIRED``, naming the body route; the
+#: token is never read, looked up or used up.
+_RETIRED = {"invites": "POST /api/v1/public/invites/complete {token, data}",
+            "api-key-claims": "POST /api/v1/public/api-key-claims/collect {token, claim}"}
+
+
+@router.post("/public/invites/{token}", include_in_schema=False)
 @open_to_every_role
-async def complete_invite(token: str, db: DbSession, body: Any = Body(...)):
-    """MEMBER_JOIN: the profile (by kind) — confirms the contact channel. STAFF_JOIN: ``{"accept": true}``."""
+async def retired_invite_by_path(token: str):
+    raise ApiError(405, "ROUTE_RETIRED", f"This route is retired: send the token in the body — {_RETIRED['invites']}.",
+                   None)
+
+
+@router.post("/public/api-key-claims/{token}", include_in_schema=False)
+@open_to_every_role
+async def retired_key_claim_by_path(token: str):
+    raise ApiError(405, "ROUTE_RETIRED", "This route is retired: send the token in the body — "
+                   f"{_RETIRED['api-key-claims']}.", None)
+
+
+async def complete_invite(token: str, db: DbSession, body: Any):
+    """MEMBER_JOIN: the profile (by kind) — confirms the contact channel. STAFF_JOIN: ``{"accept": true}``. Called by
+    the body route only (``POST /public/invites/complete``)."""
     invite, member = await service.complete(db, token, body)
     joining_app = invite.purpose == InvitePurpose.MEMBER_JOIN and member.kind == MemberKind.APP
     next_step = ("NONE" if invite.purpose == InvitePurpose.CONTACT_CHANGE
@@ -229,9 +249,8 @@ async def open_key_claim(token: str, db: DbSession) -> KeyClaimPeek:
                         destination_mask=invite.destination_mask)
 
 
-@router.post("/public/api-key-claims/{token}", status_code=201, response_model=ApiKeyIssued, tags=["joining"])
-@open_to_every_role
 async def collect_key(token: str, body: KeyClaimCollect, db: DbSession):
-    """Public, unauthenticated: the link IS the credential. The key is shown once, here, and never again."""
+    """Public, unauthenticated: the link IS the credential. The key is shown once, here, and never again. Called by the
+    body route only (``POST /public/api-key-claims/collect``)."""
     key, raw = await service.claim_key(db, token)
     return ApiKeyIssued(id=key.id, key=raw, key_prefix=key.key_prefix, created_at=key.created_at)

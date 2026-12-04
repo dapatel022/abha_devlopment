@@ -4,6 +4,8 @@
  * stored answer instead of acting twice. After a SUCCESS, or a definite refusal (4xx), the intent is over: the same body
  * pressed again is a NEW act and gets a new key — otherwise a second, deliberate invite or TDS hold would be silently
  * replayed by the server (no text sent, nothing created). Every create form uses this helper.
+ * Web review r3 (API3-6): a body whose answer was LOST keeps its key until a known answer for THAT body — so after an
+ * edit was refused, restoring the lost body exactly goes under its first key again (a landed write is replayed).
  */
 import { useMemo, useRef } from 'react';
 import { newIdempotencyKey } from '../api/client';
@@ -26,14 +28,24 @@ export function answerKnown(error: unknown): boolean {
 
 export function useIntentKey(): IntentKey {
   const ref = useRef<{ body: string; key: string } | null>(null);
+  // API3-6: every body whose answer was lost, with its key (memory only; gone with the form).
+  const lost = useRef(new Map<string, string>());
   return useMemo<IntentKey>(() => {
     const keyFor = (body: unknown) => {
       const text = JSON.stringify(body);
+      const kept = lost.current.get(text);
+      if (kept) { ref.current = { body: text, key: kept }; return kept; }
       if (!ref.current || ref.current.body !== text) ref.current = { body: text, key: newIdempotencyKey() };
       return ref.current.key;
     };
     const settle = (error?: unknown) => {
-      if (error === undefined || answerKnown(error)) ref.current = null;
+      const pending = ref.current;
+      if (error === undefined || answerKnown(error)) {
+        if (pending) lost.current.delete(pending.body);
+        ref.current = null;
+      } else if (pending) {
+        lost.current.set(pending.body, pending.key);
+      }
     };
     return {
       keyFor,

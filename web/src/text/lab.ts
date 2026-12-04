@@ -277,7 +277,27 @@ export const LT = {
     criticalNo: 'No critical result',
     criticalNeeded: 'Answer whether the corrected report holds a critical result.',
     criticalHint: 'Yes only if a value needs urgent attention: the doctor is texted at once, and the clinic must '
-      + 'acknowledge it.',
+      + 'acknowledge it. A value flagged critical makes it a critical result whatever you answer.',
+    /** UX3-11: no doctor on a family app's order. */
+    criticalHintNoDoctor: 'Yes only if a value needs urgent attention: the patient and the family app are told at once, and '
+      + 'your lab must phone the patient. A value flagged critical makes it a critical result whatever you answer.',
+    /** AA-2 (c), API3-1: "No" with a critical flag is refused on the page, naming the value. */
+    criticalFlaggedNo: (test: string, flag: string) => `${test} is flagged ${flag} — change its flag or answer Yes.`,
+    /** AA-4 (UX3-5): a correction confirms its target, naming the patient, the order and the version it replaces. */
+    confirmTitle: (name: string, ref: string, v: number) => `Send the correction for ${name}, order ${ref}, replacing `
+      + `report version ${v}?`,
+    confirmTests: (tests: string) => `Tests in the corrected report: ${tests}.`,
+    confirmFile: (file: string) => `The corrected PDF: ${file}.`,
+    confirmSend: 'Yes, send the correction',
+    /** UX3-12: a correction whose report was changed by someone else meanwhile keeps its typing and says so. */
+    staleTitle: (v: number) => `Your correction of report version ${v} was not sent`,
+    staleBody: (v: number, now: string) => `Report version ${v} was changed by someone else meanwhile (${now}) — correct the `
+      + 'newer version.',
+    staleReplaced: (v: number) => `it is now replaced by version ${v}`,
+    staleWithdrawn: 'it was withdrawn',
+    staleGone: 'it is no longer current',
+    staleMove: (v: number) => `Correct report version ${v} with your typed values`,
+    staleDiscard: 'Discard my correction',
     earlierWasCritical: (v: number) => `Report version ${v} — the version you are correcting — was marked critical.`,
     valuesFromEarlier: (v: number) => `The values of report version ${v} are filled in below. Change the ones the `
       + 'correction changes; remove a value only if the corrected PDF no longer prints it.',
@@ -327,7 +347,8 @@ export const LT = {
     escalateDue: 'The clinic\'s admins are texted at',
     escalated: (n: number) => (n === 1 ? 'Escalated: 1 person at the clinic was texted at' : `Escalated: ${n} people at the clinic were texted at`),
     reachedNobody: 'The network\'s texts reached NOBODY at the clinic. Phone the clinic yourself.',
-    callClinic: (clinic: string, phone: string) => `Phone ${clinic}: ${phone}`,
+    /** AA-7 (SEC3-2): the clinic's one contact given at joining — never called "the clinic's phone for labs". */
+    callClinic: (clinic: string, phone: string) => `Phone ${clinic} — the clinic's registered contact number: ${phone}`,
     noClinicPhone: 'The network has no phone number for this clinic — use the clinic\'s number from your own records.',
     callPatient: (phone: string) => `Phone the patient: ${phone}`,
     noPatientPhone: 'The patient\'s full number is not on this page — open the order list and accept the order first.',
@@ -338,6 +359,8 @@ export const LT = {
     closedWithdrawn: 'Closed: its report was withdrawn as entered in error.',
     contacted: 'Patient contacted',
     contactedTitle: 'Record that you phoned the patient?',
+    /** UX3-10: names the order and the patient (it closes the alert). */
+    contactedFor: (name: string, ref: string) => `Order ${ref} for ${name}.`,
     contactedBody: 'Record this only after you have spoken to the patient (or their family) about the critical result. '
       + 'It closes the alert.',
     contactedConfirm: 'Yes, we spoke to the patient',
@@ -436,6 +459,8 @@ export const LT = {
     noReason: 'Choose a reason first.',
     changedSince: 'This order changed since you opened it. It was read again: check it and try again.',
     reloadOrder: 'Reload the order',
+    /** UX3-8: the banner stays, saying so, until the re-read answers. */
+    rereading: 'Reading the order again…',
   },
   counter: {
     explain: 'A patient who chose "decide at the lab" shows a code like ABCD-EFGH. Type it; the network texts the patient a '
@@ -466,8 +491,9 @@ export const LT = {
     whichHint: 'A report may cover some of the tests (the rest stay waiting) or all that are left.',
     needTests: 'Choose at least one test.',
     valuesTitle: 'Values (optional)',
+    /** Web review r3 (UX3-11): the network keeps no thresholds — it never flags a value itself. */
     valuesHint: 'Typing the values is optional on this page — the PDF is the report. Typed values let the doctor see and '
-      + 'compare them, and the network flag critical ones. Type each exactly as printed.',
+      + 'compare them, and let the network raise an alert for values you flag critical. Type each exactly as printed.',
     addValue: 'Add a value',
     removeValue: (n: number) => `Remove value ${n}`,
     valueLegend: (n: number) => `Value ${n}`,
@@ -494,8 +520,18 @@ export const LT = {
     valueCommentHint: 'Reaches the doctor and your lab only, never the patient.',
     notPerformedTests: 'Tests marked not performed (a report clears the mark)',
     outsideTitle: 'A value is outside the range you typed',
-    outside: (test: string, value: string, side: 'above' | 'below', range: string) => `${test}: ${value} is ${side} the `
-      + `range you typed (${range}). Choose the lab's flag, or send without one.`,
+    /** UX3-9: each question names its value row. */
+    outside: (row: number, test: string, value: string, side: 'above' | 'below', range: string) => `Value ${row} — ${test}: `
+      + `${value} is ${side} the range you typed (${range}). Choose the lab's flag, or send without one.`,
+    /** AA-2 (b), UX3-3: a chosen flag that contradicts the typed range is questioned too — never changed here. */
+    contradicts: (row: number, test: string, value: string, side: 'above' | 'below', range: string, flag: string) =>
+      `Value ${row} — ${test}: ${value} is ${side} the range you typed (${range}), but its flag is ${flag}. Change the flag, `
+      + 'or send as typed.',
+    sendAsTyped: 'Send as typed',
+    flagAgain: (was: string) => `Choose the flag again: the value changed (was: ${was}).`,
+    /** AA-2 (c), API3-8: the API counts a critical flag as a critical result whatever the tick says. */
+    criticalFlaggedUnticked: (test: string, flag: string) => `${test} is flagged ${flag} — a report with a critical flag `
+      + 'IS a critical result: tick "This report holds a CRITICAL result", or change that value\'s flag.',
     outsideNote: 'The network never sets a flag for you: the patient sees the lab\'s flag, or no flag.',
     sendWithoutFlag: 'Send without a flag',
     chooseFlag: 'Go back and choose the flag',
@@ -514,6 +550,19 @@ export const LT = {
     criticalHint: 'Tick it when a value needs urgent attention. The ordering doctor is texted at once; if nobody at the '
       + 'clinic acknowledges it within 30 minutes, the clinic\'s admins are texted; you see on this page whether it was '
       + 'acknowledged. The network keeps no thresholds: only your tick and your critical flags count.',
+    /** UX3-11: a family app's order has no doctor — the patient and the app are told, and your lab phones the patient. */
+    criticalHintNoDoctor: 'Tick it when a value needs urgent attention. This order has no doctor: the patient and the family '
+      + 'app are told at once, and your lab must phone the patient and record it on this page. The network keeps no '
+      + 'thresholds: only your tick and your critical flags count.',
+    /** AA-3 (UX3-4): a test reported meanwhile leaves the typed report, named, its values kept to compare. */
+    removedLine: (test: string, at: string | null, by: string | null) => `${test} was reported${at ? ` at ${at}` : ' meanwhile'}`
+      + `${by ? ` by ${by}` : ''} — your typed values for it are not sent and are shown here to compare.`,
+    yourLab: 'your lab',
+    compareTitle: 'Your typed values, not sent (to compare)',
+    unsentTitle: 'Your typed report could not be sent',
+    unsentBody: 'Every test of this order is now reported. Your typed values are below to compare; if they differ from the '
+      + 'report that was sent, send a correction of that report.',
+    discard: 'Discard my typed report',
     comment: 'Comment for the doctor (optional)',
     commentHint: 'Reaches the doctor (and your lab), NEVER the patient. At most 1000 characters. No phone or Aadhaar numbers.',
     confirm: (name: string, ageSex: string, ref: string) => `This report is for ${name}, ${ageSex}, order ${ref}. `

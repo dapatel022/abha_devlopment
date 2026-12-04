@@ -1,3 +1,4 @@
+import { useBfcacheCurtain } from '../ui/bfcacheCurtain';
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { useLocation, useNavigate } from 'react-router';
 import { api, onMembershipNotAccepted, onSessionInvalid, setCredentialSource } from '../api/client';
@@ -111,6 +112,8 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     navigate(`/sign-in?next=${encodeURIComponent(safeNext(here))}${ended}`, { replace: true });
   }), [forget, navigate, location.pathname, location.search]);
 
+  // AA-6 (SEC3-1): hidden synchronously as the page enters the cache; shown after the restore below re-rendered it.
+  useBfcacheCurtain();
   // A page restored from the back/forward cache is a back/forward navigation: the restore rule (W-2) applies at once,
   // before the old page can be read (SEC-9). restoreOrDiscard tells the server and clears the store.
   useEffect(() => {

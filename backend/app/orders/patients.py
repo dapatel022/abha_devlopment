@@ -32,7 +32,7 @@ def hash_token(raw: str) -> str:
 
 
 async def issue_link(db: AsyncSession, order: Order, purpose: LinkPurpose = LinkPurpose.CHOICE, *,
-                     by_clinic: bool = False, by_patient: bool = False) -> str:
+                     by_clinic: bool = False, by_patient: bool = False, self_via: str | None = None) -> str:
     """A new link for the order (older ones are revoked, whatever their purpose: one live link per order — ruling
     R4B-10). Returns the URL for the message; the raw token exists only in the message body (captured, encrypted,
     redacted later — ruling M-2). ``by_patient`` (plan WEB B1a, W-3): the patient asked for it (``self_link``) —
@@ -40,6 +40,8 @@ async def issue_link(db: AsyncSession, order: Order, purpose: LinkPurpose = Link
     greps for any other)."""
     if by_clinic and by_patient:
         raise ValueError("a link is asked for by the clinic or by the patient, never both")
+    if (self_via is not None) != by_patient:
+        raise ValueError("a patient's own link names its door (RENEW or FIND); no other link does (AA-8)")
     settings = get_settings()
     await db.execute(update(PatientLink).where(PatientLink.order_id == order.id, PatientLink.revoked_at.is_(None))
                      .values(revoked_at=func.now()))
@@ -47,7 +49,9 @@ async def issue_link(db: AsyncSession, order: Order, purpose: LinkPurpose = Link
     hours = settings.RESULT_LINK_TTL_HOURS if purpose == LinkPurpose.RESULT else settings.PATIENT_LINK_TTL_HOURS
     # Plan WEB B1a: stamped by the DATABASE clock — every limit on links compares created_at with now() (DONT-DO #30).
     db.add(PatientLink(order_id=order.id, token_hash=hash_token(raw), purpose=purpose, requested_by_clinic=by_clinic,
-                       requested_by_patient=by_patient, created_at=func.now(),
+                       requested_by_patient=by_patient, self_via=self_via,
+                       # AA-8: the order's lab when the patient asked (the operator counts FIND per lab).
+                       self_lab_member_id=order.lab_member_id if by_patient else None, created_at=func.now(),
                        expires_at=datetime.now(timezone.utc) + timedelta(hours=hours)))
     await db.flush()
     # The token rides in the URL FRAGMENT: browsers never send it to a server, so no proxy or access log sees it

@@ -2052,26 +2052,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/public/api-key-claims/{token}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Collect Key
-         * @description Public, unauthenticated: the link IS the credential. The key is shown once, here, and never again.
-         */
-        post: operations["collect_key_api_v1_public_api_key_claims__token__post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/v1/public/api-key-claims/collect": {
         parameters: {
             query?: never;
@@ -2083,8 +2063,7 @@ export interface paths {
         put?: never;
         /**
          * Collect Key By Body
-         * @description Collect the key (the token in the BODY): shown once, here, and never again. The same as
-         *     ``POST /public/api-key-claims/{token}``.
+         * @description Collect the key (the token in the BODY): shown once, here, and never again (the path form is retired, API3-5).
          */
         post: operations["collect_key_by_body_api_v1_public_api_key_claims_collect_post"];
         delete?: never;
@@ -2113,26 +2092,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/public/invites/{token}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Complete Invite
-         * @description MEMBER_JOIN: the profile (by kind) — confirms the contact channel. STAFF_JOIN: ``{"accept": true}``.
-         */
-        post: operations["complete_invite_api_v1_public_invites__token__post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/v1/public/invites/complete": {
         parameters: {
             query?: never;
@@ -2144,7 +2103,7 @@ export interface paths {
         put?: never;
         /**
          * Complete Invite By Body
-         * @description Use an invite link (the token in the BODY, the form in ``data``). The same as ``POST /public/invites/{token}``.
+         * @description Use an invite link (the token in the BODY, the form in ``data``); the path form is retired (API3-5).
          */
         post: operations["complete_invite_by_body_api_v1_public_invites_complete_post"];
         delete?: never;
@@ -3160,7 +3119,7 @@ export interface components {
         };
         /**
          * InviteCompleteIn
-         * @description ``data``: exactly what ``POST /public/invites/{token}`` takes (the profile by kind, or ``{"accept": true}``, or
+         * @description ``data``: exactly what the retired ``POST /public/invites/{token}`` took (the profile by kind, or ``{"accept": true}``, or
          *     the contact-change confirmation).
          */
         InviteCompleteIn: {
@@ -3205,14 +3164,6 @@ export interface components {
             purpose: string;
             /** Role */
             role: string | null;
-        };
-        /** KeyClaimCollect */
-        KeyClaimCollect: {
-            /**
-             * Claim
-             * @constant
-             */
-            claim: true;
         };
         /** KeyClaimCollectIn */
         KeyClaimCollectIn: {
@@ -9556,44 +9507,6 @@ export interface operations {
             };
         };
     };
-    collect_key_api_v1_public_api_key_claims__token__post: {
-        parameters: {
-            query?: never;
-            header?: {
-                Authorization?: string | null;
-                "X-Membership-Id"?: string | null;
-            };
-            path: {
-                token: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["KeyClaimCollect"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            201: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ApiKeyIssued"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
     collect_key_by_body_api_v1_public_api_key_claims_collect_post: {
         parameters: {
             query?: never;
@@ -9653,44 +9566,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["KeyClaimPeek"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    complete_invite_api_v1_public_invites__token__post: {
-        parameters: {
-            query?: never;
-            header?: {
-                Authorization?: string | null;
-                "X-Membership-Id"?: string | null;
-            };
-            path: {
-                token: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": unknown;
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["InviteCompleted"];
                 };
             };
             /** @description Validation Error */

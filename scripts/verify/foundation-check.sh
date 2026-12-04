@@ -106,7 +106,7 @@ expect_status 409; [[ "$(jq -r .detail.code <<<"$BODY")" == "CLAIM_NOT_POSSIBLE"
 
 step "the app joins through its link and is approved"
 LINK=$(latest_message_text "$APP_PHONE" MEMBER_INVITE | grep -oE 'oni_[A-Za-z0-9_-]+' | head -1)
-call POST "/api/v1/public/invites/$LINK" "" "{\"kind\":\"APP\",\"legal_name\":\"$APP_NAME\",\"app_kind\":\"EHR\",\"webhook_url\":\"https://ehr.example/hooks\"}"
+call POST "/api/v1/public/invites/complete" "" "{\"token\":\"$LINK\",\"data\":{\"kind\":\"APP\",\"legal_name\":\"$APP_NAME\",\"app_kind\":\"EHR\",\"webhook_url\":\"https://ehr.example/hooks\"}}"
 expect_status 200
 call POST "/api/v1/admin/members/$MEMBER_ID/evidence" "$OPERATOR_KEY" '{"kind":"COMPANY_REGISTRATION","document_name":"mca.pdf","content_type":"application/pdf","size_bytes":100}'
 expect_status 201; EVIDENCE=$(jq -r .id <<<"$BODY")
@@ -119,7 +119,7 @@ call POST "/api/v1/admin/members/$MEMBER_ID/api-keys" "$OPERATOR_KEY" '{"name":"
 expect_status 201
 grep -qE '(onk|oni)_' <<<"$BODY" && fail "the operator's response contains a key or link token"
 CLAIM=$(latest_message_text "$APP_PHONE" KEY_CLAIM | grep -oE 'oni_[A-Za-z0-9_-]+' | head -1)
-call POST "/api/v1/public/api-key-claims/$CLAIM" "" '{"claim":true}'; expect_status 201
+call POST "/api/v1/public/api-key-claims/collect" "" "{\"token\":\"$CLAIM\",\"claim\":true}"; expect_status 201
 MEMBER_KEY=$(jq -r .key <<<"$BODY"); KEY_ID=$(jq -r .id <<<"$BODY")
 
 step "the new key sees its own member"

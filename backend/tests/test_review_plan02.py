@@ -265,7 +265,7 @@ async def test_staff_invite_refused_when_inviter_no_longer_admin(client, make_me
     token = await _staff_token()
     # removed behind the API's back: the redemption itself must re-check the inviter
     await owner_conn.execute(text("UPDATE memberships SET revoked_at = now() WHERE id = :id"), {"id": first})
-    r = await client.post(f"/api/v1/public/invites/{token}", json={"accept": True})
+    r = await client.post("/api/v1/public/invites/complete", json={"token": token, "data": {"accept": True}})
     assert r.status_code == 404
     assert (await owner_conn.execute(text("SELECT count(*) FROM memberships WHERE role = 'LAB_STAFF'")))\
         .scalar_one() == 0
@@ -293,7 +293,7 @@ async def test_staff_invite_refused_when_inviting_key_revoked(client, operator_k
     token = await _staff_token()
     await client.post(f"/api/v1/admin/api-keys/{lab.id}/revoke",
                       headers={"X-API-Key": operator_key.raw, "X-Actor-Id": "ops:test"})
-    assert (await client.post(f"/api/v1/public/invites/{token}", json={"accept": True})).status_code == 404
+    assert (await client.post("/api/v1/public/invites/complete", json={"token": token, "data": {"accept": True}})).status_code == 404
 
 
 async def test_admin_lists_and_revokes_pending_staff_invites(client, make_member_key, owner_conn):

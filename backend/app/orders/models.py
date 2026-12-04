@@ -464,6 +464,12 @@ class PatientLink(Base):
     #: per-order limits (``app.orders.self_link``) and never use up the clinic's resends or the automatic result texts.
     requested_by_patient: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False,
                                                        server_default=text("false"))
+    #: Web review round 3 (AA-8, SEC3-3/SEC3-4): which door the patient's request came through — RENEW (proved an
+    #: earlier link of the order) or FIND (a phone and a reference every party to the order holds) — and the order's lab
+    #: at that moment (ids only). RENEW never draws on the per-(sender, clinic, phone) day bucket; the operator counts
+    #: FIND per sender, clinic and lab. NULL on rows from before 0078 (counted as FIND: never fewer limits).
+    self_via: Mapped[str | None] = mapped_column(String(8), nullable=True)
+    self_lab_member_id: Mapped[uuid.UUID | None] = _member_fk(nullable=True)
     token_hash: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -472,7 +478,13 @@ class PatientLink(Base):
 
     __table_args__ = (Index("ix_patient_links_order", "order_id"),
                       CheckConstraint("NOT (requested_by_patient AND requested_by_clinic)",
-                                      name="ck_patient_links_one_requester"))
+                                      name="ck_patient_links_one_requester"),
+                      CheckConstraint("self_via IS NULL OR (requested_by_patient AND self_via IN ('RENEW', 'FIND'))",
+                                      name="ck_patient_links_self_via"),
+                      CheckConstraint("self_lab_member_id IS NULL OR requested_by_patient",
+                                      name="ck_patient_links_self_lab"),
+                      Index("ix_patient_links_self_created", "created_at",
+                            postgresql_where=text("requested_by_patient")))
 
 
 class PatientSession(Base):

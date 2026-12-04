@@ -52,7 +52,8 @@ describe('SEC2-3: a shown key or a held token never comes back with Back', () =>
     expect(sessionStorage.getItem('oni.claim')).toBeNull();
     pageTransition('pageshow', true);
     expect(screen.queryByRole('button', { name: 'Show the key now (only once)' })).toBeNull();
-    expect(screen.getByRole('heading', { name: 'This link cannot be used' })).toBeInTheDocument();
+    // AA-6: the restored page is shown again after two frames (the curtain) — read it once it is visible.
+    expect(await screen.findByRole('heading', { name: 'This link cannot be used' })).toBeInTheDocument();
   });
 
   test('join_token_is_forgotten_on_pagehide_and_the_form_closed_after_a_bfcache_restore', async () => {
@@ -63,7 +64,8 @@ describe('SEC2-3: a shown key or a held token never comes back with Back', () =>
     expect(sessionStorage.getItem('oni.invite')).toBeNull();
     pageTransition('pageshow', true);
     expect(screen.queryByLabelText(/Address line 1/)).toBeNull();
-    expect(screen.getByRole('heading', { name: 'This link cannot be used' })).toBeInTheDocument();
+    // AA-6: the restored page is shown again after two frames (the curtain) — read it once it is visible.
+    expect(await screen.findByRole('heading', { name: 'This link cannot be used' })).toBeInTheDocument();
   });
 
   test('a_plain_reload_keeps_the_join_token', async () => {

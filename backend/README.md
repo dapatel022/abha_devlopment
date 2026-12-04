@@ -529,8 +529,10 @@ The web app is in `web/` (`web/README.md`); it calls only the public API. Its ba
     and `overdue=true` filters (`false` for the opposite) — the SAME clauses as `GET /lab/orders/alert-counts`
     (`lab.open_alert_clause`, `lab.overdue_clause`), so a filter's total equals its count.
   - `GET /lab/orders/{id}` (and every lab action's answer) gains `clinic_phone`: the clinic's registered contact phone,
-    ONLY while a critical alert on this lab's reports of the order is open; null otherwise and for family orders. Never
-    the doctor's own phone (owner question OD-W11).
+    ONLY while a critical alert on this lab's reports of the order is open; null otherwise and for family orders. It is
+    the clinic's ONE contact given at joining — also its security contact, and for a one-doctor clinic often the
+    doctor's own mobile (round 3, AA-7: the earlier "business number" wording was wrong). The doctor's LOGIN phone is
+    never read (owner question OD-W11, reworded in the owner note).
   - `critical_unacknowledged` in `GET /orders` and `GET /orders/{id}` now uses the one open-alert rule: a withdrawn
     report's alert is not "unacknowledged" (as `/seq`, `?critical=true` and the counts already said). EHRs see this.
   - Self-requested links ("Text me a new link"): at most 4 per (order's sender, clinic, phone) per India day across
@@ -542,7 +544,22 @@ The web app is in `web/` (`web/README.md`); it calls only the public API. Its ba
     Never share it."; the morning summary no longer sends the reader to a button on a page they may not reach.
   - Invite and key-claim links are texted as `<web>/join#<token>` and `<web>/claim-key#<token>` (the fragment never
     reaches a server); `GET /api/v1/public/invites/{token}` and `GET /api/v1/public/api-key-claims/{token}` are RETIRED
-    (405) — read with `POST …/peek {token}`. The POST-by-path routes stay for now (the live checks use them).
+    (405) — read with `POST …/peek {token}`. The POST-by-path routes stayed until round 3 (below).
+- **Web code review round 3 (rulings AA-7, AA-8, AA-9; owner note §14):**
+  - **Retired (API3-5):** `POST /api/v1/public/invites/{token}` and `POST /api/v1/public/api-key-claims/{token}` answer
+    `405 ROUTE_RETIRED` naming the body route; the token is never read or used up. Use `POST /public/invites/complete
+    {token, data}` and `POST /public/api-key-claims/collect {token, claim: true}`. Every live check and test moved.
+  - **"Text me a new link" (AA-8, SEC3-3):** `renew` (the holder of an earlier link of the order) never draws on the
+    per-(sender, clinic, phone) day bucket — only the per-order limits; `find` keeps every limit. Migration 0078:
+    `patient_links.self_via` (RENEW / FIND) and `self_lab_member_id` (the order's lab when asked; ids only), both only on
+    a self-requested link (two VALID CHECKs), a partial index for the operator's counts. The audit row
+    `order.link_self_requested` also names the order's lab.
+  - **Operator counts (AA-8, SEC3-4, API3-7):** `GET /admin/texts/phone-status` (and the CLI `phone-text-status`):
+    `self_links` per (sender, CLINIC, India day) with `found` (through `find`); `self_link_labs` — links asked through
+    `find` per (the order's lab then, India day); `self_link_phones` — phones with more self links on one India day than
+    one sender's budget, across all senders (the phone's MASK, the count, how many senders). Counts and ids only.
+  - **`results` in IN_TESTING (API3-3):** `GET /orders/{id}` carries the results summary also in IN_TESTING once any
+    report exists (all withdrawn) — the state in which `resend-link` sends a RESULT link. EHRs see this.
 - **Tested:** the backend suite (Part B modules) and the web journeys `scripts/verify/web-e2e.sh` (with `--abdm` for the
   ABDM journey against the fake gateway) — see `scripts/verify/README.md`. **NOT tested:** a real SMS provider, the
   hosting proxy and its limits, any browser other than the installed Chrome.
@@ -550,8 +567,9 @@ The web app is in `web/` (`web/README.md`); it calls only the public API. Its ba
 ## Public endpoints and the proxy
 These routes have no authentication and **must** be rate-limited by the reverse proxy, per client address as
 the proxy itself sees it (never `X-Forwarded-For` supplied by the client), with a body-size limit:
-`POST /api/v1/public/sign-up`, `POST /api/v1/public/invites/{token}` (its GET retired in web review round 2),
-`POST /api/v1/public/api-key-claims/{token}` (likewise), `POST /api/v1/auth/otp/request`, `POST /api/v1/auth/otp/verify`,
+`POST /api/v1/public/sign-up`, `POST /api/v1/public/invites/peek|complete` and
+`POST /api/v1/public/api-key-claims/peek|collect` (the token in the body; the `…/{token}` path routes are retired —
+GET in web review round 2, POST in round 3), `POST /api/v1/auth/otp/request`, `POST /api/v1/auth/otp/verify`,
 and since plan 04A `POST /api/v1/patient-links/peek|otp|verify` (the
 `/api/v1/patient/*` routes need a patient token), and since plan 04B `GET /api/v1/files/{token}` (a report download:
 the short-lived token IS the credential — the proxy must also **not log the path** of `/api/v1/files/*`).
@@ -566,7 +584,7 @@ per India day, 10 minutes apart, 6 per order in all, and 4 per (sender, clinic, 
 **the proxy limit on these two is a go-live gate**, NB-022: without it anyone can make the network text a known phone), `GET /api/v1/public/pincodes/{pincode}` (a lab's location from its pincode's centre),
 and `POST /api/v1/public/invites/peek|complete` and `POST /api/v1/public/api-key-claims/peek|collect` (the token in the
 BODY, web review SEC-2; since web review round 2 the links are texted with the token in the URL fragment and the GET
-`…/{token}` routes are retired; the POST `…/{token}` routes remain; the proxy must still **not log the path** of
+`…/{token}` routes are retired, and since round 3 the POST `…/{token}` routes too (405); the proxy must still **not log the path** of
 `/join/*`, `/claim-key/*`, `/api/v1/public/invites/*` and `/api/v1/public/api-key-claims/*` — links texted before the
 change carry the path form — a go-live gate like NB-022). Every `/api/v1` answer carries `Cache-Control: no-store` (B8). Dashboard sessions end after
 `SESSION_IDLE_MINUTES` (30) without a request (B4); the count-only routes `GET /api/v1/orders/alert-counts`,

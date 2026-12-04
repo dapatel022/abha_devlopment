@@ -262,6 +262,8 @@ async def test_self_link_audit_names_the_orders_sender(client, make_member_key, 
               ).scalar_one()
     assert detail == {"order_id": order_id, "purpose": "CHOICE", "via": "FIND",
                       "sender_member_id": str(w.clinic.member_id), "clinic_member_id": str(w.clinic.member_id)}
+    # Round 3 (AA-8): the order's lab is named when it has one (none chosen here; the audit leaves out empty fields —
+    # test_web_r3_backend.test_self_link_records_its_door_and_the_orders_lab names it).
 
 
 async def test_operator_text_status_counts_self_links_per_sender_per_india_day(client, make_member_key, owner_conn,
@@ -284,7 +286,8 @@ async def test_operator_text_status_counts_self_links_per_sender_per_india_day(c
     rows = r.json()["self_links"]
     assert {(x["sender_member_id"], x["india_day"], x["self_links"]) for x in rows} == {
         (str(w.clinic.member_id), today, 2), (str(clinic_b.member_id), today, 1)}
-    assert all(set(x) == {"sender_member_id", "india_day", "self_links"} for x in rows)
+    # Round 3 (API3-7, AA-8): per clinic too, and how many came through FIND — still counts and ids only.
+    assert all(set(x) == {"sender_member_id", "clinic_member_id", "india_day", "self_links", "found"} for x in rows)
     cli = _cli("phone-text-status")
     assert cli.returncode == 0, cli.stderr
     assert f"self links\tsender {w.clinic.member_id}\t{today}\t2" in cli.stdout
@@ -346,7 +349,7 @@ async def test_get_by_path_token_routes_are_retired(client, operator_key):
     token = await latest_token(LAB_PHONE)
     for path in (f"/api/v1/public/invites/{token}", f"/api/v1/public/api-key-claims/{token}"):
         r = await client.get(path)
-        assert r.status_code == 405, (path, r.status_code)       # the POST-by-path route remains
+        assert r.status_code == 405, (path, r.status_code)       # the path answers only its retired POST (API3-5)
         assert "legal_name" not in r.text and "destination_mask" not in r.text
     peek = await client.post("/api/v1/public/invites/peek", json={"token": token})
     assert peek.status_code == 200 and peek.json()["purpose"] == "MEMBER_JOIN"

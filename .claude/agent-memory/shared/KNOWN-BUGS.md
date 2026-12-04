@@ -472,6 +472,16 @@ the dev volume before real data (as NB-021 already says).
   day, 6 per order in all, 4 per (sender, clinic, phone) per India day across orders, each audited with the order's
   sender, and counted per sender per day on the operator's text-status page. Anyone holding the phone and the reference
   can still do it within those limits.
+- **(g) Web review round 3 (AA-8, SEC3-3/SEC3-4) — residual:** `renew` (the patient's own old link) no longer draws on
+  the per-(sender, clinic, phone) day bucket, but an order's party can still use up the ORDER's own limits with `find`
+  (2 per India day, 6 in all): after 6 `find` calls on an order, the patient's `renew` sends nothing for that order (the
+  clinic or app can still resend; a suspended family app cannot — the patient must ask the operator). A per-door lifetime
+  count (RENEW's own allowance) would close it; not built (the ruling kept the per-order limits shared). The operator now
+  sees `find` per sender, clinic and lab and phones swept across senders (counts only) — but nothing ALARMS: a person
+  must look at the texts page. A network-wide daily ceiling on `PATIENT_NEW_LINK` with an alert is not built.
+- **(h) Web review round 3 (AA-6) — what jsdom cannot prove:** the page is hidden synchronously on `pagehide`
+  (persisted) and a shown key is dropped with `flushSync`; a real browser's back/forward cache was NOT exercised (the
+  journeys never press Back). Chrome's back-gesture preview and tab thumbnails were not checked.
 
 ## NB-035 — Dev database leftovers from the web journeys (2026-12-03, plan WEB D1)
 Each `web-e2e.sh` run leaves on the dev database (and MinIO): its test clinics, labs (with HFR ids), family and EHR
