@@ -68,4 +68,45 @@ describe('useApi', () => {
     await act(async () => { resolveFirst({ items: [1] }); });
     expect(last?.data).toEqual({ items: [2] });
   });
+
+  test('keep_on_reload_keeps_the_data_on_screen_for_the_same_read_only', async () => {
+    // Plan WEB D1: a reload of the SAME read keeps what is shown until the answer; a deps change never does.
+    function Keep({ dep, load, onState }: { dep: number; load: (s: AbortSignal) => Promise<{ v: number }>;
+      onState: (s: ApiState<{ v: number }>) => void }) {
+      const s = useApi(load, [dep], { keepOnReload: true });
+      onState(s);
+      return <p>{s.state}:{s.data?.v ?? '-'}</p>;
+    }
+    let answer = 1;
+    let release: () => void = () => undefined;
+    const load = vi.fn(() => (answer === 1 ? Promise.resolve({ v: 1 })
+      : new Promise<{ v: number }>((ok) => { release = () => ok({ v: answer }); })));
+    let last: ApiState<{ v: number }> | undefined;
+    const view = render(<Keep dep={1} load={load} onState={(s) => { last = s; }} />);
+    expect(await screen.findByText('ready:1')).toBeInTheDocument();
+    answer = 2;
+    act(() => { last!.reload(); });
+    expect(screen.getByText('ready:1')).toBeInTheDocument();         // kills: "Loading" on a reload of the same read
+    await act(async () => { release(); });
+    expect(await screen.findByText('ready:2')).toBeInTheDocument();
+    answer = 3;
+    view.rerender(<Keep dep={2} load={load} onState={(s) => { last = s; }} />);
+    expect(screen.getByText('loading:-')).toBeInTheDocument();        // kills: another record's data kept while loading
+    await act(async () => { release(); });
+    expect(await screen.findByText('ready:3')).toBeInTheDocument();
+  });
+
+  test('without_keep_on_reload_a_reload_shows_loading', async () => {
+    let answer = 1;
+    let release: () => void = () => undefined;
+    const load = () => (answer === 1 ? Promise.resolve({ items: [1] })
+      : new Promise<{ items: number[] }>((ok) => { release = () => ok({ items: [answer] }); }));
+    let last: ApiState<{ items: number[] }> | undefined;
+    render(<Probe load={load} onState={(s) => { last = s; }} />);
+    expect(await screen.findByText('ready')).toBeInTheDocument();
+    answer = 2;
+    act(() => { last!.reload(); });
+    expect(screen.getByText('loading')).toBeInTheDocument();
+    await act(async () => { release(); });
+  });
 });

@@ -39,15 +39,20 @@ export interface ResultsRead {
 }
 
 /** The one place the clinic reads results — called only from a person's press. */
+/**
+ * The results a person asked to see. Held by the PAGE (above the order's re-reads), so re-reading the order after an
+ * action — acknowledging a critical result, cancelling, resending — keeps the results on screen instead of asking for a
+ * second review (plan WEB D1, found by the first live run). Kept per order id: another order's page never shows them.
+ */
 export function useResultsOnPress(orderId: string): ResultsRead {
-  const [shown, setShown] = useState<ResultsRead['shown']>(null);
+  const [held, setHeld] = useState<{ orderId: string; shown: NonNullable<ResultsRead['shown']> } | null>(null);
   const write = useWrite();
   return {
-    shown, busy: write.busy, error: write.error,
+    shown: held && held.orderId === orderId ? held.shown : null, busy: write.busy, error: write.error,
     read() {
       void write.run(async () => {
         const data = await api<Schemas['ResultsOut']>('GET', apiPath`/api/v1/orders/${orderId}/results`);
-        setShown({ data, at: new Date(serverNow()).toISOString() });
+        setHeld({ orderId, shown: { data, at: new Date(serverNow()).toISOString() } });
       });
     },
   };

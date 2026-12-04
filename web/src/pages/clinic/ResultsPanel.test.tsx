@@ -277,6 +277,47 @@ describe('the critical result panel', () => {
     expect(screen.queryByRole('alert', { name: /CRITICAL/ })).toBeNull();
   });
 
+  test('the_results_stay_shown_after_acknowledging', async () => {
+    // Plan WEB D1 (found by the first live run of e2e/results.spec.ts): acknowledging re-reads the ORDER; the results
+    // the doctor just reviewed must stay on screen — not vanish and need a second "Show results" (a second review).
+    // The re-read takes 50 ms, as a real network does (an instant answer hid the bug: React never drew "Loading").
+    const user = userEvent.setup();
+    let acked = false;
+    const server = setup(CRIT, {
+      [`GET ${API}`]: () => (acked ? new Promise<Response>((ok) => { setTimeout(() => ok(json(200, { ...ORDER,
+        critical_unacknowledged: false, open_flags: [], attention: null,
+        critical_alert: clinicAlert({ acknowledged_at: '2026-12-03T06:40:00Z', acknowledged_role: 'DOCTOR' }) } satisfies Schemas['OrderOut'])), 50); })
+        : json(200, ORDER)),
+      [`POST ${API}/critical-alerts/acknowledge`]: () => { acked = true;
+        return json(200, { acknowledged: 1, at: '2026-12-03T06:40:00Z', recorded_as: 'ACKNOWLEDGED' } satisfies Schemas['Acknowledged']); },
+    }, { order: ORDER });
+    renderAt(PATH);
+    const panel = await screen.findByTestId('critical-panel');
+    await user.click(within(panel).getByRole('button', { name: 'Show the critical result (records your review)' }));
+    expect(await screen.findByTestId('results')).toBeInTheDocument();
+    await user.click(await within(panel).findByRole('button', { name: 'I have seen this critical result — acknowledge it' }));
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Yes, acknowledge it' }));
+    expect(await screen.findByText(/Critical result acknowledged by the ordering doctor at/)).toBeInTheDocument();
+    const results = await screen.findByTestId('results');
+    expect(within(results).getByTestId('version-1')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: SHOW })).toBeNull();
+    expect(server.called(`GET ${API}/results`)).toHaveLength(1);      // still ONE review
+  });
+
+  test('results_shown_for_one_order_are_never_shown_for_another', async () => {
+    // The kept results belong to their order id: another order's page starts with "Show results".
+    const user = userEvent.setup();
+    const OTHER = 'a0000000-0000-4000-8000-0000000000f9';
+    setup(clinicResults(), { [`GET /api/v1/orders/${OTHER}`]: () => json(200, clinicOrder({ id: OTHER, status: 'REPORT_READY' })),
+      [`GET /api/v1/orders/${OTHER}/seq`]: () => json(200, { event_seq: 1, critical_unacknowledged: false } satisfies Schemas['OrderSeq']),
+      [`GET /api/v1/orders/${OTHER}/abha`]: () => json(404, { detail: { code: 'NOT_FOUND', message: 'x', field: null } }) });
+    const { router } = renderAt(PATH);
+    await show(user);
+    await act(async () => { await router.navigate(`/orders/${OTHER}`); });
+    expect(await screen.findByRole('button', { name: SHOW })).toBeInTheDocument();
+    expect(screen.queryByTestId('results')).toBeNull();
+  });
+
   test('critical_on_a_superseded_report_points_to_the_current_version', async () => {
     const user = userEvent.setup();
     const results = clinicResults({ reports: [

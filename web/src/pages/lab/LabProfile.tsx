@@ -302,7 +302,9 @@ function LocationSection({ profile, onSaved }: { profile: Profile; onSaved: () =
 }
 
 export default function LabProfile({ title }: { title: string }) {
-  const profile = useApi<Profile>((signal) => api('GET', '/api/v1/members/me', { signal }), [], { isEmpty: () => false });
+  // keepOnReload: a save re-reads the profile without unmounting the sections ("Saved." stays) — plan WEB D1.
+  const profile = useApi<Profile>((signal) => api('GET', '/api/v1/members/me', { signal }), [],
+    { isEmpty: () => false, keepOnReload: true });
   return (
     <PageFrame title={title}>
       <StateView result={profile}>

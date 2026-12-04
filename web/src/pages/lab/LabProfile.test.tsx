@@ -59,6 +59,31 @@ describe('lab profile', () => {
       { day: 'SUN', opens: '00:00', closes: '06:00' }] });
   });
 
+  test('saved_stays_on_screen_while_the_profile_is_read_again', async () => {
+    // Plan WEB D1 (found by the first live run of e2e/lab-profile.spec.ts): the save re-reads the profile; while that
+    // read took real network time the page showed "Loading…" instead of its sections, and "Saved." was lost with them.
+    // The re-read here takes 50 ms (an instant answer hid it: React never drew "Loading…").
+    const user = userEvent.setup();
+    let saved = false;
+    const server = labServer({
+      'GET /api/v1/members/me': () => (saved ? new Promise<Response>((ok) => {
+        setTimeout(() => ok(json(200, labProfile({ opening_hours: [{ day: 'MON', opens: '07:00', closes: '20:00' },
+          { day: 'TUE', opens: '07:00', closes: '20:00' }] }))), 50); }) : json(200, labProfile())),
+      'PATCH /api/v1/members/me': () => { saved = true; return json(200, labProfile()); },
+    });
+    renderAt('/lab/profile');
+    await user.click(await screen.findByRole('button', { name: 'Add opening times' }));
+    await user.selectOptions(screen.getByLabelText('Day (row 2)'), 'TUE');
+    await user.type(screen.getByLabelText('Opens (row 2)'), '07:00');
+    await user.type(screen.getByLabelText('Closes (row 2)'), '20:00');
+    await user.click(screen.getByRole('button', { name: 'Save the changes' }));
+    await waitFor(() => expect(server.called('PATCH /api/v1/members/me')).toHaveLength(1));
+    await waitFor(() => expect(server.called('GET /api/v1/members/me').length).toBeGreaterThanOrEqual(2));
+    await new Promise((r) => { setTimeout(r, 120); });
+    expect(screen.getByText('Saved.')).toBeInTheDocument();
+    expect(screen.queryByText('Loading…')).toBeNull();
+  });
+
   test('identity_change_warns_new_orders_pause', async () => {
     const user = userEvent.setup();
     const server = labServer({ 'PATCH /api/v1/members/me': () => json(200, labProfile({ legal_name: 'City Lab Two',

@@ -23,18 +23,35 @@ function defaultEmpty(data: unknown): boolean {
 }
 
 export function useApi<T>(load: (signal: AbortSignal) => Promise<T>, deps: DependencyList,
-  opts: { isEmpty?: (data: T) => boolean } = {}): ApiState<T> {
+  opts: {
+    isEmpty?: (data: T) => boolean;
+    /**
+     * Plan WEB D1: on an explicit reload() of the SAME read (its deps unchanged), keep showing the data already on screen
+     * until the new answer arrives, so the sections under StateView are not unmounted (their "Saved." messages and
+     * open forms survive). Never across a deps change — another record's data is never shown while the next loads.
+     */
+    keepOnReload?: boolean;
+  } = {}): ApiState<T> {
   const loadRef = useRef(load);
   loadRef.current = load;
   const emptyRef = useRef(opts.isEmpty);
   emptyRef.current = opts.isEmpty;
   const [reloads, setReloads] = useState(0);
   const [result, setResult] = useState<Omit<ApiState<T>, 'reload'>>({ state: 'loading' });
+  const keepRef = useRef(opts.keepOnReload ?? false);
+  keepRef.current = opts.keepOnReload ?? false;
+  const lastDeps = useRef<DependencyList | null>(null);
 
   useEffect(() => {
     const controller = new AbortController();
     let current = true;
-    setResult((r) => (r.state === 'loading' && !r.data ? r : { state: 'loading' }));
+    const sameRead = lastDeps.current !== null && lastDeps.current.length === deps.length
+      && deps.every((d, i) => Object.is(d, lastDeps.current![i]));
+    lastDeps.current = deps;
+    setResult((r) => {
+      if (keepRef.current && sameRead && (r.state === 'ready' || r.state === 'empty')) return r;
+      return r.state === 'loading' && !r.data ? r : { state: 'loading' };
+    });
     // A loader that throws before its first await (e.g. apiPath refusing a bad id) fails like any read.
     let loading: Promise<T>;
     try { loading = loadRef.current(controller.signal); } catch (e) { loading = Promise.reject(e); }

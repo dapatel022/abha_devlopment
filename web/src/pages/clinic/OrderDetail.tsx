@@ -287,8 +287,7 @@ function Changed({ o, readAt, onReloadOrder, results }: {
   );
 }
 
-function OrderView({ o, readAt, reload }: { o: Order; readAt: string; reload: () => void }) {
-  const results = useResultsOnPress(o.id);
+function OrderView({ o, readAt, reload, results }: { o: Order; readAt: string; reload: () => void; results: ResultsRead }) {
   const names = Object.fromEntries(o.tests.map((t) => [t.code, t.name]));
   const alert = o.critical_alert;
   const open = Boolean(alert && !alert.acknowledged_at && !alert.closed_reason);
@@ -316,6 +315,8 @@ export default function OrderDetail({ title }: { title: string }) {
   const { id = '' } = useParams<{ id: string }>();
   const placed = (useLocation().state as { placed?: string } | null)?.placed;
   const valid = isUuid(id);
+  // Above the order's re-reads (StateView unmounts the view while it reads again): see useResultsOnPress.
+  const results = useResultsOnPress(valid ? id : '');
   const order = useApi<Order | null>((signal) => (valid
     ? api<Order>('GET', apiPath`/api/v1/orders/${id}`, { signal }) : Promise.resolve(null)), [id],
   { isEmpty: (d) => d === null });
@@ -332,7 +333,7 @@ export default function OrderDetail({ title }: { title: string }) {
       <StateView result={order} errorText={{ not_found: CO.notFound }} empty={<p>{CO.notFound}</p>}>
         {(o) => {
           if (!o) return null;
-          return <OrderView o={o} readAt={readAt} reload={order.reload} />;
+          return <OrderView o={o} readAt={readAt} reload={order.reload} results={results} />;
         }}
       </StateView>
     </PageFrame>
