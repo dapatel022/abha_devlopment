@@ -61,6 +61,7 @@ describe('lab report corrections and withdrawals', () => {
     // web review r2 (Z-6): critical is a yes/no with no default; the earlier version's values are sent back (editable)
     await user.click(within(form).getByRole('radio', { name: /No critical result/ }));
     await user.click(within(form).getByRole('button', { name: 'Send the correction' }));
+    await user.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Yes, send the correction' }));
     await waitFor(() => expect(server.called(`POST ${BASE}/reports/${REPORT.id}/correction`)).toHaveLength(1));
     const call = server.called(`POST ${BASE}/reports/${REPORT.id}/correction`)[0]!;
     expect(call.body).toEqual({ file_id: 'f0000000-0000-4000-8000-0000000000f2', reason: 'TRANSCRIPTION_ERROR',

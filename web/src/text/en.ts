@@ -114,6 +114,8 @@ export const TEXT = {
     // Web review r2 (Z-1, UX2-1; supersedes r1 Y-6's "Within the lab's range"): with no flag from the lab the page
     // never claims a range status — the lab keeps no thresholds with us and the value may lie outside the range it typed.
     notMarked: 'The lab did not mark this value — ask your doctor what it means.',
+    /** Web review r3 (UX3-11): a family app's order has no doctor. */
+    notMarkedNoDoctor: 'The lab did not mark this value — ask a doctor what it means.',
     correctedMark: 'Corrected — see the newer value',
     withdrawnMark: 'Withdrawn — ignore this value',
     range: 'Range',

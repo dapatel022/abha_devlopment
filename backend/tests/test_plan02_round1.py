@@ -49,9 +49,9 @@ async def approved(make_member_key, owner_conn, kind, name):
 async def _attacker_joins_naming_the_victim(client, operator_key):
     await invite_lab(client, operator_key, phone="9000007100", name="Attacker Lab")
     token = await latest_token("+919000007100")
-    r = await client.post(f"/api/v1/public/invites/{token}", json={
+    r = await client.post("/api/v1/public/invites/complete", json={"token": token, "data": {
         **LAB_JOIN, "legal_name": "Attacker Lab – TEST ONLY",
-        "admin": {"full_name": "Victim Person", "phone": VICTIM_TYPED, "email": ATTACKER_EMAIL}})
+        "admin": {"full_name": "Victim Person", "phone": VICTIM_TYPED, "email": ATTACKER_EMAIL}}})
     assert r.status_code == 200, r.text
 
 
@@ -82,7 +82,7 @@ async def test_unconfirmed_email_never_signs_in_even_after_victim_gets_real_memb
         "role": "DOCTOR", "full_name": "Dr. Victim", "phone": VICTIM_TYPED, "doctor_id": doctor["id"]},
         headers=H(clinic))
     assert r.status_code == 201
-    accept = await client.post(f"/api/v1/public/invites/{await latest_token(VICTIM)}", json={"accept": True})
+    accept = await client.post("/api/v1/public/invites/complete", json={"token": await latest_token(VICTIM), "data": {"accept": True}})
     assert accept.status_code == 200
     await _attacker_tries_email_sign_in(client, owner_conn)
     # the victim, by phone, gets in: the real DOCTOR membership is usable; the attacker-made one only
@@ -175,9 +175,9 @@ async def test_join_with_admin_email_already_used_is_not_500_and_reveals_nothing
     for i, phone in enumerate(("9000007401", "9000007402")):
         await invite_lab(client, operator_key, phone=phone, name=f"Email Lab {i}")
         token = await latest_token("+91" + phone)
-        r = await client.post(f"/api/v1/public/invites/{token}", json={
+        r = await client.post("/api/v1/public/invites/complete", json={"token": token, "data": {
             **LAB_JOIN, "legal_name": f"Email Lab {i} – TEST ONLY",
-            "admin": {"full_name": f"Admin {i}", "phone": f"900000750{i}", "email": "same@lab-mail.test"}})
+            "admin": {"full_name": f"Admin {i}", "phone": f"900000750{i}", "email": "same@lab-mail.test"}}})
         assert r.status_code == 200, r.text
         answers.append({k: v for k, v in r.json().items() if k != "member_id"})
     assert answers[0] == answers[1]
@@ -421,7 +421,7 @@ async def test_revoking_a_doctors_login_allows_a_new_invite(client, make_member_
     doctor = (await client.post("/api/v1/members/me/doctors", json=DOCTOR, headers=H(clinic))).json()
     invite = {"role": "DOCTOR", "full_name": "Dr. Test Rao", "phone": "9000007601", "doctor_id": doctor["id"]}
     await client.post("/api/v1/members/me/staff-invites", json=invite, headers=H(clinic))
-    await client.post(f"/api/v1/public/invites/{await latest_token('+919000007601')}", json={"accept": True})
+    await client.post("/api/v1/public/invites/complete", json={"token": await latest_token('+919000007601'), "data": {"accept": True}})
     membership = (await owner_conn.execute(text("SELECT id FROM memberships WHERE role = 'DOCTOR'"))).scalar_one()
     await make_user(clinic.member_id, role="CLINIC_ADMIN", phone="+919000007602")
     admin = (await sign_in(client, "9000007602", "+919000007602"))["session_token"]
@@ -439,9 +439,9 @@ async def test_revoking_a_doctors_login_allows_a_new_invite(client, make_member_
 async def test_join_can_link_the_admin_to_a_doctor_record(client, operator_key, owner_conn):
     from tests.test_joining import CLINIC_JOIN
     await invite_lab(client, operator_key, phone="9000007701", kind="CLINIC", name="Solo Clinic")
-    r = await client.post(f"/api/v1/public/invites/{await latest_token('+919000007701')}", json={
+    r = await client.post("/api/v1/public/invites/complete", json={"token": await latest_token('+919000007701'), "data": {
         **CLINIC_JOIN, "legal_name": "Solo Clinic – TEST ONLY",
-        "admin": {"full_name": "Dr. Test Rao", "phone": "9000007701", "doctor_index": 0}})
+        "admin": {"full_name": "Dr. Test Rao", "phone": "9000007701", "doctor_index": 0}}})
     assert r.status_code == 200, r.text
     session = await sign_in(client, "9000007701", "+919000007701")
     from app.auth.deps import Caller
@@ -573,7 +573,7 @@ async def test_complete_and_reissue_concurrently_never_500(client, operator_key,
         invited = await invite_lab(client, operator_key, phone=f"90000080{i:02d}", name=f"Race Lab {i}")
         token = await latest_token(f"+9190000080{i:02d}")
         results = await asyncio.gather(
-            client.post(f"/api/v1/public/invites/{token}", json={**LAB_JOIN, "legal_name": f"Race Lab {i} – TEST ONLY"}),
+            client.post("/api/v1/public/invites/complete", json={"token": token, "data": {**LAB_JOIN, "legal_name": f"Race Lab {i} – TEST ONLY"}}),
             client.post(f"/api/v1/admin/members/{invited['member_id']}/reissue-invite", headers=OP(operator_key)))
         statuses = {r.status_code for r in results}
         assert 500 not in statuses, [r.text for r in results]
@@ -624,8 +624,8 @@ async def test_another_members_key_cannot_be_revoked(client, make_member_key, ow
 async def test_app_collects_its_key_through_a_claim_link_the_operator_never_sees(client, operator_key, owner_conn):
     await invite_lab(client, operator_key, phone="9000008401", kind="APP", name="Claim EHR")
     token = await latest_token("+919000008401")
-    join = await client.post(f"/api/v1/public/invites/{token}", json={
-        "kind": "APP", "legal_name": "Claim EHR – TEST ONLY", "app_kind": "EHR", "webhook_url": "https://ehr.test/h"})
+    join = await client.post("/api/v1/public/invites/complete", json={"token": token, "data": {
+        "kind": "APP", "legal_name": "Claim EHR – TEST ONLY", "app_kind": "EHR", "webhook_url": "https://ehr.test/h"}})
     member_id = join.json()["member_id"]
     evidence = (await client.post(f"/api/v1/admin/members/{member_id}/evidence", json={
         **CE_EVIDENCE, "kind": "COMPANY_REGISTRATION"}, headers=OP(operator_key))).json()
@@ -639,11 +639,11 @@ async def test_app_collects_its_key_through_a_claim_link_the_operator_never_sees
     assert "Claim EHR" not in claim_text  # fixed wording only
     peek = await client.post("/api/v1/public/api-key-claims/peek", json={"token": claim})
     assert peek.status_code == 200 and peek.json()["key_name"] == "ehr production"
-    got = await client.post(f"/api/v1/public/api-key-claims/{claim}", json={"claim": True})
+    got = await client.post("/api/v1/public/api-key-claims/collect", json={"token": claim, "claim": True})
     assert got.status_code == 201 and got.json()["key"].startswith("onk_")
     me = await client.get("/api/v1/members/me", headers={"X-API-Key": got.json()["key"]})
     assert me.json()["id"] == member_id
-    assert (await client.post(f"/api/v1/public/api-key-claims/{claim}", json={"claim": True})).status_code == 404
+    assert (await client.post("/api/v1/public/api-key-claims/collect", json={"token": claim, "claim": True})).status_code == 404
     # a claim token is not an invite token and vice versa
     assert (await client.post("/api/v1/public/invites/peek", json={"token": claim})).status_code == 404
 
@@ -660,11 +660,11 @@ async def test_clinic_can_reconfirm_after_channel_revocation(client, operator_ke
     from tests.test_joining import CLINIC_JOIN
     invited = await invite_lab(client, operator_key, phone="9000008501", kind="CLINIC", name="Rao Test Clinic")
     first = await latest_token("+919000008501")
-    assert (await client.post(f"/api/v1/public/invites/{first}", json=CLINIC_JOIN)).status_code == 200
+    assert (await client.post("/api/v1/public/invites/complete", json={"token": first, "data": CLINIC_JOIN})).status_code == 200
     await client.post(f"/api/v1/admin/members/{invited['member_id']}/channel/revoke", headers=OP(operator_key))
     r = await client.post(f"/api/v1/admin/members/{invited['member_id']}/reissue-invite", headers=OP(operator_key))
     assert r.status_code == 200
-    again = await client.post(f"/api/v1/public/invites/{await latest_token('+919000008501')}", json=CLINIC_JOIN)
+    again = await client.post("/api/v1/public/invites/complete", json={"token": await latest_token('+919000008501'), "data": CLINIC_JOIN})
     assert again.status_code == 200, again.text
     assert (await owner_conn.execute(text("SELECT count(*) FROM doctors"))).scalar_one() == 1
 
@@ -681,7 +681,7 @@ async def test_contact_change_is_confirmed_only_by_the_new_destination(client, o
     token = await latest_token("+919000008601")
     peek = (await client.post("/api/v1/public/invites/peek", json={"token": token})).json()
     assert peek["purpose"] == "CONTACT_CHANGE"
-    done = await client.post(f"/api/v1/public/invites/{token}", json={"confirm": True})
+    done = await client.post("/api/v1/public/invites/complete", json={"token": token, "data": {"confirm": True}})
     assert done.status_code == 200 and done.json()["channel_confirmed"] is True
     after = (await owner_conn.execute(text("SELECT contact_channel, contact_phone_mask, channel_confirmed_at "
                                            "FROM members WHERE id = :id"), {"id": created["id"]})).one()

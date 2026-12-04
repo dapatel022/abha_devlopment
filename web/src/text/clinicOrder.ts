@@ -71,7 +71,10 @@ export const CO = {
     + 'clinic lets every doctor see all its orders.',
   notYoursNoDoctor: 'Only the doctor this order is for, or the clinic\'s staff, can change it.',
   cancel: 'Cancel the order',
-  cancelTitle: (ref: string) => `Cancel order ${ref}?`,
+  /** UX3-10: confirmations name the order and the patient. */
+  forWhom: (ref: string, name: string) => `Order ${ref} for ${name}.`,
+  cancelTitle: (ref: string, name: string) => `Cancel order ${ref} for ${name}?`,
+  resendTo: (phoneMask: string) => `The link goes to the order's phone, ${phoneMask}.`,
   cancelBody: 'The patient is told by text, and the lab (if any) stops work on it. This cannot be undone.',
   cancelReason: 'Why?',
   cancelConfirm: 'Yes, cancel the order',
@@ -151,6 +154,8 @@ export const CO = {
     showHint: 'Opening the results tells the network you have reviewed them: the "needs attention" marks for corrections, '
       + 'withdrawals and tests not performed are cleared for everyone at the clinic.',
     reload: 'Reload results (records your review)',
+    /** Web review r3 (AA-1): the results read on this page are older than the order now says. */
+    updated: 'The results were updated — read them again.',
     asOf: (clock: string) => `Results as of ${clock}`,
     none: 'No report yet.',
     pending: 'Still waiting for',
@@ -192,12 +197,23 @@ export const CO = {
     onReplaced: (v: number, m: number, date: string) => `The alert was raised on version ${v}, since replaced by version ${m} on ${date}. The values below are version ${m}'s.`,
     show: 'Show the critical result (records your review)',
     values: 'Critical values',
-    noCriticalValue: 'The lab ticked this report as critical without flagging a single value: read the whole report.',
+    /** Web review r3 (AA-1): said only when the report the alert points to is on screen and flags nothing critical. */
+    noCriticalValue: 'The lab ticked this report as critical without flagging a single value: read the whole report '
+      + '(its values are below) and its PDF before acknowledging.',
     /** Web review r2 (Z-6): the empty case worded by its cause. */
     noValuesReplacement: 'The replacing version has no typed values — read its PDF.',
-    noValuesAtAll: 'This report has no typed values — read its PDF.',
+    noValuesAtAll: 'This report has no typed values — open its PDF before acknowledging.',
+    /** Web review r3 (UX3-7): the alert's version was replaced by one that flags nothing critical. */
+    replacedNoCritical: (now: number, raised: number, why: string) => `Version ${now} replaced the version this alert `
+      + `was raised on (version ${raised}) and holds no critical value (reason: ${why}). Read both before acknowledging.`,
+    replacedValues: (v: number) => `The critical value of version ${v}, since replaced:`,
+    noReason: 'not given',
+    /** AA-1: the results on screen do not hold the report this alert was raised on (or it is no longer current). */
+    notInRead: 'The results read on this page do not show the report this alert was raised on — show them again.',
     acknowledge: 'I have seen this critical result — acknowledge it',
     acknowledgeTitle: 'Acknowledge the critical result?',
+    /** UX3-10: the dialog names the order, the patient and the tests the critical report covers. */
+    acknowledgeWhat: (tests: string) => `The critical result: ${tests}.`,
     acknowledgeBody: 'This tells the network and the lab that the clinic has seen it, and stops the texts to the clinic\'s '
       + 'admins. Act on it as you would on any critical result.',
     acknowledgeConfirm: 'Yes, acknowledge it',

@@ -136,9 +136,10 @@ class LabOrderOut(BaseModel):
     reports: list[LabReportSummary] = []
     critical_alert: CriticalAlertOut | None = None
     overdue: bool = False
-    #: Web review round 2 (Z-5, UX2-7): the CLINIC's registered contact phone (a business number the clinic gave the
-    #: network) ONLY while a critical alert on your reports of this order is open — so you can phone the clinic. Null
-    #: otherwise and for a family order (no clinic: phone the patient). Never the doctor's own phone (OD-W11).
+    #: Web review round 2 (Z-5, UX2-7): the CLINIC's registered contact number ONLY while a critical alert on your
+    #: reports of this order is open — so you can phone the clinic. Null otherwise and for a family order (no clinic:
+    #: phone the patient). Round 3 (AA-7, SEC3-2): the clinic's one contact given at joining — also its security
+    #: contact and, for a one-doctor clinic, often the doctor's own mobile. Never read from the doctor's login (OD-W11).
     clinic_phone: str | None = None
 
 

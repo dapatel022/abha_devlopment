@@ -42,7 +42,9 @@ export function priceToPaise(text: string): number | null {
 }
 
 /** "CODE,price[,own code]" lines → the bulk body, or every line's problem (nothing is sent unless every line is good).
- *  Web review r2 (Z-11): a line without an own code keeps the code already stored (`stored`) — each item is a replace. */
+ *  Web review r2 (Z-11): a line without an own code keeps the code already stored (`stored`) — each item is a replace.
+ *  Round 3 (API3-2): `stored` holds ACTIVE offers' codes only (a withdrawn offer's old code may belong to another test
+ *  now), and a kept code is dropped when another line of the same upload gives that code to its test (a move). */
 export function parseBulk(text: string, known: ReadonlySet<string>, stored: ReadonlyMap<string, string> = new Map()):
   { items: Schemas['LabTestBulkItem'][]; errors: string[] } {
   const lines = text.split('\n').map((l, i) => ({ n: i + 1, text: l.trim() })).filter((l) => l.text !== '');
@@ -51,6 +53,8 @@ export function parseBulk(text: string, known: ReadonlySet<string>, stored: Read
   if (lines.length === 0) return { items, errors: [T.errors.bulkEmpty] };
   if (lines.length > BULK_MAX) return { items, errors: [T.errors.bulkTooMany] };
   const seen = new Set<string>();
+  // API3-2: the own codes this upload gives explicitly — a stored code another line claims is not kept.
+  const claimed = new Set(lines.map(({ text: line }) => line.split(',').map((p) => p.trim())[2]).filter((c): c is string => Boolean(c)));
   for (const { n, text: line } of lines) {
     const parts = line.split(',').map((p) => p.trim());
     const [rawCode, price, own] = parts;
@@ -68,7 +72,8 @@ export function parseBulk(text: string, known: ReadonlySet<string>, stored: Read
       errors.push(T.errors.bulkLine(n, T.errors.bulkLabCode));
       continue;
     }
-    const keep = own || stored.get(code);
+    const kept = stored.get(code);
+    const keep = own || (kept && !claimed.has(kept) ? kept : undefined);
     items.push(keep ? { code, price_paise: paise, lab_code: keep } : { code, price_paise: paise });
   }
   return { items, errors };
@@ -89,7 +94,8 @@ function OfferRow({ offer, onSaved, onWithdraw, saved }: {
     void write.run(async () => {
       // PUT is a replace: the lab's own code goes with the price, or it would be erased (Z-11, API2-5).
       const out = await api<Offer>('PUT', apiPath`/api/v1/members/me/tests/${offer.code}`,
-        { body: { price_paise: paise, ...(offer.lab_code ? { lab_code: offer.lab_code } : {}) } });
+        // API3-2: only an ACTIVE offer's code — a withdrawn offer's old code may be another test's now (409).
+        { body: { price_paise: paise, ...(offer.active && offer.lab_code ? { lab_code: offer.lab_code } : {}) } });
       onSaved(T.saved(out.name, out.price_rupees));
     });
   }
@@ -221,7 +227,8 @@ export default function LabTests({ title }: { title: string }) {
     { isEmpty: () => false });
   const [withdrawing, setWithdrawing] = useState<Offer | null>(null);
   const [rowSaved, setRowSaved] = useState<{ code: string; said: string } | null>(null);
-  const stored = new Map((offers.data?.items ?? []).filter((o) => o.lab_code).map((o) => [o.code, o.lab_code as string]));
+  const stored = new Map((offers.data?.items ?? []).filter((o) => o.active && o.lab_code)
+    .map((o) => [o.code, o.lab_code as string]));
   const act = useWrite();
   const known = new Set((catalogue.data?.items ?? []).filter((t) => !t.retired).map((t) => t.code));
   const anyPriced = (offers.data?.items ?? []).some((o) => o.active && !o.test_retired);

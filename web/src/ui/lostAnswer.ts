@@ -4,6 +4,8 @@
  * once and returns what was sent first, so the form can say "We could not confirm whether … — check … before making it
  * again"; a second press sends the new body (a deliberate act). The same body again is a plain retry (useIntentKey
  * reuses its key) and is never held.
+ * Web review r3 (API3-6): the lost body is remembered until a KNOWN answer for that same body (or a success): a refusal
+ * of the edited body proves nothing about the first one.
  */
 import { useRef, useState } from 'react';
 import { answerKnown } from './intent';
@@ -26,8 +28,13 @@ export function useLostAnswer<W>() {
     },
     /** After the call: a lost answer remembers what was sent; a known answer (success or 4xx) forgets it. */
     settle(body: unknown, what: W, error?: unknown) {
-      lost.current = error !== undefined && !answerKnown(error) ? { body: JSON.stringify(body), what } : null;
-      warned.current = false;
+      const text = JSON.stringify(body);
+      if (error !== undefined && !answerKnown(error)) {
+        if (!lost.current) { lost.current = { body: text, what }; warned.current = false; }
+      } else if (error === undefined || lost.current?.body === text) {
+        lost.current = null;
+        warned.current = false;
+      }
       setWarning(null);
     },
   };

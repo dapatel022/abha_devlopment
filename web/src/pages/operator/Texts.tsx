@@ -4,7 +4,9 @@
  * `texts.status_viewed`): the held-text rows the morning summary could not read and those under a key this server
  * does not have come FIRST (an alert), then the routine texts held per sender, clinic and phone digest (digest starts,
  * ids, dates and counts only — never a phone, a name or a text), then the links patients asked for themselves per
- * sender and India day (web review r2, Z-13 (c) — counts only), then the orders cancelled before any lab acted.
+ * sender and India day (web review r2, Z-13 (c) — counts only; round 3, AA-8 / API3-7: per clinic too with the "find"
+ * count, then "find" per lab and the phones swept across senders — masks and counts only), then the orders cancelled
+ * before any lab acted.
  * Read on open, on Refresh and on a change of the days; never polled.
  */
 import { useState } from 'react';
@@ -73,9 +75,39 @@ function Held() {
                 <thead><tr>{Object.values(X.selfCols).map((c) => <th key={c} scope="col">{c}</th>)}</tr></thead>
                 <tbody>
                   {d.self_links.map((r) => (
-                    <tr key={`${r.sender_member_id}-${r.india_day}`}>
-                      <td><MemberLink id={r.sender_member_id} /></td><td>{formatDateOnly(r.india_day)}</td>
-                      <td>{r.self_links}</td>
+                    <tr key={`${r.sender_member_id}-${r.clinic_member_id ?? ''}-${r.india_day}`}>
+                      <td><MemberLink id={r.sender_member_id} /></td><td><MemberLink id={r.clinic_member_id} /></td>
+                      <td>{formatDateOnly(r.india_day)}</td><td>{r.self_links}</td><td>{r.found}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table></div>
+            )}
+            <h2 id="self-labs-title">{X.labsTitle}</h2>
+            <p className="hint">{X.labsHint}</p>
+            {d.self_link_labs.length === 0 ? <p>{X.noLabs}</p> : (
+              <div className="table-wrap"><table aria-labelledby="self-labs-title">
+                <thead><tr>{Object.values(X.labsCols).map((c) => <th key={c} scope="col">{c}</th>)}</tr></thead>
+                <tbody>
+                  {d.self_link_labs.map((r) => (
+                    <tr key={`${r.lab_member_id}-${r.india_day}`}>
+                      <td><MemberLink id={r.lab_member_id} /></td><td>{formatDateOnly(r.india_day)}</td><td>{r.found}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table></div>
+            )}
+            <h2 id="self-phones-title">{X.phonesTitle}</h2>
+            <p className="hint">{X.phonesHint}</p>
+            {d.self_link_phones.length === 0 ? <p>{X.noPhones}</p> : (
+              <div className="table-wrap"><table aria-labelledby="self-phones-title">
+                <thead><tr>{Object.values(X.phonesCols).map((c) => <th key={c} scope="col">{c}</th>)}</tr></thead>
+                <tbody>
+                  {d.self_link_phones.map((r, i) => (
+                    // Two phones may share a mask: the row's place keeps them apart.
+                    <tr key={`${r.phone_mask}-${r.india_day}-${i}`}>
+                      <td className="mono">{r.phone_mask}</td><td>{formatDateOnly(r.india_day)}</td><td>{r.self_links}</td>
+                      <td>{r.senders}</td>
                     </tr>
                   ))}
                 </tbody>

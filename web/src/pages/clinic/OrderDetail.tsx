@@ -40,7 +40,7 @@ import { ChangedBanner } from '../../ui/ChangedBanner';
 import { CriticalPanel } from '../../ui/CriticalPanel';
 import { usePoll, type BackgroundRoute } from '../../ui/usePoll';
 import { AbhaPanel } from './AbhaPanel';
-import { ResultsPanel, useResultsOnPress, type ResultsRead } from './ResultsPanel';
+import { orderResultsMarker, ResultsPanel, useResultsOnPress, type ResultsRead } from './ResultsPanel';
 import { resendPurpose } from './resendStates';
 
 type Order = Schemas['OrderOut'];
@@ -261,7 +261,7 @@ function Actions({ o, onChanged }: { o: Order; onChanged: () => void }) {
         <div ref={outcomeRef} tabIndex={-1} role="alert" className="notice tone-warning"><Icon name="alert" /><p>{outcome}</p></div>
       ) : null}
       {sent ? <p role="status" className="notice tone-ok"><Icon name="check" /> {CO.resendSent}</p> : null}
-      <ConfirmDialog open={cancelling} danger title={CO.cancelTitle(formatOrderCode(o.short_ref))} confirmLabel={CO.cancelConfirm}
+      <ConfirmDialog open={cancelling} danger title={CO.cancelTitle(formatOrderCode(o.short_ref), o.patient.full_name)} confirmLabel={CO.cancelConfirm}
         busy={write.busy} onConfirm={cancel} onCancel={() => setCancelling(false)} error={problem}>
         <p>{CO.cancelBody}</p>
         <Field label={CO.cancelReason} required>
@@ -274,6 +274,8 @@ function Actions({ o, onChanged }: { o: Order; onChanged: () => void }) {
       </ConfirmDialog>
       <ConfirmDialog open={resending} title={CO.resendTitle} confirmLabel={CO.resendConfirm} busy={write.busy}
         onConfirm={resend} onCancel={() => setResending(false)} error={problem}>
+        <p><strong>{CO.forWhom(formatOrderCode(o.short_ref), o.patient.full_name)}</strong></p>
+        <p>{CO.resendTo(o.patient.phone_mask)}</p>
         <p>{CO.resendBody}</p>
         {purpose ? <p>{CO.resendWillSend[purpose]}</p> : null}
       </ConfirmDialog>
@@ -315,7 +317,8 @@ function OrderView({ o, readAt, reload, results }: { o: Order; readAt: string; r
       <Header o={o} />
       {alert ? (
         <CriticalPanel orderId={o.id} alert={alert} results={results.shown?.data ?? null} reading={results.busy}
-          onShow={results.read} mayAcknowledge={o.viewer_actions?.may_acknowledge !== false} onAcknowledged={reload} />
+          onShow={results.read} mayAcknowledge={o.viewer_actions?.may_acknowledge !== false} onAcknowledged={reload}
+          forWhom={CO.forWhom(formatOrderCode(o.short_ref), o.patient.full_name)} testNames={names} />
       ) : null}
       <Flags flags={o.open_flags ?? []} />
       <ResultsPanel order={o} results={results} ageSex={ageSex(o.patient)} />
@@ -332,11 +335,11 @@ export default function OrderDetail({ title }: { title: string }) {
   const { id = '' } = useParams<{ id: string }>();
   const placed = (useLocation().state as { placed?: string } | null)?.placed;
   const valid = isUuid(id);
-  // Above the order's re-reads (StateView unmounts the view while it reads again): see useResultsOnPress.
-  const results = useResultsOnPress(valid ? id : '');
   const order = useApi<Order | null>((signal) => (valid
     ? api<Order>('GET', apiPath`/api/v1/orders/${id}`, { signal }) : Promise.resolve(null)), [id],
   { isEmpty: (d) => d === null });
+  // Above the order's re-reads: see useResultsOnPress. AA-1: kept only while the order's results marker allows.
+  const results = useResultsOnPress(valid ? id : '', order.data ? orderResultsMarker(order.data) : 'none');
   // When the page last read the order: the changed banner's "since".
   const [readAt, setReadAt] = useState(() => new Date(serverNow()).toISOString());
   useEffect(() => { if (order.data) setReadAt(new Date(serverNow()).toISOString()); }, [order.data]);

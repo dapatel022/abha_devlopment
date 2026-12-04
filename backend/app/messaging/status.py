@@ -58,16 +58,51 @@ async def key_not_loaded_hold_count(db: AsyncSession) -> int:
 SELF_LINK_DAYS = 7
 
 
+#: The self links of the last ``SELF_LINK_DAYS`` India days (database clock; the partial index of 0078 serves it).
+_SELF_WINDOW = ("pl.requested_by_patient AND pl.created_at > now() - make_interval(days => :d + 1) "
+                "AND (pl.created_at AT TIME ZONE 'Asia/Kolkata')::date > (now() AT TIME ZONE 'Asia/Kolkata')::date - :d")
+_INDIA_DAY = "(pl.created_at AT TIME ZONE 'Asia/Kolkata')::date"
+#: A row from before 0078 has no door recorded: counted as FIND (never fewer).
+_FOUND = "pl.self_via IS DISTINCT FROM 'RENEW'"
+
+
 async def self_link_counts(db: AsyncSession) -> list[dict]:
-    """Self-requested links per (order's sender, India day), today first, most first (database clock)."""
-    return [{"sender_member_id": r.sender_member_id, "india_day": r.india_day, "self_links": r.self_links}
+    """Self-requested links per (order's sender, CLINIC, India day) — web review round 3 (API3-7): the budget is per
+    clinic behind an EHR, so is the count — with how many came through FIND (AA-8). Today first, most first."""
+    return [{"sender_member_id": r.sender_member_id, "clinic_member_id": r.clinic_member_id, "india_day": r.india_day,
+             "self_links": r.self_links, "found": r.found}
             for r in (await db.execute(text(
-                "SELECT o.sender_member_id, (pl.created_at AT TIME ZONE 'Asia/Kolkata')::date AS india_day, "
-                "count(*) AS self_links FROM patient_links pl JOIN orders o ON o.id = pl.order_id "
-                "WHERE pl.requested_by_patient AND pl.created_at > now() - make_interval(days => :d + 1) "
-                "AND (pl.created_at AT TIME ZONE 'Asia/Kolkata')::date > (now() AT TIME ZONE 'Asia/Kolkata')::date - :d "
-                "GROUP BY 1, 2 ORDER BY india_day DESC, self_links DESC, o.sender_member_id LIMIT 200"),
+                f"SELECT o.sender_member_id, o.clinic_member_id, {_INDIA_DAY} AS india_day, count(*) AS self_links, "
+                f"count(*) FILTER (WHERE {_FOUND}) AS found FROM patient_links pl JOIN orders o ON o.id = pl.order_id "
+                f"WHERE {_SELF_WINDOW} GROUP BY 1, 2, 3 "
+                "ORDER BY india_day DESC, self_links DESC, o.sender_member_id, o.clinic_member_id LIMIT 200"),
                 {"d": SELF_LINK_DAYS})).all()]
+
+
+async def self_link_lab_counts(db: AsyncSession) -> list[dict]:
+    """Web review round 3 (AA-8, SEC3-4): links asked through FIND per (the order's lab at that moment, India day) — a
+    lab holds the reference and the full phone of every order it accepted, across many senders, so a sweep it drives is
+    spread thin over the senders' rows; here it adds up. Only rows that recorded a lab (0078 on). Most first."""
+    return [{"lab_member_id": r.lab_member_id, "india_day": r.india_day, "found": r.found}
+            for r in (await db.execute(text(
+                f"SELECT pl.self_lab_member_id AS lab_member_id, {_INDIA_DAY} AS india_day, count(*) AS found "
+                f"FROM patient_links pl WHERE {_SELF_WINDOW} AND {_FOUND} AND pl.self_lab_member_id IS NOT NULL "
+                "GROUP BY 1, 2 ORDER BY india_day DESC, found DESC, lab_member_id LIMIT 100"),
+                {"d": SELF_LINK_DAYS})).all()]
+
+
+async def self_link_phone_counts(db: AsyncSession) -> list[dict]:
+    """Web review round 3 (AA-8): per India day, the phones that got MORE self links than one sender's day budget
+    (``PATIENT_SELF_LINKS_PER_SENDER_PHONE_PER_INDIA_DAY``) across ALL senders — a sweep across senders. The phone's
+    MASK only (as every order view shows it), the count and how many senders. Most first."""
+    from app.config import get_settings
+    return [{"phone_mask": r.phone_mask, "india_day": r.india_day, "self_links": r.self_links, "senders": r.senders}
+            for r in (await db.execute(text(
+                f"SELECT min(o.phone_mask) AS phone_mask, {_INDIA_DAY} AS india_day, count(*) AS self_links, "
+                "count(DISTINCT o.sender_member_id) AS senders FROM patient_links pl JOIN orders o ON o.id = pl.order_id "
+                f"WHERE {_SELF_WINDOW} GROUP BY o.phone_digest, 2 HAVING count(*) > :over "
+                "ORDER BY india_day DESC, self_links DESC, phone_mask LIMIT 100"),
+                {"d": SELF_LINK_DAYS, "over": get_settings().PATIENT_SELF_LINKS_PER_SENDER_PHONE_PER_INDIA_DAY})).all()]
 
 
 async def cancelled_order_status(db: AsyncSession, days: int) -> list[dict]:

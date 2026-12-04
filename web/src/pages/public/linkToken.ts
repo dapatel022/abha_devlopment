@@ -11,6 +11,7 @@
  * any request — when the tab was restored from history (back/forward), or was not used for 15 minutes. The token is
  * also removed when the link is used up or found dead.
  */
+import { useBfcacheCurtain } from '../../ui/bfcacheCurtain';
 import { useEffect, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router';
 import { navigationType } from '../../auth/restore';
@@ -66,6 +67,8 @@ export function useLinkToken(storageKey: string, bare: '/join' | '/claim-key'): 
  * the tab's stored link for the reload (the W-2 restore rule then decides).
  */
 export function useBfcacheForget(onHide: () => void, onRestore: () => void): void {
+  // AA-6 (SEC3-1): the whole page is hidden synchronously as it enters the cache, shown again after the restore.
+  useBfcacheCurtain();
   const hide = useRef(onHide);
   hide.current = onHide;
   const restore = useRef(onRestore);

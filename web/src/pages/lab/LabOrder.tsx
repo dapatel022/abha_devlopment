@@ -12,8 +12,12 @@
  *   409 ORDER_STATE_CONFLICT re-reads the order.
  * - 404: "This order is no longer at your lab…" (the patient moved it or it was cancelled) and the own-report finder.
  * - While open: the patient-free lab `/seq` every 30 s (B7, W-6) → the non-dismissable "changed" banner.
+ * Web review r3: the typed report AND any open correction live here, per order (AA-5 / UX3-6: leaving the page with
+ * either asks first — `useDirtyGuard`, also for the shell banner's links); after every re-read the report draft is
+ * reconciled with the order (AA-3); the changed banner stays, saying "Reading the order again…", until the re-read
+ * answers (UX3-8).
  */
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router';
 import { api, serverNow } from '../../api/client';
 import { apiPath, isUuid } from '../../api/path';
@@ -27,7 +31,7 @@ import { LT } from '../../text/lab';
 import { DECLINE_REASON_TEXT, NOT_PERFORMED_REASON_TEXT, RECOLLECTION_REASON_TEXT, RELEASE_REASON_TEXT } from '../../text/reasons';
 import { ChangedBanner } from '../../ui/ChangedBanner';
 import { ConfirmDialog } from '../../ui/ConfirmDialog';
-import { Field } from '../../ui/Field';
+import { Field, useDirtyGuard } from '../../ui/Field';
 import { Icon } from '../../ui/Icon';
 import { IndiaTime } from '../../ui/IndiaTime';
 import { OrderReference } from '../../ui/OrderCode';
@@ -44,8 +48,9 @@ import { formatOrderCode } from '../../format/codes';
 import { LabAlertBox, OverdueMarker } from './LabAlertBox';
 import { LabReportView } from './LabReportView';
 import { FindReport } from './OwnReport';
-import { PendingTests, ReportActions } from './ReportActions';
-import { emptyDraft, isDirty, ReportForm, type ReportDraft } from './ReportForm';
+import { correctionDirty, PendingTests, ReportActions, StaleCorrections, type CorrectionDraft, type CorrectionTarget,
+  type Corrections } from './ReportActions';
+import { emptyDraft, isDirty, reconcileDraft, ReportForm, UnsentDraft, type ReportDraft } from './ReportForm';
 
 const R = LT.reports;
 const O = LT.order;
@@ -73,19 +78,24 @@ function collectionFacts(o: Schemas['LabOrderOut']): string[] {
   return out;
 }
 
-export function LabResults({ order, results, ownLabId, onChanged, catalogue = [], hfr = false }: {
+/** A store of corrections kept nowhere: for callers that render the results without the page (none correct). */
+const NO_CORRECTIONS: Corrections = { drafts: {}, open() {}, patch() {}, close() {} };
+
+export function LabResults({ order, results, ownLabId, onChanged, catalogue = [], hfr = false, corrections = NO_CORRECTIONS }: {
   order: Schemas['LabOrderOut']; results: Schemas['ResultsOut']; ownLabId: string; onChanged: () => void;
-  catalogue?: ReadonlyArray<Schemas['CatalogueTestOut']>; hfr?: boolean;
+  catalogue?: ReadonlyArray<Schemas['CatalogueTestOut']>; hfr?: boolean; corrections?: Corrections;
 }) {
   const names = Object.fromEntries(order.tests.map((t) => [t.code, t.name]));
+  const target: CorrectionTarget = { patientName: order.patient.full_name, shortRef: order.short_ref, noDoctor: order.no_doctor };
   return (
     <section aria-labelledby="lab-results">
       <h2 id="lab-results">{R.title}</h2>
+      <StaleCorrections reports={results.reports} corrections={corrections} ownLabId={ownLabId} />
       {results.reports.length === 0 ? <p>{R.none}</p> : results.reports.map((r) => (
         <LabReportView key={r.id} report={r} ownLabId={ownLabId} orderId={order.id} testNames={names}
           catalogue={catalogue} all={results.reports}
           actions={r.lab.id === ownLabId ? <ReportActions orderId={order.id} report={r} onChanged={onChanged}
-            catalogue={catalogue} hfr={hfr} testNames={names} /> : null} />
+            catalogue={catalogue} hfr={hfr} testNames={names} corrections={corrections} target={target} /> : null} />
       ))}
       {results.tests_not_performed.length > 0 ? (
         <>
@@ -285,7 +295,8 @@ function Actions({ o, onChanged, onGone }: { o: Schemas['LabOrderOut']; onChange
 }
 
 /** The lab's `/seq` (no event_seq is on the lab's order answer, so the first poll after a read is the baseline). */
-function Changed({ id, readAt, onReload, note }: { id: string; readAt: string; onReload: () => void; note: string | null }) {
+function Changed({ id, readAt, onReload, note, busy }: { id: string; readAt: string; onReload: () => void; note: string | null;
+  busy: string | null }) {
   const poll = usePoll<Schemas['LabOrderSeq']>(apiPath`/api/v1/lab/orders/${id}/seq` as BackgroundRoute, 30_000, { enabled: true });
   const [baseline, setBaseline] = useState<number | null>(null);
   const now = poll.data?.event_seq;
@@ -293,7 +304,7 @@ function Changed({ id, readAt, onReload, note }: { id: string; readAt: string; o
   // A stopped poll (404: the order left this lab) is a change too — also before any baseline (API2-14).
   const changed = (baseline !== null && now !== undefined && now !== baseline) || poll.stopped;
   if (!changed) return null;
-  return <ChangedBanner since={readAt} onReload={onReload} reloadLabel={O.reloadOrder} note={note} />;
+  return <ChangedBanner since={readAt} onReload={onReload} reloadLabel={O.reloadOrder} note={note} busy={busy} />;
 }
 
 export default function LabOrder({ title }: { title: string }) {
@@ -301,9 +312,8 @@ export default function LabOrder({ title }: { title: string }) {
   const valid = isUuid(id);
   const { membership } = useSession();
   const ownLabId = membership?.member_id ?? '';
-  // Z-3: re-reads keep the order and results on screen (useApi keeps the data of the SAME read); `round` restarts the
-  // change poll's baseline only.
-  const [round, setRound] = useState(0);
+  // Z-3: re-reads keep the order and results on screen (useApi keeps the data of the SAME read). UX3-8: the change poll
+  // (and its banner) restarts only when the re-read ANSWERS (keyed by the read time below), not when it is asked for.
   const order = useApi<Schemas['LabOrderOut'] | null>((signal) => (valid
     ? api<Schemas['LabOrderOut']>('GET', apiPath`/api/v1/lab/orders/${id}`, { signal }) : Promise.resolve(null)), [id],
   { isEmpty: (d) => d === null });
@@ -319,7 +329,7 @@ export default function LabOrder({ title }: { title: string }) {
   useEffect(() => { if (order.data) setReadAt(new Date(serverNow()).toISOString()); }, [order.data]);
   const { reload: reloadOrder } = order;
   const { reload: reloadResults } = results;
-  const reload = useCallback(() => { reloadOrder(); reloadResults(); setRound((n) => n + 1); }, [reloadOrder, reloadResults]);
+  const reload = useCallback(() => { reloadOrder(); reloadResults(); }, [reloadOrder, reloadResults]);
   const [sentVersion, setSentVersion] = useState<number | null>(null);
   // Z-3: the typed report lives HERE, per order id, above every re-read; cleared only after a successful send.
   const [drafts, setDrafts] = useState<Record<string, ReportDraft>>({});
@@ -330,11 +340,36 @@ export default function LabOrder({ title }: { title: string }) {
       return { ...all, [id]: { ...was, ...(typeof patch === 'function' ? patch(was) : patch) } };
     });
   }, [id]);
+  // AA-3: after every re-read, a ticked test the order no longer lets this report cover leaves the draft (named).
+  const known = useMemo(() => new Map((catalogue.data?.items ?? []).map((t) => [t.code, t])), [catalogue.data]);
+  useEffect(() => {
+    if (!order.data) return;
+    const o = order.data;
+    onDraft((d) => reconcileDraft(d, o, known) ?? {});
+  }, [order.data, known, onDraft]);
+  // AA-5 / UX3-12: open corrections, per order and report — kept through every re-read; leaving asks first.
+  const [allCorrections, setAllCorrections] = useState<Record<string, Record<string, CorrectionDraft>>>({});
+  const corrections: Corrections = useMemo(() => ({
+    drafts: allCorrections[id] ?? {},
+    open: (rid, d) => setAllCorrections((all) => ({ ...all, [id]: { ...(all[id] ?? {}), [rid]: d } })),
+    patch: (rid, patch) => setAllCorrections((all) => {
+      const mine = all[id] ?? {};
+      const was = mine[rid];
+      return was ? { ...all, [id]: { ...mine, [rid]: { ...was, ...patch } } } : all;
+    }),
+    close: (rid) => setAllCorrections((all) => {
+      const { [rid]: _gone, ...rest } = all[id] ?? {};
+      return { ...all, [id]: rest };
+    }),
+  }), [allCorrections, id]);
+  const dirty = isDirty(draft) || Object.values(corrections.drafts).some(correctionDirty);
+  const leaving = useDirtyGuard(dirty);
   const [own, setOwn] = useState<{ id: string; what: Own } | null>(null);
   const gone = order.state === 'empty' || (order.state === 'error' && order.error && kindOf(order.error) === 'not_found');
   const goneWords = own?.id === id ? (own.what === 'declined' ? O.goneDeclined : O.goneReleased) : O.gone;
   return (
     <PageFrame title={title}>
+      {leaving}
       {gone ? (
         <>
           <div role="alert" className="notice tone-warning"><Icon name="info" /><p>{goneWords}</p></div>
@@ -345,12 +380,13 @@ export default function LabOrder({ title }: { title: string }) {
         <StateView result={order}>
           {(o) => (o ? (
             <>
-              {/* The poll and its baseline restart with each read of the order. */}
-              <Changed key={round} id={o.id} readAt={readAt} onReload={reload}
-                note={isDirty(draft) ? O.draftKept : null} />
+              {/* The poll and its baseline restart with each ANSWERED read of the order (UX3-8). */}
+              <Changed key={readAt} id={o.id} readAt={readAt} onReload={reload}
+                note={isDirty(draft) ? O.draftKept : null} busy={order.refreshing ? O.rereading : null} />
               <Header o={o} />
               <LabAlertBox orderId={o.id} alert={o.critical_alert} onChanged={reload} clinicName={o.clinic?.name ?? null}
-                clinicPhone={o.clinic_phone ?? null} patientPhone={o.patient.phone} />
+                clinicPhone={o.clinic_phone ?? null} patientPhone={o.patient.phone}
+                forWhom={LT.alert.contactedFor(o.patient.full_name, formatOrderCode(o.short_ref))} />
               <OverdueMarker overdue={o.overdue} />
               {/* UX2-10: the facts the collector must read come BEFORE the actions. */}
               <Facts o={o} />
@@ -359,12 +395,18 @@ export default function LabOrder({ title }: { title: string }) {
               {mayReport(o) ? (
                 <ReportForm order={o} ageSex={ageSex(o.patient)} catalogue={catalogue.data?.items ?? []}
                   hfr={Boolean(profile.data?.hfr_id)} draft={draft} onDraft={onDraft}
+                  results={results.data ?? null} ownLabId={ownLabId}
                   onSent={(r) => { setSentVersion(r.version); setDrafts((all) => ({ ...all, [o.id]: emptyDraft() })); reload(); }}
                   onConflict={reload} />
+              ) : isDirty(draft) ? (
+                // AA-3: the form can no longer be offered but something was typed — never dropped silently.
+                <UnsentDraft draft={draft} names={Object.fromEntries(o.tests.map((t) => [t.code, t.name]))}
+                  results={results.data ?? null} ownLabId={ownLabId}
+                  onDiscard={() => setDrafts((all) => ({ ...all, [o.id]: emptyDraft() }))} />
               ) : null}
               <StateView result={results}>
                 {(r) => (r ? <LabResults order={o} results={r} ownLabId={ownLabId} onChanged={reload}
-                  catalogue={catalogue.data?.items ?? []} hfr={Boolean(profile.data?.hfr_id)} /> : null)}
+                  catalogue={catalogue.data?.items ?? []} hfr={Boolean(profile.data?.hfr_id)} corrections={corrections} /> : null)}
               </StateView>
             </>
           ) : null)}

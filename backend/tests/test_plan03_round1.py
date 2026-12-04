@@ -118,11 +118,12 @@ async def test_codes_in_paths_are_validated_before_the_database(client, make_mem
         assert r.status_code == 422, (path[:40], r.status_code, r.text[:200])
     r = await client.post("/api/v1/admin/catalogue/tests/%00/retire", headers=OP(operator_key))
     assert r.status_code == 422
-    # Tokens are hashed before any lookup: a NUL token is simply unknown. (Web review round 2, API2-12: the GET-by-path
-    # routes are retired — the POST-by-path routes are what remains of the path form.)
-    for path, payload in (("/api/v1/public/invites/%00", {"accept": True}),
-                          ("/api/v1/public/api-key-claims/%00", {"claim": True})):
-        assert (await client.post(path, json=payload)).status_code == 404
+    # Tokens are hashed before any lookup: a NUL token is simply unknown. (Web review round 3, API3-5: the path form is
+    # retired — the token goes in the body; a NUL in the retired path is answered 405 without reading it.)
+    for path, payload in (("/api/v1/public/invites/complete", {"token": "\x00", "data": {"accept": True}}),
+                          ("/api/v1/public/api-key-claims/collect", {"token": "\x00", "claim": True})):
+        assert (await client.post(path, json=payload)).status_code in (404, 422), path
+    assert (await client.post("/api/v1/public/invites/%00", json={"accept": True})).status_code == 405
 
 
 async def test_nan_and_infinite_numbers_are_refused(client, make_member_key, owner_conn):

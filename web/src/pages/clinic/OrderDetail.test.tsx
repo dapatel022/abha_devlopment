@@ -121,7 +121,7 @@ describe('clinic order page', () => {
     const server = clinicServer({ [`POST ${API}/cancel`]: () => json(200, clinicOrder({ status: 'CANCELLED' })) });
     renderAt(PATH);
     await user.click(await screen.findByRole('button', { name: 'Cancel the order' }));
-    const dialog = screen.getByRole('dialog', { name: 'Cancel order ABCD-1234?' });
+    const dialog = screen.getByRole('dialog', { name: 'Cancel order ABCD-1234 for Meera Iyer?' });
     await user.selectOptions(within(dialog).getByRole('combobox', { name: /Why/ }), 'ORDERED_IN_ERROR');
     expect(server.called(`POST ${API}/cancel`)).toHaveLength(0);
     await user.click(within(dialog).getByRole('button', { name: 'Yes, cancel the order' }));

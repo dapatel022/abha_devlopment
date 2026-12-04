@@ -68,6 +68,10 @@ test('correct, withdraw the correction, mark a test not performed — read back 
   await expect(form.getByRole('group', { name: 'Value 1' }).getByLabel(/Number, exactly as printed/)).toHaveValue('1.35');
   await form.getByRole('radio', { name: /No critical result/ }).check();
   await form.getByRole('button', { name: 'Send the correction' }).click();
+  // Web review r3 (AA-4): the correction confirms its target — the patient, the order and the version it replaces.
+  const confirm = page.getByRole('dialog', { name: /^Send the correction for .+, order [0-9A-F]{4}-[0-9A-F]{4}, replacing report version 1\?$/ });
+  await expect(confirm).toContainText('corrected.pdf');
+  await confirm.getByRole('button', { name: 'Yes, send the correction' }).click();
   await expect(page.getByTestId('report-2')).toBeVisible();
   let clinicView = await apiAs(clinic).must(200, 'GET', `/api/v1/orders/${orderId}/results`);
   const byVersion = (v: number) => (clinicView.reports as Json[]).find((r) => r.version === v) as Json;

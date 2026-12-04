@@ -242,11 +242,11 @@ join_lab() {  # join_lab NAME PHONE STATE LAT LON → LAB_ID LAB_TOKEN
   call POST /api/v1/admin/invites op "{\"kind\":\"LAB\",\"legal_name\":\"$1\",\"channel\":\"SMS\",\"destination\":\"$2\"}"
   expect 201; LAB_ID=$(field .member_id)
   local link; link=$(latest_message_text "$2" MEMBER_INVITE | grep -oE 'oni_[A-Za-z0-9_-]+' | head -1); remember "$link"
-  call POST "/api/v1/public/invites/$link" none "{\"kind\":\"LAB\",\"legal_name\":\"$1\",
+  call POST "/api/v1/public/invites/complete" none "{\"token\":\"$link\",\"data\":{\"kind\":\"LAB\",\"legal_name\":\"$1\",
     \"address\":{\"line1\":\"$LAB_STREET\",\"city\":\"Bengaluru\",\"district\":\"Bengaluru Urban\",\"state\":\"$3\",\"pincode\":\"560034\"},
     \"ce_registration\":{\"number\":\"$3/CE/MON/$(rnd)\",\"state\":\"$3\"},\"location\":{\"latitude\":$4,\"longitude\":$5},
     \"opening_hours\":[{\"day\":\"MON\",\"opens\":\"07:00\",\"closes\":\"20:00\"}],
-    \"admin\":{\"full_name\":\"Lab Admin Money Check\",\"phone\":\"$2\"}}"
+    \"admin\":{\"full_name\":\"Lab Admin Money Check\",\"phone\":\"$2\"}}}"
   expect 200
   sign_in "$2"; LAB_TOKEN="$SESSION"
   approve "$LAB_ID" "bearer:$LAB_TOKEN" CE_REGISTRATION
@@ -262,7 +262,7 @@ join_lab "Money Check Lab B – TEST ONLY" "$LAB_B_PHONE" TN 12.9361 77.6262; LA
 call POST /api/v1/public/sign-up none "{\"kind\":\"CLINIC\",\"legal_name\":\"Money Check Clinic – TEST ONLY\",\"channel\":\"SMS\",\"destination\":\"$CLINIC_PHONE\"}"
 expect 202
 LINK=$(latest_message_text "$CLINIC_PHONE" MEMBER_INVITE | grep -oE 'oni_[A-Za-z0-9_-]+' | head -1); remember "$LINK"
-call POST "/api/v1/public/invites/$LINK" none "{\"kind\":\"CLINIC\",\"legal_name\":\"Money Check Clinic – TEST ONLY\",\"address\":{\"line1\":\"9 Test Lane\",\"city\":\"Bengaluru\",\"state\":\"KA\",\"pincode\":\"560034\"},\"doctors\":[{\"full_name\":\"Dr. Money Check\",\"council\":\"SMC-KA\",\"registration_number\":\"KA/MON/$(rnd)\"}],\"admin\":{\"full_name\":\"Dr. Money Check\",\"phone\":\"$CLINIC_PHONE\",\"doctor_index\":0}}"
+call POST "/api/v1/public/invites/complete" none "{\"token\":\"$LINK\",\"data\":{\"kind\":\"CLINIC\",\"legal_name\":\"Money Check Clinic – TEST ONLY\",\"address\":{\"line1\":\"9 Test Lane\",\"city\":\"Bengaluru\",\"state\":\"KA\",\"pincode\":\"560034\"},\"doctors\":[{\"full_name\":\"Dr. Money Check\",\"council\":\"SMC-KA\",\"registration_number\":\"KA/MON/$(rnd)\"}],\"admin\":{\"full_name\":\"Dr. Money Check\",\"phone\":\"$CLINIC_PHONE\",\"doctor_index\":0}}}"
 expect 200; CLINIC_ID=$(field .member_id)
 sign_in "$CLINIC_PHONE"; CLINIC_TOKEN="$SESSION"
 approve "$CLINIC_ID" "bearer:$CLINIC_TOKEN" OTHER
@@ -274,7 +274,7 @@ expect 200
 call POST /api/v1/admin/invites op "{\"kind\":\"APP\",\"legal_name\":\"Money Check EHR – TEST ONLY\",\"channel\":\"SMS\",\"destination\":\"$APP_PHONE\"}"
 expect 201; APP_ID=$(field .member_id)
 APP_LINK=$(latest_message_text "$APP_PHONE" MEMBER_INVITE | grep -oE 'oni_[A-Za-z0-9_-]+' | head -1); remember "$APP_LINK"
-call POST "/api/v1/public/invites/$APP_LINK" none "{\"kind\":\"APP\",\"legal_name\":\"Money Check EHR – TEST ONLY\",\"app_kind\":\"EHR\",\"webhook_url\":\"http://127.0.0.1:$HOOK_PORT/ehr\"}"
+call POST "/api/v1/public/invites/complete" none "{\"token\":\"$APP_LINK\",\"data\":{\"kind\":\"APP\",\"legal_name\":\"Money Check EHR – TEST ONLY\",\"app_kind\":\"EHR\",\"webhook_url\":\"http://127.0.0.1:$HOOK_PORT/ehr\"}}"
 expect 200
 call POST "/api/v1/admin/members/$APP_ID/evidence" op '{"kind":"COMPANY_REGISTRATION","document_name":"mca.pdf","content_type":"application/pdf","size_bytes":100}'
 expect 201; APP_EVIDENCE=$(field .id)
@@ -282,7 +282,7 @@ call POST "/api/v1/admin/members/$APP_ID/verification" op "{\"decision\":\"APPRO
 expect 200
 call POST "/api/v1/admin/members/$APP_ID/api-keys" op '{"name":"ehr"}'; expect 201
 CLAIM=$(latest_message_text "$APP_PHONE" KEY_CLAIM | grep -oE 'oni_[A-Za-z0-9_-]+' | head -1); remember "$CLAIM"
-call POST "/api/v1/public/api-key-claims/$CLAIM" none '{"claim":true}'; expect 201
+call POST "/api/v1/public/api-key-claims/collect" none "{\"token\":\"$CLAIM\",\"claim\":true}"; expect 201
 APP_KEY=$(field .key); APP_KEY_ID=$(field .id); remember "$APP_KEY"
 call POST /api/v1/members/me/webhook-secret "key:$APP_KEY"; expect 201
 APP_SECRET=$(field .secret); remember "$APP_SECRET"
@@ -290,7 +290,7 @@ call POST /api/v1/members/me/app-authorisations "bearer:$CLINIC_TOKEN" "{\"app_m
 call POST /api/v1/members/me/staff-invites "bearer:$LAB_A_TOKEN" "{\"role\":\"LAB_STAFF\",\"full_name\":\"Bench Money Check\",\"phone\":\"$STAFF_PHONE\"}"
 expect 201
 STAFF_LINK=$(latest_message_text "$STAFF_PHONE" STAFF_INVITE | grep -oE 'oni_[A-Za-z0-9_-]+' | head -1); remember "$STAFF_LINK"
-call POST "/api/v1/public/invites/$STAFF_LINK" none '{"accept":true}'; expect 200
+call POST "/api/v1/public/invites/complete" none "{\"token\":\"$STAFF_LINK\",\"data\":{\"accept\":true}}"; expect 200
 sign_in "$STAFF_PHONE"; STAFF_TOKEN="$SESSION"
 
 # ============================================================================================== the lab's GSTIN

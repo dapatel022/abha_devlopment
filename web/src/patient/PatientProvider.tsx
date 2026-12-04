@@ -8,6 +8,7 @@
  * On "not found" the dead token is forgotten in the tab but kept in MEMORY (`renewToken`) for one "Text me a new link"
  * press (plan WEB C1, B1b: `renew` finds an expired or replaced link by its token).
  */
+import { useBfcacheCurtain } from '../ui/bfcacheCurtain';
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { api, onPatientSessionInvalid, serverNow, serverOffsetMs, setCredentialSource } from '../api/client';
 import { ApiError } from '../api/errors';
@@ -122,6 +123,8 @@ export function PatientProvider({ children }: { children: ReactNode }) {
     };
   }, []);
 
+  // AA-6 (SEC3-1): hidden synchronously as the page enters the cache; shown after the restore below re-rendered it.
+  useBfcacheCurtain();
   // A page restored from the back/forward cache is a back/forward navigation: forget at once (W-2, SEC-9).
   useEffect(() => {
     const onShow = (e: Event) => {

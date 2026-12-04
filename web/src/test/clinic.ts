@@ -94,3 +94,23 @@ export function clinicAlert(over: Partial<Schemas['CriticalAlertOut']> = {}): Sc
     escalate_due_at: '2026-12-03T06:30:00Z', escalated_at: null, acknowledged_at: null, acknowledged_role: null,
     escalated_to: 0, escalation_reached_nobody: false, closed_reason: null, no_doctor: false, ...over };
 }
+
+/**
+ * Web review r3 (AA-1): the order's `results` summary exactly as the API builds it from the same rows
+ * (backend/app/results/service.py results_summary; orders/service.py _results_summary): every report row counted,
+ * the CURRENT ones (neither superseded nor withdrawn) by id in version order, the pending tests — sent while the order
+ * is REPORT_READY or COMPLETED, or IN_TESTING once any report exists (all withdrawn); otherwise null.
+ */
+export function summaryOf(results: Schemas['ResultsOut']): Schemas['ResultsSummary'] | null {
+  const sent = results.status === 'REPORT_READY' || results.status === 'COMPLETED'
+    || (results.status === 'IN_TESTING' && results.reports.length > 0);
+  if (!sent) return null;
+  const byVersion = [...results.reports].sort((a, b) => a.version - b.version);
+  return { tests_reported: results.tests_reported, tests_pending: results.tests_pending, report_count: byVersion.length,
+    current_report_ids: byVersion.filter((r) => r.status === 'CURRENT').map((r) => r.id) };
+}
+
+/** A clinic order whose status and results summary match `results` (the API's real pairing). */
+export function orderWith(results: Schemas['ResultsOut'], over: Partial<Schemas['OrderOut']> = {}): Schemas['OrderOut'] {
+  return clinicOrder({ status: results.status, results: summaryOf(results), ...over });
+}

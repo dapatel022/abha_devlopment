@@ -76,8 +76,9 @@ function PdfMarks({ report, all, name }: {
   );
 }
 
-function Report({ report, all, names }: {
+function Report({ report, all, names, noDoctor }: {
   report: Schemas['PatientReportOut']; all: ReadonlyArray<Schemas['PatientReportOut']>; names: ReadonlyMap<string, string>;
+  noDoctor: boolean;
 }) {
   const name = (code: string) => names.get(code) ?? code;
   return (
@@ -90,7 +91,7 @@ function Report({ report, all, names }: {
       <div className="values">
         {report.values.map((v, i) => (
           <PatientResultValue key={`${v.test_code}-${i}`} value={v} name={v.test_name} mark={markFor(v, report, all)}
-            testId={`value-${report.id}-${v.test_code}`} />
+            testId={`value-${report.id}-${v.test_code}`} noDoctor={noDoctor} />
         ))}
       </div>
       <div data-testid="pdf-box">
@@ -126,7 +127,8 @@ function ResultsView({ data, order }: { data: Results; order: Order }) {
       ) : null}
       {data.status === 'CLOSED_NOT_PERFORMED' ? <p className="notice tone-warning">{PT.closedNotPerformed}</p> : null}
       {data.reports.length === 0 ? <p>{PT.noResultsYet}</p> : null}
-      {data.reports.map((r) => <Report key={r.id} report={r} all={data.reports} names={names} />)}
+      {data.reports.map((r) => <Report key={r.id} report={r} all={data.reports} names={names}
+        noDoctor={order.doctor_name === null} />)}
       {data.tests_pending.length > 0 ? (
         <p><strong>{PT.waitingFor}:</strong> {data.tests_pending.map(name).join(', ')}</p>
       ) : null}

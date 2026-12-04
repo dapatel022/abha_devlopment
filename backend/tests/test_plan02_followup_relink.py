@@ -50,8 +50,8 @@ async def test_admin_can_relink_the_same_phone(client, operator_key, make_member
     r = await client.post("/api/v1/members/me/staff-invites", json=_invite(doctor_id, REAL_DOCTOR_PHONE),
                           headers=B(admin))
     assert r.status_code == 201, r.text
-    assert (await client.post(f"/api/v1/public/invites/{await latest_token('+91' + REAL_DOCTOR_PHONE)}",
-                              json={"accept": True})).status_code == 200
+    assert (await client.post("/api/v1/public/invites/complete",
+                              json={"token": await latest_token('+91' + REAL_DOCTOR_PHONE), "data": {"accept": True}})).status_code == 200
     assert await _linked_user(owner_conn, doctor_id) == previous
     relinks = list((await owner_conn.execute(text(
         "SELECT detail FROM audit_events WHERE action = 'doctor.login_relinked'"))).scalars())
@@ -69,8 +69,8 @@ async def test_a_pending_invite_dies_if_the_doctor_is_relinked_meanwhile(client,
     other_user, _ = await make_user(None, role="OPERATOR", phone="+919000041397", full_name="Someone Else")
     await owner_conn.execute(text("UPDATE doctors SET previous_user_id = :u WHERE id = :d"),
                              {"u": other_user, "d": doctor_id})
-    r = await client.post(f"/api/v1/public/invites/{await latest_token('+91' + REAL_DOCTOR_PHONE)}",
-                          json={"accept": True})
+    r = await client.post("/api/v1/public/invites/complete",
+                          json={"token": await latest_token('+91' + REAL_DOCTOR_PHONE), "data": {"accept": True}})
     assert r.status_code == 409 and r.json()["detail"]["code"] == "DOCTOR_RELINK_NEEDS_OPERATOR"
     assert await _linked_user(owner_conn, doctor_id) is None
 
@@ -82,8 +82,8 @@ async def test_operator_can_relink_to_a_new_phone_and_the_old_phone_is_told(clie
                           json={"full_name": "Dr. Test Rao", "phone": "9000041396"}, headers=OP(operator_key))
     assert r.status_code == 201, r.text
     assert set(r.json()) == {"invite_id", "role", "expires_at", "destination_mask"}
-    assert (await client.post(f"/api/v1/public/invites/{await latest_token('+919000041396')}",
-                              json={"accept": True})).status_code == 200
+    assert (await client.post("/api/v1/public/invites/complete",
+                              json={"token": await latest_token('+919000041396'), "data": {"accept": True}})).status_code == 200
     new_user = await _linked_user(owner_conn, doctor_id)
     assert new_user is not None
     relinks = list((await owner_conn.execute(text(
@@ -126,7 +126,7 @@ async def test_first_link_of_a_never_linked_doctor_is_unchanged(client, operator
     clinic, doctor_id = await approved_clinic_with_doctor(client, operator_key, make_member_key, owner_conn)
     r = await client.post("/api/v1/members/me/staff-invites", json=_invite(doctor_id, "9000041393"), headers=H(clinic))
     assert r.status_code == 201
-    assert (await client.post(f"/api/v1/public/invites/{await latest_token('+919000041393')}",
-                              json={"accept": True})).status_code == 200
+    assert (await client.post("/api/v1/public/invites/complete",
+                              json={"token": await latest_token('+919000041393'), "data": {"accept": True}})).status_code == 200
     assert (await owner_conn.execute(text(
         "SELECT count(*) FROM audit_events WHERE action = 'doctor.login_relinked'"))).scalar_one() == 0

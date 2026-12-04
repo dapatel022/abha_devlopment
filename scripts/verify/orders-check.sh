@@ -142,11 +142,11 @@ join_lab() {  # join_lab NAME PHONE LAT LON [WEBHOOK_PATH] → LAB_ID LAB_TOKEN
   call POST /api/v1/admin/invites op "{\"kind\":\"LAB\",\"legal_name\":\"$1\",\"channel\":\"SMS\",\"destination\":\"$2\"}"
   expect 201; LAB_ID=$(field .member_id)
   local link; link=$(latest_message_text "$2" MEMBER_INVITE | grep -oE 'oni_[A-Za-z0-9_-]+' | head -1); remember "$link"
-  call POST "/api/v1/public/invites/$link" none "{\"kind\":\"LAB\",\"legal_name\":\"$1\",
+  call POST "/api/v1/public/invites/complete" none "{\"token\":\"$link\",\"data\":{\"kind\":\"LAB\",\"legal_name\":\"$1\",
     \"address\":{\"line1\":\"7 Orders Check Road\",\"city\":\"Bengaluru\",\"district\":\"Bengaluru Urban\",\"state\":\"KA\",\"pincode\":\"560034\"},
     \"ce_registration\":{\"number\":\"KA/CE/ORD/$(rnd)\",\"state\":\"KA\"},\"location\":{\"latitude\":$3,\"longitude\":$4},
     \"opening_hours\":[{\"day\":\"MON\",\"opens\":\"07:00\",\"closes\":\"20:00\"}],
-    \"admin\":{\"full_name\":\"Lab Admin Orders Check\",\"phone\":\"$2\"}}"
+    \"admin\":{\"full_name\":\"Lab Admin Orders Check\",\"phone\":\"$2\"}}}"
   expect 200
   sign_in "$2"; LAB_TOKEN="$SESSION"
   if [[ -n "${5:-}" ]]; then  # its own software: set while PENDING, so it applies at once (plan 02 rule)
@@ -171,7 +171,7 @@ done
 step "lab B collects an API key (one-time link) and creates its webhook signing secret (shown once)"
 call POST "/api/v1/admin/members/$LAB_B/api-keys" op '{"name":"lis"}'; expect 201
 CLAIM=$(latest_message_text "$LAB_B_PHONE" KEY_CLAIM | grep -oE 'oni_[A-Za-z0-9_-]+' | head -1); remember "$CLAIM"
-call POST "/api/v1/public/api-key-claims/$CLAIM" none '{"claim":true}'; expect 201
+call POST "/api/v1/public/api-key-claims/collect" none "{\"token\":\"$CLAIM\",\"claim\":true}"; expect 201
 LAB_B_KEY=$(field .key); LAB_B_KEY_ID=$(field .id); remember "$LAB_B_KEY"
 call POST /api/v1/members/me/webhook-secret "key:$LAB_B_KEY"; expect 201
 LAB_B_SECRET=$(field .secret); remember "$LAB_B_SECRET"
@@ -180,7 +180,7 @@ step "an approved clinic joins (its admin is its doctor) and invites a staff mem
 call POST /api/v1/public/sign-up none "{\"kind\":\"CLINIC\",\"legal_name\":\"Orders Check Clinic – TEST ONLY\",\"channel\":\"SMS\",\"destination\":\"$CLINIC_PHONE\"}"
 expect 202
 LINK=$(latest_message_text "$CLINIC_PHONE" MEMBER_INVITE | grep -oE 'oni_[A-Za-z0-9_-]+' | head -1); remember "$LINK"
-call POST "/api/v1/public/invites/$LINK" none "{\"kind\":\"CLINIC\",\"legal_name\":\"Orders Check Clinic – TEST ONLY\",\"address\":{\"line1\":\"9 Test Lane\",\"city\":\"Bengaluru\",\"state\":\"KA\",\"pincode\":\"560034\"},\"doctors\":[{\"full_name\":\"Dr. Orders Check\",\"council\":\"SMC-KA\",\"registration_number\":\"KA/ORD/$(rnd)\"}],\"admin\":{\"full_name\":\"Dr. Orders Check\",\"phone\":\"$CLINIC_PHONE\",\"doctor_index\":0}}"
+call POST "/api/v1/public/invites/complete" none "{\"token\":\"$LINK\",\"data\":{\"kind\":\"CLINIC\",\"legal_name\":\"Orders Check Clinic – TEST ONLY\",\"address\":{\"line1\":\"9 Test Lane\",\"city\":\"Bengaluru\",\"state\":\"KA\",\"pincode\":\"560034\"},\"doctors\":[{\"full_name\":\"Dr. Orders Check\",\"council\":\"SMC-KA\",\"registration_number\":\"KA/ORD/$(rnd)\"}],\"admin\":{\"full_name\":\"Dr. Orders Check\",\"phone\":\"$CLINIC_PHONE\",\"doctor_index\":0}}}"
 expect 200; CLINIC_ID=$(field .member_id)
 sign_in "$CLINIC_PHONE"; CLINIC_TOKEN="$SESSION"
 approve "$CLINIC_ID" "bearer:$CLINIC_TOKEN" OTHER
@@ -192,7 +192,7 @@ expect 200
 call POST /api/v1/members/me/staff-invites "bearer:$CLINIC_TOKEN" "{\"role\":\"CLINIC_STAFF\",\"full_name\":\"Desk Orders Check\",\"phone\":\"$STAFF_PHONE\"}"
 expect 201
 STAFF_LINK=$(latest_message_text "$STAFF_PHONE" STAFF_INVITE | grep -oE 'oni_[A-Za-z0-9_-]+' | head -1); remember "$STAFF_LINK"
-call POST "/api/v1/public/invites/$STAFF_LINK" none '{"accept":true}'; expect 200
+call POST "/api/v1/public/invites/complete" none "{\"token\":\"$STAFF_LINK\",\"data\":{\"accept\":true}}"; expect 200
 sign_in "$STAFF_PHONE"; STAFF_TOKEN="$SESSION"; STAFF_USER=$(jq -r .user.id <<<"$SIGNED")
 
 step "a second doctor of the clinic is verified by the operator and gets a DOCTOR login (orders in their name)"
@@ -205,7 +205,7 @@ expect 200
 call POST /api/v1/members/me/staff-invites "bearer:$CLINIC_TOKEN" "{\"role\":\"DOCTOR\",\"full_name\":\"Dr. Second Check\",\"phone\":\"$DOCTOR2_PHONE\",\"doctor_id\":\"$DOCTOR2_ID\"}"
 expect 201
 DOC_LINK=$(latest_message_text "$DOCTOR2_PHONE" STAFF_INVITE | grep -oE 'oni_[A-Za-z0-9_-]+' | head -1); remember "$DOC_LINK"
-call POST "/api/v1/public/invites/$DOC_LINK" none '{"accept":true}'; expect 200
+call POST "/api/v1/public/invites/complete" none "{\"token\":\"$DOC_LINK\",\"data\":{\"accept\":true}}"; expect 200
 sign_in "$DOCTOR2_PHONE"; DOCTOR2_TOKEN="$SESSION"
 [[ "$(jq -r '.memberships[0].role' <<<"$SIGNED")" == "DOCTOR" ]] || fail "not a DOCTOR session"
 
@@ -213,7 +213,7 @@ step "an EHR app joins with a webhook to the receiver, collects its key and secr
 call POST /api/v1/admin/invites op "{\"kind\":\"APP\",\"legal_name\":\"Orders Check EHR – TEST ONLY\",\"channel\":\"SMS\",\"destination\":\"$APP_PHONE\"}"
 expect 201; APP_ID=$(field .member_id)
 APP_LINK=$(latest_message_text "$APP_PHONE" MEMBER_INVITE | grep -oE 'oni_[A-Za-z0-9_-]+' | head -1); remember "$APP_LINK"
-call POST "/api/v1/public/invites/$APP_LINK" none "{\"kind\":\"APP\",\"legal_name\":\"Orders Check EHR – TEST ONLY\",\"app_kind\":\"EHR\",\"webhook_url\":\"http://127.0.0.1:$HOOK_PORT/ehr\"}"
+call POST "/api/v1/public/invites/complete" none "{\"token\":\"$APP_LINK\",\"data\":{\"kind\":\"APP\",\"legal_name\":\"Orders Check EHR – TEST ONLY\",\"app_kind\":\"EHR\",\"webhook_url\":\"http://127.0.0.1:$HOOK_PORT/ehr\"}}"
 expect 200
 call POST "/api/v1/admin/members/$APP_ID/evidence" op '{"kind":"COMPANY_REGISTRATION","document_name":"mca.pdf","content_type":"application/pdf","size_bytes":100}'
 expect 201; APP_EVIDENCE=$(field .id)
@@ -221,7 +221,7 @@ call POST "/api/v1/admin/members/$APP_ID/verification" op "{\"decision\":\"APPRO
 expect 200
 call POST "/api/v1/admin/members/$APP_ID/api-keys" op '{"name":"ehr"}'; expect 201
 CLAIM=$(latest_message_text "$APP_PHONE" KEY_CLAIM | grep -oE 'oni_[A-Za-z0-9_-]+' | head -1); remember "$CLAIM"
-call POST "/api/v1/public/api-key-claims/$CLAIM" none '{"claim":true}'; expect 201
+call POST "/api/v1/public/api-key-claims/collect" none "{\"token\":\"$CLAIM\",\"claim\":true}"; expect 201
 APP_KEY=$(field .key); APP_KEY_ID=$(field .id); remember "$APP_KEY"
 call POST /api/v1/members/me/webhook-secret "key:$APP_KEY"; expect 201
 APP_SECRET=$(field .secret); remember "$APP_SECRET"

@@ -11,6 +11,8 @@ export interface ApiState<T> {
   state: 'loading' | 'error' | 'empty' | 'ready';
   data?: T;
   error?: ApiError;
+  /** Web review r3 (UX3-8): the data on screen is being read again (a reload of the SAME read, kept on screen). */
+  refreshing?: boolean;
   reload(): void;
 }
 
@@ -50,7 +52,7 @@ export function useApi<T>(load: (signal: AbortSignal) => Promise<T>, deps: Depen
       && deps.every((d, i) => Object.is(d, lastDeps.current![i]));
     lastDeps.current = deps;
     setResult((r) => {
-      if (keepRef.current && sameRead && (r.state === 'ready' || r.state === 'empty')) return r;
+      if (keepRef.current && sameRead && (r.state === 'ready' || r.state === 'empty')) return { ...r, refreshing: true };
       return r.state === 'loading' && !r.data ? r : { state: 'loading' };
     });
     // A loader that throws before its first await (e.g. apiPath refusing a bad id) fails like any read.

@@ -4,6 +4,10 @@
  * name), an optional analyte, EITHER a number — sent as the typed decimal STRING (`Quantity` is a Decimal; never
  * through `Number`) with an optional comparator — OR written words (≤ 40, the patient sees it), unit, the lab's range
  * as numbers and/or written (≤ 60, the patient sees it), the lab's flag in words, and a comment for the doctor only.
+ * Web review r3 (AA-2): a PRE-FILLED row (a correction) whose value or range is changed loses its flag — it must be
+ * chosen again, the old one shown as "was: High"; the questions before sending cover a flag that contradicts the typed
+ * range, and "not critical" with a critical flag is refused (`valueQuestions`, `criticalFlagged`). Never a flag derived
+ * here.
  */
 import type { ResultFlag, Schemas } from '../../api/types';
 import { FLAG_TEXT } from '../../text/flags';
@@ -19,6 +23,24 @@ export interface ValueDraft {
   test_code: string; analyte: string; kind: 'number' | 'written'; comparator: '' | '<' | '<=' | '>' | '>=';
   quantity: string; text: string; unit: string; low: string; high: string; rangeText: string; flag: ResultFlag | '';
   comment: string;
+  /** AA-2 (a): the flag a correction pre-filled from the version it replaces — kept only while the value is unchanged. */
+  prefilledFlag?: ResultFlag | '';
+  /** AA-2 (a): the pre-filled flag, cleared because the value or range changed ("was: High"). */
+  wasFlag?: ResultFlag;
+}
+
+/** What a flag judges: a change to any of these on a pre-filled row clears its flag (AA-2 (a)). */
+const JUDGED: ReadonlyArray<keyof ValueDraft> = ['kind', 'comparator', 'quantity', 'text', 'low', 'high', 'rangeText'];
+
+/** One row after `patch` — with the pre-filled flag cleared when what it judged changed (never a flag set here). */
+export function patchValue(r: ValueDraft, patch: Partial<ValueDraft>): ValueDraft {
+  const next = { ...r, ...patch };
+  if ('flag' in patch) return { ...next, prefilledFlag: undefined, wasFlag: undefined };
+  const judgedChanged = JUDGED.some((k) => k in patch && patch[k] !== r[k]);
+  if (r.prefilledFlag !== undefined && judgedChanged) {
+    return { ...next, flag: '', prefilledFlag: undefined, ...(r.prefilledFlag ? { wasFlag: r.prefilledFlag } : {}) };
+  }
+  return next;
 }
 
 export function emptyValue(): ValueDraft {
@@ -47,20 +69,62 @@ export function checkValue(v: ValueDraft): Record<string, string> {
   return e;
 }
 
+/** Flags that say "below the range" / "above the range": each contradicts a value on the other side (AA-2 (b)). */
+const SAYS_LOW = new Set<ResultFlag | ''>(['LOW', 'CRITICAL_LOW']);
+const SAYS_HIGH = new Set<ResultFlag | ''>(['HIGH', 'CRITICAL_HIGH']);
+export const CRITICAL_FLAGS = new Set<ResultFlag | ''>(['CRITICAL', 'CRITICAL_LOW', 'CRITICAL_HIGH']);
+
 /**
- * Web review r2 (Z-1): a typed number (no comparator) outside the typed NUMERIC range, with no flag chosen — the form
- * asks before sending. Numbers are compared only to ask; nothing here becomes a flag. Null when there is nothing to ask.
+ * Web review r2 (Z-1) and r3 (AA-2 (b), UX3-3): a typed number (no comparator) outside the typed NUMERIC range with no
+ * flag, a NORMAL flag, a low flag above the range or a high flag below it — the form asks before sending. Numbers are
+ * compared only to ask; nothing here becomes a flag. ABNORMAL, CRITICAL, and a flag on the side it names are never
+ * asked about. Null when there is nothing to ask.
  */
-export function outsideTypedRange(v: ValueDraft): { side: 'above' | 'below'; range: string } | null {
-  if (v.kind !== 'number' || v.flag || v.comparator || Object.keys(checkValue(v)).length > 0) return null;
+export function outsideTypedRange(v: ValueDraft): { side: 'above' | 'below'; range: string; flag: ResultFlag | '' } | null {
+  if (v.kind !== 'number' || v.comparator || Object.keys(checkValue(v)).length > 0) return null;
   const q = Number(v.quantity.trim());
   const low = v.low.trim();
   const high = v.high.trim();
   if (!low && !high) return null;
   const range = low && high ? `${low}–${high}` : low ? `from ${low}` : `up to ${high}`;
-  if (high && q > Number(high)) return { side: 'above', range };
-  if (low && q < Number(low)) return { side: 'below', range };
-  return null;
+  const side = high && q > Number(high) ? 'above' : low && q < Number(low) ? 'below' : null;
+  if (!side) return null;
+  const asked = v.flag === '' || v.flag === 'NORMAL' || (side === 'above' ? SAYS_LOW : SAYS_HIGH).has(v.flag);
+  return asked ? { side, range, flag: v.flag } : null;
+}
+
+function rowName(v: ValueDraft, tests: ReadonlyArray<{ code: string; name: string }>): string {
+  const name = tests.find((t) => t.code === v.test_code)?.name ?? v.test_code;
+  return v.analyte.trim() ? `${name} — ${v.analyte.trim()}` : name;
+}
+
+export interface ValueQuestion { row: number; line: string; flagged: boolean }
+
+/** AA-2 (b), UX3-9: every value to ask about before sending — named by its row ("Value 3 — Potassium: …"). */
+export function valueQuestions(values: ReadonlyArray<ValueDraft>, tests: ReadonlyArray<{ code: string; name: string }>):
+  ValueQuestion[] {
+  return values.flatMap((v, i) => {
+    const q = outsideTypedRange(v);
+    if (!q) return [];
+    const what = rowName(v, tests);
+    const line = q.flag ? T.contradicts(i + 1, what, v.quantity.trim(), q.side, q.range, FLAG_TEXT[q.flag].label)
+      : T.outside(i + 1, what, v.quantity.trim(), q.side, q.range);
+    return [{ row: i, line, flagged: q.flag !== '' }];
+  });
+}
+
+/** AA-2 (c): the first value flagged critical — "No critical result" cannot be sent with it (the API counts flags). */
+export function criticalFlagged(values: ReadonlyArray<ValueDraft>, tests: ReadonlyArray<{ code: string; name: string }>):
+  { row: number; name: string; flag: string } | null {
+  const i = values.findIndex((v) => CRITICAL_FLAGS.has(v.flag));
+  if (i < 0) return null;
+  const v = values[i]!;
+  return { row: i, name: rowName(v, tests), flag: FLAG_TEXT[v.flag as ResultFlag].label };
+}
+
+/** UX3-9: focus the flag of one value row inside `root` (after a question sent the person back to it). */
+export function focusFlag(root: ParentNode | null, row: number): void {
+  root?.querySelector<HTMLElement>(`[data-flag-row="${row}"]`)?.focus();
 }
 
 /** The API's ValueIn: only the fields given, the number exactly as typed. */
@@ -88,7 +152,7 @@ export function ValuesEditor({ value, onChange, tests, errors }: {
   tests: Array<{ code: string; name: string }>;
   errors: Array<Record<string, string>>;
 }) {
-  const set = (i: number, patch: Partial<ValueDraft>) => onChange(value.map((r, k) => (k === i ? { ...r, ...patch } : r)));
+  const set = (i: number, patch: Partial<ValueDraft>) => onChange(value.map((r, k) => (k === i ? patchValue(r, patch) : r)));
   return (
     <section aria-labelledby="values-title">
       <h3 id="values-title">{T.valuesTitle}</h3>
@@ -148,9 +212,9 @@ export function ValuesEditor({ value, onChange, tests, errors }: {
             <Field label={T.rangeText} hint={T.rangeTextHint} error={err.rangeText}>
               {(p) => <input {...p} maxLength={60} value={v.rangeText} onChange={(e) => set(i, { rangeText: e.target.value })} />}
             </Field>
-            <Field label={T.flag}>
+            <Field label={T.flag} error={v.wasFlag ? T.flagAgain(FLAG_TEXT[v.wasFlag].label) : null}>
               {(p) => (
-                <select {...p} value={v.flag} onChange={(e) => set(i, { flag: e.target.value as ResultFlag | '' })}>
+                <select {...p} data-flag-row={i} value={v.flag} onChange={(e) => set(i, { flag: e.target.value as ResultFlag | '' })}>
                   <option value="">{T.noFlag}</option>
                   {FLAGS.map((f) => <option key={f} value={f}>{FLAG_TEXT[f].label}</option>)}
                 </select>

@@ -33,9 +33,9 @@ def _name(phone):
 async def approved_app_with_contact(client, operator_key, phone, app_kind="EHR"):
     await invite_lab(client, operator_key, phone=phone, kind="APP", name=_name(phone))
     token = await latest_token("+91" + phone)
-    join = await client.post(f"/api/v1/public/invites/{token}", json={
+    join = await client.post("/api/v1/public/invites/complete", json={"token": token, "data": {
         "kind": "APP", "legal_name": _name(phone) + " – TEST ONLY", "app_kind": app_kind,
-        "webhook_url": "https://ehr.test/h"})
+        "webhook_url": "https://ehr.test/h"}})
     assert join.status_code == 200, join.text
     member_id = join.json()["member_id"]
     evidence = (await client.post(f"/api/v1/admin/members/{member_id}/evidence", json={
@@ -54,7 +54,7 @@ async def claim_token(client, operator_key, member_id, phone, route="api-key-cla
 async def app_key(client, operator_key, phone):
     member_id = await approved_app_with_contact(client, operator_key, phone)
     claim = await claim_token(client, operator_key, member_id, phone)
-    r = await client.post(f"/api/v1/public/api-key-claims/{claim}", json={"claim": True})
+    r = await client.post("/api/v1/public/api-key-claims/collect", json={"token": claim, "claim": True})
     assert r.status_code == 201
     return member_id, r.json()["key"]
 
@@ -65,16 +65,16 @@ async def test_claim_link_dies_when_the_contact_changes(client, operator_key):
     claim = await claim_token(client, operator_key, member_id, "9000019501")
     await client.post(f"/api/v1/admin/members/{member_id}/contact-change", json={
         "channel": "SMS", "destination": "9000019502"}, headers=OP(operator_key))
-    assert (await client.post(f"/api/v1/public/invites/{await latest_token('+919000019502')}",
-                              json={"confirm": True})).status_code == 200
-    assert (await client.post(f"/api/v1/public/api-key-claims/{claim}", json={"claim": True})).status_code == 404
+    assert (await client.post("/api/v1/public/invites/complete",
+                              json={"token": await latest_token('+919000019502'), "data": {"confirm": True}})).status_code == 200
+    assert (await client.post("/api/v1/public/api-key-claims/collect", json={"token": claim, "claim": True})).status_code == 404
 
 
 async def test_claim_link_dies_when_the_channel_is_revoked(client, operator_key):
     member_id = await approved_app_with_contact(client, operator_key, "9000019601")
     claim = await claim_token(client, operator_key, member_id, "9000019601")
     await client.post(f"/api/v1/admin/members/{member_id}/channel/revoke", headers=OP(operator_key))
-    assert (await client.post(f"/api/v1/public/api-key-claims/{claim}", json={"claim": True})).status_code == 404
+    assert (await client.post("/api/v1/public/api-key-claims/collect", json={"token": claim, "claim": True})).status_code == 404
 
 
 @pytest.mark.parametrize("how", ["suspend", "reverify"])
@@ -87,8 +87,8 @@ async def test_claim_refused_while_new_business_is_stopped(client, operator_key,
     else:
         await client.post(f"/api/v1/admin/members/{member_id}/contact-change", json={
             "channel": "SMS", "destination": "9000019702"}, headers=OP(operator_key))
-        await client.post(f"/api/v1/public/invites/{await latest_token('+919000019702')}", json={"confirm": True})
-    assert (await client.post(f"/api/v1/public/api-key-claims/{claim}", json={"claim": True})).status_code == 404
+        await client.post("/api/v1/public/invites/complete", json={"token": await latest_token('+919000019702'), "data": {"confirm": True}})
+    assert (await client.post("/api/v1/public/api-key-claims/collect", json={"token": claim, "claim": True})).status_code == 404
 
 
 async def test_self_service_keys_need_new_business_standing(client, make_member_key, owner_conn):
@@ -132,7 +132,7 @@ async def test_operator_key_route_sends_a_claim_link_instead_of_a_key(client, op
     assert r.status_code == 201 and "onk_" not in r.text and "oni_" not in r.text
     assert set(r.json()) == {"member_id", "claim_id", "expires_at", "destination_mask"}
     claim = re.search(r"/claim-key#(oni_[A-Za-z0-9_-]+)", await latest_message_body("+919000020001")).group(1)
-    got = await client.post(f"/api/v1/public/api-key-claims/{claim}", json={"claim": True})
+    got = await client.post("/api/v1/public/api-key-claims/collect", json={"token": claim, "claim": True})
     assert got.status_code == 201 and got.json()["key"].startswith("onk_")
 
 
@@ -149,7 +149,7 @@ async def test_contact_change_warns_the_old_contact_and_needs_reverification(cli
     assert r.status_code == 201
     warning = await latest_message_body("+919000020101")
     assert "being changed" in warning and "oni_" not in warning
-    await client.post(f"/api/v1/public/invites/{await latest_token('+919000020102')}", json={"confirm": True})
+    await client.post("/api/v1/public/invites/complete", json={"token": await latest_token('+919000020102'), "data": {"confirm": True}})
     view = (await client.get(f"/api/v1/admin/members/{member_id}", headers=OP(operator_key))).json()
     assert view["profile"]["reverification_required"] is True and view["profile"]["reverification_fields"] == ["contact"]
     detail = (await owner_conn.execute(text(
@@ -179,9 +179,9 @@ async def test_labs_can_be_suspended_for_non_payment(client, operator_key, make_
 # =========================================================================== R2-I3 doctor links
 async def test_join_doctor_link_waits_for_acceptance_and_decline_leaves_it_free(client, operator_key, owner_conn):
     invited = await invite_lab(client, operator_key, phone="9000020201", kind="CLINIC", name="Decline Clinic")
-    j = await client.post(f"/api/v1/public/invites/{await latest_token('+919000020201')}", json={
+    j = await client.post("/api/v1/public/invites/complete", json={"token": await latest_token('+919000020201'), "data": {
         **CLINIC_JOIN, "legal_name": "Decline Clinic – TEST ONLY",
-        "admin": {"full_name": "Wrong Person", "phone": "9000020202", "doctor_index": 0}})
+        "admin": {"full_name": "Wrong Person", "phone": "9000020202", "doctor_index": 0}}})
     assert j.status_code == 200
     assert (await owner_conn.execute(text("SELECT user_id FROM doctors"))).scalar_one() is None
     s = await sign_in(client, "9000020202", "+919000020202")
@@ -191,18 +191,18 @@ async def test_join_doctor_link_waits_for_acceptance_and_decline_leaves_it_free(
     assert (await owner_conn.execute(text("SELECT user_id FROM doctors"))).scalar_one() is None
     await client.post(f"/api/v1/admin/members/{invited['member_id']}/channel/revoke", headers=OP(operator_key))
     await client.post(f"/api/v1/admin/members/{invited['member_id']}/reissue-invite", headers=OP(operator_key))
-    again = await client.post(f"/api/v1/public/invites/{await latest_token('+919000020201')}", json={
+    again = await client.post("/api/v1/public/invites/complete", json={"token": await latest_token('+919000020201'), "data": {
         **CLINIC_JOIN, "legal_name": "Decline Clinic – TEST ONLY",
-        "admin": {"full_name": "Dr. Test Rao", "phone": "9000020201", "doctor_index": 0}})
+        "admin": {"full_name": "Dr. Test Rao", "phone": "9000020201", "doctor_index": 0}}})
     assert again.status_code == 200, again.text
     assert (await owner_conn.execute(text("SELECT user_id IS NOT NULL FROM doctors"))).scalar_one() is True
 
 
 async def test_accepting_links_the_held_doctor(client, operator_key, owner_conn):
     await invite_lab(client, operator_key, phone="9000020301", kind="CLINIC", name="Accept Clinic")
-    await client.post(f"/api/v1/public/invites/{await latest_token('+919000020301')}", json={
+    await client.post("/api/v1/public/invites/complete", json={"token": await latest_token('+919000020301'), "data": {
         **CLINIC_JOIN, "legal_name": "Accept Clinic – TEST ONLY",
-        "admin": {"full_name": "Dr. Test Rao", "phone": "9000020302", "doctor_index": 0}})
+        "admin": {"full_name": "Dr. Test Rao", "phone": "9000020302", "doctor_index": 0}}})
     s = await sign_in(client, "9000020302", "+919000020302")
     await client.post(f"/api/v1/auth/pending-memberships/{s['pending_memberships'][0]['id']}/accept",
                       headers=B(s["session_token"]))
@@ -292,13 +292,13 @@ async def test_member_whose_contact_changed_before_joining_can_still_join(client
     mid = invited["member_id"]
     await client.post(f"/api/v1/admin/members/{mid}/contact-change", json={
         "channel": "SMS", "destination": "9000020802"}, headers=OP(operator_key))
-    assert (await client.post(f"/api/v1/public/invites/{await latest_token('+919000020802')}",
-                              json={"confirm": True})).status_code == 200
+    assert (await client.post("/api/v1/public/invites/complete",
+                              json={"token": await latest_token('+919000020802'), "data": {"confirm": True}})).status_code == 200
     r = await client.post(f"/api/v1/admin/members/{mid}/reissue-invite", headers=OP(operator_key))
     assert r.status_code == 200, r.text
-    join = await client.post(f"/api/v1/public/invites/{await latest_token('+919000020802')}", json={
+    join = await client.post("/api/v1/public/invites/complete", json={"token": await latest_token('+919000020802'), "data": {
         **LAB_JOIN, "legal_name": "Wrong Number Lab – TEST ONLY",
-        "admin": {"full_name": "Asha Test", "phone": "9000020802"}})
+        "admin": {"full_name": "Asha Test", "phone": "9000020802"}}})
     assert join.status_code == 200
     session = await sign_in(client, "9000020802", "+919000020802")
     assert [m["role"] for m in session["memberships"]] == ["LAB_ADMIN"]  # proven by the link: usable

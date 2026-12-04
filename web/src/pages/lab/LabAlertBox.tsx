@@ -24,8 +24,10 @@ export function OverdueMarker({ overdue }: { overdue: boolean }) {
   return <p className="badge tone-warning" data-testid="overdue"><Icon name="clock" />{T.overdue}</p>;
 }
 
-export function LabAlertBox({ orderId, alert, onChanged, clinicName, clinicPhone, patientPhone }: {
+export function LabAlertBox({ orderId, alert, onChanged, clinicName, clinicPhone, patientPhone, forWhom }: {
   orderId: string; alert: Schemas['CriticalAlertOut'] | null | undefined; onChanged: () => void;
+  /** Web review r3 (UX3-10): "Order ABCD-1234 for Meera Iyer." — said first in the dialog that closes the alert. */
+  forWhom?: string;
   /** Web review r2 (Z-5): the clinic's registered phone (sent only while the alert is open) and the patient's phone. */
   clinicName?: string | null; clinicPhone?: string | null; patientPhone?: string | null;
 }) {
@@ -85,6 +87,7 @@ export function LabAlertBox({ orderId, alert, onChanged, clinicName, clinicPhone
     </div>
     <ConfirmDialog open={asking} title={T.contactedTitle} confirmLabel={T.contactedConfirm} busy={write.busy}
       onConfirm={contacted} onCancel={() => setAsking(false)} error={write.error}>
+      {forWhom ? <p><strong>{forWhom}</strong></p> : null}
       <p>{T.contactedBody}</p>
     </ConfirmDialog>
     </>

@@ -208,7 +208,13 @@ async def _self_link_counts() -> list:
     """Web review round 2 (Z-13 (c)): ``app.messaging.status`` (one implementation with the operator's web route)."""
     from app.messaging import status
     async with SessionLocal() as session:
-        return [(r["sender_member_id"], r["india_day"], r["self_links"]) for r in await status.self_link_counts(session)]
+        rows = [(r["sender_member_id"], r["india_day"], r["self_links"], r["clinic_member_id"], r["found"])
+                for r in await status.self_link_counts(session)]
+        # Web review round 3 (AA-8): FIND per lab, and phones swept across senders (mask only).
+        labs = [(r["lab_member_id"], r["india_day"], r["found"]) for r in await status.self_link_lab_counts(session)]
+        phones = [(r["phone_mask"], r["india_day"], r["self_links"], r["senders"])
+                  for r in await status.self_link_phone_counts(session)]
+        return [rows, labs, phones]
 
 
 async def _unreadable_hold_count() -> int:
@@ -571,10 +577,14 @@ def main(argv: list[str] | None = None) -> int:
         print(f"rows\t{len(rows)}")
         for digest, sender, clinic, held_on, held, state in rows:
             print(f"{digest[:12]}\tsender {sender}\tclinic {clinic}\t{held_on}\theld {held}\t{state}")
-        links = asyncio.run(_run(_self_link_counts()))       # web review round 2 (Z-13 (c))
+        links, labs, phones = asyncio.run(_run(_self_link_counts()))       # web review round 2 (Z-13 (c))
         print(f"self_link_rows\t{len(links)}")
-        for sender, day, n in links:
-            print(f"self links\tsender {sender}\t{day}\t{n}")
+        for sender, day, n, clinic, found in links:
+            print(f"self links\tsender {sender}\t{day}\t{n}\tclinic {clinic}\tthrough find {found}")
+        for lab, day, found in labs:                                        # web review round 3 (AA-8)
+            print(f"self links through find\tlab {lab}\t{day}\t{found}")
+        for mask, day, n, senders in phones:
+            print(f"self links on one phone\t{mask}\t{day}\t{n}\tsenders {senders}")
         return 0
     if args.command == "cancelled-order-status":
         if not 1 <= args.days <= 90:

@@ -1,8 +1,8 @@
 """Plan WEB task B10 (web review round 1, SEC-2): invite and key-claim tokens can travel in a POST BODY —
 ``POST /api/v1/public/invites/peek|complete`` and ``POST /api/v1/public/api-key-claims/peek|collect`` — so no proxy log
 or browser history keeps them. Web review round 2 (API2-12): the texts carry the token in the URL FRAGMENT and the
-GET-by-path routes are retired; the POST-by-path routes stay for the live checks. Each test names the mutation it
-kills."""
+GET-by-path routes are retired. Web review round 3 (API3-5, AA-9): the POST-by-path routes are retired too (405
+ROUTE_RETIRED, ``test_web_r3_backend``). Each test names the mutation it kills."""
 
 from __future__ import annotations
 
@@ -26,7 +26,6 @@ async def test_invite_peek_and_complete_with_the_token_in_the_body(client, opera
     assert done.status_code == 200, done.text
     assert done.json()["member_id"] == invited["member_id"] and done.json()["channel_confirmed"] is True
     for again in (await client.post("/api/v1/public/invites/complete", json={"token": token, "data": LAB_JOIN}),
-                  await client.post(f"/api/v1/public/invites/{token}", json=LAB_JOIN),
                   await client.post("/api/v1/public/invites/peek", json={"token": token})):
         assert again.status_code == 404 and again.json()["detail"]["code"] == "INVITE_NOT_FOUND"
 
@@ -50,8 +49,8 @@ async def test_the_body_routes_are_not_captured_by_the_token_routes(client, oper
 
 
 async def test_key_claim_peek_and_collect_with_the_token_in_the_body(client, operator_key, owner_conn):
-    """The key is shown once, through the body door; the path door then refuses the used claim. *Kills:* a collect
-    route that issues a second key for the same claim."""
+    """The key is shown once, through the body door; a second collect is refused. *Kills:* a collect route that issues
+    a second key for the same claim."""
     await invite_lab(client, operator_key, phone="9000008451", kind="APP", name="Body Claim EHR")
     token = await latest_token("+919000008451")
     join = await client.post("/api/v1/public/invites/complete", json={"token": token, "data": {
@@ -74,16 +73,8 @@ async def test_key_claim_peek_and_collect_with_the_token_in_the_body(client, ope
     assert got.status_code == 201 and got.json()["key"].startswith("onk_")
     me = await client.get("/api/v1/members/me", headers={"X-API-Key": got.json()["key"]})
     assert me.json()["id"] == member_id
-    for again in (await client.post("/api/v1/public/api-key-claims/collect", json={"token": claim, "claim": True}),
-                  await client.post(f"/api/v1/public/api-key-claims/{claim}", json={"claim": True})):
-        assert again.status_code == 404
+    again = await client.post("/api/v1/public/api-key-claims/collect", json={"token": claim, "claim": True})
+    assert again.status_code == 404
     # an invite token is not a claim token (and vice versa), through the body doors too
     assert (await client.post("/api/v1/public/invites/peek", json={"token": claim})).status_code == 404
 
-
-async def test_the_post_path_route_still_works(client, operator_key):
-    """API2-12 retires only the GET-by-path routes; the POST-by-path route still completes an invite (the live checks
-    use it). *Kills:* removing it in this round."""
-    await invite_lab(client, operator_key)
-    token = await latest_token(LAB_PHONE)
-    assert (await client.post(f"/api/v1/public/invites/{token}", json=LAB_JOIN)).status_code == 200

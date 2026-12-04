@@ -458,6 +458,8 @@ class SelfLinkDetail(Payload):
     #: Web review round 2 (Z-13 (c)): the order's sender and clinic — whose budget the link used (ids only).
     sender_member_id: uuid.UUID
     clinic_member_id: uuid.UUID | None
+    #: Web review round 3 (AA-8, SEC3-4): the order's lab when the patient asked (ids only; none before a lab).
+    lab_member_id: uuid.UUID | None = None
 
 
 register_audit("order.link_self_requested", SelfLinkDetail)

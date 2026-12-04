@@ -1504,9 +1504,17 @@ async def _open_flags(db: AsyncSession, order: Order):
 
 
 async def _results_summary(db: AsyncSession, order: Order):
+    """While the order has results (REPORT_READY, COMPLETED) — and, web review round 3 (API3-3), in IN_TESTING once
+    any report exists (every one withdrawn): ``resend_link`` sends a RESULT link then (``had_reports``), and the clinic's
+    page offers that link only from this summary's ``report_count``."""
+    from app.results.models import OrderReport
     from app.results.service import results_summary
-    return await results_summary(db, order) if order.status in (OrderStatus.REPORT_READY, OrderStatus.COMPLETED) \
-        else None
+    if order.status in (OrderStatus.REPORT_READY, OrderStatus.COMPLETED):
+        return await results_summary(db, order)
+    if order.status == OrderStatus.IN_TESTING and (await db.execute(select(OrderReport.id).where(
+            OrderReport.order_id == order.id).limit(1))).first() is not None:
+        return await results_summary(db, order)
+    return None
 
 
 async def _latest_alert(db: AsyncSession, order: Order):

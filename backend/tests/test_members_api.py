@@ -57,7 +57,7 @@ async def test_issued_key_works_and_is_shown_once(client, operator_key, owner_co
                           headers=H(operator_key))
     assert r.status_code == 201 and "onk_" not in r.text
     claim = re.search(r"/claim-key#(oni_[A-Za-z0-9_-]+)", await latest_message_body("+919000003301")).group(1)
-    issued = (await client.post(f"/api/v1/public/api-key-claims/{claim}", json={"claim": True})).json()
+    issued = (await client.post("/api/v1/public/api-key-claims/collect", json={"token": claim, "claim": True})).json()
     assert issued["key"].startswith("onk_") and issued["key_prefix"] == issued["key"][:12]
     me = await client.get("/api/v1/members/me", headers=H(issued["key"]))
     assert me.status_code == 200 and me.json()["id"] == member_id

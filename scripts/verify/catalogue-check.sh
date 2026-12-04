@@ -99,11 +99,11 @@ join_lab() {
   call POST /api/v1/admin/invites op "{\"kind\":\"LAB\",\"legal_name\":\"$1\",\"channel\":\"SMS\",\"destination\":\"$2\"}"
   expect 201; LAB_ID=$(field .member_id)
   local link; link=$(latest_message_text "$2" MEMBER_INVITE | grep -oE 'oni_[A-Za-z0-9_-]+' | head -1); remember "$link"
-  call POST "/api/v1/public/invites/$link" none "{\"kind\":\"LAB\",\"legal_name\":\"$1\",
+  call POST "/api/v1/public/invites/complete" none "{\"token\":\"$link\",\"data\":{\"kind\":\"LAB\",\"legal_name\":\"$1\",
     \"address\":{\"line1\":\"5 Live Check Road\",\"city\":\"Bengaluru\",\"district\":\"Bengaluru Urban\",\"state\":\"KA\",\"pincode\":\"560034\"},
     \"ce_registration\":{\"number\":\"KA/CE/LIVE/$(rnd)\",\"state\":\"KA\"},\"location\":{\"latitude\":$3,\"longitude\":$4},
     \"opening_hours\":[{\"day\":\"MON\",\"opens\":\"07:00\",\"closes\":\"20:00\"}],
-    \"admin\":{\"full_name\":\"Lab Admin Live Check\",\"phone\":\"$2\"}}"
+    \"admin\":{\"full_name\":\"Lab Admin Live Check\",\"phone\":\"$2\"}}}"
   expect 200
   sign_in "$2"; LAB_TOKEN="$SESSION"
   call POST /api/v1/members/me/evidence "bearer:$LAB_TOKEN" '{"kind":"CE_REGISTRATION","document_name":"ce.pdf","content_type":"application/pdf","size_bytes":1000}'
@@ -159,7 +159,7 @@ join_lab "HSR Live Check Diagnostics – TEST ONLY" "$LAB_B_PHONE" 12.9121 77.64
 LAB_B="$LAB_ID"; LAB_B_TOKEN="$LAB_TOKEN"
 call POST "/api/v1/admin/members/$LAB_B/api-keys" op '{"name":"lis"}'; expect 201
 CLAIM=$(latest_message_text "$LAB_B_PHONE" KEY_CLAIM | grep -oE 'oni_[A-Za-z0-9_-]+' | head -1); remember "$CLAIM"
-call POST "/api/v1/public/api-key-claims/$CLAIM" none '{"claim":true}'; expect 201
+call POST "/api/v1/public/api-key-claims/collect" none "{\"token\":\"$CLAIM\",\"claim\":true}"; expect 201
 LAB_B_KEY=$(field .key); LAB_B_KEY_ID=$(field .id); remember "$LAB_B_KEY"
 
 step "lab B's software uploads its price list in one call with its own codes (retried: same answer)"
@@ -180,7 +180,7 @@ step "an approved clinic joins (its admin is its doctor)"
 call POST /api/v1/public/sign-up none "{\"kind\":\"CLINIC\",\"legal_name\":\"Catalogue Check Clinic – TEST ONLY\",\"channel\":\"SMS\",\"destination\":\"$CLINIC_PHONE\"}"
 expect 202
 LINK=$(latest_message_text "$CLINIC_PHONE" MEMBER_INVITE | grep -oE 'oni_[A-Za-z0-9_-]+' | head -1); remember "$LINK"
-call POST "/api/v1/public/invites/$LINK" none "{\"kind\":\"CLINIC\",\"legal_name\":\"Catalogue Check Clinic – TEST ONLY\",\"address\":{\"line1\":\"9 Test Lane\",\"city\":\"Bengaluru\",\"state\":\"KA\",\"pincode\":\"560034\"},\"doctors\":[{\"full_name\":\"Dr. Catalogue Check\",\"council\":\"SMC-KA\",\"registration_number\":\"KA/LIVE/$(rnd)\"}],\"admin\":{\"full_name\":\"Dr. Catalogue Check\",\"phone\":\"$CLINIC_PHONE\",\"doctor_index\":0}}"
+call POST "/api/v1/public/invites/complete" none "{\"token\":\"$LINK\",\"data\":{\"kind\":\"CLINIC\",\"legal_name\":\"Catalogue Check Clinic – TEST ONLY\",\"address\":{\"line1\":\"9 Test Lane\",\"city\":\"Bengaluru\",\"state\":\"KA\",\"pincode\":\"560034\"},\"doctors\":[{\"full_name\":\"Dr. Catalogue Check\",\"council\":\"SMC-KA\",\"registration_number\":\"KA/LIVE/$(rnd)\"}],\"admin\":{\"full_name\":\"Dr. Catalogue Check\",\"phone\":\"$CLINIC_PHONE\",\"doctor_index\":0}}}"
 expect 200; CLINIC_ID=$(field .member_id)
 sign_in "$CLINIC_PHONE"; CLINIC_TOKEN="$SESSION"
 call POST /api/v1/members/me/evidence "bearer:$CLINIC_TOKEN" '{"kind":"OTHER","document_name":"clinic.pdf","content_type":"application/pdf","size_bytes":1000}'

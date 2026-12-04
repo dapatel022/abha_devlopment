@@ -281,7 +281,8 @@ describe('Z-5 / UX2-7 / UX2-13: the lab can act on a critical result', () => {
     setup(() => labOrder({ status: 'REPORT_READY', critical_alert: criticalAlert(), clinic_phone: '+918012345678' }));
     renderAt(PATH);
     const box = await screen.findByTestId('lab-alert');
-    const call = within(box).getByRole('link', { name: /Phone Sunrise Clinic: \+91 80123 45678/ });
+    // Web review r3 (AA-7): labelled as the clinic's registered contact number.
+    const call = within(box).getByRole('link', { name: /Phone Sunrise Clinic — the clinic's registered contact number: \+91 80123 45678/ });
     expect(call).toHaveAttribute('href', 'tel:+918012345678');
   });
 

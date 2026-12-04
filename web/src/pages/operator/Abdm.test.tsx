@@ -4,12 +4,18 @@ import { afterEach, describe, expect, test, vi } from 'vitest';
 import type { AbdmStatus, AbdmRequests, AbdmRequestRow, AbdmCallbacks, AbdmLabs, AbdmLinkedThenWithdrawn, AbdmDeclinedAfterLink, AbdmRetried, AbdmLabProfileSaved, WrongAbhaMarked, AbdmRequestStatus } from '../../api/admin-types';
 import { expectNoAxeViolations } from '../../test/axe';
 import { operatorServer } from '../../test/operator';
+import type { Op } from '../../text/operator';
 import { renderAt } from '../../test/render';
 import { json, refusal, type Handler } from '../../test/server';
 
 afterEach(() => { vi.unstubAllGlobals(); });
 
 const ORDER = '0a0a0a0a-0000-4000-8000-000000000009';
+/** Web review r3 (UX3-10): the wrong-ABHA mark reads the order's support view first. */
+const SUPPORT_READ: Record<string, Handler> = { [`GET /api/v1/admin/orders/${ORDER}`]: () => json(200, {
+  id: ORDER, short_ref: '0A0A0A0A', order_kind: 'LAB', status: 'COMPLETED', status_changed_at: '2026-12-03T05:00:00Z',
+  created_at: '2026-12-02T05:00:00Z', door: 'DASHBOARD', attention: null, sender_member_id: 'lab-1', clinic_member_id: null,
+  lab_member_id: null, critical_alert: null, sends: [], events: [] } satisfies Op['SupportOrder']) };
 function status(over: Partial<AbdmStatus> = {}): AbdmStatus {
   return { enabled: true, environment: 'sandbox', hosts: { gateway: 'OK', abha: 'PAUSED' }, clock_skew: false,
     host_db_clock_gap_seconds: 0.4, requests: { QUEUED: 0, SENDING: 0, ACCEPTED: 0, ANSWERED: 0, DONE: 12, FAILED: 1,
@@ -188,7 +194,7 @@ describe('operator ABDM page', () => {
 
   test('wrong_abha_takes_a_reason_code_only_and_confirms', async () => {
     const user = userEvent.setup();
-    const server = abdm({ [`POST /api/v1/admin/abdm/orders/${ORDER}/wrong-abha`]: () => json(200, { order_id: ORDER,
+    const server = abdm({ ...SUPPORT_READ, [`POST /api/v1/admin/abdm/orders/${ORDER}/wrong-abha`]: () => json(200, { order_id: ORDER,
       care_contexts_marked: 2, bindings_released: 1, transfers_cancelled: 1, abdm_unlink: 'NOT_SENT_PART_B' } satisfies WrongAbhaMarked) });
     renderAt('/operator/abdm');
     const box = (await screen.findByRole('heading', { name: "Mark an order's ABHA as another person's" })).closest('section')!;
@@ -196,7 +202,7 @@ describe('operator ABDM page', () => {
     await user.type(within(box).getByLabelText(/^Order id/), ORDER);
     await user.selectOptions(within(box).getByLabelText(/^Reason/), 'PATIENT_REPORTED');
     await user.click(within(box).getByRole('button', { name: 'Mark the ABHA as wrong' }));
-    const dialog = screen.getByRole('dialog', { name: "Mark this order's ABHA as wrong?" });
+    const dialog = await screen.findByRole('dialog', { name: "Mark this order's ABHA as wrong?" });
     expect(server.called(`POST /api/v1/admin/abdm/orders/${ORDER}/wrong-abha`)).toHaveLength(0);
     await user.click(within(dialog).getByRole('button', { name: 'Mark the ABHA as wrong' }));
     expect(await within(box).findByText(/2 links marked, 1 bindings released, 1 transfers cancelled/)).toBeInTheDocument();
@@ -206,13 +212,13 @@ describe('operator ABDM page', () => {
   test('nothing_bound_and_link_in_flight_409_explained', async () => {
     const user = userEvent.setup();
     let code = 'NOTHING_BOUND';
-    abdm({ [`POST /api/v1/admin/abdm/orders/${ORDER}/wrong-abha`]: () => refusal(409, code, 'x') });
+    abdm({ ...SUPPORT_READ, [`POST /api/v1/admin/abdm/orders/${ORDER}/wrong-abha`]: () => refusal(409, code, 'x') });
     renderAt('/operator/abdm');
     const box = (await screen.findByRole('heading', { name: "Mark an order's ABHA as another person's" })).closest('section')!;
     await user.type(within(box).getByLabelText(/^Order id/), ORDER);
     await user.selectOptions(within(box).getByLabelText(/^Reason/), 'LAB_REPORTED');
     await user.click(within(box).getByRole('button', { name: 'Mark the ABHA as wrong' }));
-    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Mark the ABHA as wrong' }));
+    await user.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Mark the ABHA as wrong' }));
     // Said INSIDE the dialog, which stays open for a retry or a cancel (web review r1, Y-7).
     expect(await within(screen.getByRole('dialog')).findByRole('alert')).toHaveTextContent('not bound or linked to any ABHA');
     code = 'LINK_IN_FLIGHT';
