@@ -9,7 +9,7 @@ import statistics
 import time
 import uuid
 
-from sqlalchemy import text
+from sqlalchemy import select, text
 
 from tests.orders_helpers import body, count, key_headers, messages_to, place, world
 from tests.test_patient_links import open_order
@@ -70,9 +70,12 @@ async def test_find_wrong_phone_or_ref_same_answer_and_nothing_sent(client, make
 
 
 async def test_find_uses_the_primary_key_index(client, make_member_key, owner_conn, db_session):
-    """The candidates are read through ``orders_pkey`` (a range on the id), never by a text match that scans the table.
+    """The candidates are read through an index with the id as a UUID RANGE, never by a text match that scans the table.
     Sequential scans are switched off for this one statement so the small test table cannot hide a plan that could
-    not use the index at all. *Kills:* a ``LIKE`` / text-prefix match on the id."""
+    not use an index at all. Which index the planner picks (``orders_pkey`` on the id range, or the phone index with the
+    range as a filter) depends on the table's statistics in that run, so it is not asserted for the whole query
+    (DONT-DO #148); the id range alone must be able to use ``orders_pkey``. *Kills:* a ``LIKE`` / text-prefix match on
+    the id."""
     from app.orders.self_link import candidates_query
     from app.security import contacts
     phone = "+919812363031"
@@ -82,7 +85,15 @@ async def test_find_uses_the_primary_key_index(client, make_member_key, owner_co
     compiled = query.compile(dialect=db_session.bind.dialect, compile_kwargs={"literal_binds": True})
     await db_session.execute(text("SET LOCAL enable_seqscan = off"))
     plan = "\n".join((await db_session.execute(text(f"EXPLAIN {compiled}"))).scalars())
-    assert "orders_pkey" in plan, plan
+    assert "Seq Scan" not in plan, plan
+    assert "(id)::text" not in plan and "~~" not in plan, plan          # never a text match on the id
+    assert f"id >= '{o['id'][:8]}-0000-0000-0000-000000000000'::uuid" in plan, plan
+    from app.orders.models import Order
+    id_range = query.whereclause.clauses[0]                               # the id range on its own
+    id_only = select(Order.id).where(id_range).compile(
+        dialect=db_session.bind.dialect, compile_kwargs={"literal_binds": True})
+    id_plan = "\n".join((await db_session.execute(text(f"EXPLAIN {id_only}"))).scalars())
+    assert "orders_pkey" in id_plan, id_plan
     assert [r.id for r in (await db_session.execute(query)).scalars()] == [uuid.UUID(o["id"])]
 
 

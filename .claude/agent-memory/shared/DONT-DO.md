@@ -1261,3 +1261,13 @@ so a lab sweeping orders from many senders was spread thin and invisible. **Do i
 spend the stronger door's allowance (record the door — `patient_links.self_via`); count abuse per EVERY party that holds
 the secret (sender, clinic, lab, the recipient across senders). **Check elsewhere:** every limit shared by two routes of
 different strength; every operator count keyed on one party.
+
+## 148. A test that asserts which index the planner picks (2026-12-04, coordinator full run P1)
+**What happened:** `test_find_uses_the_primary_key_index` asserted `orders_pkey` in the EXPLAIN of the `find` query. The
+query has two indexed conditions (the id range and the phone digest); in the builder's run the planner used
+`orders_pkey`, in the coordinator's full run it used `ix_orders_sender_phone_created` with the id range as a filter —
+equally an index lookup, no table scan. One run of 2411 failed for a planner choice, not a bug. **Do instead:** assert
+the rule the test protects (no `Seq Scan` with sequential scans off; the id compared as a UUID range, never `(id)::text`
+/ `LIKE`), and check index USABILITY on the one condition alone (`EXPLAIN` of the id range by itself uses
+`orders_pkey`); re-prove the test against its mutant. **Check elsewhere:** every `EXPLAIN` assertion on a query with
+more than one indexed condition.
